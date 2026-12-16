@@ -1,0 +1,19 @@
+# Rust build artifacts
+/target/
+
+# Python development environment and caches
+/.venv/
+/.serena/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+*.egg-info/
+/build/
+/dist/
+
+# Untracked secrets
+.env
+.env.*
+!.env.example

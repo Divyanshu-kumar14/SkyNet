@@ -1,0 +1,19 @@
+{
+  "v": 1,
+  "id": "a43",
+  "action": "click",
+  "target": {
+    "kind": "window",
+    "address": "0xabc",
+    "observation_seq": 8123
+  },
+  "x": 1.42,
+  "y": 0.71,
+  "button": "left",
+  "count": 1,
+  "effect": "unknown",
+  "expect": {
+    "active_window_class": "firefox"
+  },
+  "timeout_ms": 1500
+}

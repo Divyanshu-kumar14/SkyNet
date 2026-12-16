@@ -1,0 +1,21 @@
+{
+  "v": 1,
+  "id": "a42",
+  "action": "click",
+  "target": {
+    "kind": "window",
+    "address": "0xabc",
+    "observation_seq": 8123
+  },
+  "x": 0.42,
+  "y": 0.71,
+  "button": "left",
+  "count": 1,
+  "effect": "unknown",
+  "expect": {
+    "active_window_class": "firefox",
+    "title_contains": "Filters"
+  },
+  "confidence": 0.82,
+  "timeout_ms": 1500
+}

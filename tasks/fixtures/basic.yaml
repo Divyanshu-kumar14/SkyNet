@@ -1,0 +1,14 @@
+id: fixture-basic
+name: Basic deterministic GTK4 fixture
+fixture:
+  app: fixture-gui
+  scenario: basic
+instruction: Interact with the fixture window and leave its deterministic state ready for inspection.
+allowed_apps:
+  - fixture-gui
+max_steps: 10
+max_seconds: 60
+expect:
+  fixture_state:
+    scenario: basic
+    window_present: true

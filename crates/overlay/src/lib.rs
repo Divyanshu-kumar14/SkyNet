@@ -1,0 +1,1 @@
+//! SkyNet click-through overlay.

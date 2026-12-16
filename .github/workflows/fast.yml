@@ -1,0 +1,62 @@
+name: fast
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  fast:
+    name: Rust and Python fast checks
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up Rust toolchain from rust-toolchain.toml
+        uses: actions-rust-lang/setup-rust-toolchain@v2
+        with:
+          components: rustfmt, clippy
+
+      - name: Install native test prerequisites
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes libgtk-4-dev bubblewrap dbus
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v10.4.2
+
+      - name: Fetch Rust dependencies (locked)
+        run: cargo fetch --locked
+
+      - name: Sync Python dependencies (frozen)
+        run: uv sync --frozen
+
+      - name: Check lockfiles are current
+        run: uv lock --check
+
+      - name: Rust format
+        run: cargo fmt --all --check
+
+      - name: Rust lint
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      - name: Rust build
+        run: cargo build --workspace --locked
+
+      - name: Rust tests
+        run: cargo test --workspace --locked
+
+      - name: Python lint
+        run: uv run --frozen ruff check .
+
+      - name: Python format
+        run: uv run --frozen ruff format --check .
+
+      - name: Python type check
+        run: uv run --frozen mypy agent/skynet_agent
+
+      - name: Python tests
+        run: uv run --frozen pytest -q

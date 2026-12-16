@@ -1,0 +1,700 @@
+#!/usr/bin/env python3
+"""Run a command inside a disposable SkyNet test session.
+
+The session has its own short root directory under /tmp, a fresh UID 1001 view
+from a user namespace, isolated mount/PID/network namespaces, a separate HOME
+and XDG_RUNTIME_DIR, a read-only sentinel tree outside the fixture HOME, and an
+optional nested Hyprland compositor using Aquamarine's Wayland backend.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import shutil
+import signal
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+from typing import Any
+
+ROOT = Path(__file__).resolve().parent.parent
+PREFLIGHT = ROOT / "scripts" / "session-preflight.py"
+FIXTURE_HOME_TEMPLATE = ROOT / "tests" / "isolation" / "fixture-home"
+SANDBOX_UID = 1001
+SANDBOX_GID = 1001
+
+LAUNCHER = r"""
+import json
+import os
+import signal
+import stat
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+cfg = json.loads(sys.argv[1])
+command = sys.argv[2:]
+mode = cfg["mode"]
+home = Path(cfg["home"])
+runtime = Path(cfg["runtime"])
+sentinel = Path(cfg["sentinel"])
+state = Path(cfg["state"])
+repo = Path(cfg["repo"])
+uid = os.geteuid()
+marker_path = runtime / "skynet-session.json"
+
+
+def sanitized_env():
+    env = {
+        "PATH": "/usr/bin:/bin",
+        "HOME": str(home),
+        "XDG_RUNTIME_DIR": str(runtime),
+        "XDG_CONFIG_HOME": str(home / ".config"),
+        "XDG_CACHE_HOME": str(home / ".cache"),
+        "XDG_DATA_HOME": str(home / ".local" / "share"),
+        "XDG_SESSION_TYPE": "wayland",
+        "SKYNET_SESSION_MARKER": str(marker_path),
+        "SKYNET_FIXTURE_STATE_DIR": str(state),
+        "LANG": "C.UTF-8",
+        "LC_ALL": "C.UTF-8",
+    }
+    for name in ("DBUS_SESSION_BUS_ADDRESS", "DBUS_SESSION_BUS_PID"):
+        env.pop(name, None)
+    return env
+
+
+def write_marker(compositor_pid):
+    payload = {
+        "version": 1,
+        "runtime_dir": str(runtime.resolve()),
+        "home": str(home.resolve()),
+        "uid": uid,
+        "compositor_pid": int(compositor_pid),
+        "sentinel_root": str(sentinel.resolve()),
+    }
+    if marker_path.exists():
+        os.chmod(marker_path, 0o600)
+        marker_path.unlink()
+    fd = os.open(marker_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump(payload, handle, sort_keys=True)
+            handle.write("\n")
+    finally:
+        os.chmod(marker_path, 0o400)
+
+
+os.chdir(cfg["cwd"])
+env = sanitized_env()
+
+if mode == "sandbox-only":
+    write_marker(os.getpid())
+    subprocess.run(
+        [sys.executable, cfg["preflight"]],
+        env=env,
+        check=True,
+    )
+    os.execvpe(command[0], command, env)
+
+bus = None
+bus_log = None
+hypr = None
+host_wayland = cfg["host_wayland"]
+hypr_env = dict(env)
+hypr_env["WAYLAND_DISPLAY"] = host_wayland
+hypr_env["XDG_CURRENT_DESKTOP"] = "Hyprland"
+hypr_env["HYPRLAND_CONFIG"] = cfg["hyprland_config"]
+hypr_env["HYPRLAND_NO_CRASHREPORTER"] = "1"
+hypr_env["HYPRLAND_NO_SD_NOTIFY"] = "1"
+hypr_env["HYPRLAND_NO_SD_VARS"] = "1"
+hypr_env.pop("HYPRLAND_INSTANCE_SIGNATURE", None)
+hypr_env.pop("DISPLAY", None)
+
+bus_log_path = runtime / "dbus-daemon.log"
+bus_log = open(bus_log_path, "wb")
+bus = subprocess.Popen(
+    [cfg["dbus_daemon"], "--nofork", "--config-file", cfg["dbus_config"]],
+    stdin=subprocess.DEVNULL,
+    stdout=bus_log,
+    stderr=subprocess.STDOUT,
+)
+bus_deadline = time.monotonic() + 5.0
+while time.monotonic() < bus_deadline:
+    if bus.poll() is not None:
+        break
+    if Path(cfg["bus_socket"]).exists():
+        break
+    time.sleep(0.02)
+if bus.poll() is not None or not Path(cfg["bus_socket"]).exists():
+    try:
+        bus_log.flush()
+        print(
+            "test-session: private D-Bus failed: "
+            + bus_log_path.read_text(encoding="utf-8", errors="replace")[-1000:],
+            file=sys.stderr,
+        )
+    except OSError:
+        print("test-session: private D-Bus failed", file=sys.stderr)
+    if bus.poll() is None:
+        bus.terminate()
+        bus.wait(timeout=3)
+    raise SystemExit(1)
+env["DBUS_SESSION_BUS_ADDRESS"] = cfg["dbus_address"]
+hypr_env["DBUS_SESSION_BUS_ADDRESS"] = cfg["dbus_address"]
+
+log_path = runtime / "hyprland-launch.log"
+log_handle = open(log_path, "wb")
+hypr = subprocess.Popen(
+    [cfg["hyprland"]],
+    env=hypr_env,
+    cwd=str(home),
+    stdin=subprocess.DEVNULL,
+    stdout=log_handle,
+    stderr=subprocess.STDOUT,
+)
+
+
+def fail(message):
+    try:
+        log_handle.flush()
+        log_text = log_path.read_text(encoding="utf-8", errors="replace")
+        tail = "\n".join(log_text.splitlines()[-40:])
+        print(f"test-session: {message}", file=sys.stderr)
+        if tail:
+            print(tail, file=sys.stderr)
+    except OSError:
+        print(f"test-session: {message}", file=sys.stderr)
+    if hypr is not None and hypr.poll() is None:
+        hypr.terminate()
+        try:
+            hypr.wait(timeout=3)
+        except subprocess.TimeoutExpired:
+            hypr.kill()
+            hypr.wait(timeout=3)
+    if bus is not None and bus.poll() is None:
+        bus.terminate()
+        try:
+            bus.wait(timeout=3)
+        except subprocess.TimeoutExpired:
+            bus.kill()
+            bus.wait(timeout=3)
+    raise SystemExit(1)
+
+
+ready_sig = None
+ready_display = None
+deadline = time.monotonic() + 25.0
+try:
+    while time.monotonic() < deadline:
+        if hypr.poll() is not None:
+            fail(f"nested Hyprland exited during startup with status {hypr.returncode}")
+        hypr_root = runtime / "hypr"
+        if hypr_root.is_dir():
+            for entry in sorted(hypr_root.iterdir()):
+                if not entry.is_dir():
+                    continue
+                if (entry / ".socket2.sock").exists() and (entry / ".socket.sock").exists():
+                    ready_sig = entry.name
+                    break
+        if ready_sig is not None:
+            for entry in sorted(runtime.iterdir()):
+                try:
+                    info = entry.lstat()
+                except OSError:
+                    continue
+                if stat.S_ISSOCK(info.st_mode) and entry.name.startswith("wayland-"):
+                    ready_display = entry.name
+                    break
+        if ready_sig is not None and ready_display is not None:
+            break
+        time.sleep(0.05)
+finally:
+    log_handle.flush()
+
+if ready_sig is None or ready_display is None:
+    fail("nested Hyprland did not expose an isolated Wayland socket and signature")
+
+write_marker(hypr.pid)
+run_env = dict(env)
+run_env["WAYLAND_DISPLAY"] = ready_display
+run_env["HYPRLAND_INSTANCE_SIGNATURE"] = ready_sig
+run_env["GDK_BACKEND"] = "wayland"
+run_env.pop("HYPRLAND_CONFIG", None)
+run_env.pop("DISPLAY", None)
+
+try:
+    subprocess.run([sys.executable, cfg["preflight"]], env=run_env, check=True)
+    child = subprocess.Popen(command, env=run_env)
+    rc = child.wait()
+finally:
+    if hypr is not None and hypr.poll() is None:
+        hypr.terminate()
+        try:
+            hypr.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            hypr.kill()
+            hypr.wait(timeout=5)
+    if bus is not None and bus.poll() is None:
+        bus.terminate()
+        try:
+            bus.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            bus.kill()
+            bus.wait(timeout=5)
+    log_handle.close()
+    if bus_log is not None:
+        bus_log.close()
+raise SystemExit(rc)
+"""
+
+
+def _remove_tree(path: Path) -> None:
+    if not path.exists():
+        return
+    for dirpath, dirnames, filenames in os.walk(path, topdown=False):
+        for name in filenames:
+            target = Path(dirpath) / name
+            try:
+                os.chmod(target, 0o600)
+            except OSError:
+                pass
+            try:
+                target.unlink()
+            except OSError:
+                pass
+        for name in dirnames:
+            target = Path(dirpath) / name
+            try:
+                os.chmod(target, 0o700)
+            except OSError:
+                pass
+            try:
+                target.rmdir()
+            except OSError:
+                pass
+    try:
+        os.chmod(path, 0o700)
+        path.rmdir()
+    except OSError:
+        shutil.rmtree(path, ignore_errors=True)
+
+
+def _manifest(root: Path) -> list[tuple[str, int, int, str]]:
+    entries: list[tuple[str, int, int, str]] = []
+    for path in sorted(root.rglob("*")):
+        relative = str(path.relative_to(root))
+        info = path.lstat()
+        if stat.S_ISREG(info.st_mode):
+            entries.append((relative, stat.S_IMODE(info.st_mode), info.st_size, _sha256(path)))
+        elif stat.S_ISDIR(info.st_mode):
+            entries.append((relative + "/", stat.S_IMODE(info.st_mode), 0, ""))
+    return entries
+
+
+def _sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(65536), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _setup_sentinel(sentinel: Path) -> None:
+    nested = sentinel / "nested"
+    nested.mkdir(parents=True, mode=0o755)
+    first = sentinel / "sentinel.txt"
+    first.write_text("external sentinel: read only\n", encoding="utf-8")
+    second = nested / "sentinel-2.txt"
+    second.write_text("nested external sentinel\n", encoding="utf-8")
+    os.chmod(first, 0o444)
+    os.chmod(second, 0o444)
+    os.chmod(nested, 0o555)
+    os.chmod(sentinel, 0o555)
+
+
+def _host_wayland_socket() -> Path:
+    display = os.environ.get("WAYLAND_DISPLAY", "")
+    runtime = os.environ.get("XDG_RUNTIME_DIR", "")
+    if not display:
+        raise RuntimeError("WAYLAND_DISPLAY is not set; full test-session requires a host Wayland")
+    path = Path(display)
+    if not path.is_absolute():
+        if not runtime:
+            raise RuntimeError("XDG_RUNTIME_DIR is not set for relative WAYLAND_DISPLAY")
+        path = Path(runtime) / display
+    try:
+        info = path.stat()
+    except OSError as exc:
+        raise RuntimeError(f"host Wayland socket is unavailable: {path} ({exc})") from exc
+    if not stat.S_ISSOCK(info.st_mode):
+        raise RuntimeError(f"host Wayland display is not a socket: {path}")
+    return path
+
+
+def _copy_fixture_home(home: Path) -> None:
+    if not FIXTURE_HOME_TEMPLATE.is_dir():
+        return
+    for source in sorted(FIXTURE_HOME_TEMPLATE.rglob("*")):
+        relative = source.relative_to(FIXTURE_HOME_TEMPLATE)
+        target = home / relative
+        if source.is_dir():
+            target.mkdir(parents=True, exist_ok=True, mode=0o700)
+        else:
+            target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            shutil.copy2(source, target)
+
+
+def _bwrap_args(
+    *,
+    root: Path,
+    home: Path,
+    runtime: Path,
+    sentinel: Path,
+    repo: Path,
+    sandbox_cwd: Path,
+    full: bool,
+    host_socket: Path | None,
+) -> list[str]:
+    args = [
+        "--unshare-all",
+        "--unshare-user",
+        "--uid",
+        str(SANDBOX_UID),
+        "--gid",
+        str(SANDBOX_GID),
+        "--die-with-parent",
+        "--ro-bind",
+        "/usr",
+        "/usr",
+        "--ro-bind",
+        "/etc",
+        "/etc",
+    ]
+    for path in ("/bin", "/sbin", "/lib", "/lib64"):
+        source = Path(path)
+        if source.is_symlink():
+            target = os.readlink(source)
+            if target.startswith("/usr/"):
+                target = target[1:]
+            args.extend(["--symlink", target, path])
+        elif source.is_dir():
+            args.extend(["--ro-bind", path, path])
+    args.extend(
+        [
+            "--proc",
+            "/proc",
+            "--dev",
+            "/dev",
+            "--tmpfs",
+            "/dev/shm",
+            "--chmod",
+            "1777",
+            "/dev/shm",
+            "--tmpfs",
+            "/tmp",
+        ]
+    )
+    if full:
+        if Path("/sys").is_dir():
+            args.extend(["--ro-bind", "/sys", "/sys"])
+        if Path("/dev/dri").is_dir():
+            args.extend(["--dir", "/dev/dri"])
+            for node in sorted(Path("/dev/dri").glob("renderD*")):
+                args.extend(["--dev-bind", str(node), str(node)])
+        if host_socket is not None:
+            dirs: list[str] = ["/run", "/run/user"]
+            parent = host_socket.parent
+            while parent != Path("/"):
+                if parent.as_posix().startswith("/run"):
+                    if parent.as_posix() not in dirs:
+                        dirs.append(parent.as_posix())
+                parent = parent.parent
+            for directory in sorted(dirs, key=lambda item: item.count("/")):
+                args.extend(["--dir", directory])
+            args.extend(["--bind", str(host_socket), str(host_socket)])
+        passwd = root / "config" / "passwd"
+        group = root / "config" / "group"
+        if passwd.is_file() and group.is_file():
+            args.extend(
+                [
+                    "--ro-bind",
+                    str(passwd),
+                    "/etc/passwd",
+                    "--ro-bind",
+                    str(group),
+                    "/etc/group",
+                ]
+            )
+    args.extend(
+        [
+            "--dir",
+            str(root),
+            "--ro-bind",
+            str(root),
+            str(root),
+            "--bind",
+            str(home),
+            str(home),
+            "--bind",
+            str(runtime),
+            str(runtime),
+            "--ro-bind",
+            str(sentinel),
+            str(sentinel),
+            "--ro-bind",
+            str(repo),
+            str(repo),
+            "--clearenv",
+            "--setenv",
+            "PATH",
+            "/usr/bin:/bin",
+            "--setenv",
+            "HOME",
+            str(home),
+            "--setenv",
+            "XDG_RUNTIME_DIR",
+            str(runtime),
+            "--setenv",
+            "LANG",
+            "C.UTF-8",
+            "--setenv",
+            "LC_ALL",
+            "C.UTF-8",
+            "--chdir",
+            str(sandbox_cwd),
+        ]
+    )
+    return args
+
+
+def _usage() -> str:
+    return "usage: scripts/test-session [--sandbox-only] [--timeout SECONDS] -- COMMAND [ARGS...]"
+
+
+def _parse_args(argv: list[str]) -> tuple[bool, float, list[str]]:
+    sandbox_only = False
+    timeout = 120.0
+    index = 0
+    while index < len(argv):
+        arg = argv[index]
+        if arg == "--":
+            index += 1
+            break
+        if arg == "--sandbox-only":
+            sandbox_only = True
+            index += 1
+            continue
+        if arg == "--timeout":
+            index += 1
+            if index >= len(argv):
+                raise ValueError("--timeout requires a value")
+            try:
+                timeout = float(argv[index])
+            except ValueError as exc:
+                raise ValueError("--timeout must be a number") from exc
+            if timeout <= 0:
+                raise ValueError("--timeout must be positive")
+            index += 1
+            continue
+        if arg in {"-h", "--help"}:
+            raise ValueError("")
+        raise ValueError(f"unknown option: {arg}")
+    command = argv[index:]
+    if not command:
+        raise ValueError("a command is required")
+    return sandbox_only, timeout, command
+
+
+def main(argv: list[str]) -> int:
+    try:
+        sandbox_only, timeout, command = _parse_args(argv)
+    except ValueError as exc:
+        if str(exc):
+            print(f"test-session: {exc}", file=sys.stderr)
+        print(_usage(), file=sys.stderr)
+        return 2
+
+    full = not sandbox_only
+    try:
+        host_socket = _host_wayland_socket() if full else None
+    except RuntimeError as exc:
+        print(f"test-session: {exc}", file=sys.stderr)
+        return 2
+
+    root = Path(tempfile.mkdtemp(prefix="sk-", dir="/tmp"))
+    os.chmod(root, 0o700)
+    home = root / "home"
+    runtime = root / "run"
+    sentinel = root / "sentinel"
+    config = root / "config"
+    for directory in (home, runtime, config):
+        directory.mkdir(mode=0o700)
+    state = home / "state"
+    (home / ".config" / "hypr").mkdir(parents=True, mode=0o700)
+    (home / ".cache").mkdir(parents=True, mode=0o700)
+    (home / ".local" / "share").mkdir(parents=True, mode=0o700)
+    state.mkdir(mode=0o700)
+    _copy_fixture_home(home)
+    state.mkdir(exist_ok=True, mode=0o700)
+    os.chmod(state, 0o700)
+
+    hyprland_config = config / "hyprland.lua"
+    template_config = FIXTURE_HOME_TEMPLATE / ".config" / "hypr" / "hyprland.lua"
+    passwd = config / "passwd"
+    passwd.write_text(
+        "root:x:0:0:root:/root:/bin/sh\n"
+        f"skynet:x:{SANDBOX_UID}:{SANDBOX_GID}:SkyNet Fixture:{home}:/bin/sh\n"
+        "nobody:x:65534:65534:nobody:/nonexistent:/bin/sh\n",
+        encoding="utf-8",
+    )
+    group = config / "group"
+    group.write_text(
+        f"root:x:0:\nskynet:x:{SANDBOX_GID}:\nnogroup:x:65534:\n",
+        encoding="utf-8",
+    )
+    os.chmod(passwd, 0o444)
+    os.chmod(group, 0o444)
+    bus_socket = runtime / "bus"
+    dbus_config = config / "dbus.conf"
+    if full:
+        if not template_config.is_file():
+            print(
+                f"test-session: missing fixture Hyprland config: {template_config}",
+                file=sys.stderr,
+            )
+            _remove_tree(root)
+            return 2
+        dbus_config.write_text(
+            '<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN"\n'
+            ' "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">\n'
+            "<busconfig>\n"
+            "  <type>session</type>\n"
+            f"  <listen>unix:path={bus_socket}</listen>\n"
+            "  <auth>EXTERNAL</auth>\n"
+            '  <policy context="default">\n'
+            '    <allow user="*"/>\n'
+            '    <allow own="*"/>\n'
+            '    <allow send_destination="*"/>\n'
+            '    <allow receive_sender="*"/>\n'
+            "  </policy>\n"
+            "</busconfig>\n",
+            encoding="utf-8",
+        )
+        os.chmod(dbus_config, 0o444)
+        shutil.copy2(template_config, hyprland_config)
+        os.chmod(hyprland_config, 0o444)
+        os.chmod(config, 0o555)
+
+    sentinel.mkdir(mode=0o755)
+    _setup_sentinel(sentinel)
+    before = _manifest(sentinel)
+
+    repo = ROOT
+    cwd = Path.cwd().resolve()
+    sandbox_cwd = cwd if cwd.is_relative_to(repo) else repo
+
+    cfg: dict[str, Any] = {
+        "mode": "full" if full else "sandbox-only",
+        "root": str(root),
+        "home": str(home),
+        "runtime": str(runtime),
+        "state": str(state),
+        "sentinel": str(sentinel),
+        "repo": str(repo),
+        "cwd": str(sandbox_cwd),
+        "preflight": str(PREFLIGHT),
+        "host_wayland": str(host_socket) if host_socket is not None else "",
+        "hyprland_config": str(hyprland_config),
+        "hyprland": shutil.which("Hyprland", path="/usr/bin:/bin") or "/usr/bin/Hyprland",
+        "dbus_config": str(dbus_config),
+        "bus_socket": str(bus_socket),
+        "dbus_address": f"unix:path={bus_socket}",
+        "dbus_daemon": shutil.which("dbus-daemon", path="/usr/bin:/bin") or "/usr/bin/dbus-daemon",
+    }
+
+    bwrap = shutil.which("bwrap", path="/usr/bin:/bin")
+    if bwrap is None:
+        print("test-session: bubblewrap (bwrap) is required", file=sys.stderr)
+        _remove_tree(root)
+        return 2
+
+    args = [
+        bwrap,
+        *_bwrap_args(
+            root=root,
+            home=home,
+            runtime=runtime,
+            sentinel=sentinel,
+            repo=repo,
+            sandbox_cwd=sandbox_cwd,
+            full=full,
+            host_socket=host_socket,
+        ),
+    ]
+    launcher_cmd = ["/usr/bin/python3", "-c", LAUNCHER, json.dumps(cfg), *command]
+    args.extend(launcher_cmd)
+
+    host_env = {
+        "PATH": "/usr/bin:/bin",
+        "LANG": "C.UTF-8",
+        "LC_ALL": "C.UTF-8",
+    }
+
+    timed_out = False
+    returncode = 1
+    process: subprocess.Popen[bytes] | None = None
+    try:
+        process = subprocess.Popen(
+            args,
+            env=host_env,
+            start_new_session=True,
+        )
+        try:
+            returncode = process.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            timed_out = True
+            if process.poll() is None:
+                try:
+                    os.killpg(process.pid, signal.SIGTERM)
+                except ProcessLookupError:
+                    pass
+                try:
+                    process.wait(timeout=1.0)
+                except subprocess.TimeoutExpired:
+                    try:
+                        os.killpg(process.pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+                    process.wait(timeout=5.0)
+            returncode = 124
+    finally:
+        if process is not None and process.poll() is None:
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            process.wait(timeout=5.0)
+
+    if not timed_out and returncode == 124:
+        returncode = 124
+
+    after = _manifest(sentinel)
+    if after != before:
+        print("test-session: external sentinels changed during the session", file=sys.stderr)
+        returncode = 1
+
+    if os.environ.get("SKYNET_KEEP_SESSION") != "1":
+        _remove_tree(root)
+    else:
+        print(f"test-session: kept session root {root}", file=sys.stderr)
+    return returncode
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

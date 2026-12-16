@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+# Fast project checks: Rust + Python tests, lint, types, and lockfile/schema integrity.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+test -f Cargo.lock
+test -f uv.lock
+uv lock --check
+
+cargo fmt --all --check
+cargo build --workspace --locked
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo test --workspace --locked
+
+uv run --frozen ruff check .
+uv run --frozen ruff format --check .
+uv run --frozen mypy agent/skynet_agent
+uv run --frozen pytest -q

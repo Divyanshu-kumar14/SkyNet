@@ -1,0 +1,1125 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:skynet:proto:v1:action",
+  "title": "SkyNet action proposal v1",
+  "description": "Schema version 1 action proposals. Raw input actions declare effect 'unknown'; only daemon-trusted adapter.* actions may declare a verified effect. Coordinates are normalized 0..1 within the exact observation target. No model-declared trusted effects.",
+  "type": "object",
+  "$defs": {
+    "normalized": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 1
+    },
+    "u64": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 18446744073709551615
+    },
+    "positive_u64": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 18446744073709551615
+    },
+    "positive_u32": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 4294967295
+    },
+    "wait_ms": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 5000
+    },
+    "count": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 2
+    },
+    "point": {
+      "type": "object",
+      "properties": {
+        "x": {
+          "$ref": "#/$defs/normalized"
+        },
+        "y": {
+          "$ref": "#/$defs/normalized"
+        }
+      },
+      "required": [
+        "x",
+        "y"
+      ],
+      "additionalProperties": false
+    },
+    "bbox": {
+      "type": "object",
+      "properties": {
+        "x": {
+          "$ref": "#/$defs/normalized"
+        },
+        "y": {
+          "$ref": "#/$defs/normalized"
+        },
+        "w": {
+          "$ref": "#/$defs/normalized"
+        },
+        "h": {
+          "$ref": "#/$defs/normalized"
+        }
+      },
+      "required": [
+        "x",
+        "y",
+        "w",
+        "h"
+      ],
+      "additionalProperties": false
+    },
+    "target": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "window"
+            },
+            "address": {
+              "type": "string",
+              "minLength": 1
+            },
+            "observation_seq": {
+              "$ref": "#/$defs/u64"
+            }
+          },
+          "required": [
+            "kind",
+            "address",
+            "observation_seq"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "monitor"
+            },
+            "connector": {
+              "type": "string",
+              "minLength": 1
+            },
+            "observation_seq": {
+              "$ref": "#/$defs/u64"
+            }
+          },
+          "required": [
+            "kind",
+            "connector",
+            "observation_seq"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "expect": {
+      "type": "object",
+      "properties": {
+        "active_window_class": {
+          "type": "string",
+          "minLength": 1
+        },
+        "title_contains": {
+          "type": "string",
+          "minLength": 1
+        },
+        "workspace": {
+          "$ref": "#/$defs/positive_u32"
+        },
+        "fixture_state": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "minProperties": 1,
+      "additionalProperties": false
+    },
+    "button": {
+      "enum": [
+        "left",
+        "right",
+        "middle"
+      ]
+    },
+    "effect": {
+      "enum": [
+        "unknown",
+        "navigate",
+        "launch",
+        "focus",
+        "workspace",
+        "media",
+        "send",
+        "delete",
+        "purchase",
+        "upload",
+        "share",
+        "permission",
+        "package_install"
+      ]
+    },
+    "verified_effect": {
+      "enum": [
+        "navigate",
+        "launch",
+        "focus",
+        "workspace",
+        "media",
+        "send",
+        "delete",
+        "purchase",
+        "upload",
+        "share",
+        "permission",
+        "package_install"
+      ]
+    },
+    "move": {
+      "title": "ActionProposal (move)",
+      "type": "object",
+      "properties": {
+        "v": {
+          "type": "integer",
+          "const": 1
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "action": {
+          "const": "move"
+        },
+        "target": {
+          "$ref": "#/$defs/target"
+        },
+        "x": {
+          "$ref": "#/$defs/normalized"
+        },
+        "y": {
+          "$ref": "#/$defs/normalized"
+        },
+        "effect": {
+          "const": "unknown"
+        },
+        "expect": {
+          "$ref": "#/$defs/expect"
+        },
+        "confidence": {
+          "$ref": "#/$defs/normalized"
+        },
+        "timeout_ms": {
+          "$ref": "#/$defs/positive_u64"
+        }
+      },
+      "required": [
+        "v",
+        "id",
+        "action",
+        "target",
+        "effect",
+        "timeout_ms",
+        "x",
+        "y"
+      ],
+      "additionalProperties": false
+    },
+    "click": {
+      "title": "ActionProposal (click)",
+      "type": "object",
+      "properties": {
+        "v": {
+          "type": "integer",
+          "const": 1
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "action": {
+          "const": "click"
+        },
+        "target": {
+          "$ref": "#/$defs/target"
+        },
+        "x": {
+          "$ref": "#/$defs/normalized"
+        },
+        "y": {
+          "$ref": "#/$defs/normalized"
+        },
+        "button": {
+          "$ref": "#/$defs/button"
+        },
+        "count": {
+          "$ref": "#/$defs/count"
+        },
+        "effect": {
+          "const": "unknown"
+        },
+        "expect": {
+          "$ref": "#/$defs/expect"
+        },
+        "confidence": {
+          "$ref": "#/$defs/normalized"
+        },
+        "timeout_ms": {
+          "$ref": "#/$defs/positive_u64"
+        }
+      },
+      "required": [
+        "v",
+        "id",
+        "action",
+        "target",
+        "effect",
+        "timeout_ms",
+        "x",
+        "y",
+        "button",
+        "count"
+      ],
+      "additionalProperties": false
+    },
+    "scroll": {
+      "title": "ActionProposal (scroll)",
+      "type": "object",
+      "properties": {
+        "v": {
+          "type": "integer",
+          "const": 1
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "action": {
+          "const": "scroll"
+        },
+        "target": {
+          "$ref": "#/$defs/target"
+        },
+        "x": {
+          "$ref": "#/$defs/normalized"
+        },
+        "y": {
+          "$ref": "#/$defs/normalized"
+        },
+        "dx": {
+          "type": "number"
+        },
+        "dy": {
+          "type": "number"
+        },
+        "effect": {
+          "const": "unknown"
+        },
+        "expect": {
+          "$ref": "#/$defs/expect"
+        },
+        "confidence": {
+          "$ref": "#/$defs/normalized"
+        },
+        "timeout_ms": {
+          "$ref": "#/$defs/positive_u64"
+        }
+      },
+      "required": [
+        "v",
+        "id",
+        "action",
+        "target",
+        "effect",
+        "timeout_ms",
+        "x",
+        "y",
+        "dx",
+        "dy"
+      ],
+      "additionalProperties": false
+    },
+    "type": {
+      "title": "ActionProposal (type)",
+      "type": "object",
+      "properties": {
+        "v": {
+          "type": "integer",
+          "const": 1
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "action": {
+          "const": "type"
+        },
+        "target": {
+          "$ref": "#/$defs/target"
+        },
+        "text": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4000
+        },
+        "effect": {
+          "const": "unknown"
+        },
+        "expect": {
+          "$ref": "#/$defs/expect"
+        },
+        "confidence": {
+          "$ref": "#/$defs/normalized"
+        },
+        "timeout_ms": {
+          "$ref": "#/$defs/positive_u64"
+        }
+      },
+      "required": [
+        "v",
+        "id",
+        "action",
+        "target",
+        "effect",
+        "timeout_ms",
+        "text"
+      ],
+      "additionalProperties": false
+    },
+    "key": {
+      "title": "ActionProposal (key)",
+      "type": "object",
+      "properties": {
+        "v": {
+          "type": "integer",
+          "const": 1
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "action": {
+          "const": "key"
+        },
+        "target": {
+          "$ref": "#/$defs/target"
+        },
+        "keys": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "effect": {
+          "const": "unknown"
+        },
+        "expect": {
+          "$ref": "#/$defs/expect"
+        },
+        "confidence": {
+          "$ref": "#/$defs/normalized"
+        },
+        "timeout_ms": {
+          "$ref": "#/$defs/positive_u64"
+        }
+      },
+      "required": [
+        "v",
+        "id",
+        "action",
+        "target",
+        "effect",
+        "timeout_ms",
+        "keys"
+      ],
+      "additionalProperties": false
+    },
+    "drag": {
+      "title": "ActionProposal (drag)",
+      "type": "object",
+      "properties": {
+        "v": {
+          "type": "integer",
+          "const": 1
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "action": {
+          "const": "drag"
+        },
+        "target": {
+          "$ref": "#/$defs/target"
+        },
+        "from": {
+          "$ref": "#/$defs/point"
+        },
+        "to": {
+          "$ref": "#/$defs/point"
+        },
+        "duration_ms": {
+          "$ref": "#/$defs/positive_u64"
+        },
+        "effect": {
+          "const": "unknown"
+        },
+        "expect": {
+          "$ref": "#/$defs/expect"
+        },
+        "confidence": {
+          "$ref": "#/$defs/normalized"
+        },
+        "timeout_ms": {
+          "$ref": "#/$defs/positive_u64"
+        }
+      },
+      "required": [
+        "v",
+        "id",
+        "action",
+        "target",
+        "effect",
+        "timeout_ms",
+        "from",
+        "to",
+        "duration_ms"
+      ],
+      "additionalProperties": false
+    },
+    "wait": {
+      "title": "ActionProposal (wait)",
+      "type": "object",
+      "properties": {
+        "v": {
+          "type": "integer",
+          "const": 1
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "action": {
+          "const": "wait"
+        },
+        "target": {
+          "$ref": "#/$defs/target"
+        },
+        "ms": {
+          "$ref": "#/$defs/wait_ms"
+        },
+        "effect": {
+          "const": "unknown"
+        },
+        "expect": {
+          "$ref": "#/$defs/expect"
+        },
+        "confidence": {
+          "$ref": "#/$defs/normalized"
+        },
+        "timeout_ms": {
+          "$ref": "#/$defs/positive_u64"
+        }
+      },
+      "required": [
+        "v",
+        "id",
+        "action",
+        "target",
+        "effect",
+        "timeout_ms",
+        "ms"
+      ],
+      "additionalProperties": false
+    },
+    "focus_window_class": {
+      "title": "ActionProposal (focus_window_class)",
+      "type": "object",
+      "properties": {
+        "v": {
+          "type": "integer",
+          "const": 1
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "action": {
+          "const": "focus_window"
+        },
+        "target": {
+          "$ref": "#/$defs/target"
+        },
+        "class": {
+          "type": "string",
+          "minLength": 1
+        },
+        "effect": {
+          "const": "unknown"
+        },
+        "expect": {
+          "$ref": "#/$defs/expect"
+        },
+        "confidence": {
+          "$ref": "#/$defs/normalized"
+        },
+        "timeout_ms": {
+          "$ref": "#/$defs/positive_u64"
+        }
+      },
+      "required": [
+        "v",
+        "id",
+        "action",
+        "target",
+        "effect",
+        "timeout_ms",
+        "class"
+      ],
+      "additionalProperties": false
+    },
+    "focus_window_address": {
+      "title": "ActionProposal (focus_window_address)",
+      "type": "object",
+      "properties": {
+        "v": {
+          "type": "integer",
+          "const": 1
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "action": {
+          "const": "focus_window"
+        },
+        "target": {
+          "$ref": "#/$defs/target"
+        },
+        "address": {
+          "type": "string",
+          "minLength": 1
+        },
+        "effect": {
+          "const": "unknown"
+        },
+        "expect": {
+          "$ref": "#/$defs/expect"
+        },
+        "confidence": {
+          "$ref": "#/$defs/normalized"
+        },
+        "timeout_ms": {
+          "$ref": "#/$defs/positive_u64"
+        }
+      },
+      "required": [
+        "v",
+        "id",
+        "action",
+        "target",
+        "effect",
+        "timeout_ms",
+        "address"
+      ],
+      "additionalProperties": false
+    },
+    "launch": {
+      "title": "ActionProposal (launch)",
+      "type": "object",
+      "properties": {
+        "v": {
+          "type": "integer",
+          "const": 1
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "action": {
+          "const": "launch"
+        },
+        "target": {
+          "$ref": "#/$defs/target"
+        },
+        "command": {
+          "type": "string",
+          "minLength": 1
+        },
+        "effect": {
+          "const": "unknown"
+        },
+        "expect": {
+          "$ref": "#/$defs/expect"
+        },
+        "confidence": {
+          "$ref": "#/$defs/normalized"
+        },
+        "timeout_ms": {
+          "$ref": "#/$defs/positive_u64"
+        }
+      },
+      "required": [
+        "v",
+        "id",
+        "action",
+        "target",
+        "effect",
+        "timeout_ms",
+        "command"
+      ],
+      "additionalProperties": false
+    },
+    "terminal_command": {
+      "title": "ActionProposal (terminal_command)",
+      "type": "object",
+      "properties": {
+        "v": {
+          "type": "integer",
+          "const": 1
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "action": {
+          "const": "terminal.command"
+        },
+        "target": {
+          "$ref": "#/$defs/target"
+        },
+        "utf8_command_with_enter": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4000,
+          "pattern": "^[^\\r\\n\\u0000]*$"
+        },
+        "effect": {
+          "const": "unknown"
+        },
+        "expect": {
+          "$ref": "#/$defs/expect"
+        },
+        "confidence": {
+          "$ref": "#/$defs/normalized"
+        },
+        "timeout_ms": {
+          "$ref": "#/$defs/positive_u64"
+        }
+      },
+      "required": [
+        "v",
+        "id",
+        "action",
+        "target",
+        "effect",
+        "timeout_ms",
+        "utf8_command_with_enter"
+      ],
+      "additionalProperties": false
+    },
+    "run_program": {
+      "title": "ActionProposal (run_program)",
+      "type": "object",
+      "properties": {
+        "v": {
+          "type": "integer",
+          "const": 1
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "action": {
+          "const": "run_program"
+        },
+        "target": {
+          "$ref": "#/$defs/target"
+        },
+        "executable": {
+          "type": "string",
+          "minLength": 1
+        },
+        "argv": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "shell": {
+          "const": false
+        },
+        "effect": {
+          "const": "unknown"
+        },
+        "expect": {
+          "$ref": "#/$defs/expect"
+        },
+        "confidence": {
+          "$ref": "#/$defs/normalized"
+        },
+        "timeout_ms": {
+          "$ref": "#/$defs/positive_u64"
+        }
+      },
+      "required": [
+        "v",
+        "id",
+        "action",
+        "target",
+        "effect",
+        "timeout_ms",
+        "executable",
+        "argv",
+        "shell"
+      ],
+      "additionalProperties": false
+    },
+    "adapter": {
+      "title": "ActionProposal (adapter)",
+      "type": "object",
+      "properties": {
+        "v": {
+          "type": "integer",
+          "const": 1
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "action": {
+          "type": "string",
+          "pattern": "^adapter\\.[a-z][a-z0-9_]*$"
+        },
+        "target": {
+          "$ref": "#/$defs/target"
+        },
+        "parameters": {
+          "type": "object"
+        },
+        "effect": {
+          "$ref": "#/$defs/verified_effect"
+        },
+        "expect": {
+          "$ref": "#/$defs/expect"
+        },
+        "confidence": {
+          "$ref": "#/$defs/normalized"
+        },
+        "timeout_ms": {
+          "$ref": "#/$defs/positive_u64"
+        }
+      },
+      "required": [
+        "v",
+        "id",
+        "action",
+        "target",
+        "effect",
+        "timeout_ms",
+        "parameters"
+      ],
+      "additionalProperties": false
+    },
+    "overlay_point": {
+      "title": "ActionProposal (overlay_point)",
+      "type": "object",
+      "properties": {
+        "v": {
+          "type": "integer",
+          "const": 1
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "action": {
+          "const": "overlay.point"
+        },
+        "target": {
+          "$ref": "#/$defs/target"
+        },
+        "x": {
+          "$ref": "#/$defs/normalized"
+        },
+        "y": {
+          "$ref": "#/$defs/normalized"
+        },
+        "label": {
+          "type": "string"
+        },
+        "effect": {
+          "const": "unknown"
+        },
+        "expect": {
+          "$ref": "#/$defs/expect"
+        },
+        "confidence": {
+          "$ref": "#/$defs/normalized"
+        },
+        "timeout_ms": {
+          "$ref": "#/$defs/positive_u64"
+        }
+      },
+      "required": [
+        "v",
+        "id",
+        "action",
+        "target",
+        "effect",
+        "timeout_ms",
+        "x",
+        "y",
+        "label"
+      ],
+      "additionalProperties": false
+    },
+    "overlay_circle": {
+      "title": "ActionProposal (overlay_circle)",
+      "type": "object",
+      "properties": {
+        "v": {
+          "type": "integer",
+          "const": 1
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "action": {
+          "const": "overlay.circle"
+        },
+        "target": {
+          "$ref": "#/$defs/target"
+        },
+        "bbox": {
+          "$ref": "#/$defs/bbox"
+        },
+        "label": {
+          "type": "string"
+        },
+        "effect": {
+          "const": "unknown"
+        },
+        "expect": {
+          "$ref": "#/$defs/expect"
+        },
+        "confidence": {
+          "$ref": "#/$defs/normalized"
+        },
+        "timeout_ms": {
+          "$ref": "#/$defs/positive_u64"
+        }
+      },
+      "required": [
+        "v",
+        "id",
+        "action",
+        "target",
+        "effect",
+        "timeout_ms",
+        "bbox",
+        "label"
+      ],
+      "additionalProperties": false
+    },
+    "overlay_text": {
+      "title": "ActionProposal (overlay_text)",
+      "type": "object",
+      "properties": {
+        "v": {
+          "type": "integer",
+          "const": 1
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "action": {
+          "const": "overlay.text"
+        },
+        "target": {
+          "$ref": "#/$defs/target"
+        },
+        "text": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4000
+        },
+        "anchor": {
+          "$ref": "#/$defs/point"
+        },
+        "effect": {
+          "const": "unknown"
+        },
+        "expect": {
+          "$ref": "#/$defs/expect"
+        },
+        "confidence": {
+          "$ref": "#/$defs/normalized"
+        },
+        "timeout_ms": {
+          "$ref": "#/$defs/positive_u64"
+        }
+      },
+      "required": [
+        "v",
+        "id",
+        "action",
+        "target",
+        "effect",
+        "timeout_ms",
+        "text",
+        "anchor"
+      ],
+      "additionalProperties": false
+    },
+    "overlay_clear": {
+      "title": "ActionProposal (overlay_clear)",
+      "type": "object",
+      "properties": {
+        "v": {
+          "type": "integer",
+          "const": 1
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "action": {
+          "const": "overlay.clear"
+        },
+        "target": {
+          "$ref": "#/$defs/target"
+        },
+        "effect": {
+          "const": "unknown"
+        },
+        "expect": {
+          "$ref": "#/$defs/expect"
+        },
+        "confidence": {
+          "$ref": "#/$defs/normalized"
+        },
+        "timeout_ms": {
+          "$ref": "#/$defs/positive_u64"
+        }
+      },
+      "required": [
+        "v",
+        "id",
+        "action",
+        "target",
+        "effect",
+        "timeout_ms"
+      ],
+      "additionalProperties": false
+    },
+    "stop": {
+      "title": "ActionProposal (stop)",
+      "type": "object",
+      "properties": {
+        "v": {
+          "type": "integer",
+          "const": 1
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "action": {
+          "const": "stop"
+        },
+        "target": {
+          "$ref": "#/$defs/target"
+        },
+        "effect": {
+          "const": "unknown"
+        },
+        "expect": {
+          "$ref": "#/$defs/expect"
+        },
+        "confidence": {
+          "$ref": "#/$defs/normalized"
+        },
+        "timeout_ms": {
+          "$ref": "#/$defs/positive_u64"
+        }
+      },
+      "required": [
+        "v",
+        "id",
+        "action",
+        "target",
+        "effect",
+        "timeout_ms"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "oneOf": [
+    {
+      "$ref": "#/$defs/move"
+    },
+    {
+      "$ref": "#/$defs/click"
+    },
+    {
+      "$ref": "#/$defs/scroll"
+    },
+    {
+      "$ref": "#/$defs/type"
+    },
+    {
+      "$ref": "#/$defs/key"
+    },
+    {
+      "$ref": "#/$defs/drag"
+    },
+    {
+      "$ref": "#/$defs/wait"
+    },
+    {
+      "$ref": "#/$defs/focus_window_class"
+    },
+    {
+      "$ref": "#/$defs/focus_window_address"
+    },
+    {
+      "$ref": "#/$defs/launch"
+    },
+    {
+      "$ref": "#/$defs/terminal_command"
+    },
+    {
+      "$ref": "#/$defs/run_program"
+    },
+    {
+      "$ref": "#/$defs/adapter"
+    },
+    {
+      "$ref": "#/$defs/overlay_point"
+    },
+    {
+      "$ref": "#/$defs/overlay_circle"
+    },
+    {
+      "$ref": "#/$defs/overlay_text"
+    },
+    {
+      "$ref": "#/$defs/overlay_clear"
+    },
+    {
+      "$ref": "#/$defs/stop"
+    }
+  ]
+}
