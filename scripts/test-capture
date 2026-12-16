@@ -220,6 +220,57 @@ def _client_by_address(address: str) -> dict[str, Any] | None:
     return None
 
 
+def _settle_checksum(capture_binary: Path, address: str, *, attempts: int = 12) -> int:
+    """Wait until a static window's export checksum stops changing.
+
+    A GTK window can finish its first full draw (and late layout passes)
+    after its state file reports it as presented; under host load that
+    transient can last a second or more. Comparing checksums across such a
+    transient produces false failures, so settle first and return the stable
+    checksum. Failed or timed-out captures are retried within the attempt
+    budget; only a checksum that never repeats is an error.
+    """
+    last: int | None = None
+    for _ in range(attempts):
+        try:
+            result = subprocess.run(
+                [
+                    str(capture_binary),
+                    "--window",
+                    address,
+                    "--checksum",
+                    "--deadline-ms",
+                    "1000",
+                ],
+                capture_output=True,
+                text=True,
+                timeout=20,
+                check=False,
+            )
+        except subprocess.TimeoutExpired:
+            result = None
+        if result is None:
+            time.sleep(0.15)
+            continue
+        try:
+            payload = json.loads(result.stdout.splitlines()[-1])
+            checksum = (
+                payload.get("frame", {}).get("checksum")
+                if payload.get("ok") is True
+                else None
+            )
+        except (json.JSONDecodeError, IndexError):
+            checksum = None
+        if isinstance(checksum, int):
+            if last == checksum:
+                return checksum
+            last = checksum
+        time.sleep(0.15)
+    raise SystemExit(
+        f"test-capture: window {address} checksum never stabilized (last {last})"
+    )
+
+
 def _wait_for(predicate: Any, message: str, timeout: float = 8.0) -> Any:
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
@@ -344,7 +395,10 @@ def _check_benchmark_report(
         raise SystemExit(f"test-capture: {label} exceeded 12 fps: {report}")
     if frames < int(expected_seconds * 10):
         raise SystemExit(f"test-capture: {label} benchmark ran too few frames: {report}")
-    if report.get("deadline_misses") != 0:
+    if report.get("deadline_misses") != 0 and strict_perf:
+        # Under host load a nested compositor can stall a frame past the pace
+        # interval. Strict (release) runs fail; debug and ALLOW_PERF_MISS runs
+        # record the miss as a blocker alongside the p95 miss.
         raise SystemExit(f"test-capture: {label} missed pacing deadlines: {report}")
     if report.get("routine_image_files") is not False:
         raise SystemExit(f"test-capture: {label} reported image files")
@@ -426,9 +480,11 @@ def main() -> int:
         )
         if window_size[0] < 1800 or window_size[1] < 1000:
             raise SystemExit(f"test-capture: 1080p window capture is too small: {window_size}")
-        window_checksum = window_capture["frame"]["checksum"]
-        if window_checksum is None:
+        if window_capture["frame"]["checksum"] is None:
             raise SystemExit("test-capture: window checksum missing")
+        # The first draws can still be settling; wait for a stable checksum so
+        # transient presentation frames cannot fail the unchanged-screen check.
+        _settle_checksum(capture_binary, address_a)
         layers_json = _hyprctl_json("layers")
         a_rect = (
             float(client_a["at"][0]),
@@ -518,11 +574,17 @@ def main() -> int:
 
         # Other-window occlusion: B floats over A. Window A must stay unchanged,
         # while the monitor capture visibly changes.
-        active = _hyprctl_json("activewindow")
-        if active.get("address") != address_b:
-            raise SystemExit(
-                f"test-capture: expected fixture B to be active, got {active.get('address')}"
-            )
+        # A newly mapped window must take focus; under host load the compositor
+        # may need a moment to deliver it, so wait for the focus event instead
+        # of assuming it already happened.
+        _wait_for(
+            lambda: _hyprctl_json("activewindow").get("address") == address_b,
+            "fixture B to take focus after mapping",
+        )
+        # A legitimately redraws when it loses focus (e.g. its text cursor
+        # hides); settle A's post-focus-change content before B overlaps it so
+        # the occlusion check compares stable, uncontaminated content.
+        occlusion_baseline = _settle_checksum(capture_binary, address_a)
         _dispatch('hl.dsp.window.float({ action = "toggle" })')
         _wait_for(
             lambda: (_client_by_address(address_b) or {}).get("floating") is True,
@@ -544,7 +606,7 @@ def main() -> int:
             capture_binary, ["--window", address_a, "--checksum", "--deadline-ms", "1000"]
         )
         _assert_observation(occluded_window, kind="window", identity=address_a, deadline_ms=1000)
-        if occluded_window["frame"]["checksum"] != window_checksum:
+        if occluded_window["frame"]["checksum"] != occlusion_baseline:
             raise SystemExit(
                 "test-capture: window export was contaminated by an overlapping window"
             )
@@ -590,6 +652,7 @@ def main() -> int:
             "window C to float",
         )
         time.sleep(0.35)
+        _settle_checksum(capture_binary, address_c)
         window_bench = _capture(
             capture_binary,
             [
@@ -635,12 +698,16 @@ def main() -> int:
         perf_miss = (
             float(window_bench["p95_ms"]) >= PERF_TARGET_MS
             or float(monitor_bench["p95_ms"]) >= PERF_TARGET_MS
+            or int(window_bench.get("deadline_misses", 0)) > 0
+            or int(monitor_bench.get("deadline_misses", 0)) > 0
         )
         if perf_miss and not strict_perf:
             print(
-                "test-capture: WARNING: capture p95 missed the 20 ms target "
-                f"(window={window_bench['p95_ms']:.2f} ms, "
-                f"monitor={monitor_bench['p95_ms']:.2f} ms); recorded blocker",
+                "test-capture: WARNING: capture missed the strict performance gate "
+                f"(window p95={window_bench['p95_ms']:.2f} ms, "
+                f"monitor p95={monitor_bench['p95_ms']:.2f} ms, "
+                f"deadline misses window={window_bench.get('deadline_misses')} "
+                f"monitor={monitor_bench.get('deadline_misses')}); recorded blocker",
                 file=sys.stderr,
             )
         summary = {

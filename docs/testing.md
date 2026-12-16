@@ -89,6 +89,28 @@ headless CI host without a host Wayland session, run the native GUI suite in a
 dedicated test VM session (the documented fallback); the fast check lane does
 not require Hyprland or GTK runtime display access.
 
+### Expected startup log noise (not failures)
+
+The nested compositor's log (`$XDG_RUNTIME_DIR/hyprland-launch.log`, then
+`$XDG_RUNTIME_DIR/hypr/<signature>/hyprland.log` after the config reload)
+contains errors that are expected in a namespaced nested session and must not
+be treated as harness or product failures:
+
+- `libseat: failed to open a seat` / `Failed to open a session` /
+  `DRM Backend failed`: Aquamarine always probes the DRM/libseat backend
+  first; inside the sandbox there is no seat, so the probe fails and the
+  backend falls back to the Wayland backend (`Starting the Wayland backend!`,
+  `Output WAYLAND-1: initialized`). Aquamarine 0.16.0 has no backend-selection
+  environment variable (`WLR_BACKENDS` is ignored), so the probe cannot be
+  skipped. These lines are only fatal when the Wayland backend also fails to
+  start (then `CBackend::create() failed` follows and the session cannot run).
+- `dconf-WARNING ... ca.desrt.dconf was not provided by any .service files`:
+  GTK tries to reach a configuration service that the private session bus does
+  not run; the fixture uses its own deterministic GTK settings instead.
+- xkbcomp warnings (`Unsupported maximum keycode 709`, multiply defined
+  virtual modifiers): benign keymap compilation output; the comment in the log
+  itself says the errors are not fatal.
+
 ## GTK4 fixture
 
 `crates/fixture-gui` is a non-installed GTK4 fixture application. It accepts
@@ -231,11 +253,23 @@ zero errors, all nonblank: window p50 17.28 ms / p95 24.57 ms, monitor p50
 p95 spikes; an earlier run hits ~13-17 ms p50 and 25-29 ms p99). The
 capture/publish path itself is ~1-2 ms, so the remaining time is nested
 compositor frame scheduling. The strict script enforces `< 20 ms` p95 for
-release binaries; `SKYNET_CAPTURE_ALLOW_PERF_MISS=1` records the measured miss
-as a blocker instead of failing the functional suite. The nested compositor
-remains below the 40 ms Phase 0 portal-fallback trigger; a portal ScreenCast
-benchmark is deferred to the portal task because the disposable private D-Bus
-session does not provide a portal service.
+release binaries; `SKYNET_CAPTURE_ALLOW_PERF_MISS=1` (and debug binaries)
+record the measured miss as a blocker instead of failing the functional suite,
+which covers both a p95 miss and pacing deadline misses from host-load stalls.
+The p95 >= 40 ms Phase 0 portal trigger always fails, in every mode. The
+nested compositor remains below the 40 ms Phase 0 portal-fallback trigger; a
+portal ScreenCast benchmark is deferred to the portal task because the
+disposable private D-Bus session does not provide a portal service.
+
+Host-load caveats baked into the harness (2026-12-17): checksum comparisons
+are taken only after a window's export checksum stabilizes (GTK's first full
+draw can lag its state-file publication by over a second under load), the
+occlusion baseline is re-settled after window A loses focus (a legitimate
+redraw, e.g. a hidden text cursor) but before window B overlaps it, and the
+focus assertion waits for the compositor to deliver the focus event instead of
+assuming a fixed delay. Under sustained heavy host load the nested compositor
+can still stall frames past the pace interval; that is recorded as a
+performance blocker, not silently ignored.
 
 Limits: a real layer-shell overlay window does not exist until Task 6, so
 layer-surface detection is verified from `hyprctl -j layers` and the
