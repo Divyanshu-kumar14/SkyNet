@@ -110,9 +110,14 @@ target and a modal dialog, with deterministic JSON end state:
   "slider": 50,
   "canvas": {"width": 320, "height": 180, "target": "center-circle", "click_count": 0, "last_click": null},
   "dialog": {"visible": false, "confirmed": false, "message": "Fixture confirmation"},
-  "actions": []
+  "actions": [],
+  "bounds": {"button:Primary": [12, 37, 85, 34], "field:Notes": [130, 121, 1394, 34], "canvas": [12, 272, 1512, 180]}
 }
 ```
+
+`window_present` becomes true only after layout so `bounds` contains
+window-relative logical-pixel bounds for each labelled button, entry field and
+the canvas (populated on the GTK main loop shortly after presentation).
 
 `tests/isolation/fixture-home` is copied into the disposable fixture `HOME` and
 contains the fixture Hyprland Lua config plus deterministic GTK settings. The
@@ -237,3 +242,74 @@ layer-surface detection is verified from `hyprctl -j layers` and the
 intersection unit test; GTK popup/menu clipping by the compositor is exercised
 via other-window occlusion here and should be re-checked once Task 5 input can
 open the menu fixture interactively.
+
+## Native input checks
+
+Fast input/coordinate tests run without a compositor:
+
+```bash
+cargo test -p skynetd --test coordinates --test input -- --nocapture
+```
+
+They cover window/monitor mapping, corners, mixed scales, rotation, negative
+layout origins, moved/resized/stale targets, sequence mismatches, non-finite
+and out-of-range coordinates, explicit `us`/`ru` keymaps, Ctrl+key chords,
+owned-input release (including cancellation during maximum-length typing,
+modifier holds, and bounded drag slices), and stale-target rejection before any
+event.
+
+Coordinate mapping is validated against live geometry immediately before
+injection. `MonitorInfo::logical_geometry` swaps physical mode dimensions for
+90/270-degree transforms before applying scale. The native backend prefers
+`create_virtual_pointer_with_output` (virtual-pointer v2) for the target
+monitor; Hyprland interprets that pointer's `motion_absolute` relative to the
+selected output's logical box, while the execution engine works in global
+layout-extent coordinates and converts at the sink boundary. The global
+virtual-pointer fallback uses the layout bounding box including negative
+origins and gaps. Output names are read from advertised `wl_output` globals;
+no installed header is used for probing.
+
+Keyboard input uses an explicit xkbcommon keymap (default `us`, optionally
+one named layout such as `ru`) sent through `zwp_virtual_keyboard_v1.keymap`
+from a memfd kept alive through the flush, evdev keycodes, and serialized
+modifier updates from an xkbcommon state. Unsupported characters fail
+explicitly before any event is injected; there is no clipboard or IME
+fallback. Arbitrary Unicode/IME typing is not claimed.
+
+Native input checks require the disposable nested session with two headless
+fixture outputs configured in the fixture Hyprland config
+(`HEADLESS-1` 1920x1080@60 at `0x0`, scale 1.25, normal; `HEADLESS-2`
+1600x900@60 at `-720x0`, scale 1.25, transform 90°). Build the debug workspace
+and run:
+
+```bash
+cargo build --workspace --locked
+./scripts/test-session --timeout 300 -- ./scripts/test-input
+```
+
+`scripts/test-input` prefers debug binaries (overridable with
+`SKYNET_INPUT_BIN`, `SKYNET_CAPTURE_BIN`, `SKYNET_FIXTURE_GUI`) and verifies:
+
+- monitor creation/removal and captured observation geometry for both fixture
+  monitors (including rotated pixel/logical dimensions and negative origin);
+- corner calibration plus 100 seeded random normalized points across the two
+  1.25-scale monitors: measured p95 error 0.5999 px, max error 1.4615 px, max
+  corner error 0 px, zero wrong-monitor points;
+- stale observation sequence and closed-window observations rejected with
+  `stale_target` and no pointer movement;
+- 50 fixture canvas clicks reaching the focused underlay fixture (center
+  error 0 px) plus normal drag, scroll, and a post-drag click; mid-drag
+  cancellation measured 0.560 ms to return after cancel with button release
+  verified by a subsequent click;
+- ASCII typing, `CTRL,A` chord selection, explicit `ru` layout typing
+  (`Привет`), explicit `unsupported_character` rejection for `Café` under
+  `us` with no partial input, and cancellation during maximum-length Shift-held
+  typing (0.134 ms after cancel) followed by clean lowercase typing proving no
+  modifier remained held;
+- fixture focus remains on the target window and no routine image files are
+  created.
+
+Blockers/limits recorded by the script: arbitrary Unicode/IME typing is not
+claimed; overlay-underlay click exclusion is not claimed until the Task 6
+overlay suite (the 50-click check here verifies click delivery to a focused
+underlay fixture without an overlay).

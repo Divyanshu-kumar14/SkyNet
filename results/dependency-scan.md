@@ -58,3 +58,22 @@ No issues found
 
 Re-run whenever dependencies change. Review any reported advisory against the
 pinned versions before upgrading; do not auto-ignore findings.
+
+## Task 5 (virtual keyboard xkbcommon dependency added)
+
+- Date: 2026-12-16
+- Tool: `osv-scanner` 2.7.1 (osv-scalibr 0.5.3)
+- Command: `~/go/bin/osv-scanner scan source -L Cargo.lock -L uv.lock -f table`
+- Result: **exit 0 — No issues found**
+- Scanned packages: 89 from `Cargo.lock`, 26 from `uv.lock`
+- New dependencies scanned: `xkbcommon` 0.9.0 (default features disabled; links system `libxkbcommon`) and its locked transitive dependencies (`xkeysym` 0.2.1, `libc` if not already present). Fast CI installs `libxkbcommon-dev`; local Arch requires the existing `libxkbcommon` package.
+- Output:
+
+```text
+Starting filesystem walk for root: /
+Scanned /home/rtx/github/SkyNet/Cargo.lock file and found 89 packages
+Scanned /home/rtx/github/SkyNet/uv.lock file and found 26 packages
+End status: 0 dirs visited, 2 inodes visited, 2 Extract calls, 2.914808ms elapsed, 2.914849ms wall time
+
+No issues found
+```

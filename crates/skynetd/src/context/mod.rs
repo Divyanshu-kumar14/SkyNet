@@ -133,13 +133,27 @@ pub struct MonitorInfo {
 
 impl MonitorInfo {
     /// Logical rectangle of the monitor in compositor layout coordinates.
+    ///
+    /// 90/270-degree rotations swap the physical mode dimensions before
+    /// applying the output scale, because the compositor lays the output out
+    /// in its post-transform orientation.
     pub fn logical_geometry(&self) -> LogicalGeometry {
         let scale = if self.scale > 0.0 { self.scale } else { 1.0 };
+        let (physical_width, physical_height) = match self.transform {
+            Transform::Rotate90
+            | Transform::Rotate270
+            | Transform::Flipped90
+            | Transform::Flipped270 => (self.height, self.width),
+            Transform::Normal
+            | Transform::Rotate180
+            | Transform::Flipped
+            | Transform::Flipped180 => (self.width, self.height),
+        };
         LogicalGeometry {
             x: f64::from(self.x),
             y: f64::from(self.y),
-            width: f64::from(self.width) / scale,
-            height: f64::from(self.height) / scale,
+            width: f64::from(physical_width) / scale,
+            height: f64::from(physical_height) / scale,
             scale,
         }
     }

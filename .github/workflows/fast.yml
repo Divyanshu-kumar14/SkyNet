@@ -23,7 +23,7 @@ jobs:
       - name: Install native test prerequisites
         run: |
           sudo apt-get update
-          sudo apt-get install --yes libgtk-4-dev bubblewrap dbus
+          sudo apt-get install --yes libgtk-4-dev libxkbcommon-dev bubblewrap dbus
 
       - name: Set up uv
         uses: astral-sh/setup-uv@v10.4.2

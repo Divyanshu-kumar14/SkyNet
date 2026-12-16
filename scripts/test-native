@@ -25,6 +25,7 @@ REQUIRED_STATE_KEYS = {
     "canvas",
     "dialog",
     "actions",
+    "bounds",
 }
 
 
@@ -133,6 +134,9 @@ def _validate_state(scenario: str, payload: dict[str, object]) -> None:
         raise SystemExit(f"test-native: missing canvas target for {scenario}")
     if not isinstance(dialog, dict) or "visible" not in dialog:
         raise SystemExit(f"test-native: missing dialog state for {scenario}")
+    bounds = payload["bounds"]
+    if not isinstance(bounds, dict) or "canvas" not in bounds:
+        raise SystemExit(f"test-native: missing widget bounds for {scenario}")
     if scenario == "unicode":
         if "Σίσυφος" not in str(fields.get("Note", "")):
             raise SystemExit("test-native: unicode field was not preserved")

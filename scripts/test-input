@@ -1,0 +1,891 @@
+#!/usr/bin/env python3
+"""Native input checks run inside the disposable nested Hyprland session.
+
+Covers absolute pointer mapping across two 1.25x fixture monitors (normal and
+rotated with a negative layout origin), stale-target rejection, fixture click
+delivery, ASCII and non-Latin virtual-keyboard typing, Ctrl+key chords,
+explicit unsupported-character failure, and cancellation with release during
+maximum-length typing and mid-drag.
+"""
+
+from __future__ import annotations
+
+import copy
+import json
+import math
+import os
+import random
+import stat
+import subprocess
+import sys
+import time
+from pathlib import Path
+from typing import Any
+
+ROOT = Path(__file__).resolve().parent.parent
+IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".ppm", ".pnm", ".tiff"}
+MONITOR_SPECS = {
+    "HEADLESS-1": {
+        "width": 1920,
+        "height": 1080,
+        "x": 0,
+        "y": 0,
+        "scale": 1.25,
+        "transform": 0,
+        "logical": (0.0, 0.0, 1536.0, 864.0),
+        "pixel": (1920, 1080),
+        "transform_name": "normal",
+    },
+    "HEADLESS-2": {
+        "width": 1600,
+        "height": 900,
+        "x": -720,
+        "y": 0,
+        "scale": 1.25,
+        "transform": 1,
+        "logical": (-720.0, 0.0, 720.0, 1280.0),
+        "pixel": (900, 1600),
+        "transform_name": "rotate90",
+    },
+}
+RANDOM_POINTS = 100
+P95_LIMIT_PX = 2.0
+CANCEL_LIMIT_MS = 100.0
+
+
+def fail(message: str) -> None:
+    raise SystemExit(f"test-input: {message}")
+
+
+def _run_preflight() -> None:
+    result = subprocess.run(
+        [sys.executable, str(ROOT / "scripts" / "session-preflight.py")],
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=20,
+    )
+    if result.returncode != 0:
+        fail(f"session preflight failed: {result.stderr.strip()}")
+
+
+def _check_session() -> Path:
+    marker_path = Path(os.environ["SKYNET_SESSION_MARKER"])
+    marker = json.loads(marker_path.read_text(encoding="utf-8"))
+    if marker.get("uid") != os.geteuid():
+        fail("marker uid mismatch")
+    runtime = Path(os.environ["XDG_RUNTIME_DIR"])
+    display = os.environ.get("WAYLAND_DISPLAY", "")
+    display_path = Path(display) if Path(display).is_absolute() else runtime / display
+    if not display or not display_path.exists() or not stat.S_ISSOCK(display_path.stat().st_mode):
+        fail("isolated Wayland socket is missing")
+    signature = os.environ.get("HYPRLAND_INSTANCE_SIGNATURE", "")
+    if not signature:
+        fail("isolated Hyprland signature is missing")
+    command_socket = runtime / "hypr" / signature / ".socket2.sock"
+    if not command_socket.exists():
+        fail("isolated Hyprland command socket is missing")
+    if marker.get("compositor_pid", 0) <= 0:
+        fail("marker has no compositor pid")
+    if not os.environ.get("DBUS_SESSION_BUS_ADDRESS"):
+        fail("private session bus address is missing")
+    state = Path(os.environ["SKYNET_FIXTURE_STATE_DIR"])
+    if not state.is_dir():
+        fail("fixture state directory is missing")
+    return state
+
+
+def _binary(name: str) -> Path:
+    override_env = {
+        "fixture-gui": "SKYNET_FIXTURE_GUI",
+        "skynet-input": "SKYNET_INPUT_BIN",
+        "skynet-capture": "SKYNET_CAPTURE_BIN",
+    }.get(name)
+    override = os.environ.get(override_env) if override_env else None
+    candidates = [Path(override)] if override else []
+    candidates.extend([ROOT / "target" / "debug" / name, ROOT / "target" / "release" / name])
+    for candidate in candidates:
+        if candidate.is_file() and os.access(candidate, os.X_OK):
+            return candidate
+    fail(f"{name} binary is missing; run cargo build --workspace --locked")
+    raise AssertionError("unreachable")
+
+
+def _json_from_output(stdout: str, stderr: str, context: str) -> dict[str, Any]:
+    text = stdout.strip()
+    if not text:
+        fail(f"{context} produced no JSON output: {stderr.strip()}")
+    payload: Any = None
+    try:
+        payload = json.loads(text)
+    except json.JSONDecodeError:
+        lines = [line for line in text.splitlines() if line.strip()]
+        try:
+            payload = json.loads(lines[-1])
+        except (json.JSONDecodeError, IndexError) as error:
+            fail(f"{context} produced invalid JSON: {error}: {text[-400:]!r}")
+    if not isinstance(payload, dict):
+        fail(f"{context} JSON is not an object")
+    return payload
+
+
+def _run_json(
+    command: list[str],
+    *,
+    expect_ok: bool = True,
+    timeout: float = 30.0,
+    context: str | None = None,
+) -> dict[str, Any]:
+    label = context or " ".join(command)
+    result = subprocess.run(
+        command,
+        env=os.environ,
+        capture_output=True,
+        text=True,
+        timeout=timeout,
+        check=False,
+    )
+    payload = _json_from_output(result.stdout, result.stderr, label)
+    if expect_ok:
+        if result.returncode != 0 or payload.get("ok") is not True:
+            fail(f"{label} failed (rc={result.returncode}): {payload}")
+    elif result.returncode == 0 and payload.get("ok") is True:
+        fail(f"{label} unexpectedly succeeded: {payload}")
+    return payload
+
+
+def _hyprctl_json(query: str) -> Any:
+    result = subprocess.run(
+        ["hyprctl", "-j", query],
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=True,
+    )
+    return json.loads(result.stdout)
+
+
+def _hyprctl(*args: str) -> str:
+    result = subprocess.run(
+        ["hyprctl", *args],
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=False,
+    )
+    if result.returncode != 0:
+        fail(f"hyprctl {' '.join(args)} failed: {result.stderr.strip()}")
+    return result.stdout.strip()
+
+
+def _cursorpos() -> tuple[float, float]:
+    raw = _hyprctl("cursorpos")
+    try:
+        x_raw, y_raw = raw.split(",", 1)
+        return float(x_raw.strip()), float(y_raw.strip())
+    except (ValueError, AttributeError) as error:
+        fail(f"cannot parse cursor position {raw!r}: {error}")
+    raise AssertionError("unreachable")
+
+
+def _wait_for(predicate: Any, timeout: float, message: str, interval: float = 0.05) -> Any:
+    deadline = time.monotonic() + timeout
+    last: Any = None
+    while time.monotonic() < deadline:
+        last = predicate()
+        if last:
+            return last
+        time.sleep(interval)
+    fail(f"timed out after {timeout:.1f}s waiting for {message} (last={last!r})")
+
+
+def _setup_monitors() -> dict[str, dict[str, Any]]:
+    for _ in range(2):
+        _hyprctl("output", "create", "headless")
+    time.sleep(0.3)
+    monitors = _hyprctl_json("monitors")
+    wayland = [m for m in monitors if m.get("name") == "WAYLAND-1"]
+    if wayland:
+        _hyprctl("output", "remove", "WAYLAND-1")
+        time.sleep(0.3)
+
+    def ready_monitors() -> list[dict[str, Any]] | None:
+        current = _hyprctl_json("monitors")
+        if {m.get("name") for m in current} >= set(MONITOR_SPECS):
+            return current
+        return None
+
+    monitors = _wait_for(
+        ready_monitors,
+        5.0,
+        "two configured HEADLESS fixture monitors",
+    )
+    by_name = {m["name"]: m for m in monitors}
+    for name, spec in MONITOR_SPECS.items():
+        monitor = by_name.get(name)
+        if monitor is None:
+            fail(f"fixture monitor {name} is missing after headless creation")
+        for field in ("width", "height", "x", "y", "scale", "transform"):
+            if monitor.get(field) != spec[field]:
+                fail(
+                    f"fixture monitor {name} {field}={monitor.get(field)!r}, "
+                    f"expected {spec[field]!r}; check the fixture Hyprland monitor rules"
+                )
+    return by_name
+
+
+def _capture_monitor(binary: Path, name: str) -> dict[str, Any]:
+    payload = _run_json(
+        [str(binary), "--monitor", name, "--deadline-ms", "1000"],
+        context=f"capture {name}",
+    )
+    spec = MONITOR_SPECS[name]
+    logical = payload.get("logical_geometry")
+    pixel = payload.get("pixel_geometry")
+    if not isinstance(logical, dict) or not isinstance(pixel, dict):
+        fail(f"capture {name} is missing geometry: {payload}")
+    logical_tuple = (
+        float(logical["x"]),
+        float(logical["y"]),
+        float(logical["width"]),
+        float(logical["height"]),
+    )
+    if not all(abs(a - b) <= 1e-3 for a, b in zip(logical_tuple, spec["logical"], strict=True)):
+        fail(f"capture {name} logical geometry {logical_tuple} != expected {spec['logical']}")
+    if (int(pixel["width"]), int(pixel["height"])) != spec["pixel"]:
+        fail(f"capture {name} pixel geometry {pixel} != expected {spec['pixel']}")
+    if payload.get("transform") != spec["transform_name"]:
+        fail(f"capture {name} transform {payload.get('transform')!r} != {spec['transform_name']!r}")
+    if float(logical.get("scale", 0.0)) != spec["scale"]:
+        fail(f"capture {name} scale {logical.get('scale')!r} != {spec['scale']!r}")
+    return payload
+
+
+def _run_input(
+    binary: Path,
+    observation: dict[str, Any],
+    *args: str,
+    expect_ok: bool = True,
+    timeout: float = 30.0,
+) -> dict[str, Any]:
+    command = [
+        str(binary),
+        "--observation-json",
+        json.dumps(observation, separators=(",", ":")),
+        *args,
+    ]
+    return _run_json(command, expect_ok=expect_ok, timeout=timeout)
+
+
+def _pointer_accuracy(
+    input_bin: Path,
+    capture_bin: Path,
+    observations: dict[str, dict[str, Any]],
+) -> dict[str, Any]:
+    errors: list[float] = []
+    wrong_monitor = 0
+    stale_failures = 0
+    rng = random.Random(0x5A17)
+
+    # Corner calibration for both monitors first.
+    corner_errors: list[float] = []
+    for name in MONITOR_SPECS:
+        observation = observations[name]
+        logical = observation["logical_geometry"]
+        lx, ly = float(logical["x"]), float(logical["y"])
+        lw, lh = float(logical["width"]), float(logical["height"])
+        for nx, ny in ((0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)):
+            report = _run_input(
+                input_bin,
+                observation,
+                "--action",
+                "move",
+                "--x",
+                f"{nx:.9f}",
+                "--y",
+                f"{ny:.9f}",
+            )
+            if report.get("action") != "move":
+                fail(f"corner move report mismatch: {report}")
+            actual_x, actual_y = _cursorpos()
+            expected_x = lx + nx * lw
+            expected_y = ly + ny * lh
+            corner_errors.append(math.hypot(actual_x - expected_x, actual_y - expected_y))
+
+    for index in range(RANDOM_POINTS):
+        name = "HEADLESS-1" if index % 2 == 0 else "HEADLESS-2"
+        observation = observations[name]
+        logical = observation["logical_geometry"]
+        lx, ly = float(logical["x"]), float(logical["y"])
+        lw, lh = float(logical["width"]), float(logical["height"])
+        nx = rng.uniform(0.01, 0.99)
+        ny = rng.uniform(0.01, 0.99)
+        report = _run_input(
+            input_bin,
+            observation,
+            "--action",
+            "move",
+            "--x",
+            f"{nx:.9f}",
+            "--y",
+            f"{ny:.9f}",
+        )
+        if report.get("ok") is not True or report.get("action") != "move":
+            stale_failures += 1
+            continue
+        actual_x, actual_y = _cursorpos()
+        expected_x = lx + nx * lw
+        expected_y = ly + ny * lh
+        error = math.hypot(actual_x - expected_x, actual_y - expected_y)
+        errors.append(error)
+        inside = lx - 0.01 <= actual_x <= lx + lw + 0.01 and ly - 0.01 <= actual_y <= ly + lh + 0.01
+        if not inside:
+            wrong_monitor += 1
+
+    if len(errors) != RANDOM_POINTS:
+        fail(f"expected {RANDOM_POINTS} successful moves, observed {len(errors)}")
+    ordered = sorted(errors)
+    p95 = ordered[math.ceil(0.95 * len(ordered)) - 1]
+    if wrong_monitor:
+        fail(f"{wrong_monitor} random points landed outside their target monitor")
+    if stale_failures:
+        fail(f"{stale_failures} random moves failed/staled")
+    if p95 > P95_LIMIT_PX:
+        fail(f"random-point p95 error {p95:.3f}px exceeds {P95_LIMIT_PX}px")
+    if max(corner_errors) > P95_LIMIT_PX:
+        fail(f"corner calibration error {max(corner_errors):.3f}px exceeds {P95_LIMIT_PX}px")
+
+    cursor_before = _cursorpos()
+    stale_observation = copy.deepcopy(observations["HEADLESS-2"])
+    stale_observation["seq"] = int(stale_observation["seq"]) + 10
+    stale_report = _run_input(
+        input_bin,
+        stale_observation,
+        "--action",
+        "move",
+        "--x",
+        "0.5",
+        "--y",
+        "0.5",
+        expect_ok=False,
+    )
+    if stale_report.get("code") != "stale_target":
+        fail(
+            "stale observation sequence returned "
+            f"{stale_report.get('code')!r}, expected stale_target"
+        )
+    if _cursorpos() != cursor_before:
+        fail("stale-observation rejection still moved the pointer")
+
+    return {
+        "points": RANDOM_POINTS,
+        "p95_error_px": round(p95, 4),
+        "max_error_px": round(max(errors), 4),
+        "max_corner_error_px": round(max(corner_errors), 4),
+        "wrong_monitor": wrong_monitor,
+        "stale_rejected": 1,
+    }
+
+
+def _find_image_files(root: Path) -> list[str]:
+    found: list[str] = []
+    for path in root.rglob("*"):
+        if path.is_file() and path.suffix.lower() in IMAGE_SUFFIXES:
+            found.append(str(path))
+    return found
+
+
+def _fixture_env(state_dir: Path) -> dict[str, str]:
+    env = dict(os.environ)
+    env["SKYNET_FIXTURE_STATE_DIR"] = str(state_dir)
+    env["GDK_BACKEND"] = "wayland"
+    return env
+
+
+def _spawn_fixture(
+    binary: Path, base_state: Path, name: str, scenario: str
+) -> tuple[subprocess.Popen[str], Path, Path]:
+    state_dir = base_state / f"input-{name}"
+    state_dir.mkdir(mode=0o700, exist_ok=True)
+    os.chmod(state_dir, 0o700)
+    state_file = state_dir / "state.json"
+    if state_file.exists():
+        state_file.unlink()
+    process = subprocess.Popen(
+        [str(binary), "--scenario", scenario],
+        env=_fixture_env(state_dir),
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+
+    def ready() -> dict[str, Any] | None:
+        if process.poll() is not None:
+            stdout, stderr = process.communicate(timeout=2)
+            fail(f"fixture {scenario} exited early ({process.returncode}): {stdout}{stderr}")
+        if not state_file.is_file():
+            return None
+        try:
+            payload = json.loads(state_file.read_text(encoding="utf-8"))
+        except json.JSONDecodeError:
+            return None
+        if payload.get("window_present") is True and payload.get("bounds"):
+            return payload
+        return None
+
+    try:
+        _wait_for(ready, 12.0, f"fixture {scenario} window and bounds")
+    except SystemExit:
+        _stop_process(process)
+        raise
+    return process, state_dir, state_file
+
+
+def _stop_process(process: subprocess.Popen[str]) -> None:
+    if process.poll() is None:
+        process.terminate()
+        try:
+            process.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait(timeout=5)
+    for stream in (process.stdout, process.stderr):
+        if stream is not None:
+            stream.close()
+
+
+def _read_state(state_file: Path) -> dict[str, Any]:
+    return json.loads(state_file.read_text(encoding="utf-8"))
+
+
+def _wait_state(
+    state_file: Path, predicate: Any, timeout: float, description: str
+) -> dict[str, Any]:
+    def check() -> dict[str, Any] | None:
+        try:
+            payload = _read_state(state_file)
+        except json.JSONDecodeError, FileNotFoundError:
+            return None
+        return payload if predicate(payload) else None
+
+    return _wait_for(check, timeout, description)
+
+
+def _fixture_window(expected_title: str) -> dict[str, Any]:
+    def find() -> dict[str, Any] | None:
+        clients = _hyprctl_json("clients")
+        matches = [
+            client
+            for client in clients
+            if client.get("mapped") is True and client.get("title") == expected_title
+        ]
+        if not matches:
+            return None
+        active = _hyprctl_json("activewindow")
+        for client in matches:
+            if client.get("address") == active.get("address"):
+                return client
+        return None
+
+    return _wait_for(find, 8.0, f"focused fixture window {expected_title!r}")
+
+
+def _capture_window(capture_bin: Path, address: str) -> dict[str, Any]:
+    payload = _run_json(
+        [str(capture_bin), "--window", address, "--deadline-ms", "1000"],
+        context=f"capture window {address}",
+    )
+    return payload
+
+
+def _normalized_for_widget(
+    observation: dict[str, Any], bounds: list[float], local_x: float, local_y: float
+) -> tuple[float, float]:
+    logical = observation["logical_geometry"]
+    width = float(logical["width"])
+    height = float(logical["height"])
+    if width <= 0 or height <= 0:
+        fail(f"window observation has invalid logical geometry: {logical}")
+    x = float(bounds[0]) + local_x
+    y = float(bounds[1]) + local_y
+    return x / width, y / height
+
+
+def _click_widget(
+    input_bin: Path,
+    observation: dict[str, Any],
+    bounds: list[float],
+    local_x: float,
+    local_y: float,
+) -> dict[str, Any]:
+    nx, ny = _normalized_for_widget(observation, bounds, local_x, local_y)
+    return _run_input(
+        input_bin,
+        observation,
+        "--action",
+        "click",
+        "--x",
+        f"{nx:.9f}",
+        "--y",
+        f"{ny:.9f}",
+    )
+
+
+def _canvas_clicks(
+    fixture_bin: Path,
+    input_bin: Path,
+    capture_bin: Path,
+    base_state: Path,
+) -> tuple[dict[str, Any], list[str]]:
+    process, _state_dir, state_file = _spawn_fixture(fixture_bin, base_state, "canvas", "canvas")
+    image_before = _find_image_files(base_state)
+    summary: dict[str, Any] = {}
+    try:
+        initial = _wait_state(
+            state_file,
+            lambda payload: (
+                payload.get("window_present") is True and "canvas" in payload.get("bounds", {})
+            ),
+            10.0,
+            "canvas fixture state",
+        )
+        client = _fixture_window(str(initial["window_title"]))
+        address = str(client["address"])
+        observation = _capture_window(capture_bin, address)
+        bounds = initial["bounds"]["canvas"]
+        center_x = float(bounds[2]) / 2.0
+        center_y = float(bounds[3]) / 2.0
+        expected_center = [round(center_x), round(center_y)]
+        clicks = 50
+        for _ in range(clicks):
+            report = _click_widget(input_bin, observation, bounds, center_x, center_y)
+            if report.get("action") != "click":
+                fail(f"canvas click report mismatch: {report}")
+        final = _wait_state(
+            state_file,
+            lambda payload: int(payload.get("canvas", {}).get("click_count", 0)) >= clicks,
+            8.0,
+            f"{clicks} fixture canvas clicks",
+        )
+        if int(final["canvas"]["click_count"]) != clicks:
+            fail(f"fixture recorded {final['canvas']['click_count']} clicks, expected {clicks}")
+        last_click = final["canvas"].get("last_click")
+        if not isinstance(last_click, list) or len(last_click) != 2:
+            fail(f"fixture did not record last canvas click: {last_click!r}")
+        center_error = math.hypot(float(last_click[0]) - center_x, float(last_click[1]) - center_y)
+        if center_error > 2.0:
+            fail(
+                f"canvas click center error {center_error:.3f}px "
+                f"(got {last_click}, expected near {expected_center})"
+            )
+        if _hyprctl_json("activewindow").get("address") != address:
+            fail("fixture window lost focus during canvas clicks")
+
+        # Normal drag reaches the end state and releases the button: a
+        # subsequent click must still register exactly once.
+        nx0, ny0 = _normalized_for_widget(observation, bounds, center_x * 0.5, center_y)
+        nx1, ny1 = _normalized_for_widget(observation, bounds, center_x * 1.5, center_y)
+        drag_report = _run_input(
+            input_bin,
+            observation,
+            "--action",
+            "drag",
+            "--from-x",
+            f"{nx0:.9f}",
+            "--from-y",
+            f"{ny0:.9f}",
+            "--to-x",
+            f"{nx1:.9f}",
+            "--to-y",
+            f"{ny1:.9f}",
+            "--duration-ms",
+            "60",
+        )
+        if drag_report.get("action") != "drag":
+            fail(f"drag report mismatch: {drag_report}")
+        logical = observation["logical_geometry"]
+        expected_end_x = float(logical["x"]) + nx1 * float(logical["width"])
+        expected_end_y = float(logical["y"]) + ny1 * float(logical["height"])
+        end_x, end_y = _cursorpos()
+        end_error = math.hypot(end_x - expected_end_x, end_y - expected_end_y)
+        if end_error > P95_LIMIT_PX:
+            fail(f"drag end position error {end_error:.3f}px exceeds {P95_LIMIT_PX}px")
+        time.sleep(0.2)
+        before_post_drag = _read_state(state_file)
+        drag_baseline = int(before_post_drag["canvas"]["click_count"])
+        _click_widget(input_bin, observation, bounds, center_x, center_y)
+        after_drag = _wait_state(
+            state_file,
+            lambda payload: int(payload.get("canvas", {}).get("click_count", 0)) > drag_baseline,
+            5.0,
+            "post-drag canvas click",
+        )
+        if int(after_drag["canvas"]["click_count"]) != drag_baseline + 1:
+            fail("post-drag canvas click was not delivered exactly once")
+
+        scroll_report = _run_input(
+            input_bin,
+            observation,
+            "--action",
+            "scroll",
+            "--x",
+            f"{nx0:.9f}",
+            "--y",
+            f"{ny0:.9f}",
+            "--dx",
+            "0",
+            "--dy",
+            "1",
+        )
+        if scroll_report.get("action") != "scroll":
+            fail(f"scroll report mismatch: {scroll_report}")
+
+        # Mid-drag cancellation must stop within 100 ms and release the button.
+        cancel_drag = _run_input(
+            input_bin,
+            observation,
+            "--action",
+            "drag",
+            "--from-x",
+            f"{nx0:.9f}",
+            "--from-y",
+            f"{ny0:.9f}",
+            "--to-x",
+            f"{nx1:.9f}",
+            "--to-y",
+            f"{ny1:.9f}",
+            "--duration-ms",
+            "5000",
+            "--cancel-after-ms",
+            "80",
+            expect_ok=False,
+        )
+        if cancel_drag.get("code") != "cancelled":
+            fail(f"mid-drag cancellation returned {cancel_drag.get('code')!r}")
+        drag_latency = cancel_drag.get("cancel_latency_ms")
+        if not isinstance(drag_latency, (int, float)):
+            fail(f"mid-drag cancellation has no latency: {cancel_drag}")
+        if float(drag_latency) > CANCEL_LIMIT_MS:
+            fail(f"mid-drag cancellation latency {drag_latency:.3f}ms exceeds {CANCEL_LIMIT_MS}ms")
+        time.sleep(0.2)
+        before_post_cancel = _read_state(state_file)
+        cancel_baseline = int(before_post_cancel["canvas"]["click_count"])
+        _click_widget(input_bin, observation, bounds, center_x, center_y)
+        after_cancel = _wait_state(
+            state_file,
+            lambda payload: int(payload.get("canvas", {}).get("click_count", 0)) > cancel_baseline,
+            5.0,
+            "post-cancel canvas click",
+        )
+        if int(after_cancel["canvas"]["click_count"]) != cancel_baseline + 1:
+            fail("post-cancel click was not delivered exactly once (possible stuck button)")
+
+        summary.update(
+            {
+                "fixture_clicks": clicks,
+                "click_center_error_px": round(center_error, 4),
+                "post_drag_click": True,
+                "post_cancel_click": True,
+                "mid_drag_cancel_ms": round(float(drag_latency), 3),
+            }
+        )
+
+        # Stale window observation after the fixture closes must reject before
+        # moving the pointer.
+        _stop_process(process)
+        cursor_before = _cursorpos()
+        stale = _run_input(
+            input_bin,
+            observation,
+            "--action",
+            "move",
+            "--x",
+            "0.5",
+            "--y",
+            "0.5",
+            expect_ok=False,
+        )
+        if stale.get("code") != "stale_target":
+            fail(
+                f"closed-window stale target returned {stale.get('code')!r}, expected stale_target"
+            )
+        if _cursorpos() != cursor_before:
+            fail("closed-window stale target still moved the pointer")
+        summary["stale_window_rejected"] = True
+    finally:
+        _stop_process(process)
+
+    image_after = _find_image_files(base_state)
+    new_images = sorted(set(image_after) - set(image_before))
+    if new_images:
+        fail(f"input run created routine image files: {new_images}")
+    return summary, [
+        "overlay-underlay click exclusion is not claimed until the Task 6 overlay suite"
+    ]
+
+
+def _typing_checks(
+    fixture_bin: Path,
+    input_bin: Path,
+    capture_bin: Path,
+    base_state: Path,
+) -> dict[str, Any]:
+    process, _state_dir, state_file = _spawn_fixture(fixture_bin, base_state, "typing", "basic")
+    summary: dict[str, Any] = {}
+    try:
+        initial = _wait_state(
+            state_file,
+            lambda payload: (
+                payload.get("window_present") is True and "field:Notes" in payload.get("bounds", {})
+            ),
+            10.0,
+            "basic fixture state",
+        )
+        client = _fixture_window(str(initial["window_title"]))
+        address = str(client["address"])
+        observation = _capture_window(capture_bin, address)
+        bounds = initial["bounds"]["field:Notes"]
+
+        _click_widget(
+            input_bin, observation, bounds, float(bounds[2]) / 2.0, float(bounds[3]) / 2.0
+        )
+
+        ascii_text = "Hello SkyNet 123!"
+        _run_input(input_bin, observation, "--action", "type", "--text", ascii_text)
+        _wait_state(
+            state_file,
+            lambda payload: payload.get("fields", {}).get("Notes") == ascii_text,
+            5.0,
+            "ASCII fixture field",
+        )
+
+        _run_input(input_bin, observation, "--action", "key", "--keys", "CTRL,A")
+        _run_input(input_bin, observation, "--action", "type", "--text", "Replaced")
+        _wait_state(
+            state_file,
+            lambda payload: payload.get("fields", {}).get("Notes") == "Replaced",
+            5.0,
+            "Ctrl+A replacement",
+        )
+        summary["ctrl_key"] = True
+
+        _run_input(input_bin, observation, "--action", "key", "--keys", "CTRL,A")
+        _run_input(
+            input_bin,
+            observation,
+            "--action",
+            "type",
+            "--layout",
+            "ru",
+            "--text",
+            "Привет",
+        )
+        _wait_state(
+            state_file,
+            lambda payload: payload.get("fields", {}).get("Notes") == "Привет",
+            5.0,
+            "ru layout typing",
+        )
+        summary["layout_ru"] = True
+
+        unsupported = _run_input(
+            input_bin,
+            observation,
+            "--action",
+            "type",
+            "--layout",
+            "us",
+            "--text",
+            "Café",
+            expect_ok=False,
+        )
+        if unsupported.get("code") != "unsupported_character":
+            fail(f"unsupported us character returned {unsupported.get('code')!r}")
+        time.sleep(0.15)
+        after_unsupported = _read_state(state_file)
+        if after_unsupported.get("fields", {}).get("Notes") != "Привет":
+            fail("unsupported character still injected partial input")
+        summary["unsupported_character_us"] = "blocked"
+
+        # Cancel during maximum-length typing (which holds Shift for each 'A'),
+        # then verify no modifier/key remains held by typing lowercase text.
+        _run_input(input_bin, observation, "--action", "key", "--keys", "CTRL,A")
+        cancelled = _run_input(
+            input_bin,
+            observation,
+            "--action",
+            "type",
+            "--text",
+            "A" * 4000,
+            "--cancel-after-ms",
+            "50",
+            expect_ok=False,
+        )
+        if cancelled.get("code") != "cancelled":
+            fail(f"maximum-length typing cancellation returned {cancelled.get('code')!r}")
+        typing_latency = cancelled.get("cancel_latency_ms")
+        if not isinstance(typing_latency, (int, float)):
+            fail(f"typing cancellation has no latency: {cancelled}")
+        if float(typing_latency) > CANCEL_LIMIT_MS:
+            fail(f"typing cancellation latency {typing_latency:.3f}ms exceeds {CANCEL_LIMIT_MS}ms")
+        time.sleep(0.2)
+        after_cancel = _read_state(state_file)
+        cancelled_text = after_cancel.get("fields", {}).get("Notes")
+        if not isinstance(cancelled_text, str) or not cancelled_text.startswith("A"):
+            fail(
+                "maximum-length typing cancellation did not occur mid-typing "
+                f"(field is {cancelled_text!r})"
+            )
+        _run_input(input_bin, observation, "--action", "key", "--keys", "CTRL,A")
+        _run_input(input_bin, observation, "--action", "type", "--text", "clean")
+        _wait_state(
+            state_file,
+            lambda payload: payload.get("fields", {}).get("Notes") == "clean",
+            5.0,
+            "clean lowercase typing after cancelled Shift-held typing",
+        )
+        if _hyprctl_json("activewindow").get("address") != address:
+            fail("fixture window lost focus during typing checks")
+        summary["max_typing_cancel_ms"] = round(float(typing_latency), 3)
+        summary["modifier_release_after_cancel"] = True
+        summary["ascii_typing"] = True
+    finally:
+        _stop_process(process)
+    return summary
+
+
+def main() -> int:
+    _run_preflight()
+    base_state = _check_session()
+    fixture_bin = _binary("fixture-gui")
+    input_bin = _binary("skynet-input")
+    capture_bin = _binary("skynet-capture")
+
+    _setup_monitors()
+    observations = {name: _capture_monitor(capture_bin, name) for name in MONITOR_SPECS}
+    accuracy = _pointer_accuracy(input_bin, capture_bin, observations)
+    canvas, blockers = _canvas_clicks(fixture_bin, input_bin, capture_bin, base_state)
+    typing = _typing_checks(fixture_bin, input_bin, capture_bin, base_state)
+
+    image_files = _find_image_files(Path(os.environ["HOME"]))
+    if image_files:
+        fail(f"input checks left image files in HOME: {image_files}")
+
+    summary = {
+        "ok": True,
+        "accuracy": accuracy,
+        "canvas": canvas,
+        "typing": typing,
+        "blockers": [
+            "arbitrary Unicode/IME typing is not claimed; "
+            "us layout rejects unsupported characters explicitly",
+            *blockers,
+        ],
+    }
+    print(json.dumps(summary, ensure_ascii=False, sort_keys=True))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -436,6 +436,8 @@ struct FixtureState {
     canvas: CanvasState,
     dialog: DialogState,
     actions: Vec<String>,
+    /// Window-relative widget bounds in logical pixels, populated after layout.
+    bounds: BTreeMap<String, [f32; 4]>,
 }
 
 fn scenario_state(scenario: &str) -> FixtureState {
@@ -561,6 +563,7 @@ fn scenario_state(scenario: &str) -> FixtureState {
         canvas,
         dialog,
         actions: Vec::new(),
+        bounds: BTreeMap::new(),
     }
 }
 
@@ -670,6 +673,7 @@ fn build_ui(app: &Application, state_dir: &Path, state: Rc<RefCell<FixtureState>
     root.set_margin_bottom(12);
     root.set_margin_start(12);
     root.set_margin_end(12);
+    let mut bound_widgets: Vec<(String, gtk::Widget)> = Vec::new();
 
     let heading = Label::new(Some(&format!(
         "SkyNet fixture: {}",
@@ -681,6 +685,7 @@ fn build_ui(app: &Application, state_dir: &Path, state: Rc<RefCell<FixtureState>
     let buttons = state.borrow().buttons.clone();
     for label in buttons {
         let button = Button::with_label(&label);
+        bound_widgets.push((format!("button:{label}"), button.clone().upcast()));
         let state_for_click = state.clone();
         let state_dir_for_click = state_dir.to_path_buf();
         let label_for_click = label.clone();
@@ -706,6 +711,7 @@ fn build_ui(app: &Application, state_dir: &Path, state: Rc<RefCell<FixtureState>
         let label = Label::new(Some(&name));
         label.set_width_chars(14);
         let entry = Entry::new();
+        bound_widgets.push((format!("field:{name}"), entry.clone().upcast()));
         entry.set_text(&initial);
         entry.set_hexpand(true);
         let state_for_change = state.clone();
@@ -781,6 +787,7 @@ fn build_ui(app: &Application, state_dir: &Path, state: Rc<RefCell<FixtureState>
     let canvas_width = state.borrow().canvas.width;
     let canvas_height = state.borrow().canvas.height;
     let canvas = DrawingArea::new();
+    bound_widgets.push(("canvas".to_string(), canvas.clone().upcast()));
     canvas.set_content_width(canvas_width);
     canvas.set_content_height(canvas_height);
     canvas.set_hexpand(false);
@@ -818,6 +825,10 @@ fn build_ui(app: &Application, state_dir: &Path, state: Rc<RefCell<FixtureState>
 
     let dialog_row = GtkBox::new(Orientation::Horizontal, 6);
     let open_dialog_button = Button::with_label("Open Dialog");
+    bound_widgets.push((
+        "button:Open Dialog".to_string(),
+        open_dialog_button.clone().upcast(),
+    ));
     {
         let state_for_dialog = state.clone();
         let state_dir_for_dialog = state_dir.to_path_buf();
@@ -831,8 +842,31 @@ fn build_ui(app: &Application, state_dir: &Path, state: Rc<RefCell<FixtureState>
 
     window.set_child(Some(&root));
     window.present();
-    state.borrow_mut().window_present = true;
     save(state_dir, &state);
+
+    {
+        let state_for_bounds = state.clone();
+        let state_dir_for_bounds = state_dir.to_path_buf();
+        let window_for_bounds = window.clone();
+        let widgets_for_bounds = bound_widgets;
+        gtk::glib::timeout_add_local_once(std::time::Duration::from_millis(100), move || {
+            let mut bounds = BTreeMap::new();
+            for (name, widget) in &widgets_for_bounds {
+                if let Some(rect) = widget.compute_bounds(&window_for_bounds) {
+                    bounds.insert(
+                        name.clone(),
+                        [rect.x(), rect.y(), rect.width(), rect.height()],
+                    );
+                }
+            }
+            {
+                let mut current = state_for_bounds.borrow_mut();
+                current.bounds = bounds;
+                current.window_present = true;
+            }
+            save(&state_dir_for_bounds, &state_for_bounds);
+        });
+    }
 
     if state.borrow().dialog.visible {
         open_dialog(&window, state_dir, &state);

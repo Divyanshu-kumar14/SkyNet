@@ -6,5 +6,7 @@
 
 pub mod capture;
 pub mod context;
+pub mod coordinates;
 pub mod frames;
+pub mod input;
 pub mod wayland;

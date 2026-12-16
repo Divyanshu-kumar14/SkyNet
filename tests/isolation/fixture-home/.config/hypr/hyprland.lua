@@ -14,3 +14,17 @@ hl.config({
   },
 })
 hl.monitor({ output = "", mode = "preferred", position = "auto", scale = "auto" })
+hl.monitor({
+  output = "HEADLESS-1",
+  mode = "1920x1080@60",
+  position = "0x0",
+  scale = "1.25",
+  transform = 0,
+})
+hl.monitor({
+  output = "HEADLESS-2",
+  mode = "1600x900@60",
+  position = "-720x0",
+  scale = "1.25",
+  transform = 1,
+})
