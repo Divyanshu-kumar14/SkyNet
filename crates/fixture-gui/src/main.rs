@@ -839,8 +839,9 @@ fn build_ui(app: &Application, state_dir: &Path, state: Rc<RefCell<FixtureState>
     }
 }
 
-fn parse_scenario() -> Result<String, String> {
+fn parse_scenario() -> Result<(String, bool), String> {
     let mut scenario = "basic".to_string();
+    let mut non_unique = false;
     let mut args = env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -849,9 +850,10 @@ fn parse_scenario() -> Result<String, String> {
                     .next()
                     .ok_or_else(|| "--scenario requires a value".to_string())?;
             }
+            "--non-unique" => non_unique = true,
             "--help" | "-h" => {
                 return Err(format!(
-                    "usage: fixture-gui --scenario <{}>",
+                    "usage: fixture-gui --scenario <{}> [--non-unique]",
                     SCENARIOS.join("|")
                 ));
             }
@@ -864,11 +866,11 @@ fn parse_scenario() -> Result<String, String> {
             SCENARIOS.join(", ")
         ));
     }
-    Ok(scenario)
+    Ok((scenario, non_unique))
 }
 
 fn main() -> ExitCode {
-    let scenario = match parse_scenario() {
+    let (scenario, non_unique) = match parse_scenario() {
         Ok(value) => value,
         Err(message) => {
             eprintln!("fixture-gui: {message}");
@@ -884,9 +886,11 @@ fn main() -> ExitCode {
     };
 
     let state = Rc::new(RefCell::new(scenario_state(&scenario)));
-    let app = Application::builder()
-        .application_id("dev.skynet.fixture")
-        .build();
+    let mut builder = Application::builder().application_id("dev.skynet.fixture");
+    if non_unique {
+        builder = builder.flags(gtk::gio::ApplicationFlags::NON_UNIQUE);
+    }
+    let app = builder.build();
     let state_for_activate = state.clone();
     let state_dir_for_activate = state_dir.clone();
     app.connect_activate(move |app| {

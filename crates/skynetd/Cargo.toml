@@ -7,6 +7,12 @@ license.workspace = true
 
 [dependencies]
 skynet-protocol = { path = "../protocol" }
-rustix = { version = "1", features = ["fs", "mm"] }
+rustix = { version = "1", features = ["fs", "mm", "event"] }
+serde.workspace = true
 serde_json.workspace = true
 wayland-client = "0.31"
+wayland-backend = "0.3"
+wayland-protocols-misc = { version = "0.3", features = ["client"] }
+wayland-protocols-wlr = { version = "0.3", features = ["client"] }
+wayland-scanner = "0.31"
+bitflags = "2"

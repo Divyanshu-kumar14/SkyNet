@@ -3,6 +3,7 @@
 //! The registry probe is read-only: it connects, enumerates globals, and never
 //! binds or emits input events.
 
+pub mod protocols;
 pub mod registry;
 
 pub use registry::{

@@ -13,10 +13,11 @@
 use std::ffi::c_void;
 use std::fmt;
 use std::io;
-use std::os::fd::{AsFd, OwnedFd};
+use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 
 use rustix::fs::{
-    MemfdFlags, SealFlags, fcntl_add_seals, fcntl_get_seals, ftruncate, memfd_create,
+    MemfdFlags, SealFlags, copy_file_range, fcntl_add_seals, fcntl_get_seals, ftruncate,
+    memfd_create,
 };
 use rustix::io::{Errno, pwrite};
 use rustix::mm::{MapFlags, ProtFlags, mmap, munmap};
@@ -154,13 +155,94 @@ impl FrameRegistry {
     /// mapping of the captured bytes have all succeeded. On failure the
     /// unpublished descriptor is closed and no slot is consumed.
     pub fn publish(&mut self, frame: BgraFrame) -> Result<FrameLease, FrameError> {
-        self.publish_with(frame, || {
-            memfd_create(
-                "skynet-frame",
-                MemfdFlags::CLOEXEC | MemfdFlags::ALLOW_SEALING,
-            )
-            .map_err(io::Error::from)
-        })
+        self.publish_with(frame, default_alloc)
+    }
+
+    /// Publish tightly packed BGRA pixels borrowed from a capture mapping.
+    ///
+    /// This avoids an extra intermediate frame copy while using the exact same
+    /// validation, sealing, slot and lease path as [`Self::publish`].
+    #[allow(clippy::too_many_arguments)]
+    pub fn publish_slice(
+        &mut self,
+        data: &[u8],
+        target: Target,
+        width: u32,
+        height: u32,
+        stride: u32,
+        timestamp: f64,
+    ) -> Result<FrameLease, FrameError> {
+        self.publish_raw(
+            data,
+            target,
+            width,
+            height,
+            stride,
+            timestamp,
+            default_alloc,
+        )
+    }
+
+    /// Seal and publish a memfd that already holds tightly packed BGRA pixels.
+    ///
+    /// Used for the zero-copy capture path: the compositor filled the `wl_shm`
+    /// memfd and the capture backend normalized it in place. Sealing still
+    /// happens here, before the descriptor becomes visible.
+    #[allow(clippy::too_many_arguments)]
+    pub fn publish_owned_fd(
+        &mut self,
+        fd: OwnedFd,
+        byte_len: usize,
+        target: Target,
+        width: u32,
+        height: u32,
+        stride: u32,
+        timestamp: f64,
+    ) -> Result<FrameLease, FrameError> {
+        target
+            .validate()
+            .map_err(|error| FrameError::InvalidTarget(error.to_string()))?;
+        let length = validate_frame_parts(byte_len, width, height, stride, timestamp)?;
+        seal_immutable(&fd)?;
+        verify_mapping_readable(&fd, length)?;
+        self.finish_publish(fd, target, width, height, stride, timestamp)
+    }
+
+    /// Publish pixels by copying directly from an existing memfd/shm file.
+    ///
+    /// `expected` is the capture mapping used to verify the sealed frame's
+    /// read-only mapping. Kernel `copy_file_range` avoids a userspace bounce
+    /// buffer; unsupported kernels fall back to `pwrite`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn publish_from_fd(
+        &mut self,
+        source: BorrowedFd<'_>,
+        expected: &[u8],
+        target: Target,
+        width: u32,
+        height: u32,
+        stride: u32,
+        timestamp: f64,
+    ) -> Result<FrameLease, FrameError> {
+        target
+            .validate()
+            .map_err(|error| FrameError::InvalidTarget(error.to_string()))?;
+        let length = validate_frame_parts(expected.len(), width, height, stride, timestamp)?;
+        let fd = default_alloc().map_err(FrameError::Allocate)?;
+        ftruncate(&fd, length as u64).map_err(|error| FrameError::Write(error.into()))?;
+        if let Err(error) = copy_range(source, &fd, length) {
+            if error.raw_os_error() == Some(rustix::io::Errno::NOSYS.raw_os_error())
+                || error.raw_os_error() == Some(rustix::io::Errno::XDEV.raw_os_error())
+                || error.raw_os_error() == Some(rustix::io::Errno::INVAL.raw_os_error())
+            {
+                write_all(&fd, expected)?;
+            } else {
+                return Err(FrameError::Write(error));
+            }
+        }
+        seal_immutable(&fd)?;
+        verify_sealed_mapping(&fd, length, expected)?;
+        self.finish_publish(fd, target, width, height, stride, timestamp)
     }
 
     /// Publication body with an injectable allocator so tests can force a
@@ -169,18 +251,52 @@ impl FrameRegistry {
     where
         F: FnOnce() -> io::Result<OwnedFd>,
     {
-        frame
-            .target
+        self.publish_raw(
+            &frame.data,
+            frame.target,
+            frame.width,
+            frame.height,
+            frame.stride,
+            frame.timestamp,
+            allocate,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn publish_raw<F>(
+        &mut self,
+        data: &[u8],
+        target: Target,
+        width: u32,
+        height: u32,
+        stride: u32,
+        timestamp: f64,
+        allocate: F,
+    ) -> Result<FrameLease, FrameError>
+    where
+        F: FnOnce() -> io::Result<OwnedFd>,
+    {
+        target
             .validate()
             .map_err(|error| FrameError::InvalidTarget(error.to_string()))?;
-        let length = validate_frame(&frame)?;
-
+        let length = validate_frame_parts(data.len(), width, height, stride, timestamp)?;
         let fd = allocate().map_err(FrameError::Allocate)?;
         ftruncate(&fd, length as u64).map_err(|error| FrameError::Write(error.into()))?;
-        write_all(&fd, &frame.data)?;
+        write_all(&fd, data)?;
         seal_immutable(&fd)?;
-        verify_read_only_mapping(&fd, length, &frame.data)?;
+        verify_read_only_mapping(&fd, length, data)?;
+        self.finish_publish(fd, target, width, height, stride, timestamp)
+    }
 
+    fn finish_publish(
+        &mut self,
+        fd: OwnedFd,
+        target: Target,
+        width: u32,
+        height: u32,
+        stride: u32,
+        timestamp: f64,
+    ) -> Result<FrameLease, FrameError> {
         // The frame is now immutable. Only create the reader-visible descriptor
         // after every safety step above has succeeded.
         let reader_fd = fd.try_clone().map_err(FrameError::CloneDescriptor)?;
@@ -205,12 +321,12 @@ impl FrameRegistry {
                 fd: reader_fd,
                 seq,
                 lease,
-                target: frame.target,
-                width: frame.width,
-                height: frame.height,
-                stride: frame.stride,
+                target,
+                width,
+                height,
+                stride,
                 format: PixelFormat::Bgra,
-                timestamp: frame.timestamp,
+                timestamp,
             },
         })
     }
@@ -234,6 +350,16 @@ impl FrameRegistry {
     pub fn slot_count(&self) -> usize {
         self.slots.len()
     }
+
+    /// Sequence number that the next published frame will receive.
+    pub fn next_seq(&self) -> u64 {
+        self.next_seq
+    }
+
+    /// Sequence number of the most recently published frame, or 0 if none.
+    pub fn latest_seq(&self) -> u64 {
+        self.next_seq.saturating_sub(1)
+    }
 }
 
 /// Apply and verify the mandatory seals. Fails closed; there is no optional
@@ -248,35 +374,73 @@ pub fn seal_immutable<Fd: AsFd>(fd: Fd) -> Result<(), FrameError> {
     Ok(())
 }
 
-fn validate_frame(frame: &BgraFrame) -> Result<usize, FrameError> {
-    if frame.width == 0 {
+fn default_alloc() -> io::Result<OwnedFd> {
+    memfd_create(
+        "skynet-frame",
+        MemfdFlags::CLOEXEC | MemfdFlags::ALLOW_SEALING,
+    )
+    .map_err(io::Error::from)
+}
+
+fn validate_frame_parts(
+    data_len: usize,
+    width: u32,
+    height: u32,
+    stride: u32,
+    timestamp: f64,
+) -> Result<usize, FrameError> {
+    if width == 0 {
         return Err(FrameError::InvalidFrame("width must be positive"));
     }
-    if frame.height == 0 {
+    if height == 0 {
         return Err(FrameError::InvalidFrame("height must be positive"));
     }
-    if !frame.timestamp.is_finite() || frame.timestamp < 0.0 {
+    if !timestamp.is_finite() || timestamp < 0.0 {
         return Err(FrameError::InvalidFrame(
             "timestamp must be finite and non-negative",
         ));
     }
-    let minimum_stride = u64::from(frame.width) * 4;
-    if u64::from(frame.stride) < minimum_stride {
+    let minimum_stride = u64::from(width) * 4;
+    if u64::from(stride) < minimum_stride {
         return Err(FrameError::InvalidFrame(
             "stride is smaller than four bytes per pixel",
         ));
     }
-    let expected = u64::from(frame.stride)
-        .checked_mul(u64::from(frame.height))
+    let expected = u64::from(stride)
+        .checked_mul(u64::from(height))
         .ok_or(FrameError::InvalidFrame("frame size overflows"))?;
     let expected =
         usize::try_from(expected).map_err(|_| FrameError::InvalidFrame("frame size overflows"))?;
-    if frame.data.len() != expected {
+    if data_len != expected {
         return Err(FrameError::InvalidFrame(
             "data length does not match stride * height",
         ));
     }
     Ok(expected)
+}
+
+fn copy_range(source: BorrowedFd<'_>, destination: &OwnedFd, length: usize) -> io::Result<()> {
+    let mut offset = 0_u64;
+    let length = length as u64;
+    while offset < length {
+        let mut input_offset = offset;
+        let mut output_offset = offset;
+        let remaining = usize::try_from(length - offset)
+            .map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
+        let copied = copy_file_range(
+            source,
+            Some(&mut input_offset),
+            destination,
+            Some(&mut output_offset),
+            remaining,
+        )
+        .map_err(io::Error::from)?;
+        if copied == 0 {
+            return Err(io::ErrorKind::WriteZero.into());
+        }
+        offset += copied as u64;
+    }
+    Ok(())
 }
 
 fn write_all(fd: &OwnedFd, data: &[u8]) -> Result<(), FrameError> {
@@ -290,6 +454,62 @@ fn write_all(fd: &OwnedFd, data: &[u8]) -> Result<(), FrameError> {
             Err(Errno::INTR) => continue,
             Err(error) => return Err(FrameError::Write(error.into())),
         }
+    }
+    Ok(())
+}
+
+fn verify_mapping_readable(fd: &OwnedFd, length: usize) -> Result<(), FrameError> {
+    let stat = rustix::fs::fstat(fd).map_err(|error| FrameError::Mapping(error.into()))?;
+    let expected_len = i64::try_from(length).map_err(|_| FrameError::MappingMismatch)?;
+    if stat.st_size != expected_len {
+        return Err(FrameError::MappingMismatch);
+    }
+    if length == 0 {
+        return Ok(());
+    }
+    // SAFETY: the memfd holds exactly `length` bytes; the mapping is read-only,
+    // shared, and unmapped before returning.
+    unsafe {
+        let pointer = mmap(
+            std::ptr::null_mut::<c_void>(),
+            length,
+            ProtFlags::READ,
+            MapFlags::SHARED,
+            fd,
+            0,
+        )
+        .map_err(|error| FrameError::Mapping(error.into()))?;
+        // Touch both ends through volatile reads so the mapping is proven readable.
+        let _first = std::ptr::read_volatile(pointer.cast::<u8>());
+        let _last = std::ptr::read_volatile(pointer.cast::<u8>().add(length - 1));
+        let unmapped = munmap(pointer, length);
+        unmapped.map_err(|error| FrameError::Mapping(error.into()))?;
+    }
+    Ok(())
+}
+
+fn verify_sealed_mapping(fd: &OwnedFd, length: usize, expected: &[u8]) -> Result<(), FrameError> {
+    // SAFETY: `fd` is a sealed memfd holding exactly `length` bytes. The
+    // mapping is read-only, shared, and unmapped before returning.
+    unsafe {
+        let pointer = mmap(
+            std::ptr::null_mut::<c_void>(),
+            length,
+            ProtFlags::READ,
+            MapFlags::SHARED,
+            fd,
+            0,
+        )
+        .map_err(|error| FrameError::Mapping(error.into()))?;
+        let mapped = std::slice::from_raw_parts(pointer.cast::<u8>(), length);
+        let matches = length == expected.len()
+            && (length == 0
+                || (mapped[0] == expected[0] && mapped[length - 1] == expected[length - 1]));
+        let unmapped = munmap(pointer, length);
+        if !matches {
+            return Err(FrameError::MappingMismatch);
+        }
+        unmapped.map_err(|error| FrameError::Mapping(error.into()))?;
     }
     Ok(())
 }

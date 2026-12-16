@@ -1,0 +1,684 @@
+#!/usr/bin/env python3
+"""Native capture and freshness checks inside the disposable Hyprland session."""
+
+from __future__ import annotations
+
+import json
+import os
+import stat
+import subprocess
+import sys
+import time
+from pathlib import Path
+from typing import Any
+
+ROOT = Path(__file__).resolve().parent.parent
+IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".ppm", ".pnm", ".tiff"}
+PERF_TARGET_MS = 20.0
+PHASE0_BLOCKER_MS = 40.0
+
+
+def _run_preflight() -> None:
+    preflight = ROOT / "scripts" / "session-preflight.py"
+    result = subprocess.run(
+        [sys.executable, str(preflight)],
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=20,
+    )
+    if result.returncode != 0:
+        raise SystemExit(f"test-capture: session preflight failed: {result.stderr.strip()}")
+
+
+def _check_session() -> Path:
+    marker_path = Path(os.environ["SKYNET_SESSION_MARKER"])
+    marker = json.loads(marker_path.read_text(encoding="utf-8"))
+    if marker.get("uid") != os.geteuid():
+        raise SystemExit("test-capture: marker uid mismatch")
+    runtime = Path(os.environ["XDG_RUNTIME_DIR"])
+    display = os.environ.get("WAYLAND_DISPLAY", "")
+    display_path = Path(display) if Path(display).is_absolute() else runtime / display
+    if not display or not stat.S_ISSOCK(display_path.stat().st_mode):
+        raise SystemExit("test-capture: isolated Wayland socket is missing")
+    signature = os.environ.get("HYPRLAND_INSTANCE_SIGNATURE", "")
+    if not signature:
+        raise SystemExit("test-capture: isolated Hyprland signature is missing")
+    hypr_dir = runtime / "hypr" / signature
+    if not (hypr_dir / ".socket2.sock").exists():
+        raise SystemExit("test-capture: isolated Hyprland event socket is missing")
+    if marker.get("compositor_pid", 0) <= 0:
+        raise SystemExit("test-capture: marker has no compositor pid")
+    if not os.environ.get("DBUS_SESSION_BUS_ADDRESS"):
+        raise SystemExit("test-capture: private session bus address is missing")
+    state = Path(os.environ["SKYNET_FIXTURE_STATE_DIR"])
+    if not state.is_dir():
+        raise SystemExit("test-capture: fixture state directory is missing")
+    return state
+
+
+def _binary(name: str, override_env: str) -> Path:
+    override = os.environ.get(override_env)
+    candidates = [Path(override)] if override else []
+    if name == "skynet-capture":
+        candidates.extend([ROOT / "target" / "release" / name, ROOT / "target" / "debug" / name])
+    else:
+        candidates.extend([ROOT / "target" / "debug" / name, ROOT / "target" / "release" / name])
+    for candidate in candidates:
+        if candidate.is_file() and os.access(candidate, os.X_OK):
+            return candidate
+    raise SystemExit(
+        f"test-capture: {name} binary is missing; "
+        f"run cargo build --locked" + (" --release" if name == "skynet-capture" else "")
+    )
+
+
+def _json_from_output(stdout: str, stderr: str, context: str) -> dict[str, Any]:
+    lines = [line for line in stdout.splitlines() if line.strip()]
+    if not lines:
+        raise SystemExit(f"test-capture: {context} produced no JSON output: {stderr.strip()}")
+    try:
+        payload = json.loads(lines[-1])
+    except json.JSONDecodeError as error:
+        raise SystemExit(
+            f"test-capture: {context} produced invalid JSON ({error}): {lines[-1]!r}"
+        ) from error
+    if not isinstance(payload, dict):
+        raise SystemExit(f"test-capture: {context} JSON is not an object")
+    return payload
+
+
+def _capture(
+    binary: Path,
+    args: list[str],
+    *,
+    expect_ok: bool = True,
+    timeout: float = 30.0,
+    env: dict[str, str] | None = None,
+) -> dict[str, Any]:
+    result = subprocess.run(
+        [str(binary), *args],
+        env=env or os.environ,
+        capture_output=True,
+        text=True,
+        timeout=timeout,
+        check=False,
+    )
+    payload = _json_from_output(result.stdout, result.stderr, " ".join(args))
+    if expect_ok:
+        if result.returncode != 0 or payload.get("ok") is not True:
+            raise SystemExit(
+                f"test-capture: {' '.join(args)} failed (rc={result.returncode}): {payload}"
+            )
+    elif result.returncode == 0 and payload.get("ok") is True:
+        raise SystemExit(f"test-capture: {' '.join(args)} unexpectedly succeeded: {payload}")
+    return payload
+
+
+def _hyprctl_json(query: str) -> Any:
+    result = subprocess.run(
+        ["hyprctl", "-j", query],
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=True,
+    )
+    return json.loads(result.stdout)
+
+
+def _dispatch(expression: str) -> None:
+    result = subprocess.run(
+        ["hyprctl", "dispatch", expression],
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=False,
+    )
+    if result.returncode != 0 or result.stdout.strip() != "ok":
+        raise SystemExit(
+            f"test-capture: dispatch {expression!r} failed: "
+            f"{result.stdout.strip()} {result.stderr.strip()}"
+        )
+
+
+def _spawn_fixture(
+    binary: Path, base_state: Path, name: str, scenario: str
+) -> tuple[subprocess.Popen[str], Path]:
+    state_dir = base_state / f"capture-{name}"
+    state_dir.mkdir(mode=0o700, exist_ok=True)
+    os.chmod(state_dir, 0o700)
+    state_file = state_dir / "state.json"
+    if state_file.exists():
+        state_file.unlink()
+    env = dict(os.environ)
+    env["SKYNET_FIXTURE_STATE_DIR"] = str(state_dir)
+    env["GDK_BACKEND"] = "wayland"
+    process = subprocess.Popen(
+        [str(binary), "--scenario", scenario, "--non-unique"],
+        env=env,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    return process, state_file
+
+
+def _wait_client(
+    process: subprocess.Popen[str], state_file: Path, timeout: float = 15.0
+) -> dict[str, Any]:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if process.poll() is not None:
+            stdout, stderr = process.communicate(timeout=2)
+            raise SystemExit(
+                f"test-capture: fixture {process.pid} exited early ({process.returncode}) "
+                f"state={state_file}: {stdout}{stderr}"
+            )
+        presented = False
+        if state_file.is_file():
+            try:
+                state = json.loads(state_file.read_text(encoding="utf-8"))
+                presented = state.get("window_present") is True
+            except json.JSONDecodeError:
+                presented = False
+        if presented:
+            try:
+                clients = _hyprctl_json("clients")
+            except subprocess.SubprocessError, json.JSONDecodeError:
+                clients = []
+            for client in clients:
+                if (
+                    client.get("pid") == process.pid
+                    and client.get("mapped") is True
+                    and client.get("hidden") is False
+                ):
+                    return client
+        time.sleep(0.05)
+    raise SystemExit("test-capture: fixture window did not map")
+
+
+def _terminate(process: subprocess.Popen[str]) -> None:
+    try:
+        if process.poll() is None:
+            process.terminate()
+            try:
+                process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait(timeout=5)
+    finally:
+        for stream in (process.stdout, process.stderr):
+            if stream is not None:
+                stream.close()
+
+
+def _client_by_address(address: str) -> dict[str, Any] | None:
+    for client in _hyprctl_json("clients"):
+        if client.get("address") == address:
+            return client
+    return None
+
+
+def _wait_for(predicate: Any, message: str, timeout: float = 8.0) -> Any:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        value = predicate()
+        if value:
+            return value
+        time.sleep(0.05)
+    raise SystemExit(f"test-capture: timed out waiting for {message}")
+
+
+def _rect_intersects(
+    a: tuple[float, float, float, float], b: tuple[float, float, float, float]
+) -> bool:
+    ax, ay, aw, ah = a
+    bx, by, bw, bh = b
+    return ax < bx + bw and bx < ax + aw and ay < by + bh and by < ay + ah
+
+
+def _expected_overlays(
+    layers_json: dict[str, Any],
+    target_rect: tuple[float, float, float, float],
+) -> bool:
+    for monitor in layers_json.values():
+        levels = monitor.get("levels", {}) if isinstance(monitor, dict) else {}
+        for surfaces in levels.values():
+            for surface in surfaces or []:
+                width = float(surface.get("w", 0))
+                height = float(surface.get("h", 0))
+                if width <= 0 or height <= 0:
+                    continue
+                rect = (
+                    float(surface.get("x", 0)),
+                    float(surface.get("y", 0)),
+                    width,
+                    height,
+                )
+                if _rect_intersects(target_rect, rect):
+                    return True
+    return False
+
+
+def _image_files(root: Path) -> set[Path]:
+    found: set[Path] = set()
+    if not root.exists():
+        return found
+    for path in root.rglob("*"):
+        if path.is_file() and path.suffix.lower() in IMAGE_SUFFIXES:
+            found.add(path)
+    return found
+
+
+def _assert_observation(
+    payload: dict[str, Any],
+    *,
+    kind: str,
+    identity: str,
+    deadline_ms: int | None = None,
+) -> None:
+    if payload.get("ok") is not True:
+        raise SystemExit(f"test-capture: capture failed: {payload}")
+    target = payload.get("target", {})
+    if target.get("kind") != kind:
+        raise SystemExit(f"test-capture: unexpected target kind: {target}")
+    key = "address" if kind == "window" else "connector"
+    if target.get(key) != identity:
+        raise SystemExit(f"test-capture: unexpected target identity: {target}")
+    if target.get("observation_seq") != payload.get("seq"):
+        raise SystemExit("test-capture: target observation_seq must match frame seq")
+    if payload.get("cursor_present") is not False:
+        raise SystemExit("test-capture: cursor must be excluded from captures")
+    if payload.get("transform") != "normal":
+        raise SystemExit(f"test-capture: unexpected transform {payload.get('transform')}")
+    frame = payload.get("frame", {})
+    width = frame.get("width")
+    height = frame.get("height")
+    stride = frame.get("stride")
+    if not width or not height or stride != width * 4:
+        raise SystemExit(f"test-capture: invalid frame dimensions/stride: {frame}")
+    if frame.get("format") != "BGRA":
+        raise SystemExit(f"test-capture: unexpected frame format: {frame}")
+    if frame.get("bytes") != stride * height:
+        raise SystemExit(f"test-capture: frame byte count mismatch: {frame}")
+    if frame.get("nonblank") is not True:
+        raise SystemExit(f"test-capture: blank frame: {frame}")
+    geometry = payload.get("pixel_geometry", {})
+    if geometry != {"width": width, "height": height}:
+        raise SystemExit(f"test-capture: pixel geometry mismatch: {geometry} vs {frame}")
+    logical = payload.get("logical_geometry", {})
+    if not all(
+        isinstance(logical.get(name), (int, float))
+        for name in ("x", "y", "width", "height", "scale")
+    ):
+        raise SystemExit(f"test-capture: invalid logical geometry: {logical}")
+    if logical["width"] <= 0 or logical["height"] <= 0 or logical["scale"] <= 0:
+        raise SystemExit(f"test-capture: non-positive logical geometry: {logical}")
+    if deadline_ms is not None:
+        if payload.get("deadline_met") is not True:
+            raise SystemExit(f"test-capture: deadline missed: {payload}")
+        if payload.get("elapsed_ms", 0.0) > deadline_ms + 1.0:
+            raise SystemExit(f"test-capture: elapsed exceeded deadline: {payload}")
+
+
+def _check_benchmark_report(
+    report: dict[str, Any],
+    *,
+    label: str,
+    expected_seconds: float,
+    strict_perf: bool,
+) -> dict[str, Any]:
+    if report.get("ok") is not True:
+        raise SystemExit(f"test-capture: {label} benchmark failed: {report}")
+    if report.get("errors") != 0:
+        raise SystemExit(f"test-capture: {label} benchmark errors: {report}")
+    frames = int(report.get("frames", 0))
+    if frames <= 0:
+        raise SystemExit(f"test-capture: {label} benchmark captured no frames")
+    if report.get("nonblank_frames") != frames:
+        raise SystemExit(f"test-capture: {label} benchmark had blank frames: {report}")
+    if report.get("unique_seqs") != frames:
+        raise SystemExit(f"test-capture: {label} benchmark seqs were not unique")
+    if float(report.get("actual_fps", 99.0)) > 12.05:
+        raise SystemExit(f"test-capture: {label} exceeded 12 fps: {report}")
+    if frames < int(expected_seconds * 10):
+        raise SystemExit(f"test-capture: {label} benchmark ran too few frames: {report}")
+    if report.get("deadline_misses") != 0:
+        raise SystemExit(f"test-capture: {label} missed pacing deadlines: {report}")
+    if report.get("routine_image_files") is not False:
+        raise SystemExit(f"test-capture: {label} reported image files")
+    p95 = float(report.get("p95_ms", 0.0))
+    if p95 >= PHASE0_BLOCKER_MS:
+        raise SystemExit(
+            f"test-capture: {label} capture p95 {p95:.2f} ms exceeds the Phase 0 "
+            f"{PHASE0_BLOCKER_MS:.0f} ms blocker; portal benchmark required: {report}"
+        )
+    if strict_perf and p95 >= PERF_TARGET_MS:
+        raise SystemExit(
+            f"test-capture: {label} capture p95 {p95:.2f} ms misses the "
+            f"{PERF_TARGET_MS:.0f} ms target: {report}"
+        )
+    return report
+
+
+def main() -> int:
+    _run_preflight()
+    base_state = _check_session()
+    fixture_binary = _binary("fixture-gui", "SKYNET_FIXTURE_GUI")
+    capture_binary = _binary("skynet-capture", "SKYNET_CAPTURE_BIN")
+    release_binary = capture_binary.parent.name == "release"
+    strict_perf = release_binary and os.environ.get("SKYNET_CAPTURE_ALLOW_PERF_MISS") != "1"
+    bench_seconds = float(os.environ.get("SKYNET_CAPTURE_BENCH_SECONDS", "60"))
+    if bench_seconds <= 0:
+        raise SystemExit("test-capture: SKYNET_CAPTURE_BENCH_SECONDS must be positive")
+    bench_timeout = max(30.0, bench_seconds * 2.0 + 30.0)
+
+    fixtures: list[subprocess.Popen[str]] = []
+    images_before = _image_files(base_state.parent)
+    try:
+        # Two windows: A floats fullscreen-like, B starts tiled behind A.
+        fixture_a, state_a = _spawn_fixture(fixture_binary, base_state, "a", "basic")
+        fixtures.append(fixture_a)
+        client_a = _wait_client(fixture_a, state_a)
+        address_a = str(client_a["address"])
+        _dispatch('hl.dsp.window.float({ action = "toggle" })')
+        _wait_for(
+            lambda: (_client_by_address(address_a) or {}).get("floating") is True,
+            "window A to float",
+        )
+        time.sleep(0.25)
+
+        fixture_b, state_b = _spawn_fixture(fixture_binary, base_state, "b", "basic")
+        fixtures.append(fixture_b)
+        client_b = _wait_client(fixture_b, state_b)
+        address_b = str(client_b["address"])
+        time.sleep(0.35)
+
+        clients = _hyprctl_json("clients")
+        client_a = next(item for item in clients if item.get("address") == address_a)
+        client_b = next(item for item in clients if item.get("address") == address_b)
+        if not client_a.get("floating"):
+            raise SystemExit("test-capture: fixture A did not stay floating")
+        monitors = _hyprctl_json("monitors")
+        enabled_monitors = [m for m in monitors if not m.get("disabled")]
+        if not enabled_monitors:
+            raise SystemExit("test-capture: no enabled monitor")
+        monitor = enabled_monitors[0]
+        monitor_name = str(monitor["name"])
+        monitor_physical = (int(monitor["width"]), int(monitor["height"]))
+        monitor_logical = (
+            float(monitor["x"]),
+            float(monitor["y"]),
+            float(monitor["width"]) / float(monitor["scale"]),
+            float(monitor["height"]) / float(monitor["scale"]),
+        )
+
+        # Baseline window capture: 1080p-class BGRA, cursor excluded, no files.
+        window_capture = _capture(
+            capture_binary,
+            ["--window", address_a, "--checksum", "--deadline-ms", "1000"],
+        )
+        _assert_observation(window_capture, kind="window", identity=address_a, deadline_ms=1000)
+        window_size = (
+            int(window_capture["frame"]["width"]),
+            int(window_capture["frame"]["height"]),
+        )
+        if window_size[0] < 1800 or window_size[1] < 1000:
+            raise SystemExit(f"test-capture: 1080p window capture is too small: {window_size}")
+        window_checksum = window_capture["frame"]["checksum"]
+        if window_checksum is None:
+            raise SystemExit("test-capture: window checksum missing")
+        layers_json = _hyprctl_json("layers")
+        a_rect = (
+            float(client_a["at"][0]),
+            float(client_a["at"][1]),
+            float(client_a["size"][0]),
+            float(client_a["size"][1]),
+        )
+        expected_overlay = _expected_overlays(layers_json, a_rect)
+        if window_capture.get("overlays_present") is not expected_overlay:
+            raise SystemExit("test-capture: overlays_present does not reflect hyprctl layers")
+
+        # Baseline monitor capture through the screencopy fallback.
+        monitor_capture = _capture(
+            capture_binary,
+            ["--monitor", monitor_name, "--checksum", "--deadline-ms", "1000"],
+        )
+        _assert_observation(
+            monitor_capture, kind="monitor", identity=monitor_name, deadline_ms=1000
+        )
+        if (
+            int(monitor_capture["frame"]["width"]),
+            int(monitor_capture["frame"]["height"]),
+        ) != monitor_physical:
+            raise SystemExit(
+                "test-capture: monitor capture does not match physical monitor mode: "
+                f"{monitor_capture['frame']} vs {monitor_physical}"
+            )
+        monitor_checksum = monitor_capture["frame"]["checksum"]
+        expected_monitor_overlay = _expected_overlays(layers_json, monitor_logical)
+        if monitor_capture.get("overlays_present") is not expected_monitor_overlay:
+            raise SystemExit(
+                "test-capture: monitor overlays_present does not reflect hyprctl layers"
+            )
+
+        # max_width downscale happens in memory and keeps stride correct.
+        downscaled = _capture(
+            capture_binary,
+            ["--window", address_a, "--max-width", "320", "--checksum"],
+        )
+        _assert_observation(downscaled, kind="window", identity=address_a)
+        if int(downscaled["frame"]["width"]) != 320:
+            raise SystemExit(f"test-capture: max_width was not honored: {downscaled}")
+        if int(downscaled["frame"]["height"]) >= window_size[1]:
+            raise SystemExit(f"test-capture: max_width did not scale height: {downscaled}")
+
+        # Fresh unchanged-screen requests must meet the deadline and advance seq.
+        fresh_window = _capture(
+            capture_binary,
+            ["--window", address_a, "--fresh-check", "--deadline-ms", "300"],
+        )
+        if fresh_window.get("ok") is not True:
+            raise SystemExit(f"test-capture: window fresh check failed: {fresh_window}")
+        if fresh_window.get("deadline_met") is not True:
+            raise SystemExit(f"test-capture: window fresh check missed deadline: {fresh_window}")
+        if fresh_window.get("seq_advanced") is not True:
+            raise SystemExit(
+                f"test-capture: window fresh check did not advance seq: {fresh_window}"
+            )
+        if fresh_window.get("unchanged_checksum") is not True:
+            raise SystemExit(f"test-capture: window changed during unchanged check: {fresh_window}")
+        fresh_monitor = _capture(
+            capture_binary,
+            ["--monitor", monitor_name, "--fresh-check", "--deadline-ms", "300"],
+        )
+        if fresh_monitor.get("deadline_met") is not True:
+            raise SystemExit(f"test-capture: monitor fresh check missed deadline: {fresh_monitor}")
+        if fresh_monitor.get("seq_advanced") is not True:
+            raise SystemExit(
+                f"test-capture: monitor fresh check did not advance seq: {fresh_monitor}"
+            )
+
+        # Invalid freshness is a typed error, not a panic or stale success.
+        invalid_fresh = _capture(
+            capture_binary,
+            ["--window", address_a, "--fresh-after", "42"],
+            expect_ok=False,
+        )
+        if invalid_fresh.get("code") != "invalid_freshness":
+            raise SystemExit(f"test-capture: expected invalid_freshness, got {invalid_fresh}")
+        unknown_monitor = _capture(
+            capture_binary,
+            ["--monitor", "NO-SUCH-MONITOR"],
+            expect_ok=False,
+        )
+        if unknown_monitor.get("code") != "unknown_monitor":
+            raise SystemExit(f"test-capture: expected unknown_monitor, got {unknown_monitor}")
+
+        # Other-window occlusion: B floats over A. Window A must stay unchanged,
+        # while the monitor capture visibly changes.
+        active = _hyprctl_json("activewindow")
+        if active.get("address") != address_b:
+            raise SystemExit(
+                f"test-capture: expected fixture B to be active, got {active.get('address')}"
+            )
+        _dispatch('hl.dsp.window.float({ action = "toggle" })')
+        _wait_for(
+            lambda: (_client_by_address(address_b) or {}).get("floating") is True,
+            "window B to float",
+        )
+        time.sleep(0.3)
+        client_b = _client_by_address(address_b)
+        if client_b is None:
+            raise SystemExit("test-capture: fixture B disappeared")
+        b_rect = (
+            float(client_b["at"][0]),
+            float(client_b["at"][1]),
+            float(client_b["size"][0]),
+            float(client_b["size"][1]),
+        )
+        if not _rect_intersects(a_rect, b_rect):
+            raise SystemExit(f"test-capture: floating B {b_rect} did not overlap A {a_rect}")
+        occluded_window = _capture(
+            capture_binary, ["--window", address_a, "--checksum", "--deadline-ms", "1000"]
+        )
+        _assert_observation(occluded_window, kind="window", identity=address_a, deadline_ms=1000)
+        if occluded_window["frame"]["checksum"] != window_checksum:
+            raise SystemExit(
+                "test-capture: window export was contaminated by an overlapping window"
+            )
+        occluded_monitor = _capture(
+            capture_binary, ["--monitor", monitor_name, "--checksum", "--deadline-ms", "1000"]
+        )
+        _assert_observation(
+            occluded_monitor, kind="monitor", identity=monitor_name, deadline_ms=1000
+        )
+        if occluded_monitor["frame"]["checksum"] == monitor_checksum:
+            raise SystemExit("test-capture: monitor capture did not observe the overlapping window")
+
+        # Closing a window returns a typed error, never a panic or stale success.
+        _terminate(fixture_a)
+        fixtures.remove(fixture_a)
+        _wait_for(lambda: _client_by_address(address_a) is None, "window A to disappear")
+        closed = _capture(capture_binary, ["--window", address_a], expect_ok=False)
+        if closed.get("code") != "window_closed":
+            raise SystemExit(f"test-capture: expected window_closed, got {closed}")
+
+        # Pause without a session guard marker: no capture is attempted.
+        paused_env = dict(os.environ)
+        paused_env.pop("SKYNET_SESSION_MARKER", None)
+        paused = _capture(
+            capture_binary,
+            ["--window", address_b, "--sample-seconds", "0.2", "--fps", "12"],
+            timeout=15,
+            env=paused_env,
+        )
+        if paused.get("paused_without_session") is not True:
+            raise SystemExit(f"test-capture: missing pause marker: {paused}")
+        if paused.get("frames") != 0:
+            raise SystemExit(f"test-capture: capture ran while paused: {paused}")
+
+        # 60 s 1080p benchmark: one fresh full-monitor-size window; paced at 12 fps.
+        fixture_c, state_c = _spawn_fixture(fixture_binary, base_state, "c", "basic")
+        fixtures.append(fixture_c)
+        client_c = _wait_client(fixture_c, state_c)
+        address_c = str(client_c["address"])
+        _dispatch('hl.dsp.window.float({ action = "toggle" })')
+        _wait_for(
+            lambda: (_client_by_address(address_c) or {}).get("floating") is True,
+            "window C to float",
+        )
+        time.sleep(0.35)
+        window_bench = _capture(
+            capture_binary,
+            [
+                "--window",
+                address_c,
+                "--sample-seconds",
+                str(bench_seconds),
+                "--fps",
+                "12",
+            ],
+            timeout=bench_timeout,
+        )
+        _check_benchmark_report(
+            window_bench,
+            label="window",
+            expected_seconds=bench_seconds,
+            strict_perf=strict_perf,
+        )
+        monitor_bench = _capture(
+            capture_binary,
+            [
+                "--monitor",
+                monitor_name,
+                "--sample-seconds",
+                str(bench_seconds),
+                "--fps",
+                "12",
+            ],
+            timeout=bench_timeout,
+        )
+        _check_benchmark_report(
+            monitor_bench,
+            label="monitor",
+            expected_seconds=bench_seconds,
+            strict_perf=strict_perf,
+        )
+
+        images_after = _image_files(base_state.parent)
+        new_images = sorted(images_after - images_before)
+        if new_images:
+            raise SystemExit(f"test-capture: routine image files were created: {new_images}")
+
+        perf_miss = (
+            float(window_bench["p95_ms"]) >= PERF_TARGET_MS
+            or float(monitor_bench["p95_ms"]) >= PERF_TARGET_MS
+        )
+        if perf_miss and not strict_perf:
+            print(
+                "test-capture: WARNING: capture p95 missed the 20 ms target "
+                f"(window={window_bench['p95_ms']:.2f} ms, "
+                f"monitor={monitor_bench['p95_ms']:.2f} ms); recorded blocker",
+                file=sys.stderr,
+            )
+        summary = {
+            "ok": True,
+            "binary": str(capture_binary),
+            "profile": "release" if release_binary else "debug",
+            "window": {
+                "pixel_geometry": window_size,
+                "p95_ms": window_bench["p95_ms"],
+                "p99_ms": window_bench["p99_ms"],
+                "p50_ms": window_bench["p50_ms"],
+                "frames": window_bench["frames"],
+            },
+            "monitor": {
+                "pixel_geometry": monitor_physical,
+                "p95_ms": monitor_bench["p95_ms"],
+                "p99_ms": monitor_bench["p99_ms"],
+                "p50_ms": monitor_bench["p50_ms"],
+                "frames": monitor_bench["frames"],
+            },
+            "fresh_window_deadline_ms": 300,
+            "fresh_window_elapsed_ms": fresh_window["elapsed_ms"],
+            "fresh_monitor_elapsed_ms": fresh_monitor["elapsed_ms"],
+            "occlusion_excluded": True,
+            "p95_target_ms": PERF_TARGET_MS,
+            "strict_perf": strict_perf,
+            "perf_miss_recorded": perf_miss and not strict_perf,
+        }
+        print("test-capture: " + json.dumps(summary, sort_keys=True))
+        print(
+            "test-capture: capture checks passed; 12 fps pacing, freshness, "
+            "typed errors, occlusion exclusion and no routine image files verified"
+        )
+        return 0
+    finally:
+        for process in list(fixtures):
+            _terminate(process)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
