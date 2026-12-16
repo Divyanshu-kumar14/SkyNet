@@ -132,3 +132,20 @@ Build the workspace first (or run `./scripts/check`) so
 socket, isolated Hyprland command socket and private bus; confirms the fixture
 refuses to start without the marker; and launches every fixture scenario,
 checking deterministic JSON state and cleanup.
+
+## Protocol probe
+
+Build the workspace first so `target/debug/skynet-probe` exists, then inspect
+the compositor's actual advertised globals inside the disposable session:
+
+```bash
+./scripts/test-session -- ./target/debug/skynet-probe
+```
+
+The probe is read-only: it reads `wl_registry` global names and versions and
+never binds an input protocol or injects an event. Exit codes are `0` when both
+native-input globals are present, `2` when the registry cannot be read, and `3`
+when `zwlr_virtual_pointer_manager_v1` or
+`zwp_virtual_keyboard_manager_v1` is missing. The same
+`Capabilities::require_native_input` gate is exposed for the daemon startup
+path; a session missing native input must refuse to start.

@@ -6,3 +6,7 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
+skynet-protocol = { path = "../protocol" }
+rustix = { version = "1", features = ["fs", "mm"] }
+serde_json.workspace = true
+wayland-client = "0.31"

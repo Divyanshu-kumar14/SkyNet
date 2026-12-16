@@ -1,0 +1,118 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:skynet:proto:v1:frame",
+  "title": "SkyNet frame metadata v1",
+  "description": "Metadata for one immutable observation frame. Pixels travel out-of-band as a sealed memfd descriptor named by fd_index; the descriptor must already carry F_SEAL_WRITE | F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_SEAL and a successful read-only mapping. Never inline base64 and never write routine frame files.",
+  "type": "object",
+  "properties": {
+    "fd_index": {
+      "$ref": "#/$defs/u32"
+    },
+    "seq": {
+      "$ref": "#/$defs/positive_u64"
+    },
+    "lease": {
+      "type": "string",
+      "pattern": "^lease-[1-9][0-9]*$"
+    },
+    "target": {
+      "$ref": "#/$defs/target"
+    },
+    "width": {
+      "$ref": "#/$defs/positive_u32"
+    },
+    "height": {
+      "$ref": "#/$defs/positive_u32"
+    },
+    "stride": {
+      "$ref": "#/$defs/positive_u32"
+    },
+    "format": {
+      "const": "BGRA"
+    },
+    "ts": {
+      "type": "number",
+      "minimum": 0
+    }
+  },
+  "required": [
+    "fd_index",
+    "seq",
+    "lease",
+    "target",
+    "width",
+    "height",
+    "stride",
+    "format",
+    "ts"
+  ],
+  "additionalProperties": false,
+  "$defs": {
+    "u32": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 4294967295
+    },
+    "u64": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 18446744073709551615
+    },
+    "positive_u64": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 18446744073709551615
+    },
+    "positive_u32": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 4294967295
+    },
+    "target": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "window"
+            },
+            "address": {
+              "type": "string",
+              "minLength": 1
+            },
+            "observation_seq": {
+              "$ref": "#/$defs/u64"
+            }
+          },
+          "required": [
+            "kind",
+            "address",
+            "observation_seq"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "monitor"
+            },
+            "connector": {
+              "type": "string",
+              "minLength": 1
+            },
+            "observation_seq": {
+              "$ref": "#/$defs/u64"
+            }
+          },
+          "required": [
+            "kind",
+            "connector",
+            "observation_seq"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    }
+  }
+}

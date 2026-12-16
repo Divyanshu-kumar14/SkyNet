@@ -1,0 +1,446 @@
+//! Immutable frame publication.
+//!
+//! A frame becomes visible only after its `memfd` carries
+//! `F_SEAL_WRITE | F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_SEAL` and a read-only
+//! mapping of the sealed bytes has succeeded. Publication hands readers a
+//! duplicated descriptor plus a lease; the daemon keeps the original descriptor
+//! so a slot can be reused after `release`, but never while a reader still holds
+//! its lease.
+//!
+//! Wire metadata names the descriptor `fd_index` and the timestamp `ts`; see
+//! `proto/v1/frame.schema.json`.
+
+use std::ffi::c_void;
+use std::fmt;
+use std::io;
+use std::os::fd::{AsFd, OwnedFd};
+
+use rustix::fs::{
+    MemfdFlags, SealFlags, fcntl_add_seals, fcntl_get_seals, ftruncate, memfd_create,
+};
+use rustix::io::{Errno, pwrite};
+use rustix::mm::{MapFlags, ProtFlags, mmap, munmap};
+use skynet_protocol::Target;
+
+/// The seals every published frame must carry before its descriptor is exposed.
+pub const MANDATORY_SEALS: SealFlags = SealFlags::WRITE
+    .union(SealFlags::SHRINK)
+    .union(SealFlags::GROW)
+    .union(SealFlags::SEAL);
+
+/// Pixel layout of a published frame. Only BGRA is defined in protocol v1.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PixelFormat {
+    Bgra,
+}
+
+impl PixelFormat {
+    /// Protocol name used in frame metadata.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Bgra => "BGRA",
+        }
+    }
+}
+
+/// A captured frame that has not been sealed yet.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BgraFrame {
+    /// Tightly packed BGRA pixels, exactly `stride * height` bytes.
+    pub data: Vec<u8>,
+    /// Identity of the observation target.
+    pub target: Target,
+    pub width: u32,
+    pub height: u32,
+    pub stride: u32,
+    /// Seconds since the Unix epoch.
+    pub timestamp: f64,
+}
+
+/// A per-reader lease over one published frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct LeaseId(u64);
+
+impl LeaseId {
+    /// Numeric lease value. The wire representation is `lease-{value}`.
+    pub const fn get(self) -> u64 {
+        self.0
+    }
+}
+
+impl fmt::Display for LeaseId {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "lease-{}", self.0)
+    }
+}
+
+/// An immutable frame descriptor with its metadata.
+///
+/// On the wire the descriptor is named by its position in the `SCM_RIGHTS`
+/// array (`fd_index`) and `lease` is rendered as `lease-{n}`.
+#[derive(Debug)]
+pub struct Frame {
+    /// A duplicated descriptor for the sealed `memfd`. The daemon keeps its own
+    /// descriptor so leases stay independent.
+    pub fd: OwnedFd,
+    pub seq: u64,
+    pub lease: LeaseId,
+    pub target: Target,
+    pub width: u32,
+    pub height: u32,
+    pub stride: u32,
+    pub format: PixelFormat,
+    pub timestamp: f64,
+}
+
+/// The handle returned by [`FrameRegistry::publish`].
+#[derive(Debug)]
+pub struct FrameLease {
+    frame: Frame,
+}
+
+impl FrameLease {
+    pub const fn frame(&self) -> &Frame {
+        &self.frame
+    }
+
+    pub const fn seq(&self) -> u64 {
+        self.frame.seq
+    }
+
+    pub const fn lease(&self) -> LeaseId {
+        self.frame.lease
+    }
+
+    pub fn into_frame(self) -> Frame {
+        self.frame
+    }
+}
+
+/// Tracks sealed slots and the leases that keep them from being replaced.
+#[derive(Debug)]
+pub struct FrameRegistry {
+    slots: Vec<Slot>,
+    next_seq: u64,
+    next_lease: u64,
+}
+
+impl Default for FrameRegistry {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[derive(Debug)]
+struct Slot {
+    /// Kept open so the sealed inode can be reused until the slot is replaced.
+    _fd: OwnedFd,
+    seq: u64,
+    lease: Option<LeaseId>,
+}
+
+impl FrameRegistry {
+    pub fn new() -> Self {
+        Self {
+            slots: Vec::new(),
+            next_seq: 1,
+            next_lease: 1,
+        }
+    }
+
+    /// Seal a captured frame and publish it under a new lease.
+    ///
+    /// Nothing becomes visible until sealing, seal verification, and a read-only
+    /// mapping of the captured bytes have all succeeded. On failure the
+    /// unpublished descriptor is closed and no slot is consumed.
+    pub fn publish(&mut self, frame: BgraFrame) -> Result<FrameLease, FrameError> {
+        self.publish_with(frame, || {
+            memfd_create(
+                "skynet-frame",
+                MemfdFlags::CLOEXEC | MemfdFlags::ALLOW_SEALING,
+            )
+            .map_err(io::Error::from)
+        })
+    }
+
+    /// Publication body with an injectable allocator so tests can force a
+    /// post-allocation failure and verify that cleanup closes the descriptor.
+    fn publish_with<F>(&mut self, frame: BgraFrame, allocate: F) -> Result<FrameLease, FrameError>
+    where
+        F: FnOnce() -> io::Result<OwnedFd>,
+    {
+        frame
+            .target
+            .validate()
+            .map_err(|error| FrameError::InvalidTarget(error.to_string()))?;
+        let length = validate_frame(&frame)?;
+
+        let fd = allocate().map_err(FrameError::Allocate)?;
+        ftruncate(&fd, length as u64).map_err(|error| FrameError::Write(error.into()))?;
+        write_all(&fd, &frame.data)?;
+        seal_immutable(&fd)?;
+        verify_read_only_mapping(&fd, length, &frame.data)?;
+
+        // The frame is now immutable. Only create the reader-visible descriptor
+        // after every safety step above has succeeded.
+        let reader_fd = fd.try_clone().map_err(FrameError::CloneDescriptor)?;
+
+        let seq = self.next_seq;
+        let lease = LeaseId(self.next_lease);
+        self.next_seq = self.next_seq.saturating_add(1);
+        self.next_lease = self.next_lease.saturating_add(1);
+
+        let slot = Slot {
+            _fd: fd,
+            seq,
+            lease: Some(lease),
+        };
+        match self.slots.iter().position(|slot| slot.lease.is_none()) {
+            Some(index) => self.slots[index] = slot,
+            None => self.slots.push(slot),
+        }
+
+        Ok(FrameLease {
+            frame: Frame {
+                fd: reader_fd,
+                seq,
+                lease,
+                target: frame.target,
+                width: frame.width,
+                height: frame.height,
+                stride: frame.stride,
+                format: PixelFormat::Bgra,
+                timestamp: frame.timestamp,
+            },
+        })
+    }
+
+    /// Acknowledge that a reader has finished with `lease` on frame `seq`.
+    ///
+    /// The slot becomes reusable only after this succeeds. Releasing an unknown,
+    /// foreign, or already-released lease is rejected.
+    pub fn release(&mut self, seq: u64, lease: LeaseId) -> Result<(), FrameError> {
+        let Some(slot) = self.slots.iter_mut().find(|slot| slot.seq == seq) else {
+            return Err(FrameError::UnknownFrame(seq));
+        };
+        if slot.lease != Some(lease) {
+            return Err(FrameError::UnknownLease { seq, lease });
+        }
+        slot.lease = None;
+        Ok(())
+    }
+
+    /// Number of allocated slots, including released slots waiting for reuse.
+    pub fn slot_count(&self) -> usize {
+        self.slots.len()
+    }
+}
+
+/// Apply and verify the mandatory seals. Fails closed; there is no optional
+/// seal fallback.
+pub fn seal_immutable<Fd: AsFd>(fd: Fd) -> Result<(), FrameError> {
+    let fd = fd.as_fd();
+    fcntl_add_seals(fd, MANDATORY_SEALS).map_err(|error| FrameError::Sealing(error.into()))?;
+    let applied = fcntl_get_seals(fd).map_err(|error| FrameError::Sealing(error.into()))?;
+    if !applied.contains(MANDATORY_SEALS) {
+        return Err(FrameError::MissingSeals(applied));
+    }
+    Ok(())
+}
+
+fn validate_frame(frame: &BgraFrame) -> Result<usize, FrameError> {
+    if frame.width == 0 {
+        return Err(FrameError::InvalidFrame("width must be positive"));
+    }
+    if frame.height == 0 {
+        return Err(FrameError::InvalidFrame("height must be positive"));
+    }
+    if !frame.timestamp.is_finite() || frame.timestamp < 0.0 {
+        return Err(FrameError::InvalidFrame(
+            "timestamp must be finite and non-negative",
+        ));
+    }
+    let minimum_stride = u64::from(frame.width) * 4;
+    if u64::from(frame.stride) < minimum_stride {
+        return Err(FrameError::InvalidFrame(
+            "stride is smaller than four bytes per pixel",
+        ));
+    }
+    let expected = u64::from(frame.stride)
+        .checked_mul(u64::from(frame.height))
+        .ok_or(FrameError::InvalidFrame("frame size overflows"))?;
+    let expected =
+        usize::try_from(expected).map_err(|_| FrameError::InvalidFrame("frame size overflows"))?;
+    if frame.data.len() != expected {
+        return Err(FrameError::InvalidFrame(
+            "data length does not match stride * height",
+        ));
+    }
+    Ok(expected)
+}
+
+fn write_all(fd: &OwnedFd, data: &[u8]) -> Result<(), FrameError> {
+    let mut offset = 0;
+    while offset < data.len() {
+        match pwrite(fd, &data[offset..], offset as u64) {
+            Ok(0) => {
+                return Err(FrameError::Write(io::ErrorKind::WriteZero.into()));
+            }
+            Ok(written) => offset += written,
+            Err(Errno::INTR) => continue,
+            Err(error) => return Err(FrameError::Write(error.into())),
+        }
+    }
+    Ok(())
+}
+
+fn verify_read_only_mapping(
+    fd: &OwnedFd,
+    length: usize,
+    expected: &[u8],
+) -> Result<(), FrameError> {
+    // SAFETY: `fd` is a memfd holding exactly `length` bytes. The mapping is
+    // read-only, shared, and unmapped before returning.
+    unsafe {
+        let pointer = mmap(
+            std::ptr::null_mut::<c_void>(),
+            length,
+            ProtFlags::READ,
+            MapFlags::SHARED,
+            fd,
+            0,
+        )
+        .map_err(|error| FrameError::Mapping(error.into()))?;
+        let mapped = std::slice::from_raw_parts(pointer.cast::<u8>(), length);
+        let matches = mapped == expected;
+        let unmapped = munmap(pointer, length);
+        if !matches {
+            return Err(FrameError::MappingMismatch);
+        }
+        unmapped.map_err(|error| FrameError::Mapping(error.into()))?;
+    }
+    Ok(())
+}
+
+/// Errors from frame publication and lease handling.
+#[derive(Debug)]
+pub enum FrameError {
+    InvalidFrame(&'static str),
+    InvalidTarget(String),
+    Allocate(io::Error),
+    Write(io::Error),
+    Sealing(io::Error),
+    MissingSeals(SealFlags),
+    Mapping(io::Error),
+    MappingMismatch,
+    CloneDescriptor(io::Error),
+    UnknownFrame(u64),
+    UnknownLease { seq: u64, lease: LeaseId },
+}
+
+impl fmt::Display for FrameError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidFrame(reason) => write!(formatter, "invalid frame: {reason}"),
+            Self::InvalidTarget(reason) => write!(formatter, "invalid frame target: {reason}"),
+            Self::Allocate(error) => write!(formatter, "cannot allocate a frame memfd: {error}"),
+            Self::Write(error) => write!(formatter, "cannot write frame pixels: {error}"),
+            Self::Sealing(error) => write!(formatter, "cannot seal frame memfd: {error}"),
+            Self::MissingSeals(applied) => {
+                write!(
+                    formatter,
+                    "mandatory seals are missing (applied: {applied:?})"
+                )
+            }
+            Self::Mapping(error) => write!(formatter, "cannot map sealed frame: {error}"),
+            Self::MappingMismatch => {
+                write!(formatter, "read-only mapping does not match captured bytes")
+            }
+            Self::CloneDescriptor(error) => {
+                write!(formatter, "cannot duplicate the sealed descriptor: {error}")
+            }
+            Self::UnknownFrame(seq) => write!(formatter, "no published frame with seq {seq}"),
+            Self::UnknownLease { seq, lease } => {
+                write!(formatter, "frame {seq} has no outstanding lease {lease}")
+            }
+        }
+    }
+}
+
+impl std::error::Error for FrameError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Allocate(error)
+            | Self::Write(error)
+            | Self::Sealing(error)
+            | Self::Mapping(error)
+            | Self::CloneDescriptor(error) => Some(error),
+            Self::InvalidFrame(_)
+            | Self::InvalidTarget(_)
+            | Self::MissingSeals(_)
+            | Self::MappingMismatch
+            | Self::UnknownFrame(_)
+            | Self::UnknownLease { .. } => None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use skynet_protocol::TargetKind;
+
+    fn frame() -> BgraFrame {
+        BgraFrame {
+            data: vec![0x2a; 4 * 3 * 4],
+            target: Target {
+                kind: TargetKind::Window,
+                address: Some("0xabc".to_owned()),
+                connector: None,
+                observation_seq: 1,
+            },
+            width: 4,
+            height: 3,
+            stride: 16,
+            timestamp: 1.0,
+        }
+    }
+
+    fn descriptors_named(name: &str) -> usize {
+        std::fs::read_dir("/proc/self/fd")
+            .expect("procfs is available")
+            .filter_map(Result::ok)
+            .filter(|entry| {
+                std::fs::read_link(entry.path())
+                    .map(|target| target.to_string_lossy().contains(name))
+                    .unwrap_or(false)
+            })
+            .count()
+    }
+
+    #[test]
+    fn sealing_failure_closes_the_unpublished_descriptor_and_keeps_the_slot_free() {
+        let name = "skynet-test-unsealable";
+        let mut registry = FrameRegistry::new();
+        let error = registry
+            .publish_with(frame(), || {
+                memfd_create(name, MemfdFlags::CLOEXEC).map_err(io::Error::from)
+            })
+            .expect_err("an unsealable memfd must fail publication");
+
+        assert!(
+            matches!(error, FrameError::Sealing(_)),
+            "unexpected error: {error:?}"
+        );
+        assert_eq!(
+            registry.slot_count(),
+            0,
+            "a failed publication must not consume a slot"
+        );
+        assert_eq!(
+            descriptors_named(name),
+            0,
+            "the unpublished descriptor must be closed"
+        );
+    }
+}

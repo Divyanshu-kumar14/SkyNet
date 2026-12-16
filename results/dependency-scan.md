@@ -37,5 +37,24 @@ End status: 0 dirs visited, 2 inodes visited, 2 Extract calls, 2.263284ms elapse
 No issues found
 ```
 
+## Task 3 (Wayland probe and frame registry dependencies added)
+
+- Date: 2026-12-16
+- Tool: `osv-scanner` v2.7.1 (osv-scalibr 0.5.3, commit 02f96a40691c2d155fdda799af436e111231e365)
+- Command: `osv-scanner scan source -L Cargo.lock -L uv.lock -f table`
+- Result: **exit 0 — No issues found**
+- Scanned packages: 84 from `Cargo.lock`, 26 from `uv.lock`
+- New dependencies scanned: `rustix` 1.1.6 (`fs`/`mm` features for `memfd_create`, seals, `mmap`), `wayland-client` 0.31.15 and its locked Smithay transitive crates (`wayland-backend` 0.3.17, `wayland-scanner` 0.31.11, `wayland-sys` 0.31.11, `quick-xml`, `cc`, `find-msvc-tools`, `shlex`). No system `libwayland` feature is enabled; the pure-Rust client backend is used.
+- Output:
+
+```text
+Starting filesystem walk for root: /
+Scanned /home/rtx/github/SkyNet/Cargo.lock file and found 84 packages
+Scanned /home/rtx/github/SkyNet/uv.lock file and found 26 packages
+End status: 0 dirs visited, 2 inodes visited, 2 Extract calls, 2.511497ms elapsed, 2.511528ms wall time
+
+No issues found
+```
+
 Re-run whenever dependencies change. Review any reported advisory against the
 pinned versions before upgrading; do not auto-ignore findings.

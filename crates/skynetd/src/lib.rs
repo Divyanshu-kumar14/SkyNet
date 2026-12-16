@@ -1,1 +1,8 @@
 //! SkyNet session daemon.
+//!
+//! Provides the immutable frame registry and the read-only Wayland capability
+//! probe. Daemon startup must pass the native-input capability gate before it
+//! accepts frames or actions.
+
+pub mod frames;
+pub mod wayland;
