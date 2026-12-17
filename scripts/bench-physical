@@ -639,6 +639,21 @@ def _spawn_fixture(
     return process, state_file, log_path
 
 
+def _wait_monitors_stable(quiet_s: float = 1.5, timeout: float = 20.0) -> None:
+    """Wait until the nested output stops resizing (the host may still be pinning it)."""
+    deadline = time.monotonic() + timeout
+    last: Any = None
+    since = time.monotonic()
+    while time.monotonic() < deadline:
+        now = [(m["name"], m["width"], m["height"], m["scale"]) for m in _hyprctl_json("monitors")]
+        if now != last:
+            last, since = now, time.monotonic()
+        elif time.monotonic() - since >= quiet_s:
+            return
+        time.sleep(0.1)
+    fail(f"nested monitors kept changing for {timeout:.0f}s: {last}")
+
+
 def _fixture_address(pid: int) -> str:
     clients = _hyprctl_json("clients")
     for client in clients:
@@ -849,6 +864,7 @@ def _benchmark() -> dict[str, Any]:
     fixture_bin = _binary("fixture-gui", "SKYNET_FIXTURE_GUI")
     images_before = _image_files(base_state)
 
+    _wait_monitors_stable()
     fixture: subprocess.Popen[Any] | None = None
     try:
         fixture, state_file, log_path = _spawn_fixture(fixture_bin, base_state, runtime)
@@ -981,6 +997,34 @@ def _write_results(payload: dict[str, Any]) -> Path:
     return output
 
 
+def _nested_windows() -> set[str]:
+    return {str(c["address"]) for c in _hyprctl_json("clients") if c.get("class") == "aquamarine"}
+
+
+def _pin_nested_window(existing: set[str]) -> None:
+    """Keep the nested session's host window visible at a fixed size.
+
+    The nested compositor only renders while the host shows its window: hidden
+    (other workspace, behind fullscreen) it stops producing frames and capture
+    times out; a host re-tile resizes its output and stales every target.
+    Only the disposable nested window is changed, and it closes with the run.
+    """
+    deadline = time.monotonic() + 30.0
+    while time.monotonic() < deadline:
+        new = _nested_windows() - existing
+        if new:
+            window = f'window = "address:{new.pop()}"'
+            for dispatcher in (
+                f'hl.dsp.window.float({{ action = "enable", {window} }})',
+                f"hl.dsp.window.resize({{ x = 1600, y = 900, relative = false, {window} }})",
+                f'hl.dsp.window.pin({{ action = "enable", {window} }})',
+            ):
+                _hyprctl_eval(f"hl.dispatch({dispatcher})")
+            return
+        time.sleep(0.05)
+    fail("nested session window did not appear on the host compositor")
+
+
 def _run_outer() -> int:
     inner = [str(Path(__file__).resolve()), "--in-session"]
     command = [
@@ -990,21 +1034,21 @@ def _run_outer() -> int:
         "--",
         *inner,
     ]
+    existing = _nested_windows()
     try:
-        result = subprocess.run(
-            command,
-            stdout=subprocess.PIPE,
-            text=True,
-            check=False,
-        )
+        process = subprocess.Popen(command, stdout=subprocess.PIPE, text=True)
     except OSError as error:
         fail(f"could not launch test-session: {error}")
         raise AssertionError("unreachable")
-    if result.returncode != 0:
-        if result.stdout:
-            sys.stderr.write(result.stdout[-2000:])
-        fail(f"in-session benchmark exited with status {result.returncode}")
-    payload = _json_from_output(result.stdout, "", "in-session benchmark")
+    try:
+        _pin_nested_window(existing)
+    finally:
+        stdout, _ = process.communicate()
+    if process.returncode != 0:
+        if stdout:
+            sys.stderr.write(stdout[-2000:])
+        fail(f"in-session benchmark exited with status {process.returncode}")
+    payload = _json_from_output(stdout, "", "in-session benchmark")
     output = _write_results(payload)
     print(
         "bench-physical: raw samples and environment recorded in "
