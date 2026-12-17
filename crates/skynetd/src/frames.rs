@@ -134,8 +134,9 @@ impl Default for FrameRegistry {
 
 #[derive(Debug)]
 struct Slot {
-    /// Kept open so the sealed inode can be reused until the slot is replaced.
-    _fd: OwnedFd,
+    /// Kept open while a lease is outstanding; closed when the lease is
+    /// released so disconnect/release does not leak sealed descriptors.
+    fd: Option<OwnedFd>,
     seq: u64,
     lease: Option<LeaseId>,
 }
@@ -307,7 +308,7 @@ impl FrameRegistry {
         self.next_lease = self.next_lease.saturating_add(1);
 
         let slot = Slot {
-            _fd: fd,
+            fd: Some(fd),
             seq,
             lease: Some(lease),
         };
@@ -343,6 +344,7 @@ impl FrameRegistry {
             return Err(FrameError::UnknownLease { seq, lease });
         }
         slot.lease = None;
+        slot.fd = None;
         Ok(())
     }
 
@@ -359,6 +361,12 @@ impl FrameRegistry {
     /// Sequence number of the most recently published frame, or 0 if none.
     pub fn latest_seq(&self) -> u64 {
         self.next_seq.saturating_sub(1)
+    }
+
+    /// Number of still-open sealed slot descriptors. Used by disconnect and
+    /// sender-crash tests to prove descriptor cleanup.
+    pub fn live_descriptor_count(&self) -> usize {
+        self.slots.iter().filter(|slot| slot.fd.is_some()).count()
     }
 }
 

@@ -1,0 +1,11 @@
+{
+  "action_hash": "aa9e040b33efc3a81180e9eb7d8e1ddcd3c13adb08854dde0e8e463fe89856f7",
+  "target": {
+    "kind": "window",
+    "address": "0xabc",
+    "observation_seq": 8123
+  },
+  "observation_seq": 8123,
+  "expires_at": 2000000000,
+  "nonce": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+}

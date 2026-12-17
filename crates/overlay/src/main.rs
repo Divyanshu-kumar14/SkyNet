@@ -9,6 +9,7 @@
 use std::cell::{Cell, RefCell};
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
+use std::os::fd::RawFd;
 use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
@@ -16,12 +17,13 @@ use std::process::ExitCode;
 use std::rc::Rc;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use gtk::prelude::*;
 use gtk4 as gtk;
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 use serde_json::{Value, json};
+use skynet_overlay::confirm::{ConfirmationDecision, PreconnectedSurface};
 use skynet_overlay::{
     Annotation, DEFAULT_POINT_RADIUS, OVERLAY_NAMESPACE, OverlayCommand, OverlayState, SurfaceSpec,
 };
@@ -34,12 +36,16 @@ struct Options {
     socket: Option<PathBuf>,
     stop_socket: Option<PathBuf>,
     ready_file: Option<PathBuf>,
+    confirm_fd: Option<RawFd>,
 }
 
 fn usage(message: impl Into<String>) -> ExitCode {
     let message = message.into();
     eprintln!("skynet-overlay: {message}");
-    eprintln!("usage: skynet-overlay [--socket PATH] [--stop-socket PATH] [--ready-file PATH]");
+    eprintln!(
+        "usage: skynet-overlay [--socket PATH] [--stop-socket PATH] [--ready-file PATH] \
+         [--confirm-fd FD]"
+    );
     ExitCode::from(2)
 }
 
@@ -71,6 +77,7 @@ fn parse_options() -> Result<Options, String> {
         socket: None,
         stop_socket: None,
         ready_file: None,
+        confirm_fd: None,
     };
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
@@ -82,14 +89,21 @@ fn parse_options() -> Result<Options, String> {
             "--socket" => options.socket = Some(PathBuf::from(value("--socket")?)),
             "--stop-socket" => options.stop_socket = Some(PathBuf::from(value("--stop-socket")?)),
             "--ready-file" => options.ready_file = Some(PathBuf::from(value("--ready-file")?)),
+            "--confirm-fd" => {
+                let raw = value("--confirm-fd")?;
+                options.confirm_fd = Some(
+                    raw.parse::<RawFd>()
+                        .map_err(|_| format!("--confirm-fd requires an integer, got {raw:?}"))?,
+                );
+            }
             "-h" | "--help" => return Err(String::new()),
             other => return Err(format!("unknown argument {other:?}")),
         }
     }
-    if options.socket.is_none() {
+    if options.socket.is_none() && options.confirm_fd.is_none() {
         options.socket = Some(default_socket()?);
     }
-    if options.stop_socket.is_none() {
+    if options.stop_socket.is_none() && options.confirm_fd.is_none() {
         options.stop_socket = default_stop_socket();
     }
     Ok(options)
@@ -612,6 +626,128 @@ fn write_ready_file(path: &Path, socket: &Path, windows: &Rc<RefCell<Vec<WindowE
     }
 }
 
+fn unix_now_seconds() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_secs())
+        .unwrap_or(0)
+}
+
+fn target_fact_label(target: &skynet_overlay::confirm::ConfirmationTarget) -> String {
+    match target.kind.as_str() {
+        "window" => format!(
+            "window {}",
+            target.address.as_deref().unwrap_or("<unknown>")
+        ),
+        "monitor" => format!(
+            "monitor {}",
+            target.connector.as_deref().unwrap_or("<unknown>")
+        ),
+        other => other.to_owned(),
+    }
+}
+
+fn run_confirmation_surface(fd: RawFd) -> ExitCode {
+    let mut surface = match PreconnectedSurface::from_raw_fd(fd) {
+        Ok(surface) => surface,
+        Err(error) => {
+            eprintln!("skynet-overlay: confirmation descriptor: {error}");
+            return ExitCode::from(1);
+        }
+    };
+    let card = match surface.accept_open() {
+        Ok(card) => card,
+        Err(error) => {
+            eprintln!("skynet-overlay: confirmation handshake: {error}");
+            return ExitCode::from(1);
+        }
+    };
+    let surface = Rc::new(RefCell::new(surface));
+    let app = gtk::Application::builder()
+        .application_id("dev.skynet.Confirmation")
+        .flags(gtk::gio::ApplicationFlags::NON_UNIQUE)
+        .build();
+    let card_for_activate = card.clone();
+    let surface_for_activate = surface.clone();
+    app.connect_activate(move |app| {
+        let window = gtk::Window::new();
+        window.set_title(Some("SkyNet confirmation"));
+        window.set_default_size(460, 220);
+        let content = gtk::Box::new(gtk::Orientation::Vertical, 10);
+        content.set_margin_top(16);
+        content.set_margin_bottom(16);
+        content.set_margin_start(16);
+        content.set_margin_end(16);
+
+        let summary = gtk::Label::new(Some(&card_for_activate.summary));
+        summary.set_wrap(true);
+        summary.set_xalign(0.0);
+        content.append(&summary);
+
+        let facts = gtk::Label::new(Some(&format!(
+            "Target: {}\naction: {}\nobservation: {}\nexpires: {}",
+            target_fact_label(&card_for_activate.target),
+            card_for_activate.action_id,
+            card_for_activate.observation_seq,
+            card_for_activate.expires_at,
+        )));
+        facts.set_wrap(true);
+        facts.set_xalign(0.0);
+        facts.set_selectable(false);
+        content.append(&facts);
+
+        let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        buttons.set_halign(gtk::Align::End);
+        let deny = gtk::Button::with_label("Deny");
+        let approve = gtk::Button::with_label("Approve");
+        buttons.append(&deny);
+        buttons.append(&approve);
+        content.append(&buttons);
+        window.set_child(Some(&content));
+
+        let surface_for_deny = surface_for_activate.clone();
+        let window_for_deny = window.clone();
+        let app_for_deny = app.clone();
+        deny.connect_clicked(move |_| {
+            if let Err(error) = surface_for_deny
+                .borrow_mut()
+                .decide(ConfirmationDecision::Deny)
+            {
+                eprintln!("skynet-overlay: confirmation deny: {error}");
+            }
+            window_for_deny.close();
+            app_for_deny.quit();
+        });
+        let surface_for_approve = surface_for_activate.clone();
+        let window_for_approve = window.clone();
+        let app_for_approve = app.clone();
+        approve.connect_clicked(move |_| {
+            if let Err(error) = surface_for_approve
+                .borrow_mut()
+                .decide(ConfirmationDecision::Approve)
+            {
+                eprintln!("skynet-overlay: confirmation approve: {error}");
+            }
+            window_for_approve.close();
+            app_for_approve.quit();
+        });
+
+        let remaining = card_for_activate
+            .expires_at
+            .saturating_sub(unix_now_seconds());
+        let timeout_seconds = u32::try_from(remaining.max(1)).unwrap_or(u32::MAX);
+        let app_for_timeout = app.clone();
+        gtk::glib::timeout_add_seconds_local_once(timeout_seconds, move || {
+            app_for_timeout.quit();
+        });
+
+        window.set_application(Some(app));
+        window.present();
+    });
+    app.run_with_args(&["skynet-overlay-confirm"]);
+    ExitCode::SUCCESS
+}
+
 fn main() -> ExitCode {
     let options = match parse_options() {
         Ok(options) => options,
@@ -622,6 +758,9 @@ fn main() -> ExitCode {
             return usage(message);
         }
     };
+    if let Some(fd) = options.confirm_fd {
+        return run_confirmation_surface(fd);
+    }
     let socket_path = options.socket.expect("socket path resolved");
     let listener = match bind_control_listener(&socket_path) {
         Ok(listener) => listener,

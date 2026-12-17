@@ -1,0 +1,229 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:skynet:proto:v1:request",
+  "title": "SkyNet request envelope v1",
+  "description": "Newline-delimited JSON request envelope. Frame descriptors travel out-of-band via SCM_RIGHTS and are never inlined. Unknown fields, duplicate ids on one connection, unknown operations, and out-of-range values are rejected.",
+  "type": "object",
+  "properties": {
+    "id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^[A-Za-z0-9._:-]+$"
+    },
+    "op": {
+      "type": "string",
+      "enum": [
+        "session.start",
+        "session.end",
+        "session.rebind",
+        "session.status",
+        "context.get",
+        "action.propose",
+        "frame.get",
+        "frame.release"
+      ]
+    },
+    "session_handle": {
+      "oneOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "string",
+          "pattern": "^sess_[0-9a-f]{32}$"
+        }
+      ]
+    },
+    "payload": {
+      "type": "object"
+    }
+  },
+  "required": ["id", "op", "session_handle", "payload"],
+  "additionalProperties": false,
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "op": {
+            "const": "session.start"
+          }
+        },
+        "required": ["op"]
+      },
+      "then": {
+        "properties": {
+          "session_handle": {
+            "type": "null"
+          },
+          "payload": {
+            "type": "object",
+            "maxProperties": 0,
+            "additionalProperties": false
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "op": {
+            "const": "session.rebind"
+          }
+        },
+        "required": ["op"]
+      },
+      "then": {
+        "properties": {
+          "session_handle": {
+            "type": "string",
+            "pattern": "^sess_[0-9a-f]{32}$"
+          },
+          "payload": {
+            "type": "object",
+            "properties": {
+              "recovery_token": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              }
+            },
+            "required": ["recovery_token"],
+            "additionalProperties": false
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "op": {
+            "const": "action.propose"
+          }
+        },
+        "required": ["op"]
+      },
+      "then": {
+        "properties": {
+          "session_handle": {
+            "type": "string",
+            "pattern": "^sess_[0-9a-f]{32}$"
+          },
+          "payload": {
+            "type": "object",
+            "properties": {
+              "action": {
+                "$ref": "urn:skynet:proto:v1:action"
+              }
+            },
+            "required": ["action"],
+            "additionalProperties": false
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "op": {
+            "const": "frame.get"
+          }
+        },
+        "required": ["op"]
+      },
+      "then": {
+        "properties": {
+          "session_handle": {
+            "type": "string",
+            "pattern": "^sess_[0-9a-f]{32}$"
+          },
+          "payload": {
+            "type": "object",
+            "properties": {
+              "fresh_after_seq": {
+                "oneOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "$ref": "#/$defs/u64"
+                  }
+                ]
+              },
+              "max_width": {
+                "oneOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 4294967295
+                  }
+                ]
+              }
+            },
+            "additionalProperties": false
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "op": {
+            "const": "frame.release"
+          }
+        },
+        "required": ["op"]
+      },
+      "then": {
+        "properties": {
+          "session_handle": {
+            "type": "string",
+            "pattern": "^sess_[0-9a-f]{32}$"
+          },
+          "payload": {
+            "type": "object",
+            "properties": {
+              "seq": {
+                "$ref": "#/$defs/u64"
+              },
+              "lease": {
+                "type": "string",
+                "pattern": "^lease-[1-9][0-9]*$"
+              }
+            },
+            "required": ["seq", "lease"],
+            "additionalProperties": false
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "op": {
+            "enum": ["session.end", "session.status", "context.get"]
+          }
+        },
+        "required": ["op"]
+      },
+      "then": {
+        "properties": {
+          "payload": {
+            "type": "object",
+            "maxProperties": 0,
+            "additionalProperties": false
+          }
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "u64": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 18446744073709551615
+    }
+  }
+}

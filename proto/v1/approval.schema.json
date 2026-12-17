@@ -1,0 +1,80 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:skynet:proto:v1:approval",
+  "title": "SkyNet single-use approval capability v1",
+  "description": "Daemon-issued capability binding a user's explicit approval to canonical action bytes, target identity, observation sequence, expiry, and a random nonce. The agent can never mint, enumerate, or redeem this capability over agent IPC; approval comes only from the daemon-spawned confirmation surface bound to a preconnected descriptor, PID, and one-time confirmation-session id.",
+  "type": "object",
+  "properties": {
+    "action_hash": {
+      "$ref": "#/$defs/hash"
+    },
+    "target": {
+      "$ref": "#/$defs/target"
+    },
+    "observation_seq": {
+      "$ref": "#/$defs/u64"
+    },
+    "expires_at": {
+      "$ref": "#/$defs/positive_u64"
+    },
+    "nonce": {
+      "$ref": "#/$defs/hash"
+    }
+  },
+  "required": ["action_hash", "target", "observation_seq", "expires_at", "nonce"],
+  "additionalProperties": false,
+  "$defs": {
+    "u64": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 18446744073709551615
+    },
+    "positive_u64": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 18446744073709551615
+    },
+    "hash": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "target": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "window"
+            },
+            "address": {
+              "type": "string",
+              "minLength": 1
+            },
+            "observation_seq": {
+              "$ref": "#/$defs/u64"
+            }
+          },
+          "required": ["kind", "address", "observation_seq"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "monitor"
+            },
+            "connector": {
+              "type": "string",
+              "minLength": 1
+            },
+            "observation_seq": {
+              "$ref": "#/$defs/u64"
+            }
+          },
+          "required": ["kind", "connector", "observation_seq"],
+          "additionalProperties": false
+        }
+      ]
+    }
+  }
+}

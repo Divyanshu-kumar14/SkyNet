@@ -1,0 +1,97 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:skynet:proto:v1:response",
+  "title": "SkyNet response envelope v1",
+  "description": "Response to one request id. Success carries result and no error; failure carries error and no result.",
+  "type": "object",
+  "properties": {
+    "id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^[A-Za-z0-9._:-]+$"
+    },
+    "ok": {
+      "type": "boolean"
+    },
+    "result": {},
+    "error": {
+      "$ref": "#/$defs/error"
+    }
+  },
+  "required": ["id", "ok"],
+  "additionalProperties": false,
+  "oneOf": [
+    {
+      "properties": {
+        "ok": {
+          "const": true
+        },
+        "result": {}
+      },
+      "required": ["id", "ok", "result"],
+      "not": {
+        "required": ["error"]
+      }
+    },
+    {
+      "properties": {
+        "ok": {
+          "const": false
+        },
+        "error": {
+          "$ref": "#/$defs/error"
+        }
+      },
+      "required": ["id", "ok", "error"],
+      "not": {
+        "required": ["result"]
+      }
+    }
+  ],
+  "$defs": {
+    "error": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "type": "string",
+          "enum": [
+            "invalid_json",
+            "frame_too_large",
+            "depth_exceeded",
+            "schema_invalid",
+            "duplicate_id",
+            "unknown_op",
+            "unknown_action",
+            "unknown_effect",
+            "out_of_range",
+            "unauthorized_peer",
+            "session_invalid",
+            "session_not_active",
+            "session_exists",
+            "rebind_unauthorized",
+            "recovery_rejected",
+            "budget_exhausted",
+            "policy_denied",
+            "confirmation_pending",
+            "confirmation_unavailable",
+            "stale_target",
+            "replayed_approval",
+            "unknown_lease",
+            "no_fresh_frame",
+            "unsupported_descriptor",
+            "injection_suspended",
+            "transport_error",
+            "internal"
+          ]
+        },
+        "message": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": ["code", "message"],
+      "additionalProperties": false
+    }
+  }
+}

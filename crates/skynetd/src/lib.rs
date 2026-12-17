@@ -5,9 +5,13 @@
 //! accepts frames or actions.
 
 pub mod capture;
+pub mod confirmation;
 pub mod context;
 pub mod coordinates;
 pub mod frames;
 pub mod input;
+pub mod policy;
+pub mod server;
+pub mod session;
 pub mod stop;
 pub mod wayland;

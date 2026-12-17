@@ -8,6 +8,7 @@
 //! reuses the click-through overlay.
 
 pub mod annotation;
+pub mod confirm;
 
 use serde::{Deserialize, Serialize};
 

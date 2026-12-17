@@ -1,0 +1,8 @@
+{
+  "id": "r17",
+  "ok": true,
+  "result": {
+    "decision": "allow",
+    "reason": "daemon_local_no_effect"
+  }
+}

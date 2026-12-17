@@ -1,5 +1,23 @@
 //! SkyNet protocol v1 types.
 
+pub mod canonical;
+pub mod policy;
+pub mod wire;
+pub use canonical::{
+    CanonicalError, action_hash, canonical_action_bytes, canonical_json_bytes, sha256, sha256_hex,
+};
+pub use policy::{
+    AllowReason, AskReason, BudgetLimit, BudgetSnapshot, ConfirmReason, DenyReason,
+    ObservationState, PolicyConfig, PolicyContext, PolicyDecision, PolicyEngine, SessionMode,
+    TrustedAdapter,
+};
+pub use wire::{
+    ApprovalCapability, ApprovalChoice, ConfirmationCard, ErrorCode, Event, MAX_FDS_PER_FRAME,
+    MAX_FRAME_BYTES, MAX_JSON_DEPTH, Op, Request, Response, ResponseError, SessionBudget,
+    SessionHandle, SurfaceMessage, ValidatedPayload, WireError, encode_frame, parse_json_bounded,
+    parse_request_line, summarize_action,
+};
+
 use std::fmt;
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};

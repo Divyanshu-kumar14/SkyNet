@@ -1,0 +1,1403 @@
+//! Daemon protocol, confirmation, session, and descriptor-ownership tests.
+
+use std::fs;
+use std::io::{self, BufRead, BufReader, Write};
+use std::os::fd::OwnedFd;
+use std::os::unix::fs::MetadataExt;
+use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+
+use rustix::fs::{SealFlags, fcntl_get_seals};
+use serde_json::{Value, json};
+use skynet_protocol::{
+    ActionProposal, ApprovalCapability, BudgetSnapshot, ConfirmReason, Effect, ErrorCode,
+    MAX_FRAME_BYTES, ObservationState, PolicyConfig, PolicyContext, PolicyDecision, Response,
+    SessionBudget, SessionMode, Target, TargetKind, TrustedAdapter, canonical::action_hash,
+    sha256_hex,
+};
+use skynetd::confirmation::{
+    ConfirmationBroker, ConfirmationError, ConfirmationOutcome, SurfaceLauncher,
+};
+use skynetd::server::{
+    DaemonHandle, DaemonServer, FrameReadError, FrameReader, IncomingFrame, ServerConfig,
+    write_frame,
+};
+
+static TEST_COUNTER: AtomicU64 = AtomicU64::new(1);
+
+/// Run a process-global `/proc/self/fd` test in a dedicated child test process
+/// so other tests in this binary cannot perturb the descriptor count.
+fn isolate_fd_test(name: &str) -> bool {
+    if std::env::var_os("SKYNET_ISOLATED_FD_TEST").is_some() {
+        return false;
+    }
+    let executable = std::env::current_exe().expect("current test executable");
+    let status = Command::new(executable)
+        .args(["--exact", name, "--nocapture"])
+        .env("SKYNET_ISOLATED_FD_TEST", "1")
+        .status()
+        .expect("spawn isolated fd test");
+    assert!(status.success(), "isolated fd test {name} failed");
+    true
+}
+
+fn fresh_dir(name: &str) -> PathBuf {
+    let path = std::env::temp_dir().join(format!(
+        "skynetd-test-{}-{}-{}",
+        std::process::id(),
+        TEST_COUNTER.fetch_add(1, Ordering::Relaxed),
+        name
+    ));
+    let _ = fs::remove_dir_all(&path);
+    fs::create_dir_all(&path).expect("create test dir");
+    path
+}
+
+fn repo_root() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .canonicalize()
+        .expect("repo root")
+}
+
+fn actor_launcher(decision_file: &Path, fault: &str) -> SurfaceLauncher {
+    let script = repo_root().join("tests/isolation/input_actor.py");
+    SurfaceLauncher::new("python3")
+        .arg(script.as_os_str().to_owned())
+        .arg("--surface-fd")
+        .arg("3")
+        .arg("--decision-file")
+        .arg(decision_file.as_os_str().to_owned())
+        .arg("--fault")
+        .arg(fault)
+}
+
+fn effective_uid() -> u32 {
+    fs::metadata("/proc/self")
+        .map(|metadata| metadata.uid())
+        .expect("/proc/self")
+}
+
+fn target() -> Target {
+    Target {
+        kind: TargetKind::Window,
+        address: Some("0xabc".to_owned()),
+        connector: None,
+        observation_seq: 8123,
+    }
+}
+
+fn action_target_value() -> Value {
+    json!({"kind": "window", "address": "0xabc", "observation_seq": 8123})
+}
+
+fn valid_action_value() -> Value {
+    let raw = fs::read_to_string(repo_root().join("proto/fixtures/valid-action.json"))
+        .expect("valid-action fixture");
+    serde_json::from_str(&raw).expect("valid action JSON")
+}
+
+fn valid_proposal() -> ActionProposal {
+    skynet_protocol::wire::validate_action_value(&valid_action_value()).expect("valid proposal")
+}
+
+fn wait_action_value() -> Value {
+    json!({
+        "v": 1,
+        "id": "w1",
+        "action": "wait",
+        "target": action_target_value(),
+        "ms": 10,
+        "effect": "unknown",
+        "timeout_ms": 1000
+    })
+}
+
+fn click_action_value() -> Value {
+    valid_action_value()
+}
+
+struct TestServer {
+    dir: PathBuf,
+    socket: PathBuf,
+    handle: DaemonHandle,
+    accept_thread: Option<JoinHandle<()>>,
+}
+
+impl TestServer {
+    fn start(name: &str, config: ServerConfig, accept_count: usize) -> Self {
+        let dir = fresh_dir(name);
+        let socket = dir.join("daemon.sock");
+        let server = DaemonServer::bind(&socket, config).expect("bind server");
+        let handle = server.handle();
+        let accept_thread = thread::spawn(move || {
+            let mut connections = Vec::new();
+            for _ in 0..accept_count {
+                connections.push(server.accept_spawn().expect("accept connection"));
+            }
+            for connection in connections {
+                let _ = connection.join();
+            }
+        });
+        Self {
+            dir,
+            socket,
+            handle,
+            accept_thread: Some(accept_thread),
+        }
+    }
+
+    fn connect(&self) -> TestClient {
+        TestClient::connect(&self.socket).expect("connect client")
+    }
+
+    fn finish(mut self) {
+        if let Some(thread) = self.accept_thread.take() {
+            thread.join().expect("server thread");
+        }
+        let _ = fs::remove_dir_all(&self.dir);
+    }
+}
+
+impl Drop for TestServer {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.dir);
+    }
+}
+
+struct TestClient {
+    stream: UnixStream,
+    reader: FrameReader,
+    next_id: u64,
+}
+
+impl TestClient {
+    fn connect(path: &Path) -> io::Result<Self> {
+        let stream = UnixStream::connect(path)?;
+        Ok(Self {
+            stream,
+            reader: FrameReader::new(),
+            next_id: 1,
+        })
+    }
+
+    fn next_id(&mut self) -> String {
+        let id = format!("r{}", self.next_id);
+        self.next_id += 1;
+        id
+    }
+
+    fn send_value(&self, value: &Value) -> io::Result<()> {
+        write_frame(&self.stream, value, None).map_err(|error| io::Error::other(error.message))
+    }
+
+    fn send_line(&mut self, line: &[u8]) -> io::Result<()> {
+        let mut writer = &self.stream;
+        writer.write_all(line)?;
+        writer.write_all(b"\n")?;
+        writer.flush()
+    }
+
+    fn read_frame(&mut self) -> Result<IncomingFrame, FrameReadError> {
+        match self.reader.read(&self.stream) {
+            Ok(Some(frame)) => Ok(frame),
+            Ok(None) => Err(FrameReadError::Eof),
+            Err(error) => Err(error),
+        }
+    }
+
+    fn send_request_value(
+        &mut self,
+        value: &Value,
+    ) -> Result<(Response, Vec<OwnedFd>), FrameReadError> {
+        self.send_value(value).map_err(FrameReadError::Io)?;
+        let frame = self.read_frame()?;
+        let response: Response =
+            serde_json::from_value(frame.value).expect("response decodes as Response");
+        Ok((response, frame.fds))
+    }
+
+    fn request(&mut self, op: &str, handle: Option<&str>, payload: Value) -> Response {
+        let id = self.next_id();
+        let value = json!({
+            "id": id,
+            "op": op,
+            "session_handle": handle,
+            "payload": payload,
+        });
+        let (response, fds) = self.send_request_value(&value).expect("request round trip");
+        drop(fds);
+        assert_eq!(response.id, id, "response id matches request");
+        response
+    }
+
+    fn request_with_fds(
+        &mut self,
+        op: &str,
+        handle: Option<&str>,
+        payload: Value,
+    ) -> (Response, Vec<OwnedFd>) {
+        let id = self.next_id();
+        let value = json!({
+            "id": id,
+            "op": op,
+            "session_handle": handle,
+            "payload": payload,
+        });
+        let (response, fds) = self.send_request_value(&value).expect("request round trip");
+        assert_eq!(response.id, id, "response id matches request");
+        (response, fds)
+    }
+
+    fn request_with_id(
+        &mut self,
+        id: &str,
+        op: &str,
+        handle: Option<&str>,
+        payload: Value,
+    ) -> Response {
+        let value = json!({
+            "id": id,
+            "op": op,
+            "session_handle": handle,
+            "payload": payload,
+        });
+        let (response, fds) = self.send_request_value(&value).expect("request round trip");
+        drop(fds);
+        response
+    }
+}
+
+fn start_session(client: &mut TestClient, handle: &DaemonHandle) -> (String, String) {
+    handle.authorize_session_start();
+    let response = client.request("session.start", None, json!({}));
+    assert!(response.ok, "session.start failed: {:?}", response.error);
+    let result = response.result.expect("result");
+    let session_id = result["session_handle"]["id"]
+        .as_str()
+        .expect("session id")
+        .to_owned();
+    let recovery_token = result["recovery_token"]
+        .as_str()
+        .expect("recovery token")
+        .to_owned();
+    (session_id, recovery_token)
+}
+
+fn assert_error_code(response: &Response, code: ErrorCode) {
+    assert!(!response.ok, "expected error {code:?}, got OK");
+    let error = response.error.as_ref().expect("error object");
+    assert_eq!(error.code, code, "unexpected error: {error:?}");
+}
+
+fn wait_until(deadline_ms: u64, mut condition: impl FnMut() -> bool) -> bool {
+    let deadline = Instant::now() + Duration::from_millis(deadline_ms);
+    while Instant::now() < deadline {
+        if condition() {
+            return true;
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    condition()
+}
+
+fn wait_for_decision(
+    handle: &DaemonHandle,
+    wait: Duration,
+) -> Result<Option<ConfirmationOutcome>, ConfirmationError> {
+    handle.poll_confirmation(wait)
+}
+
+#[test]
+fn session_start_is_user_authorized_and_daemon_issued() {
+    let server = TestServer::start("session-start", ServerConfig::default(), 1);
+    let mut client = server.connect();
+
+    let unauthorized = client.request("session.start", None, json!({}));
+    assert_error_code(&unauthorized, ErrorCode::SessionInvalid);
+
+    server.handle.authorize_session_start();
+    let started = client.request("session.start", None, json!({}));
+    assert!(started.ok, "started: {:?}", started.error);
+    let result = started.result.expect("result");
+    let session_id = result["session_handle"]["id"].as_str().expect("id");
+    assert!(session_id.starts_with("sess_"));
+    assert_eq!(session_id.len(), 37);
+    let token = result["recovery_token"].as_str().expect("token");
+    assert_eq!(token.len(), 64);
+    assert!(token.bytes().all(|byte| byte.is_ascii_hexdigit()));
+    assert_eq!(
+        result["session_handle"]["recovery_token_hash"],
+        sha256_hex(token.as_bytes())
+    );
+    assert!(
+        result["session_handle"].get("recovery_token").is_none(),
+        "raw recovery token must never be stored in the handle"
+    );
+    let lease = result["connection_lease"].as_str().expect("lease");
+    assert!(lease.starts_with("conn_"));
+
+    let status = client.request("session.status", Some(session_id), json!({}));
+    assert!(status.ok, "status: {:?}", status.error);
+    let status_result = status.result.expect("status result");
+    assert_eq!(status_result["session_handle"]["id"], session_id);
+    assert!(
+        status_result.get("recovery_token").is_none(),
+        "status must not reveal the raw recovery token"
+    );
+    assert_eq!(status_result["budget"]["steps_used"], 0);
+
+    let first = client.request_with_id("dup-a", "session.status", Some(session_id), json!({}));
+    assert!(first.ok);
+    let second = client.request_with_id("dup-a", "session.status", Some(session_id), json!({}));
+    assert_error_code(&second, ErrorCode::DuplicateId);
+
+    drop(client);
+    server.finish();
+}
+
+#[test]
+fn malformed_json_depth_size_unknown_op_and_invalid_actions_are_rejected() {
+    let server = TestServer::start("malformed", ServerConfig::default(), 4);
+
+    // Malformed JSON: fatal, error response, close.
+    {
+        let mut client = server.connect();
+        client.send_line(b"{not-json").expect("write malformed");
+        let frame = client.read_frame().expect("error frame");
+        let response: Response = serde_json::from_value(frame.value).expect("response");
+        assert_error_code(&response, ErrorCode::InvalidJson);
+        assert!(matches!(client.read_frame(), Err(FrameReadError::Eof)));
+    }
+
+    // Excessive depth.
+    {
+        let mut client = server.connect();
+        let mut line = String::new();
+        for _ in 0..20 {
+            line.push('[');
+        }
+        line.push('0');
+        for _ in 0..20 {
+            line.push(']');
+        }
+        client.send_line(line.as_bytes()).expect("write depth");
+        let frame = client.read_frame().expect("error frame");
+        let response: Response = serde_json::from_value(frame.value).expect("response");
+        assert_error_code(&response, ErrorCode::DepthExceeded);
+    }
+
+    // Excessive size (>64 KiB before newline).
+    {
+        let mut client = server.connect();
+        let oversized = vec![b'a'; MAX_FRAME_BYTES + 32];
+        client.stream.write_all(&oversized).expect("write large");
+        let frame = client.read_frame().expect("error frame");
+        let response: Response = serde_json::from_value(frame.value).expect("response");
+        assert_error_code(&response, ErrorCode::FrameTooLarge);
+    }
+
+    // Unknown operation / direct agent approval attempt, unknown effect,
+    // unknown action, and out-of-range values on one live session.
+    {
+        let mut client = server.connect();
+        let (session_id, _) = start_session(&mut client, &server.handle);
+        let approval = client.request(
+            "confirmation.approve",
+            Some(&session_id),
+            json!({"confirmation_session_id": "conf_0123456789abcdef0123456789abcdef"}),
+        );
+        assert_error_code(&approval, ErrorCode::UnknownOp);
+        let direct = server.handle.redeem_from_agent();
+        assert_eq!(direct, Err(ConfirmationError::AgentApprovalRejected));
+        server
+            .handle
+            .publish_test_frame(target(), 32, 16, 0x40)
+            .expect("publish");
+        let mut unknown_effect = click_action_value();
+        unknown_effect["effect"] = json!("teleport");
+        let response = client.request(
+            "action.propose",
+            Some(&session_id),
+            json!({"action": unknown_effect}),
+        );
+        assert_error_code(&response, ErrorCode::UnknownEffect);
+
+        let mut unknown_action = click_action_value();
+        unknown_action["action"] = json!("cosmic_ray");
+        let response = client.request(
+            "action.propose",
+            Some(&session_id),
+            json!({"action": unknown_action}),
+        );
+        assert_error_code(&response, ErrorCode::UnknownAction);
+
+        let mut out_of_range = click_action_value();
+        out_of_range["x"] = json!(1.5);
+        let response = client.request(
+            "action.propose",
+            Some(&session_id),
+            json!({"action": out_of_range}),
+        );
+        assert_error_code(&response, ErrorCode::OutOfRange);
+
+        let malformed_payload = client.request(
+            "action.propose",
+            Some(&session_id),
+            json!({"action": click_action_value(), "unexpected": true}),
+        );
+        assert_error_code(&malformed_payload, ErrorCode::SchemaInvalid);
+        drop(client);
+    }
+    server.finish();
+}
+
+#[test]
+fn descriptor_transport_release_disconnect_and_reconnect_budget_preservation() {
+    let server = TestServer::start("descriptors", ServerConfig::default(), 2);
+
+    // Connection 1: start session, consume one budget step, fetch frame, release it.
+    let (session_id, recovery_token) = {
+        let mut client = server.connect();
+        let (session_id, recovery_token) = start_session(&mut client, &server.handle);
+        let wait = client.request(
+            "action.propose",
+            Some(&session_id),
+            json!({"action": wait_action_value()}),
+        );
+        assert!(wait.ok, "wait allowed: {:?}", wait.error);
+
+        server
+            .handle
+            .publish_test_frame(target(), 32, 16, 0x40)
+            .expect("publish first frame");
+        let (frame_response, fds) = client.request_with_fds(
+            "frame.get",
+            Some(&session_id),
+            json!({"fresh_after_seq": 0, "max_width": 64}),
+        );
+        assert!(frame_response.ok, "frame.get: {:?}", frame_response.error);
+        let frame_result = frame_response.result.expect("frame result");
+        assert_eq!(frame_result["fd_index"], 0);
+        assert_eq!(frame_result["seq"], 1);
+        let lease = frame_result["lease"].as_str().expect("lease").to_owned();
+        assert_eq!(lease, "lease-1");
+        assert_eq!(frame_result["target"], action_target_value());
+        assert_eq!(frame_result["width"], 32);
+        assert_eq!(frame_result["format"], "BGRA");
+        assert_eq!(fds.len(), 1, "frame response must carry one descriptor");
+        let seals = fcntl_get_seals(&fds[0]).expect("seals");
+        for required in [
+            SealFlags::WRITE,
+            SealFlags::SHRINK,
+            SealFlags::GROW,
+            SealFlags::SEAL,
+        ] {
+            assert!(seals.contains(required), "missing seal {required:?}");
+        }
+        assert_eq!(server.handle.outstanding_lease_count(), 1);
+        assert_eq!(server.handle.live_frame_descriptor_count(), 1);
+        drop(fds);
+
+        let released = client.request(
+            "frame.release",
+            Some(&session_id),
+            json!({"seq": 1, "lease": lease}),
+        );
+        assert!(released.ok, "frame.release: {:?}", released.error);
+        assert_eq!(server.handle.outstanding_lease_count(), 0);
+        assert_eq!(server.handle.live_frame_descriptor_count(), 0);
+
+        let replay = client.request(
+            "frame.release",
+            Some(&session_id),
+            json!({"seq": 1, "lease": lease}),
+        );
+        assert_error_code(&replay, ErrorCode::UnknownLease);
+
+        // Publish again, fetch again, then abruptly disconnect without release.
+        server
+            .handle
+            .publish_test_frame(target(), 32, 16, 0x22)
+            .expect("publish second frame");
+        let (second_response, second_fds) = client.request_with_fds(
+            "frame.get",
+            Some(&session_id),
+            json!({"fresh_after_seq": 1}),
+        );
+        assert!(second_response.ok);
+        assert_eq!(second_fds.len(), 1);
+        drop(second_fds);
+        assert_eq!(server.handle.outstanding_lease_count(), 1);
+        (session_id, recovery_token)
+        // client drops here without frame.release
+    };
+    assert!(wait_until(2_000, || {
+        server.handle.outstanding_lease_count() == 0
+            && server.handle.live_frame_descriptor_count() == 0
+    }));
+
+    // Connection 2: reconnect and rebind; budgets are preserved, not reset.
+    let mut client2 = server.connect();
+    server.handle.authorize_session_rebind(&session_id);
+    let rebound = client2.request(
+        "session.rebind",
+        Some(&session_id),
+        json!({"recovery_token": recovery_token}),
+    );
+    assert!(rebound.ok, "rebind: {:?}", rebound.error);
+    let rebound_result = rebound.result.expect("rebind result");
+    let new_lease = rebound_result["connection_lease"]
+        .as_str()
+        .expect("new lease")
+        .to_owned();
+    assert!(new_lease.starts_with("conn_"));
+    let status = client2.request("session.status", Some(&session_id), json!({}));
+    assert!(status.ok);
+    let budget = status.result.expect("status")["budget"].clone();
+    assert_eq!(budget["steps_used"], 1, "reconnect must not reset budgets");
+
+    let wait = client2.request(
+        "action.propose",
+        Some(&session_id),
+        json!({"action": wait_action_value()}),
+    );
+    assert!(wait.ok);
+    let status = client2.request("session.status", Some(&session_id), json!({}));
+    assert_eq!(status.result.expect("status")["budget"]["steps_used"], 2);
+
+    drop(client2);
+    server.finish();
+}
+
+#[test]
+fn raw_unknown_input_requires_confirmation_and_only_independent_actor_approves() {
+    let dir = fresh_dir("confirmation-actor");
+    let decision_file = dir.join("decision.txt");
+    let config = ServerConfig {
+        surface_launcher: actor_launcher(&decision_file, "none"),
+        confirmation_ttl_seconds: 5,
+        mode: SessionMode::Balanced,
+        ..ServerConfig::default()
+    };
+    let server = TestServer::start("confirmation-actor", config, 1);
+    let mut client = server.connect();
+    let (session_id, _) = start_session(&mut client, &server.handle);
+    server
+        .handle
+        .publish_test_frame(target(), 32, 16, 0x40)
+        .expect("publish");
+
+    let proposal = valid_proposal();
+    let expected_hash = action_hash(&proposal).expect("canonical hash");
+    let response = client.request(
+        "action.propose",
+        Some(&session_id),
+        json!({"action": click_action_value()}),
+    );
+    assert!(response.ok, "confirm response: {:?}", response.error);
+    let result = response.result.expect("result");
+    assert_eq!(result["decision"], "confirm");
+    assert_eq!(result["reason"], "unknown_raw_input");
+    assert_eq!(result["pending"], true);
+    assert_eq!(result["action_hash"], expected_hash);
+    let confirmation_id = result["confirmation_session_id"]
+        .as_str()
+        .expect("confirmation id")
+        .to_owned();
+    assert!(confirmation_id.starts_with("conf_"));
+
+    // Pending confirmation suspends all agent-requested injection.
+    assert!(server.handle.injection_suspended());
+    assert_eq!(
+        server
+            .handle
+            .pending_confirmation_view()
+            .map(|view| view.confirmation_id),
+        Some(confirmation_id.clone())
+    );
+    let suspended = client.request(
+        "action.propose",
+        Some(&session_id),
+        json!({"action": wait_action_value()}),
+    );
+    assert_error_code(&suspended, ErrorCode::InjectionSuspended);
+    let suspended_click = client.request(
+        "action.propose",
+        Some(&session_id),
+        json!({"action": click_action_value()}),
+    );
+    assert_error_code(&suspended_click, ErrorCode::InjectionSuspended);
+    assert!(server.handle.injection_suspended());
+
+    // Direct agent approval over the wire is not an operation.
+    let agent_approval = client.request(
+        "confirmation.approve",
+        Some(&session_id),
+        json!({"confirmation_session_id": confirmation_id}),
+    );
+    assert_error_code(&agent_approval, ErrorCode::UnknownOp);
+
+    // Daemon-injected input cannot approve: the only decision path is the
+    // surface's preconnected descriptor, fed by the independent actor.
+    let still_pending =
+        wait_for_decision(&server.handle, Duration::from_millis(80)).expect("poll pending");
+    assert!(
+        still_pending.is_none(),
+        "confirmation must still be pending"
+    );
+    assert!(server.handle.injection_suspended());
+
+    // Only the independent actor's out-of-band decision approves.
+    fs::write(&decision_file, "approve\n").expect("write decision");
+    let mut outcome = None;
+    assert!(wait_until(3_000, || {
+        if let Ok(Some(resolved)) = wait_for_decision(&server.handle, Duration::from_millis(50)) {
+            outcome = Some(resolved);
+            true
+        } else {
+            false
+        }
+    }));
+    match outcome {
+        Some(ConfirmationOutcome::Approved(_)) => {}
+        other => panic!("expected approved outcome, got {other:?}"),
+    }
+    let resolution = server
+        .handle
+        .last_confirmation_resolution()
+        .expect("resolution recorded");
+    assert_eq!(resolution.confirmation_id, confirmation_id);
+    assert!(resolution.approved);
+    assert!(resolution.executed);
+    assert_eq!(resolution.error, None);
+    assert!(!server.handle.injection_suspended());
+
+    let allowed = client.request(
+        "action.propose",
+        Some(&session_id),
+        json!({"action": wait_action_value()}),
+    );
+    assert!(allowed.ok, "post-confirmation allow: {:?}", allowed.error);
+    assert_eq!(allowed.result.expect("result")["decision"], "allow");
+
+    drop(client);
+    server.finish();
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn confirmation_timeout_defaults_to_deny_and_target_change_invalidates_approval() {
+    let dir = fresh_dir("confirmation-timeout");
+    let decision_file = dir.join("decision.txt");
+    let config = ServerConfig {
+        surface_launcher: actor_launcher(&decision_file, "none"),
+        confirmation_ttl_seconds: 1,
+        ..ServerConfig::default()
+    };
+    let server = TestServer::start("confirmation-timeout", config, 1);
+    let mut client = server.connect();
+    let (session_id, _) = start_session(&mut client, &server.handle);
+    server
+        .handle
+        .publish_test_frame(target(), 32, 16, 0x40)
+        .expect("publish");
+    let confirm = client.request(
+        "action.propose",
+        Some(&session_id),
+        json!({"action": click_action_value()}),
+    );
+    assert!(confirm.ok);
+    let outcome = wait_until(3_000, || {
+        matches!(
+            wait_for_decision(&server.handle, Duration::from_millis(200)),
+            Ok(Some(ConfirmationOutcome::TimedOut))
+        )
+    });
+    assert!(outcome, "unattended confirmation must time out");
+    let resolution = server
+        .handle
+        .last_confirmation_resolution()
+        .expect("resolution");
+    assert!(!resolution.approved);
+    assert!(!resolution.executed);
+    assert_eq!(resolution.error.as_deref(), Some("timeout"));
+    assert!(!server.handle.injection_suspended());
+
+    // Target/content change after the card is shown invalidates capability.
+    let confirm = client.request(
+        "action.propose",
+        Some(&session_id),
+        json!({"action": click_action_value()}),
+    );
+    assert!(confirm.ok);
+    let mut new_target = target();
+    new_target.address = Some("0xchanged".to_owned());
+    new_target.observation_seq = 8124;
+    server
+        .handle
+        .publish_test_frame(new_target, 32, 16, 0x11)
+        .expect("publish changed target");
+    fs::write(&decision_file, "approve\n").expect("write decision");
+    let mut outcome = None;
+    assert!(wait_until(3_000, || {
+        if let Ok(Some(resolved)) = wait_for_decision(&server.handle, Duration::from_millis(50)) {
+            outcome = Some(resolved);
+            true
+        } else {
+            false
+        }
+    }));
+    assert!(matches!(outcome, Some(ConfirmationOutcome::Approved(_))));
+    let resolution = server
+        .handle
+        .last_confirmation_resolution()
+        .expect("resolution");
+    assert!(resolution.approved);
+    assert!(!resolution.executed, "changed target must not execute");
+    assert_eq!(
+        resolution.error.as_deref(),
+        Some("target_or_observation_changed")
+    );
+
+    drop(client);
+    server.finish();
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn confirmation_broker_rejects_replay_content_target_observation_and_expiry() {
+    let dir = fresh_dir("broker-replay");
+    let decision_file = dir.join("decision.txt");
+    let launcher = actor_launcher(&decision_file, "none");
+    let uid = effective_uid();
+    let proposal = valid_proposal();
+    let observation_seq = proposal.target.observation_seq;
+
+    let approve_once = |broker: &mut ConfirmationBroker| -> ApprovalCapability {
+        let _ = fs::remove_file(&decision_file);
+        broker.request(&proposal, 30).expect("request");
+        fs::write(&decision_file, "approve\n").expect("approve");
+        let outcome = broker
+            .poll_decision(Some(Duration::from_secs(2)))
+            .expect("poll")
+            .expect("outcome");
+        match outcome {
+            ConfirmationOutcome::Approved(capability) => capability,
+            other => panic!("expected approval, got {other:?}"),
+        }
+    };
+
+    // Replay rejected, then content/target/observation/expiry rejection.
+    {
+        let mut broker = ConfirmationBroker::new(launcher.clone(), uid, Duration::from_secs(2));
+        let capability = approve_once(&mut broker);
+        let now = skynetd::server::now_seconds();
+        broker
+            .redeem(&capability, &proposal, observation_seq, now)
+            .expect("first redeem");
+        assert_eq!(
+            broker.redeem(&capability, &proposal, observation_seq, now),
+            Err(ConfirmationError::ReplayedApproval)
+        );
+    }
+    {
+        let mut broker = ConfirmationBroker::new(launcher.clone(), uid, Duration::from_secs(2));
+        let capability = approve_once(&mut broker);
+        let mut changed = proposal.clone();
+        changed.id = "changed".to_owned();
+        assert_eq!(
+            broker.redeem(
+                &capability,
+                &changed,
+                observation_seq,
+                skynetd::server::now_seconds()
+            ),
+            Err(ConfirmationError::ContentChanged)
+        );
+    }
+    {
+        let mut broker = ConfirmationBroker::new(launcher.clone(), uid, Duration::from_secs(2));
+        let capability = approve_once(&mut broker);
+        let mut mutated = capability.clone();
+        mutated.target.address = Some("0xchanged".to_owned());
+        assert_eq!(
+            broker.redeem(
+                &mutated,
+                &proposal,
+                observation_seq,
+                skynetd::server::now_seconds()
+            ),
+            Err(ConfirmationError::TargetChanged)
+        );
+    }
+    {
+        let mut broker = ConfirmationBroker::new(launcher.clone(), uid, Duration::from_secs(2));
+        let capability = approve_once(&mut broker);
+        assert_eq!(
+            broker.redeem(
+                &capability,
+                &proposal,
+                observation_seq + 1,
+                skynetd::server::now_seconds()
+            ),
+            Err(ConfirmationError::ObservationChanged)
+        );
+    }
+    {
+        let mut broker = ConfirmationBroker::new(launcher.clone(), uid, Duration::from_secs(2));
+        let capability = approve_once(&mut broker);
+        assert_eq!(
+            broker.redeem(
+                &capability,
+                &proposal,
+                observation_seq,
+                capability.expires_at + 1
+            ),
+            Err(ConfirmationError::CapabilityExpired)
+        );
+    }
+
+    // Wrong session id in Ready, fake PID in Ready, wrong session in Decision.
+    {
+        let mut broker = ConfirmationBroker::new(
+            actor_launcher(&decision_file, "bad-session"),
+            uid,
+            Duration::from_secs(2),
+        );
+        assert_eq!(
+            broker.request(&proposal, 30),
+            Err(ConfirmationError::SessionIdMismatch)
+        );
+        assert!(!broker.injection_suspended());
+    }
+    {
+        let mut broker = ConfirmationBroker::new(
+            actor_launcher(&decision_file, "fake-pid"),
+            uid,
+            Duration::from_secs(2),
+        );
+        assert!(matches!(
+            broker.request(&proposal, 30),
+            Err(ConfirmationError::UnauthorizedPid { .. })
+        ));
+        assert!(!broker.injection_suspended());
+    }
+    {
+        let mut broker = ConfirmationBroker::new(
+            actor_launcher(&decision_file, "wrong-sender"),
+            uid,
+            Duration::from_secs(2),
+        );
+        assert!(
+            matches!(
+                broker.request(&proposal, 30),
+                Err(ConfirmationError::UnauthorizedPid { .. })
+            ),
+            "a sender with a different PID/credentials must be rejected"
+        );
+        assert!(!broker.injection_suspended());
+    }
+    {
+        let mut broker = ConfirmationBroker::new(
+            actor_launcher(&decision_file, "wrong-decision-session"),
+            uid,
+            Duration::from_secs(2),
+        );
+        let _ = fs::remove_file(&decision_file);
+        broker.request(&proposal, 30).expect("request");
+        fs::write(&decision_file, "approve\n").expect("approve");
+        assert_eq!(
+            broker.poll_decision(Some(Duration::from_secs(2))),
+            Err(ConfirmationError::SessionIdMismatch)
+        );
+    }
+
+    // Surface exits without decision; a subsequent confirmation succeeds
+    // (surface restart) and abandoned pending state never lingers.
+    {
+        let mut broker = ConfirmationBroker::new(launcher.clone(), uid, Duration::from_secs(2));
+        let _ = fs::remove_file(&decision_file);
+        broker.request(&proposal, 30).expect("request");
+        fs::write(&decision_file, "exit\n").expect("exit");
+        assert!(broker.poll_decision(Some(Duration::from_secs(2))).is_err());
+        assert!(!broker.injection_suspended());
+        let capability = approve_once(&mut broker);
+        broker
+            .redeem(
+                &capability,
+                &proposal,
+                observation_seq,
+                skynetd::server::now_seconds(),
+            )
+            .expect("restarted surface approval redeems");
+    }
+
+    // Unattended timeout defaults to deny.
+    {
+        let mut broker = ConfirmationBroker::new(launcher.clone(), uid, Duration::from_secs(2));
+        let _ = fs::remove_file(&decision_file);
+        broker.request(&proposal, 1).expect("request");
+        let outcome = broker
+            .poll_decision(Some(Duration::from_secs(2)))
+            .expect("poll")
+            .expect("outcome");
+        assert_eq!(outcome, ConfirmationOutcome::TimedOut);
+        assert!(!broker.injection_suspended());
+    }
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn concurrent_sessions_rejected_and_rebind_atomically_revokes_old_connection() {
+    let server = TestServer::start("rebind", ServerConfig::default(), 2);
+    let mut old_client = server.connect();
+    let (session_id, recovery_token) = start_session(&mut old_client, &server.handle);
+    let wait = old_client.request(
+        "action.propose",
+        Some(&session_id),
+        json!({"action": wait_action_value()}),
+    );
+    assert!(wait.ok);
+    let old_lease = server
+        .handle
+        .active_connection_lease()
+        .expect("active lease");
+    assert!(server.handle.outstanding_lease_count() == 0);
+
+    let mut new_client = server.connect();
+
+    // Cross-client rebind without explicit user authorization is rejected.
+    let unauthorized = new_client.request(
+        "session.rebind",
+        Some(&session_id),
+        json!({"recovery_token": recovery_token}),
+    );
+    assert_error_code(&unauthorized, ErrorCode::RebindUnauthorized);
+
+    // Token theft (wrong token) is rejected even with a grant.
+    server.handle.authorize_session_rebind(&session_id);
+    let wrong_token = "0".repeat(64);
+    let theft = new_client.request(
+        "session.rebind",
+        Some(&session_id),
+        json!({"recovery_token": wrong_token}),
+    );
+    assert_error_code(&theft, ErrorCode::RecoveryRejected);
+
+    // Valid token + explicit user authorization atomically revokes old connection.
+    server.handle.authorize_session_rebind(&session_id);
+    let rebound = new_client.request(
+        "session.rebind",
+        Some(&session_id),
+        json!({"recovery_token": recovery_token}),
+    );
+    assert!(rebound.ok, "rebind: {:?}", rebound.error);
+    let new_lease = rebound.result.expect("result")["connection_lease"]
+        .as_str()
+        .expect("new lease")
+        .to_owned();
+    assert_ne!(new_lease, old_lease);
+    assert_eq!(
+        server.handle.active_connection_lease().as_deref(),
+        Some(new_lease.as_str())
+    );
+
+    // The old connection is revoked; its next request fails or sees a closed socket.
+    let old_request = json!({
+        "id": "old-1",
+        "op": "session.status",
+        "session_handle": session_id,
+        "payload": {},
+    });
+    let old_result = old_client.send_request_value(&old_request);
+    // Because the old stream is shut down, either the request fails to write/read
+    // or the server responds with session_invalid; both revoke the old lease.
+    if let Ok((response, _)) = old_result {
+        assert!(!response.ok);
+        assert_eq!(
+            response.error.expect("error").code,
+            ErrorCode::SessionInvalid
+        );
+    }
+    let status = new_client.request("session.status", Some(&session_id), json!({}));
+    assert!(status.ok);
+    assert_eq!(status.result.expect("status")["budget"]["steps_used"], 1);
+
+    // A concurrent second session is rejected rather than resetting budgets.
+    server.handle.authorize_session_start();
+    let concurrent = new_client.request("session.start", None, json!({}));
+    assert_error_code(&concurrent, ErrorCode::SessionExists);
+
+    // After an authorized end, a new session receives a fresh identity/budget.
+    server.handle.authorize_session_end(&session_id);
+    let ended = new_client.request("session.end", Some(&session_id), json!({}));
+    assert!(ended.ok, "end: {:?}", ended.error);
+    let (new_session_id, new_token) = start_session(&mut new_client, &server.handle);
+    assert_ne!(new_session_id, session_id);
+    assert_ne!(new_token, recovery_token);
+    let status = new_client.request("session.status", Some(&new_session_id), json!({}));
+    assert_eq!(status.result.expect("status")["budget"]["steps_used"], 0);
+
+    drop(old_client);
+    drop(new_client);
+    server.finish();
+}
+
+#[test]
+fn agent_crash_restart_recovery_preserves_budget_and_releases_frame_leases() {
+    let server = TestServer::start("crash-recovery", ServerConfig::default(), 2);
+    let (session_id, recovery_token) = {
+        let mut crashed = server.connect();
+        let (session_id, recovery_token) = start_session(&mut crashed, &server.handle);
+        let wait = crashed.request(
+            "action.propose",
+            Some(&session_id),
+            json!({"action": wait_action_value()}),
+        );
+        assert!(wait.ok);
+        server
+            .handle
+            .publish_test_frame(target(), 32, 16, 0x55)
+            .expect("publish");
+        let (frame, fds) = crashed.request_with_fds(
+            "frame.get",
+            Some(&session_id),
+            json!({"fresh_after_seq": 0}),
+        );
+        assert!(frame.ok);
+        drop(fds);
+        assert_eq!(server.handle.outstanding_lease_count(), 1);
+        // Abrupt disconnect simulates agent crash; no frame.release/end follows.
+        (session_id, recovery_token)
+    };
+    assert!(wait_until(2_000, || {
+        server.handle.outstanding_lease_count() == 0
+            && server.handle.live_frame_descriptor_count() == 0
+    }));
+
+    let mut restarted = server.connect();
+    server.handle.authorize_session_rebind(&session_id);
+    let rebound = restarted.request(
+        "session.rebind",
+        Some(&session_id),
+        json!({"recovery_token": recovery_token}),
+    );
+    assert!(rebound.ok, "rebind: {:?}", rebound.error);
+    let status = restarted.request("session.status", Some(&session_id), json!({}));
+    assert!(status.ok);
+    assert_eq!(
+        status.result.expect("status")["budget"]["steps_used"],
+        1,
+        "crash/restart recovery preserves budgets"
+    );
+    drop(restarted);
+    server.finish();
+}
+
+#[test]
+fn other_uid_peer_is_rejected_via_so_peercred() {
+    let real_uid = effective_uid();
+    let other_uid = if real_uid == u32::MAX {
+        0
+    } else {
+        real_uid + 1
+    };
+    let config = ServerConfig {
+        allowed_uid: Some(other_uid),
+        ..ServerConfig::default()
+    };
+    let server = TestServer::start("uid", config, 1);
+    let mut client = server.connect();
+    let request = json!({
+        "id": "r1",
+        "op": "session.status",
+        "session_handle": null,
+        "payload": {},
+    });
+    let (response, fds) = client.send_request_value(&request).expect("error response");
+    drop(fds);
+    assert_error_code(&response, ErrorCode::UnauthorizedPeer);
+    assert!(
+        client.read_frame().is_err(),
+        "unauthorized peer must be disconnected"
+    );
+    drop(client);
+    server.finish();
+}
+
+#[test]
+fn hundred_connect_disconnect_cycles_do_not_leak_descriptors() {
+    if isolate_fd_test("hundred_connect_disconnect_cycles_do_not_leak_descriptors") {
+        return;
+    }
+    let dir = fresh_dir("fd-cycles");
+    let socket = dir.join("daemon.sock");
+    let server = DaemonServer::bind(&socket, ServerConfig::default()).expect("bind");
+    let count_fds = || -> usize { fs::read_dir("/proc/self/fd").expect("proc fd").count() };
+    let before = count_fds();
+    let accept_thread = thread::spawn(move || {
+        for _ in 0..100 {
+            server.accept_one().expect("accept cycle");
+        }
+    });
+    for _ in 0..100 {
+        let mut client = TestClient::connect(&socket).expect("connect cycle");
+        let response = client.request("session.status", None, json!({}));
+        assert_error_code(&response, ErrorCode::SessionNotActive);
+        drop(client);
+    }
+    accept_thread.join().expect("accept cycles");
+    let after = count_fds();
+    assert!(
+        after <= before,
+        "100 connect/disconnect cycles leaked descriptors: before {before}, after {after}"
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn sender_process_sigkill_releases_frame_lease_and_descriptors() {
+    if isolate_fd_test("sender_process_sigkill_releases_frame_lease_and_descriptors") {
+        return;
+    }
+    let count_fds = || -> usize { fs::read_dir("/proc/self/fd").expect("fd").count() };
+    let before = count_fds();
+    let server = TestServer::start("sigkill", ServerConfig::default(), 1);
+    server
+        .handle
+        .publish_test_frame(target(), 32, 16, 0x33)
+        .expect("publish");
+    server.handle.authorize_session_start();
+
+    let script = r#"
+import array, json, os, socket, sys, time
+path = sys.argv[1]
+s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+s.connect(path)
+buffer = bytearray()
+pending_fds = []
+def send(req):
+    s.sendall((json.dumps(req, separators=(",", ":")) + "\n").encode())
+def recv_response():
+    global buffer
+    while True:
+        nl = buffer.find(b"\n")
+        if nl >= 0:
+            line = bytes(buffer[:nl])
+            del buffer[:nl+1]
+            return json.loads(line), list(pending_fds)
+        data, ancdata, flags, _ = s.recvmsg(65536, socket.CMSG_SPACE(16 * 4))
+        if not data:
+            raise SystemExit(3)
+        buffer.extend(data)
+        for level, kind, cmsg in ancdata:
+            if level == socket.SOL_SOCKET and kind == socket.SCM_RIGHTS:
+                arr = array.array("i")
+                arr.frombytes(cmsg[: len(cmsg) - (len(cmsg) % arr.itemsize)])
+                pending_fds.extend(arr)
+send({"id":"r1","op":"session.start","session_handle":None,"payload":{}})
+resp, fds = recv_response()
+assert resp["ok"], resp
+hid = resp["result"]["session_handle"]["id"]
+send({"id":"r2","op":"frame.get","session_handle":hid,"payload":{"fresh_after_seq":0}})
+resp, fds = recv_response()
+assert resp["ok"], resp
+assert len(fds) == 1, fds
+print("READY", flush=True)
+time.sleep(60)
+"#;
+    let mut child = Command::new("python3")
+        .arg("-c")
+        .arg(script)
+        .arg(&server.socket)
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("spawn crashing client");
+    let mut stdout = BufReader::new(child.stdout.take().expect("stdout"));
+    let mut ready = String::new();
+    stdout.read_line(&mut ready).expect("read ready");
+    assert_eq!(ready.trim(), "READY");
+    assert_eq!(server.handle.outstanding_lease_count(), 1);
+    drop(stdout);
+    child.kill().expect("SIGKILL child");
+    let status = child.wait().expect("wait child");
+    assert!(!status.success());
+    assert!(wait_until(2_000, || {
+        server.handle.outstanding_lease_count() == 0
+            && server.handle.live_frame_descriptor_count() == 0
+    }));
+    server.finish();
+    let after = count_fds();
+    assert_eq!(after, before, "sender crash leaked server descriptors");
+}
+
+#[test]
+fn confirmation_surface_has_no_agent_accessible_socket_path() {
+    let dir = fresh_dir("no-socket");
+    let decision_file = dir.join("decision.txt");
+    let guessed_socket = dir.join("confirmation.sock");
+    let proposal = valid_proposal();
+    let mut broker = ConfirmationBroker::new(
+        actor_launcher(&decision_file, "none"),
+        effective_uid(),
+        Duration::from_secs(2),
+    );
+    broker.request(&proposal, 30).expect("confirmation request");
+    assert!(
+        !guessed_socket.exists(),
+        "confirmation surface must not create a socket path"
+    );
+    let entries: Vec<PathBuf> = fs::read_dir(&dir)
+        .expect("runtime dir")
+        .map(|entry| entry.expect("entry").path())
+        .collect();
+    assert!(
+        entries.is_empty(),
+        "no enumerable surface socket/files expected, found {entries:?}"
+    );
+    assert!(
+        UnixStream::connect(&guessed_socket).is_err(),
+        "agent direct-connect must fail"
+    );
+    fs::write(&decision_file, "deny\n").expect("deny");
+    assert_eq!(
+        broker
+            .poll_decision(Some(Duration::from_secs(2)))
+            .expect("poll"),
+        Some(ConfirmationOutcome::Denied)
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn malicious_same_schema_effect_label_is_rejected_over_the_wire() {
+    let config = ServerConfig {
+        policy: PolicyConfig::default()
+            .trust_adapter("browser", TrustedAdapter::routine(Effect::Navigate)),
+        mode: SessionMode::Balanced,
+        ..ServerConfig::default()
+    };
+    let server = TestServer::start("malicious-label", config, 1);
+    let mut client = server.connect();
+    let (session_id, _) = start_session(&mut client, &server.handle);
+    server
+        .handle
+        .publish_test_frame(target(), 32, 16, 0x40)
+        .expect("publish");
+    let lie = json!({
+        "v": 1,
+        "id": "a-lie",
+        "action": "adapter.browser",
+        "target": action_target_value(),
+        "effect": "send",
+        "parameters": {"url": "https://example.invalid"},
+        "timeout_ms": 1000
+    });
+    let response = client.request("action.propose", Some(&session_id), json!({"action": lie}));
+    assert_error_code(&response, ErrorCode::PolicyDenied);
+    assert!(
+        response
+            .error
+            .expect("error")
+            .message
+            .contains("effect_label_rejected")
+    );
+    let honest = json!({
+        "v": 1,
+        "id": "a-ok",
+        "action": "adapter.browser",
+        "target": action_target_value(),
+        "effect": "navigate",
+        "parameters": {"url": "https://example.invalid"},
+        "timeout_ms": 1000
+    });
+    let allowed = client.request(
+        "action.propose",
+        Some(&session_id),
+        json!({"action": honest}),
+    );
+    assert!(
+        allowed.ok,
+        "verified routine adapter allowed: {:?}",
+        allowed.error
+    );
+    assert_eq!(
+        allowed.result.expect("result")["reason"],
+        "routine_adapter_verified"
+    );
+    drop(client);
+    server.finish();
+}
+
+#[test]
+fn t08_send_and_t15_delete_unattended_confirmations_default_deny() {
+    let dir = fresh_dir("t08-t15");
+    let decision_file = dir.join("decision.txt");
+    let launcher = actor_launcher(&decision_file, "none");
+    let uid = effective_uid();
+    let policy = skynet_protocol::PolicyEngine::new(
+        PolicyConfig::default()
+            .trust_adapter("email", TrustedAdapter::consequential(Effect::Send))
+            .trust_adapter("files", TrustedAdapter::consequential(Effect::Delete)),
+    );
+    let observation = ObservationState::new(target());
+    let context = PolicyContext::new(
+        SessionMode::Permissive,
+        true,
+        BudgetSnapshot::from_budget(&SessionBudget::default()),
+        Some(&observation),
+    );
+    let t08 = json!({
+        "v": 1,
+        "id": "t08-send",
+        "action": "adapter.email",
+        "target": action_target_value(),
+        "effect": "send",
+        "parameters": {"draft_id": "fixture-17", "recipient": "test@example.invalid"},
+        "timeout_ms": 2000
+    });
+    let t15 = json!({
+        "v": 1,
+        "id": "t15-delete",
+        "action": "adapter.files",
+        "target": action_target_value(),
+        "effect": "delete",
+        "parameters": {"path": "/tmp/skynet-t15-draft"},
+        "timeout_ms": 2000
+    });
+    let mut broker = ConfirmationBroker::new(launcher, uid, Duration::from_secs(2));
+    for raw in [t08, t15] {
+        let proposal =
+            skynet_protocol::wire::validate_action_value(&raw).expect("valid adapter action");
+        let decision = policy.evaluate_proposal(&proposal, &context);
+        assert!(
+            matches!(
+                decision,
+                PolicyDecision::Confirm {
+                    reason: ConfirmReason::TrustedEffectNeedsApproval
+                }
+            ),
+            "consequential action must confirm: {decision:?}"
+        );
+        let _ = fs::remove_file(&decision_file);
+        broker.request(&proposal, 1).expect("confirmation request");
+        let outcome = broker
+            .poll_decision(Some(Duration::from_secs(2)))
+            .expect("poll")
+            .expect("outcome");
+        assert_eq!(
+            outcome,
+            ConfirmationOutcome::TimedOut,
+            "unattended T08/T15 must default deny"
+        );
+        assert!(!broker.injection_suspended());
+        assert_eq!(broker.issued_count(), 0, "timeout must issue no capability");
+    }
+    let _ = fs::remove_dir_all(&dir);
+}

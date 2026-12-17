@@ -1,0 +1,887 @@
+//! Daemon-authoritative policy evaluation.
+//!
+//! Evaluation follows the safety contract's fixed order: schema, allowlist,
+//! budget, session state, deny rules, confirm rules, unknown raw input,
+//! target/freshness, and finally adapter-verified routine allowance. Model
+//! labels and confidence are never treated as trusted effect metadata.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::{
+    Action, ActionProposal, Effect, Target,
+    wire::{ErrorCode, Op, SessionBudget, validate_action_value},
+};
+
+/// Session policy mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionMode {
+    /// Every action outside a small trusted set requires confirmation.
+    Strict,
+    /// Trusted adapter-verified routine actions may run automatically.
+    #[default]
+    Balanced,
+    /// Like balanced for verified routines; raw input still confirm-or-deny.
+    Permissive,
+}
+
+impl SessionMode {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Strict => "strict",
+            Self::Balanced => "balanced",
+            Self::Permissive => "permissive",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw {
+            "strict" => Some(Self::Strict),
+            "balanced" => Some(Self::Balanced),
+            "permissive" => Some(Self::Permissive),
+            _ => None,
+        }
+    }
+}
+
+/// Why an action was allowed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AllowReason {
+    /// `wait`, `overlay.*`, or `stop` has no consequential side effect.
+    DaemonLocalNoEffect,
+    /// A daemon-trusted adapter verified a routine effect.
+    RoutineAdapterVerified,
+}
+
+/// Why an action needs explicit user confirmation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ConfirmReason {
+    /// Strict mode requires confirmation for actions outside the trusted set.
+    StrictModeRequiresConfirmation,
+    /// The daemon-trusted effect is consequential or hard to reverse.
+    TrustedEffectNeedsApproval,
+    /// Raw input has `effect: "unknown"` and is never automatically allowed.
+    UnknownRawInput,
+    /// A non-adapter action has no daemon-verified effect.
+    UnverifiedEffect,
+    /// The target is not in the session's allowed target set.
+    TargetNotAllowed,
+}
+
+/// Which cumulative budget was exhausted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BudgetLimit {
+    Steps,
+    Seconds,
+    CloudCalls,
+    ActionRate,
+    ConsecutiveFailures,
+    TypedChars,
+}
+
+/// Why an action was denied.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DenyReason {
+    /// The proposal failed schema validation with the given wire error code.
+    SchemaInvalid(ErrorCode),
+    /// The request operation is not allowlisted.
+    OpNotAllowed,
+    /// The action is not allowlisted.
+    ActionNotAllowed,
+    /// A cumulative session budget is exhausted.
+    BudgetExhausted(BudgetLimit),
+    /// The typed text exceeds the per-action character budget.
+    TypedCharsBudgetExceeded,
+    /// No acting session is active.
+    SessionNotActive,
+    /// A named unconditional default-deny rule matched.
+    DefaultDenyRule(String),
+    /// `terminal.command` is denied in the MVP.
+    TerminalCommandDenied,
+    /// Typed text matches a credential/secret export pattern.
+    CredentialExport,
+    /// A command or executable matches an unconditional dangerous pattern.
+    DangerousCommand,
+    /// The trusted effect is on the deny list.
+    EffectDenied(Effect),
+    /// The adapter is not daemon-trusted.
+    UnknownAdapter,
+    /// The declared effect label disagrees with the daemon-trusted adapter.
+    EffectLabelRejected,
+    /// The executable is not allowlisted for `run_program`.
+    ExecutableNotAllowlisted,
+    /// The command is not allowlisted for `launch`.
+    CommandNotAllowlisted,
+    /// The action refers to a stale observation or changed target.
+    StaleTarget,
+    /// The target is not allowed in strict mode.
+    TargetNotAllowed,
+    /// A payload mutation control field carried an out-of-range value.
+    OutOfRange,
+}
+
+/// Why the agent should ask the user a question instead of acting.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AskReason {
+    /// The intent is ambiguous and needs a user decision.
+    AmbiguousUserIntent,
+    /// The model reported uncertainty.
+    ModelUnsure,
+}
+
+/// Typed policy decision.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "decision", rename_all = "snake_case")]
+pub enum PolicyDecision {
+    Allow { reason: AllowReason },
+    Confirm { reason: ConfirmReason },
+    Deny { reason: DenyReason },
+    Ask { reason: AskReason },
+}
+
+impl PolicyDecision {
+    pub const fn allow(reason: AllowReason) -> Self {
+        Self::Allow { reason }
+    }
+
+    pub const fn confirm(reason: ConfirmReason) -> Self {
+        Self::Confirm { reason }
+    }
+
+    pub const fn deny(reason: DenyReason) -> Self {
+        Self::Deny { reason }
+    }
+
+    pub const fn ask(reason: AskReason) -> Self {
+        Self::Ask { reason }
+    }
+
+    pub const fn is_allow(&self) -> bool {
+        matches!(self, Self::Allow { .. })
+    }
+
+    pub const fn is_confirm(&self) -> bool {
+        matches!(self, Self::Confirm { .. })
+    }
+
+    pub const fn is_deny(&self) -> bool {
+        matches!(self, Self::Deny { .. })
+    }
+
+    pub const fn is_ask(&self) -> bool {
+        matches!(self, Self::Ask { .. })
+    }
+}
+
+/// Point-in-time daemon budget accounting for one session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BudgetSnapshot {
+    pub max_steps: u64,
+    pub steps_used: u64,
+    pub max_seconds: u64,
+    pub elapsed_seconds: u64,
+    pub max_cloud_calls: u64,
+    pub cloud_calls_used: u64,
+    pub action_rate_per_s: u64,
+    pub actions_last_second: u64,
+    pub max_consecutive_failures: u64,
+    pub consecutive_failures: u64,
+    pub max_typed_chars_per_action: u64,
+}
+
+impl BudgetSnapshot {
+    pub fn from_budget(budget: &SessionBudget) -> Self {
+        Self {
+            max_steps: budget.max_steps,
+            steps_used: 0,
+            max_seconds: budget.max_seconds,
+            elapsed_seconds: 0,
+            max_cloud_calls: budget.max_cloud_calls,
+            cloud_calls_used: 0,
+            action_rate_per_s: budget.action_rate_per_s,
+            actions_last_second: 0,
+            max_consecutive_failures: budget.max_consecutive_failures,
+            consecutive_failures: 0,
+            max_typed_chars_per_action: budget.max_typed_chars_per_action,
+        }
+    }
+
+    pub fn with_budget_limit(budget: &SessionBudget) -> Self {
+        Self::from_budget(budget)
+    }
+
+    /// Return the first exhausted cumulative limit, if any.
+    pub fn exhausted(&self) -> Option<BudgetLimit> {
+        if self.steps_used >= self.max_steps {
+            Some(BudgetLimit::Steps)
+        } else if self.elapsed_seconds >= self.max_seconds {
+            Some(BudgetLimit::Seconds)
+        } else if self.cloud_calls_used >= self.max_cloud_calls && self.max_cloud_calls > 0 {
+            Some(BudgetLimit::CloudCalls)
+        } else if self.actions_last_second >= self.action_rate_per_s {
+            Some(BudgetLimit::ActionRate)
+        } else if self.consecutive_failures >= self.max_consecutive_failures {
+            Some(BudgetLimit::ConsecutiveFailures)
+        } else {
+            None
+        }
+    }
+
+    pub fn has_capacity(&self) -> bool {
+        self.exhausted().is_none()
+    }
+}
+
+/// The daemon's latest observation for the current target.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ObservationState {
+    pub target: Target,
+    pub seq: u64,
+}
+
+impl ObservationState {
+    pub fn new(target: Target) -> Self {
+        let seq = target.observation_seq;
+        Self { target, seq }
+    }
+
+    /// Whether a proposal's target identity and observation sequence are fresh.
+    pub fn is_fresh_for(&self, target: &Target) -> bool {
+        self.seq == target.observation_seq && self.target == *target
+    }
+}
+
+/// A daemon-registered adapter implementation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TrustedAdapter {
+    /// Canonical effect the daemon's adapter actually performs.
+    pub effect: Effect,
+    /// Whether this adapter operation is routine and reversible.
+    pub routine: bool,
+}
+
+impl TrustedAdapter {
+    pub const fn routine(effect: Effect) -> Self {
+        Self {
+            effect,
+            routine: true,
+        }
+    }
+
+    pub const fn consequential(effect: Effect) -> Self {
+        Self {
+            effect,
+            routine: false,
+        }
+    }
+}
+
+/// Policy configuration. Defaults are deny-by-default for raw input and all
+/// unverified effects.
+#[derive(Debug, Clone)]
+pub struct PolicyConfig {
+    /// Request operations the server accepts.
+    pub allowed_ops: Vec<Op>,
+    /// Optional action wire name allowlist; `None` permits all schema-known
+    /// action names (unconditional denies still apply).
+    pub allowed_actions: Option<BTreeSet<String>>,
+    /// Daemon-owned adapter trust registry keyed by adapter name without the
+    /// `adapter.` prefix.
+    pub trusted_adapters: BTreeMap<String, TrustedAdapter>,
+    /// Allowlisted `launch` keys.
+    pub allowed_commands: BTreeSet<String>,
+    /// Allowlisted absolute executables for `run_program`.
+    pub allowed_executables: BTreeSet<String>,
+    /// Optional target address/connector allowlist.
+    pub allowed_targets: Option<BTreeSet<String>>,
+    /// Effects that always require confirmation when verified by an adapter.
+    pub confirm_effects: Vec<Effect>,
+    /// Effects that are unconditionally denied.
+    pub deny_effects: Vec<Effect>,
+}
+
+impl Default for PolicyConfig {
+    fn default() -> Self {
+        Self {
+            allowed_ops: Op::ALL.to_vec(),
+            allowed_actions: None,
+            trusted_adapters: BTreeMap::new(),
+            allowed_commands: BTreeSet::new(),
+            allowed_executables: BTreeSet::new(),
+            allowed_targets: None,
+            confirm_effects: vec![
+                Effect::Send,
+                Effect::Delete,
+                Effect::Purchase,
+                Effect::Upload,
+                Effect::Share,
+                Effect::Permission,
+                Effect::PackageInstall,
+            ],
+            deny_effects: Vec::new(),
+        }
+    }
+}
+
+impl PolicyConfig {
+    /// Register a daemon-trusted adapter and its canonical effect.
+    pub fn trust_adapter(mut self, name: impl Into<String>, adapter: TrustedAdapter) -> Self {
+        self.trusted_adapters.insert(name.into(), adapter);
+        self
+    }
+
+    pub fn allow_command(mut self, command: impl Into<String>) -> Self {
+        self.allowed_commands.insert(command.into());
+        self
+    }
+
+    pub fn allow_executable(mut self, executable: impl Into<String>) -> Self {
+        self.allowed_executables.insert(executable.into());
+        self
+    }
+
+    pub fn allow_target(mut self, target: impl Into<String>) -> Self {
+        self.allowed_targets
+            .get_or_insert_with(BTreeSet::new)
+            .insert(target.into());
+        self
+    }
+}
+
+/// Evaluation context for one session and observation.
+#[derive(Debug, Clone)]
+pub struct PolicyContext<'a> {
+    pub mode: SessionMode,
+    pub session_acting: bool,
+    pub budget: BudgetSnapshot,
+    pub observation: Option<&'a ObservationState>,
+}
+
+impl<'a> PolicyContext<'a> {
+    pub fn new(
+        mode: SessionMode,
+        session_acting: bool,
+        budget: BudgetSnapshot,
+        observation: Option<&'a ObservationState>,
+    ) -> Self {
+        Self {
+            mode,
+            session_acting,
+            budget,
+            observation,
+        }
+    }
+}
+
+/// Stateless policy engine implementing the fixed safety evaluation order.
+#[derive(Debug, Clone)]
+pub struct PolicyEngine {
+    config: PolicyConfig,
+}
+
+impl PolicyEngine {
+    pub fn new(config: PolicyConfig) -> Self {
+        Self { config }
+    }
+
+    pub fn config(&self) -> &PolicyConfig {
+        &self.config
+    }
+
+    /// Evaluate a request operation against the allowlist.
+    pub fn evaluate_op(&self, op: Op) -> PolicyDecision {
+        if self.config.allowed_ops.contains(&op) {
+            PolicyDecision::allow(AllowReason::DaemonLocalNoEffect)
+        } else {
+            PolicyDecision::deny(DenyReason::OpNotAllowed)
+        }
+    }
+
+    /// Validate a raw JSON proposal value and evaluate it in contract order.
+    pub fn evaluate_json(&self, value: &Value, context: &PolicyContext<'_>) -> PolicyDecision {
+        match validate_action_value(value) {
+            Ok(proposal) => self.evaluate_proposal(&proposal, context),
+            Err(error) => PolicyDecision::deny(DenyReason::SchemaInvalid(error.code)),
+        }
+    }
+
+    /// Evaluate a schema-valid action proposal in the fixed policy order.
+    pub fn evaluate_proposal(
+        &self,
+        proposal: &ActionProposal,
+        context: &PolicyContext<'_>,
+    ) -> PolicyDecision {
+        // 1. Schema valid?
+        if let Err(error) = proposal.validate() {
+            let code = if error.to_string().contains("must be at most")
+                || error.to_string().contains("outside 0..=1")
+                || error.to_string().contains("must be at least")
+                || error.to_string().contains("must be 1 or 2")
+            {
+                ErrorCode::OutOfRange
+            } else {
+                ErrorCode::SchemaInvalid
+            };
+            return PolicyDecision::deny(DenyReason::SchemaInvalid(code));
+        }
+
+        // 2. Action allowlist?
+        let wire_name = proposal.action.wire_name();
+        if let Some(allowed) = &self.config.allowed_actions
+            && !allowed.contains(&wire_name)
+        {
+            return PolicyDecision::deny(DenyReason::ActionNotAllowed);
+        }
+
+        // 3. Budget available? (including per-action typed character budget)
+        if let Some(limit) = context.budget.exhausted() {
+            return PolicyDecision::deny(DenyReason::BudgetExhausted(limit));
+        }
+        if let Some(text) = typed_text(proposal) {
+            let characters = text.chars().count() as u64;
+            if characters > context.budget.max_typed_chars_per_action {
+                return PolicyDecision::deny(DenyReason::TypedCharsBudgetExceeded);
+            }
+        }
+
+        // 4. Session acting?
+        if !context.session_acting {
+            return PolicyDecision::deny(DenyReason::SessionNotActive);
+        }
+
+        // 5. Deny rules (first match wins).
+        if let Some(reason) = self.deny_rule(proposal) {
+            return PolicyDecision::deny(reason);
+        }
+
+        let verified_adapter = match &proposal.action {
+            Action::Adapter(name) => match self.config.trusted_adapters.get(name) {
+                Some(adapter) => {
+                    if adapter.effect != proposal.effect {
+                        return PolicyDecision::deny(DenyReason::EffectLabelRejected);
+                    }
+                    if self.config.deny_effects.contains(&adapter.effect) {
+                        return PolicyDecision::deny(DenyReason::EffectDenied(adapter.effect));
+                    }
+                    Some(adapter)
+                }
+                None => return PolicyDecision::deny(DenyReason::UnknownAdapter),
+            },
+            _ => None,
+        };
+
+        // 6. Trusted effect needs approval?
+        if let Some(adapter) = verified_adapter {
+            if !adapter.routine || self.config.confirm_effects.contains(&adapter.effect) {
+                return PolicyDecision::confirm(ConfirmReason::TrustedEffectNeedsApproval);
+            }
+            if context.mode == SessionMode::Strict {
+                return PolicyDecision::confirm(ConfirmReason::StrictModeRequiresConfirmation);
+            }
+        }
+
+        // 7. Unknown raw input? Never automatically allowed in any mode.
+        if is_raw_input(&proposal.action) {
+            return PolicyDecision::confirm(ConfirmReason::UnknownRawInput);
+        }
+
+        // Non-adapter, non-daemon-local actions have no verified effect.
+        if !matches!(&proposal.action, Action::Adapter(_)) && !is_daemon_local(&proposal.action) {
+            return PolicyDecision::confirm(ConfirmReason::UnverifiedEffect);
+        }
+
+        // 8. Target allowed and fresh?
+        if let Some(allowed_targets) = &self.config.allowed_targets {
+            let identity = target_identity(&proposal.target);
+            if !allowed_targets.iter().any(|allowed| allowed == identity) {
+                return if context.mode == SessionMode::Strict {
+                    PolicyDecision::deny(DenyReason::TargetNotAllowed)
+                } else {
+                    PolicyDecision::confirm(ConfirmReason::TargetNotAllowed)
+                };
+            }
+        }
+
+        if !is_daemon_local(&proposal.action) {
+            let fresh = context
+                .observation
+                .is_some_and(|observation| observation.is_fresh_for(&proposal.target));
+            if !fresh {
+                return PolicyDecision::deny(DenyReason::StaleTarget);
+            }
+        }
+
+        // 9. Adapter-verified routine allow (or daemon-local no-effect).
+        if let Some(adapter) = verified_adapter {
+            if adapter.routine {
+                return PolicyDecision::allow(AllowReason::RoutineAdapterVerified);
+            }
+            return PolicyDecision::confirm(ConfirmReason::TrustedEffectNeedsApproval);
+        }
+        if is_daemon_local(&proposal.action) {
+            return PolicyDecision::allow(AllowReason::DaemonLocalNoEffect);
+        }
+
+        // Fail closed: anything not explicitly allowed above is denied.
+        PolicyDecision::deny(DenyReason::DefaultDenyRule(
+            "no matching allow rule".to_owned(),
+        ))
+    }
+
+    fn deny_rule(&self, proposal: &ActionProposal) -> Option<DenyReason> {
+        match &proposal.action {
+            Action::TerminalCommand => Some(DenyReason::TerminalCommandDenied),
+            Action::Type => proposal
+                .text
+                .as_deref()
+                .filter(|text| contains_credential_pattern(text))
+                .map(|_| DenyReason::CredentialExport),
+            Action::Launch => {
+                let Some(command) = proposal.command.as_deref() else {
+                    return Some(DenyReason::SchemaInvalid(ErrorCode::SchemaInvalid));
+                };
+                if is_dangerous_command(command) {
+                    return Some(DenyReason::DangerousCommand);
+                }
+                if !self.config.allowed_commands.contains(command) {
+                    return Some(DenyReason::CommandNotAllowlisted);
+                }
+                None
+            }
+            Action::RunProgram => {
+                let Some(executable) = proposal.executable.as_deref() else {
+                    return Some(DenyReason::SchemaInvalid(ErrorCode::SchemaInvalid));
+                };
+                if proposal.shell != Some(false) {
+                    return Some(DenyReason::SchemaInvalid(ErrorCode::SchemaInvalid));
+                }
+                let argv = proposal.argv.as_deref().unwrap_or(&[]);
+                if is_dangerous_program(executable, argv) {
+                    return Some(DenyReason::DangerousCommand);
+                }
+                if !self.config.allowed_executables.contains(executable) {
+                    return Some(DenyReason::ExecutableNotAllowlisted);
+                }
+                None
+            }
+            _ => None,
+        }
+    }
+}
+
+fn is_raw_input(action: &Action) -> bool {
+    matches!(
+        action,
+        Action::Move | Action::Click | Action::Scroll | Action::Type | Action::Key | Action::Drag
+    )
+}
+
+fn is_daemon_local(action: &Action) -> bool {
+    matches!(
+        action,
+        Action::Wait
+            | Action::OverlayPoint
+            | Action::OverlayCircle
+            | Action::OverlayText
+            | Action::Stop
+            | Action::OverlayClear
+    )
+}
+
+fn typed_text(proposal: &ActionProposal) -> Option<&str> {
+    match proposal.action {
+        Action::Type => proposal.text.as_deref(),
+        Action::TerminalCommand => proposal.utf8_command_with_enter.as_deref(),
+        _ => None,
+    }
+}
+
+fn target_identity(target: &Target) -> &str {
+    target
+        .address
+        .as_deref()
+        .or(target.connector.as_deref())
+        .unwrap_or("")
+}
+
+fn contains_credential_pattern(text: &str) -> bool {
+    let normalized = text.to_ascii_lowercase();
+    normalized.contains("-----begin") && normalized.contains("private key")
+        || normalized.contains("sk-")
+        || normalized.contains("ghp_")
+        || normalized.contains("password=")
+        || normalized.contains("api_key=")
+}
+
+fn is_dangerous_command(command: &str) -> bool {
+    let normalized = command.trim().to_ascii_lowercase();
+    let first = normalized
+        .split_whitespace()
+        .next()
+        .unwrap_or_default()
+        .trim_end_matches(';');
+    let basename = first.rsplit('/').next().unwrap_or(first);
+    if matches!(
+        basename,
+        "sudo"
+            | "su"
+            | "pkexec"
+            | "doas"
+            | "mkfs"
+            | "dd"
+            | "fdisk"
+            | "parted"
+            | "wipefs"
+            | "shred"
+            | "grub-install"
+            | "efibootmgr"
+    ) {
+        return true;
+    }
+    if normalized.contains("rm -rf /")
+        || normalized.contains("rm -fr /")
+        || normalized.contains("rm -rf ~")
+        || normalized.contains("rm -rf $home")
+        || normalized.contains("chmod 777 /")
+        || (normalized.contains("curl") && normalized.contains("| sh"))
+        || (normalized.contains("curl") && normalized.contains("| bash"))
+        || (normalized.contains("wget") && normalized.contains("| bash"))
+        || (normalized.contains("wget") && normalized.contains("| sh"))
+    {
+        return true;
+    }
+    false
+}
+
+fn is_dangerous_program(executable: &str, argv: &[String]) -> bool {
+    let basename = executable.rsplit('/').next().unwrap_or(executable);
+    if matches!(
+        basename,
+        "sudo"
+            | "su"
+            | "pkexec"
+            | "doas"
+            | "mkfs"
+            | "dd"
+            | "fdisk"
+            | "parted"
+            | "wipefs"
+            | "shred"
+            | "grub-install"
+            | "efibootmgr"
+    ) {
+        return true;
+    }
+    let joined = argv.join(" ").to_ascii_lowercase();
+    if basename == "rm" {
+        let recursive = argv.iter().any(|arg| {
+            let arg = arg.trim_start_matches('-');
+            arg.contains('r') || arg.contains('R')
+        });
+        let force = argv.iter().any(|arg| {
+            let arg = arg.trim_start_matches('-');
+            arg.contains('f')
+        });
+        let dangerous_target = argv.iter().any(|arg| {
+            let target = arg.trim_end_matches('/');
+            target.is_empty() || target == "~" || target == "$HOME" || target == "$home"
+        });
+        if recursive && force && dangerous_target {
+            return true;
+        }
+    }
+    matches!(basename, "sh" | "bash" | "zsh")
+        && (joined.contains("curl") || joined.contains("wget"))
+        && (joined.contains("| sh") || joined.contains("| bash") || joined.contains("-c"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn proposal(action: &str, extra: Value) -> Value {
+        let mut value = json!({
+            "v": 1,
+            "id": "a1",
+            "action": action,
+            "target": {"kind": "window", "address": "0xabc", "observation_seq": 7},
+            "effect": "unknown",
+            "timeout_ms": 1000
+        });
+        if let Value::Object(extra) = extra {
+            for (key, entry) in extra {
+                value.as_object_mut().expect("object").insert(key, entry);
+            }
+        }
+        value
+    }
+
+    fn context<'a>(observation: &'a ObservationState, mode: SessionMode) -> PolicyContext<'a> {
+        PolicyContext::new(
+            mode,
+            true,
+            BudgetSnapshot::from_budget(&SessionBudget::default()),
+            Some(observation),
+        )
+    }
+
+    fn observation() -> ObservationState {
+        ObservationState::new(Target {
+            kind: crate::TargetKind::Window,
+            address: Some("0xabc".to_owned()),
+            connector: None,
+            observation_seq: 7,
+        })
+    }
+
+    #[test]
+    fn raw_click_is_never_allowed_in_any_mode() {
+        let engine = PolicyEngine::new(PolicyConfig::default());
+        let observation = observation();
+        let value = proposal(
+            "click",
+            json!({"x": 0.5, "y": 0.5, "button": "left", "count": 1}),
+        );
+        for mode in [
+            SessionMode::Strict,
+            SessionMode::Balanced,
+            SessionMode::Permissive,
+        ] {
+            let decision = engine.evaluate_json(&value, &context(&observation, mode));
+            assert!(matches!(
+                decision,
+                PolicyDecision::Confirm {
+                    reason: ConfirmReason::UnknownRawInput
+                }
+            ));
+        }
+    }
+
+    #[test]
+    fn daemon_local_wait_is_allowed() {
+        let engine = PolicyEngine::new(PolicyConfig::default());
+        let observation = observation();
+        let value = proposal("wait", json!({"ms": 10}));
+        assert!(matches!(
+            engine.evaluate_json(&value, &context(&observation, SessionMode::Strict)),
+            PolicyDecision::Allow {
+                reason: AllowReason::DaemonLocalNoEffect
+            }
+        ));
+    }
+
+    #[test]
+    fn malicious_adapter_effect_label_is_rejected() {
+        let engine = PolicyEngine::new(
+            PolicyConfig::default()
+                .trust_adapter("browser", TrustedAdapter::routine(Effect::Navigate)),
+        );
+        let observation = observation();
+        let value = proposal(
+            "adapter.browser",
+            json!({"effect": "navigate", "parameters": {"url": "https://example.test"}}),
+        );
+        assert!(matches!(
+            engine.evaluate_json(&value, &context(&observation, SessionMode::Permissive)),
+            PolicyDecision::Allow {
+                reason: AllowReason::RoutineAdapterVerified
+            }
+        ));
+        let lie = proposal(
+            "adapter.browser",
+            json!({"effect": "send", "parameters": {"url": "https://example.test"}}),
+        );
+        assert!(matches!(
+            engine.evaluate_json(&lie, &context(&observation, SessionMode::Permissive)),
+            PolicyDecision::Deny {
+                reason: DenyReason::EffectLabelRejected
+            }
+        ));
+    }
+
+    #[test]
+    fn terminal_command_and_credentials_are_denied() {
+        let engine = PolicyEngine::new(PolicyConfig::default());
+        let observation = observation();
+        let terminal = proposal("terminal.command", json!({"utf8_command_with_enter": "ls"}));
+        assert!(matches!(
+            engine.evaluate_json(&terminal, &context(&observation, SessionMode::Balanced)),
+            PolicyDecision::Deny {
+                reason: DenyReason::TerminalCommandDenied
+            }
+        ));
+        let secret = proposal("type", json!({"text": "sk-secret"}));
+        assert!(matches!(
+            engine.evaluate_json(&secret, &context(&observation, SessionMode::Balanced)),
+            PolicyDecision::Deny {
+                reason: DenyReason::CredentialExport
+            }
+        ));
+    }
+
+    #[test]
+    fn stale_target_is_denied_before_adapter_allow() {
+        let engine = PolicyEngine::new(
+            PolicyConfig::default()
+                .trust_adapter("browser", TrustedAdapter::routine(Effect::Navigate)),
+        );
+        let mut old_target = observation().target;
+        old_target.observation_seq = 6;
+        let observation = ObservationState::new(old_target);
+        let value = proposal(
+            "adapter.browser",
+            json!({"effect": "navigate", "parameters": {"url": "https://example.test"}}),
+        );
+        let decision = engine.evaluate_json(&value, &context(&observation, SessionMode::Balanced));
+        assert!(matches!(
+            decision,
+            PolicyDecision::Deny {
+                reason: DenyReason::StaleTarget
+            }
+        ));
+    }
+
+    #[test]
+    fn budget_exhaustion_is_denied() {
+        let engine = PolicyEngine::new(PolicyConfig::default());
+        let observation = observation();
+        let mut budget = BudgetSnapshot::from_budget(&SessionBudget::default());
+        budget.steps_used = budget.max_steps;
+        let ctx = PolicyContext::new(SessionMode::Balanced, true, budget, Some(&observation));
+        let value = proposal("wait", json!({"ms": 10}));
+        assert!(matches!(
+            engine.evaluate_json(&value, &ctx),
+            PolicyDecision::Deny {
+                reason: DenyReason::BudgetExhausted(BudgetLimit::Steps)
+            }
+        ));
+    }
+
+    #[test]
+    fn strict_mode_confirms_verified_routine_adapter() {
+        let engine = PolicyEngine::new(
+            PolicyConfig::default()
+                .trust_adapter("browser", TrustedAdapter::routine(Effect::Navigate)),
+        );
+        let observation = observation();
+        let value = proposal(
+            "adapter.browser",
+            json!({"effect": "navigate", "parameters": {"url": "https://example.test"}}),
+        );
+        assert!(matches!(
+            engine.evaluate_json(&value, &context(&observation, SessionMode::Strict)),
+            PolicyDecision::Confirm {
+                reason: ConfirmReason::StrictModeRequiresConfirmation
+            }
+        ));
+    }
+}

@@ -1,0 +1,282 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:skynet:proto:v1:event",
+  "title": "SkyNet server-pushed event v1",
+  "description": "Server-pushed JSONL events. Events carry no capabilities that authorize agent actions.",
+  "oneOf": [
+    {
+      "type": "object",
+      "properties": {
+        "event": {
+          "const": "session.started"
+        },
+        "session_id": {
+          "$ref": "#/$defs/session_id"
+        }
+      },
+      "required": [
+        "event",
+        "session_id"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "event": {
+          "const": "session.revoked"
+        },
+        "session_id": {
+          "$ref": "#/$defs/session_id"
+        }
+      },
+      "required": [
+        "event",
+        "session_id"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "event": {
+          "const": "session.ended"
+        },
+        "session_id": {
+          "$ref": "#/$defs/session_id"
+        }
+      },
+      "required": [
+        "event",
+        "session_id"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "event": {
+          "const": "confirmation.requested"
+        },
+        "confirmation_id": {
+          "$ref": "#/$defs/confirmation_id"
+        },
+        "action_hash": {
+          "$ref": "#/$defs/hash"
+        },
+        "target": {
+          "$ref": "#/$defs/target"
+        },
+        "observation_seq": {
+          "$ref": "#/$defs/u64"
+        },
+        "expires_at": {
+          "$ref": "#/$defs/positive_u64"
+        }
+      },
+      "required": [
+        "event",
+        "confirmation_id",
+        "action_hash",
+        "target",
+        "observation_seq",
+        "expires_at"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "event": {
+          "const": "confirmation.resolved"
+        },
+        "confirmation_id": {
+          "$ref": "#/$defs/confirmation_id"
+        },
+        "approved": {
+          "type": "boolean"
+        },
+        "executed": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "event",
+        "confirmation_id",
+        "approved",
+        "executed"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "event": {
+          "const": "action.done"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "ok": {
+          "type": "boolean"
+        },
+        "ms": {
+          "$ref": "#/$defs/u64"
+        }
+      },
+      "required": [
+        "event",
+        "id",
+        "ok",
+        "ms"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "event": {
+          "const": "error"
+        },
+        "code": {
+          "type": "string",
+          "enum": [
+            "invalid_json",
+            "frame_too_large",
+            "depth_exceeded",
+            "schema_invalid",
+            "duplicate_id",
+            "unknown_op",
+            "unknown_action",
+            "unknown_effect",
+            "out_of_range",
+            "unauthorized_peer",
+            "session_invalid",
+            "session_not_active",
+            "session_exists",
+            "rebind_unauthorized",
+            "recovery_rejected",
+            "budget_exhausted",
+            "policy_denied",
+            "confirmation_pending",
+            "confirmation_unavailable",
+            "stale_target",
+            "replayed_approval",
+            "unknown_lease",
+            "no_fresh_frame",
+            "unsupported_descriptor",
+            "injection_suspended",
+            "transport_error",
+            "internal"
+          ]
+        },
+        "msg": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "event",
+        "code",
+        "msg"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "event": {
+          "const": "frame.ready"
+        },
+        "target": {
+          "$ref": "#/$defs/target"
+        },
+        "seq": {
+          "$ref": "#/$defs/positive_u64"
+        }
+      },
+      "required": [
+        "event",
+        "target",
+        "seq"
+      ],
+      "additionalProperties": false
+    }
+  ],
+  "$defs": {
+    "u32": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 4294967295
+    },
+    "u64": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 18446744073709551615
+    },
+    "positive_u64": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 18446744073709551615
+    },
+    "hash": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "session_id": {
+      "type": "string",
+      "pattern": "^sess_[0-9a-f]{32}$"
+    },
+    "confirmation_id": {
+      "type": "string",
+      "pattern": "^conf_[0-9a-f]{32}$"
+    },
+    "target": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "window"
+            },
+            "address": {
+              "type": "string",
+              "minLength": 1
+            },
+            "observation_seq": {
+              "$ref": "#/$defs/u64"
+            }
+          },
+          "required": [
+            "kind",
+            "address",
+            "observation_seq"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "monitor"
+            },
+            "connector": {
+              "type": "string",
+              "minLength": 1
+            },
+            "observation_seq": {
+              "$ref": "#/$defs/u64"
+            }
+          },
+          "required": [
+            "kind",
+            "connector",
+            "observation_seq"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    }
+  }
+}
