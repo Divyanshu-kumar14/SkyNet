@@ -445,6 +445,8 @@ struct ServeOptions {
     target_monitor: Option<String>,
     watchdog_timeout: Duration,
     ready_file: Option<PathBuf>,
+    allowed_commands: Vec<(String, PathBuf)>,
+    allowed_executables: Vec<String>,
 }
 
 fn parse_serve_options(args: &[String]) -> Result<ServeOptions, String> {
@@ -457,6 +459,8 @@ fn parse_serve_options(args: &[String]) -> Result<ServeOptions, String> {
     let mut target_monitor: Option<String> = None;
     let mut watchdog_timeout = skynetd::watchdog::DEFAULT_WATCHDOG_TIMEOUT;
     let mut ready_file: Option<PathBuf> = None;
+    let mut allowed_commands: Vec<(String, PathBuf)> = Vec::new();
+    let mut allowed_executables: Vec<String> = Vec::new();
     let mut index = 0;
     if args.first().is_some_and(|arg| arg == "serve") {
         index = 1;
@@ -522,6 +526,25 @@ fn parse_serve_options(args: &[String]) -> Result<ServeOptions, String> {
                 ready_file = Some(PathBuf::from(value(index, "--ready-file")?));
                 index += 1;
             }
+            "--allowed-command" => {
+                let raw = value(index, "--allowed-command")?;
+                let Some((key, path)) = raw.split_once('=') else {
+                    return Err("--allowed-command expects KEY=PATH".to_owned());
+                };
+                if key.is_empty() || path.is_empty() || !Path::new(path).is_absolute() {
+                    return Err("--allowed-command expects KEY=/abs/path".to_owned());
+                }
+                allowed_commands.push((key.to_owned(), PathBuf::from(path)));
+                index += 1;
+            }
+            "--allowed-executable" => {
+                let raw = value(index, "--allowed-executable")?;
+                if !Path::new(&raw).is_absolute() {
+                    return Err("--allowed-executable requires an absolute path".to_owned());
+                }
+                allowed_executables.push(raw);
+                index += 1;
+            }
             "-h" | "--help" => return Err(String::new()),
             other => return Err(format!("unknown argument {other:?}")),
         }
@@ -551,6 +574,8 @@ fn parse_serve_options(args: &[String]) -> Result<ServeOptions, String> {
         target_monitor,
         watchdog_timeout,
         ready_file,
+        allowed_commands,
+        allowed_executables,
     })
 }
 
@@ -609,14 +634,30 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
         .map_err(|error| format!("native capture unavailable: {error}"))?;
     let lock_context = context.clone();
     let resolver = Arc::new(HyprlandTargetResolver::new(context.clone()));
+    let mut adapter_config =
+        skynetd::adapters::AdapterConfig::from_environment(Some(context.clone()));
+    for (key, path) in &options.allowed_commands {
+        adapter_config.allowed_commands.insert(
+            key.clone(),
+            skynetd::adapters::ProgramSpec {
+                executable: path.clone(),
+                argv: Vec::new(),
+            },
+        );
+    }
+    for exe in &options.allowed_executables {
+        adapter_config.allowed_executables.insert(exe.clone());
+    }
     let mut config = ServiceConfig::new(&options.socket);
     config.server.mode = options.mode;
+    config.server.context_provider = Some(Arc::new(context.clone()));
     config.journal_dir = options.journal_dir;
     config.watchdog_timeout = options.watchdog_timeout;
     config.stop_socket = options.stop_socket;
     config.capture_target = Some(target);
     config.capture_max_width = Some(DEFAULT_CAPTURE_MAX_WIDTH);
     config.capture = Some(Box::new(capture));
+    config.adapters = Some(skynetd::adapters::AdapterRegistry::new(adapter_config));
     config.input_factory = Some(Box::new(move || {
         NativeInput::connect(context)
             .map(|input| Box::new(input) as Box<dyn skynetd::input::InputBackend>)

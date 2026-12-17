@@ -37,7 +37,7 @@ use rustix::net::{
 use serde::Serialize;
 use serde_json::{Value, json};
 use skynet_protocol::{
-    ActionProposal, ErrorCode, Event, MAX_FDS_PER_FRAME, MAX_FRAME_BYTES, Op, PolicyConfig,
+    Action, ActionProposal, ErrorCode, Event, MAX_FDS_PER_FRAME, MAX_FRAME_BYTES, Op, PolicyConfig,
     Request, Response, SessionBudget, SessionMode, ValidatedPayload, WireError, encode_frame,
     parse_json_bounded,
 };
@@ -46,6 +46,7 @@ use crate::confirmation::{
     ConfirmationBroker, ConfirmationError, ConfirmationOutcome, ConfirmationView,
     DEFAULT_CONFIRMATION_TTL_SECONDS, DEFAULT_SURFACE_TIMEOUT, SurfaceLauncher,
 };
+use crate::context::ContextProvider;
 use crate::frames::{
     BgraFrame, Frame, FrameError, FrameLease as DaemonFrameLease, FrameRegistry, LeaseId,
 };
@@ -71,6 +72,7 @@ pub struct ExecutionOutcome {
     pub ok: bool,
     pub duration_ms: u64,
     pub event_count: usize,
+    pub detail: Option<Value>,
     pub error: Option<(ErrorCode, String)>,
 }
 
@@ -80,6 +82,17 @@ impl ExecutionOutcome {
             ok: true,
             duration_ms,
             event_count,
+            detail: None,
+            error: None,
+        }
+    }
+
+    pub fn success_with_detail(duration_ms: u64, event_count: usize, detail: Value) -> Self {
+        Self {
+            ok: true,
+            duration_ms,
+            event_count,
+            detail: Some(detail),
             error: None,
         }
     }
@@ -89,6 +102,7 @@ impl ExecutionOutcome {
             ok: false,
             duration_ms,
             event_count: 0,
+            detail: None,
             error: Some((code, message.into())),
         }
     }
@@ -119,6 +133,8 @@ pub struct ServerConfig {
     pub journal: Option<JournalHandle>,
     /// Native execution boundary; `None` keeps protocol-only tests side-effect free.
     pub executor: Option<Arc<dyn ActionExecutor>>,
+    /// Live compositor context provider for `context.get`.
+    pub context_provider: Option<Arc<dyn ContextProvider>>,
     /// Shared agent-heartbeat watchdog.
     pub watchdog: Option<Arc<Watchdog>>,
 }
@@ -136,6 +152,10 @@ impl fmt::Debug for ServerConfig {
             .field("confirmation_ttl_seconds", &self.confirmation_ttl_seconds)
             .field("journal_configured", &self.journal.is_some())
             .field("executor_configured", &self.executor.is_some())
+            .field(
+                "context_provider_configured",
+                &self.context_provider.is_some(),
+            )
             .field("watchdog_configured", &self.watchdog.is_some())
             .finish()
     }
@@ -153,6 +173,7 @@ impl Default for ServerConfig {
             confirmation_ttl_seconds: DEFAULT_CONFIRMATION_TTL_SECONDS,
             journal: None,
             executor: None,
+            context_provider: None,
             watchdog: None,
         }
     }
@@ -470,6 +491,7 @@ struct ServerState {
     last_resolution: Option<ConfirmationResolution>,
     journal: Option<JournalHandle>,
     executor: Option<Arc<dyn ActionExecutor>>,
+    context_provider: Option<Arc<dyn ContextProvider>>,
     watchdog: Option<Arc<Watchdog>>,
     paused: Option<String>,
     deferred_execution: Option<PendingActionExecution>,
@@ -535,6 +557,7 @@ impl ServerState {
             last_resolution: None,
             journal: config.journal.clone(),
             executor: config.executor.clone(),
+            context_provider: config.context_provider.clone(),
             watchdog: config.watchdog.clone(),
             paused: None,
             deferred_execution: None,
@@ -602,6 +625,27 @@ impl ServerState {
                 ErrorCode::SessionInvalid,
                 "connection lease was revoked before dispatch".to_owned(),
             ));
+        }
+        let daemon_local = matches!(
+            pending.proposal.action,
+            Action::Wait
+                | Action::OverlayPoint
+                | Action::OverlayCircle
+                | Action::OverlayText
+                | Action::OverlayClear
+                | Action::Stop
+        );
+        if !daemon_local {
+            let fresh = self
+                .observation
+                .as_ref()
+                .is_some_and(|obs| obs.is_fresh_for(&pending.proposal.target));
+            if !fresh {
+                return Err((
+                    ErrorCode::StaleTarget,
+                    "target or observation changed before dispatch".to_owned(),
+                ));
+            }
         }
         Ok(())
     }
@@ -1260,16 +1304,23 @@ impl ServerState {
                         "seq": observation.seq,
                     })
                 });
-                Ok((
-                    json!({
+                let mut payload = match self
+                    .context_provider
+                    .as_ref()
+                    .and_then(|provider| provider.snapshot().ok())
+                {
+                    Some(snapshot) => snapshot.to_context_json(),
+                    None => json!({
                         "active": Value::Null,
                         "monitors": [],
                         "clients": [],
-                        "observation": observation,
-                        "source": "daemon",
                     }),
-                    None,
-                ))
+                };
+                if let Some(obj) = payload.as_object_mut() {
+                    obj.insert("observation".to_owned(), json!(observation));
+                    obj.insert("source".to_owned(), json!("daemon"));
+                }
+                Ok((payload, None))
             }
             (Op::ActionPropose, ValidatedPayload::ActionPropose { action }) => {
                 let action = *action;
@@ -1946,17 +1997,22 @@ impl DaemonHandle {
         }
         match outcome.error {
             Some((code, message)) => Err((code, sanitize_message(&message))),
-            None => Ok((
-                json!({
+            None => {
+                let mut result = json!({
                     "decision": pending.decision,
                     "reason": pending.reason,
                     "action_id": pending.proposal.id,
                     "executed": true,
                     "event_count": outcome.event_count,
                     "duration_ms": outcome.duration_ms,
-                }),
-                None,
-            )),
+                });
+                if let Some(detail) = outcome.detail
+                    && let Some(map) = result.as_object_mut()
+                {
+                    map.insert("detail".to_owned(), detail);
+                }
+                Ok((result, None))
+            }
         }
     }
 

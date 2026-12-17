@@ -11,6 +11,7 @@ pub use hyprland::{ContextError, EventStream, HyprlandContext};
 use std::collections::BTreeMap;
 
 use serde::Deserialize;
+use serde_json::{Value, json};
 use skynet_protocol::{Target, TargetKind};
 
 /// Output rotation/flip, matching `wl_output.transform`.
@@ -858,10 +859,79 @@ impl ResolvedTarget {
     }
 }
 
+/// Live compositor context provider for `context.get` and adapters.
+pub trait ContextProvider: Send + Sync {
+    fn snapshot(&self) -> Result<CompositorState, String>;
+}
+
 /// Convenience: target kind display for diagnostics.
 pub fn target_kind_name(kind: TargetKind) -> &'static str {
     match kind {
         TargetKind::Window => "window",
         TargetKind::Monitor => "monitor",
+    }
+}
+
+impl CompositorState {
+    /// Render live compositor state for `context.get` responses.
+    pub fn to_context_json(&self) -> Value {
+        let active = self.active_window.as_ref().map(|window| {
+            let client = self.client(&window.address);
+            let rect = client
+                .map(|c| json!([c.x, c.y, c.width, c.height]))
+                .unwrap_or_else(|| json!([0, 0, 0, 0]));
+            let floating = client.is_some_and(|c| c.floating);
+            json!({
+                "address": window.address,
+                "class": window.class,
+                "title": window.title,
+                "workspace": window.workspace_id,
+                "workspace_name": window.workspace_name,
+                "rect": rect,
+                "floating": floating,
+            })
+        });
+        let monitors: Vec<Value> = self
+            .monitors
+            .iter()
+            .filter(|m| !m.disabled)
+            .map(|monitor| {
+                json!({
+                    "id": monitor.id,
+                    "name": monitor.name,
+                    "x": monitor.x,
+                    "y": monitor.y,
+                    "w": monitor.width,
+                    "h": monitor.height,
+                    "scale": monitor.scale,
+                    "transform": monitor.transform.as_hyprland(),
+                    "focused": monitor.focused,
+                    "active_workspace": monitor.active_workspace_id,
+                })
+            })
+            .collect();
+        let clients: Vec<Value> = self
+            .clients
+            .iter()
+            .filter(|c| c.mapped)
+            .map(|client| {
+                json!({
+                    "address": client.address,
+                    "class": client.class,
+                    "title": client.title,
+                    "workspace": client.workspace_id,
+                    "workspace_name": client.workspace_name,
+                    "rect": [client.x, client.y, client.width, client.height],
+                    "floating": client.floating,
+                    "hidden": client.hidden,
+                    "monitor": client.monitor,
+                })
+            })
+            .collect();
+        json!({
+            "active": active,
+            "monitors": monitors,
+            "clients": clients,
+        })
     }
 }

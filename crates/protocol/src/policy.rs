@@ -471,6 +471,14 @@ impl PolicyEngine {
                     if self.config.deny_effects.contains(&adapter.effect) {
                         return PolicyDecision::deny(DenyReason::EffectDenied(adapter.effect));
                     }
+                    if let Err(reason) = validate_adapter_parameters(
+                        name,
+                        adapter.effect,
+                        proposal.parameters.as_ref(),
+                        &self.config,
+                    ) {
+                        return PolicyDecision::deny(reason);
+                    }
                     Some(adapter)
                 }
                 None => return PolicyDecision::deny(DenyReason::UnknownAdapter),
@@ -701,6 +709,273 @@ fn is_dangerous_program(executable: &str, argv: &[String]) -> bool {
     matches!(basename, "sh" | "bash" | "zsh")
         && (joined.contains("curl") || joined.contains("wget"))
         && (joined.contains("| sh") || joined.contains("| bash") || joined.contains("-c"))
+}
+
+/// Validate canonical parameters for daemon-trusted adapters.
+///
+/// Unrecognized keys or values fail closed (`DenyReason`) before any
+/// confirmation card is presented.
+pub fn validate_adapter_parameters(
+    adapter_name: &str,
+    effect: Effect,
+    parameters: Option<&serde_json::Map<String, Value>>,
+    config: &PolicyConfig,
+) -> Result<(), DenyReason> {
+    let Some(map) = parameters else {
+        return Err(DenyReason::DefaultDenyRule(format!(
+            "invalid_{adapter_name}_parameters"
+        )));
+    };
+    let reject = |detail: &str| DenyReason::DefaultDenyRule(detail.to_owned());
+    let non_empty_safe_str = |key: &str, max_len: usize| -> Result<&str, DenyReason> {
+        let Some(text) = map.get(key).and_then(Value::as_str) else {
+            return Err(reject(&format!("invalid_{adapter_name}_parameters")));
+        };
+        if text.is_empty()
+            || text.len() > max_len
+            || text.bytes().any(|b| b == 0 || b == b'\r' || b == b'\n')
+        {
+            return Err(reject(&format!("invalid_{adapter_name}_parameters")));
+        }
+        Ok(text)
+    };
+    let only_keys = |allowed: &[&str]| -> Result<(), DenyReason> {
+        if map.keys().any(|key| !allowed.contains(&key.as_str())) {
+            return Err(reject(&format!("invalid_{adapter_name}_parameters")));
+        }
+        Ok(())
+    };
+
+    match effect {
+        Effect::Permission => {
+            only_keys(&["scope", "subject", "action"])?;
+            let scope = non_empty_safe_str("scope", 64)?;
+            let subject = non_empty_safe_str("subject", 128)?;
+            let action = non_empty_safe_str("action", 32)?;
+            if !matches!(
+                scope,
+                "app" | "workspace" | "clipboard" | "mic" | "camera" | "notifications"
+            ) {
+                return Err(reject("invalid_permission_parameters"));
+            }
+            if !matches!(action, "grant" | "revoke") {
+                return Err(reject("invalid_permission_parameters"));
+            }
+            if !is_safe_identifier(subject)
+                || subject.eq_ignore_ascii_case("root")
+                || subject.eq_ignore_ascii_case("sudoers")
+                || subject.eq_ignore_ascii_case("wheel")
+            {
+                return Err(reject("invalid_permission_parameters"));
+            }
+            Ok(())
+        }
+        Effect::PackageInstall => {
+            only_keys(&["manager", "operation", "package"])?;
+            let manager = non_empty_safe_str("manager", 32)?;
+            let operation = non_empty_safe_str("operation", 32)?;
+            let package = non_empty_safe_str("package", 128)?;
+            if !matches!(manager, "pacman" | "flatpak") {
+                return Err(reject("invalid_package_install_parameters"));
+            }
+            if !matches!(operation, "install" | "remove") {
+                return Err(reject("invalid_package_install_parameters"));
+            }
+            if !is_safe_package_name(package) {
+                return Err(reject("invalid_package_install_parameters"));
+            }
+            Ok(())
+        }
+        Effect::Delete => {
+            only_keys(&["path", "mode"])?;
+            let path = non_empty_safe_str("path", 512)?;
+            if let Some(mode_val) = map.get("mode")
+                && mode_val.as_str() != Some("trash")
+            {
+                return Err(reject("invalid_delete_mode"));
+            }
+            if is_dangerous_delete_path(path) {
+                return Err(reject("mass_deletion_denied"));
+            }
+            Ok(())
+        }
+        Effect::Send => {
+            only_keys(&["draft_id", "recipient"])?;
+            let _ = non_empty_safe_str("draft_id", 128)?;
+            let _ = non_empty_safe_str("recipient", 256)?;
+            Ok(())
+        }
+        Effect::Launch => {
+            only_keys(&["command", "workspace"])?;
+            let command = non_empty_safe_str("command", 128)?;
+            if is_dangerous_command(command) {
+                return Err(DenyReason::DangerousCommand);
+            }
+            if !config.allowed_commands.contains(command) {
+                return Err(DenyReason::CommandNotAllowlisted);
+            }
+            if let Some(ws) = map.get("workspace") {
+                let Some(ws_num) = ws.as_u64() else {
+                    return Err(reject("invalid_launch_parameters"));
+                };
+                if ws_num == 0 || ws_num > u64::from(u32::MAX) {
+                    return Err(reject("invalid_launch_parameters"));
+                }
+            }
+            Ok(())
+        }
+        Effect::Workspace => {
+            only_keys(&["workspace", "address", "class"])?;
+            let Some(ws_num) = map.get("workspace").and_then(Value::as_u64) else {
+                return Err(reject("invalid_workspace_parameters"));
+            };
+            if ws_num == 0 || ws_num > u64::from(u32::MAX) {
+                return Err(reject("invalid_workspace_parameters"));
+            }
+            if map.get("address").is_some() {
+                let address = non_empty_safe_str("address", 64)?;
+                if !is_safe_identifier(address) {
+                    return Err(reject("invalid_workspace_parameters"));
+                }
+            }
+            if map.get("class").is_some() {
+                let class_name = non_empty_safe_str("class", 128)?;
+                if !is_safe_identifier(class_name) {
+                    return Err(reject("invalid_workspace_parameters"));
+                }
+            }
+            Ok(())
+        }
+        Effect::Focus => {
+            only_keys(&["address", "class"])?;
+            let has_addr = map.get("address").is_some();
+            let has_class = map.get("class").is_some();
+            if has_addr == has_class {
+                return Err(reject("invalid_focus_parameters"));
+            }
+            if has_addr {
+                let address = non_empty_safe_str("address", 64)?;
+                if !is_safe_identifier(address) {
+                    return Err(reject("invalid_focus_parameters"));
+                }
+            } else {
+                let class_name = non_empty_safe_str("class", 128)?;
+                if !is_safe_identifier(class_name) {
+                    return Err(reject("invalid_focus_parameters"));
+                }
+            }
+            Ok(())
+        }
+        Effect::Media => {
+            only_keys(&["kind", "action", "player", "percent", "delta", "sink"])?;
+            let kind = non_empty_safe_str("kind", 32)?;
+            let action = non_empty_safe_str("action", 32)?;
+            match kind {
+                "transport" => {
+                    if !matches!(
+                        action,
+                        "play" | "pause" | "play_pause" | "next" | "previous" | "stop"
+                    ) {
+                        return Err(reject("invalid_media_parameters"));
+                    }
+                    if map.get("percent").is_some()
+                        || map.get("delta").is_some()
+                        || map.get("sink").is_some()
+                    {
+                        return Err(reject("invalid_media_parameters"));
+                    }
+                    if map.get("player").is_some() {
+                        let player = non_empty_safe_str("player", 128)?;
+                        if !is_safe_identifier(player) {
+                            return Err(reject("invalid_media_parameters"));
+                        }
+                    }
+                }
+                "volume" => {
+                    if !matches!(action, "set" | "adjust" | "mute" | "unmute" | "toggle_mute") {
+                        return Err(reject("invalid_media_parameters"));
+                    }
+                    if map.get("player").is_some() {
+                        return Err(reject("invalid_media_parameters"));
+                    }
+                    if action == "set" {
+                        let Some(pct) = map.get("percent").and_then(Value::as_u64) else {
+                            return Err(reject("invalid_media_parameters"));
+                        };
+                        if pct > 150 {
+                            return Err(reject("invalid_media_parameters"));
+                        }
+                    } else if action == "adjust" {
+                        let Some(delta) = map.get("delta").and_then(Value::as_i64) else {
+                            return Err(reject("invalid_media_parameters"));
+                        };
+                        if !(-100..=100).contains(&delta) {
+                            return Err(reject("invalid_media_parameters"));
+                        }
+                    } else if map.get("percent").is_some() || map.get("delta").is_some() {
+                        return Err(reject("invalid_media_parameters"));
+                    }
+                    if map.get("sink").is_some() {
+                        let sink = non_empty_safe_str("sink", 64)?;
+                        if !matches!(sink, "@DEFAULT_AUDIO_SINK@" | "@DEFAULT_SINK@") {
+                            return Err(reject("invalid_media_parameters"));
+                        }
+                    }
+                }
+                _ => return Err(reject("invalid_media_parameters")),
+            }
+            Ok(())
+        }
+        _ => Ok(()),
+    }
+}
+
+fn is_safe_identifier(value: &str) -> bool {
+    !value.is_empty()
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-' | b':'))
+}
+
+fn is_safe_package_name(value: &str) -> bool {
+    let mut bytes = value.bytes();
+    matches!(bytes.next(), Some(first) if first.is_ascii_lowercase() || first.is_ascii_digit())
+        && bytes.all(|b| {
+            b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'.' | b'+' | b'_' | b'-')
+        })
+}
+
+fn is_dangerous_delete_path(path: &str) -> bool {
+    let trimmed = path.trim();
+    let lowered = trimmed.to_ascii_lowercase();
+    if trimmed.is_empty()
+        || trimmed == "/"
+        || trimmed == "."
+        || trimmed == ".."
+        || trimmed == "~"
+        || trimmed.starts_with("~/")
+        || lowered == "$home"
+        || lowered.starts_with("$home/")
+        || lowered.starts_with("${home}")
+        || trimmed.split('/').any(|part| part == "..")
+    {
+        return true;
+    }
+    matches!(
+        trimmed.trim_end_matches('/'),
+        "/etc"
+            | "/usr"
+            | "/bin"
+            | "/sbin"
+            | "/lib"
+            | "/lib64"
+            | "/boot"
+            | "/dev"
+            | "/proc"
+            | "/sys"
+            | "/home"
+            | "/root"
+    )
 }
 
 #[cfg(test)]

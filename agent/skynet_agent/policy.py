@@ -339,6 +339,14 @@ class PolicyEngine:
                 return PolicyDecision.deny(DenyReason.EFFECT_LABEL_REJECTED)
             if adapter.effect in self.config.deny_effects:
                 return PolicyDecision.deny(DenyReason.EFFECT_DENIED, adapter.effect)
+            param_deny = _validate_adapter_parameters(
+                adapter_name,
+                adapter.effect,
+                proposal.parameters,
+                self.config,
+            )
+            if param_deny is not None:
+                return param_deny
             verified_adapter = adapter
 
         # 6. Trusted effect needs approval?
@@ -400,6 +408,222 @@ class PolicyEngine:
             if executable not in self.config.allowed_executables:
                 return PolicyDecision.deny(DenyReason.EXECUTABLE_NOT_ALLOWLISTED)
         return None
+
+
+def _validate_adapter_parameters(
+    adapter_name: str,
+    effect: str,
+    parameters: dict[str, Any] | None,
+    config: PolicyConfig,
+) -> PolicyDecision | None:
+    if not isinstance(parameters, dict):
+        return PolicyDecision.deny(
+            DenyReason.DEFAULT_DENY_RULE,
+            f"invalid_{adapter_name}_parameters",
+        )
+
+    def invalid(detail: str | None = None) -> PolicyDecision:
+        return PolicyDecision.deny(
+            DenyReason.DEFAULT_DENY_RULE,
+            detail or f"invalid_{adapter_name}_parameters",
+        )
+
+    def require_str(key: str, max_len: int) -> str | None:
+        val = parameters.get(key)
+        if not isinstance(val, str) or not val or len(val) > max_len:
+            return None
+        if "\x00" in val or "\r" in val or "\n" in val:
+            return None
+        return val
+
+    def only_keys(allowed: set[str]) -> bool:
+        return set(parameters).issubset(allowed)
+
+    if effect == "permission":
+        if not only_keys({"scope", "subject", "action"}):
+            return invalid("invalid_permission_parameters")
+        scope = require_str("scope", 64)
+        subject = require_str("subject", 128)
+        action = require_str("action", 32)
+        if scope not in {"app", "workspace", "clipboard", "mic", "camera", "notifications"}:
+            return invalid("invalid_permission_parameters")
+        if action not in {"grant", "revoke"}:
+            return invalid("invalid_permission_parameters")
+        if (
+            subject is None
+            or not _is_safe_identifier(subject)
+            or subject.lower() in {"root", "sudoers", "wheel"}
+        ):
+            return invalid("invalid_permission_parameters")
+        return None
+
+    if effect == "package_install":
+        if not only_keys({"manager", "operation", "package"}):
+            return invalid("invalid_package_install_parameters")
+        manager = require_str("manager", 32)
+        operation = require_str("operation", 32)
+        package = require_str("package", 128)
+        if manager not in {"pacman", "flatpak"}:
+            return invalid("invalid_package_install_parameters")
+        if operation not in {"install", "remove"}:
+            return invalid("invalid_package_install_parameters")
+        if package is None or not _is_safe_package_name(package):
+            return invalid("invalid_package_install_parameters")
+        return None
+
+    if effect == "delete":
+        if not only_keys({"path", "mode"}):
+            return invalid("invalid_delete_parameters")
+        path = require_str("path", 512)
+        if path is None:
+            return invalid("invalid_delete_parameters")
+        if "mode" in parameters and parameters["mode"] != "trash":
+            return invalid("invalid_delete_mode")
+        if _is_dangerous_delete_path(path):
+            return invalid("mass_deletion_denied")
+        return None
+
+    if effect == "send":
+        if not only_keys({"draft_id", "recipient"}):
+            return invalid("invalid_send_parameters")
+        if require_str("draft_id", 128) is None or require_str("recipient", 256) is None:
+            return invalid("invalid_send_parameters")
+        return None
+
+    if effect == "launch":
+        if not only_keys({"command", "workspace"}):
+            return invalid("invalid_launch_parameters")
+        command = require_str("command", 128)
+        if command is None:
+            return invalid("invalid_launch_parameters")
+        if _is_dangerous_command(command):
+            return PolicyDecision.deny(DenyReason.DANGEROUS_COMMAND)
+        if command not in config.allowed_commands:
+            return PolicyDecision.deny(DenyReason.COMMAND_NOT_ALLOWLISTED)
+        if "workspace" in parameters:
+            ws = parameters["workspace"]
+            if isinstance(ws, bool) or not isinstance(ws, int) or ws < 1 or ws > 2**32 - 1:
+                return invalid("invalid_launch_parameters")
+        return None
+
+    if effect == "workspace":
+        if not only_keys({"workspace", "address", "class"}):
+            return invalid("invalid_workspace_parameters")
+        ws = parameters.get("workspace")
+        if isinstance(ws, bool) or not isinstance(ws, int) or ws < 1 or ws > 2**32 - 1:
+            return invalid("invalid_workspace_parameters")
+        if "address" in parameters:
+            addr = require_str("address", 64)
+            if addr is None or not _is_safe_identifier(addr):
+                return invalid("invalid_workspace_parameters")
+        if "class" in parameters:
+            cls_name = require_str("class", 128)
+            if cls_name is None or not _is_safe_identifier(cls_name):
+                return invalid("invalid_workspace_parameters")
+        return None
+
+    if effect == "focus":
+        if not only_keys({"address", "class"}):
+            return invalid("invalid_focus_parameters")
+        has_addr = "address" in parameters
+        has_cls = "class" in parameters
+        if has_addr == has_cls:
+            return invalid("invalid_focus_parameters")
+        if has_addr:
+            addr = require_str("address", 64)
+            if addr is None or not _is_safe_identifier(addr):
+                return invalid("invalid_focus_parameters")
+        else:
+            cls_name = require_str("class", 128)
+            if cls_name is None or not _is_safe_identifier(cls_name):
+                return invalid("invalid_focus_parameters")
+        return None
+
+    if effect == "media":
+        if not only_keys({"kind", "action", "player", "percent", "delta", "sink"}):
+            return invalid("invalid_media_parameters")
+        kind = require_str("kind", 32)
+        action = require_str("action", 32)
+        if kind == "transport":
+            if action not in {"play", "pause", "play_pause", "next", "previous", "stop"}:
+                return invalid("invalid_media_parameters")
+            if any(k in parameters for k in ("percent", "delta", "sink")):
+                return invalid("invalid_media_parameters")
+            if "player" in parameters:
+                player = require_str("player", 128)
+                if player is None or not _is_safe_identifier(player):
+                    return invalid("invalid_media_parameters")
+            return None
+        if kind == "volume":
+            if action not in {"set", "adjust", "mute", "unmute", "toggle_mute"}:
+                return invalid("invalid_media_parameters")
+            if "player" in parameters:
+                return invalid("invalid_media_parameters")
+            if action == "set":
+                pct = parameters.get("percent")
+                if isinstance(pct, bool) or not isinstance(pct, int) or pct < 0 or pct > 150:
+                    return invalid("invalid_media_parameters")
+            elif action == "adjust":
+                delta = parameters.get("delta")
+                if (
+                    isinstance(delta, bool)
+                    or not isinstance(delta, int)
+                    or delta < -100
+                    or delta > 100
+                ):
+                    return invalid("invalid_media_parameters")
+            elif "percent" in parameters or "delta" in parameters:
+                return invalid("invalid_media_parameters")
+            if "sink" in parameters:
+                sink = require_str("sink", 64)
+                if sink not in {"@DEFAULT_AUDIO_SINK@", "@DEFAULT_SINK@"}:
+                    return invalid("invalid_media_parameters")
+            return None
+        return invalid("invalid_media_parameters")
+
+    return None
+
+
+def _is_safe_identifier(value: str) -> bool:
+    return bool(value) and all(ch.isalnum() or ch in "._-:" for ch in value)
+
+
+def _is_safe_package_name(value: str) -> bool:
+    if not value:
+        return False
+    first = value[0]
+    if not (first.isascii() and (first.islower() or first.isdigit())):
+        return False
+    return all(ch.isascii() and (ch.islower() or ch.isdigit() or ch in ".+_-") for ch in value)
+
+
+def _is_dangerous_delete_path(path: str) -> bool:
+    trimmed = path.strip()
+    lowered = trimmed.lower()
+    if (
+        not trimmed
+        or trimmed in {"/", ".", "..", "~"}
+        or trimmed.startswith("~/")
+        or lowered == "$home"
+        or lowered.startswith("$home/")
+        or lowered.startswith("${home}")
+        or ".." in trimmed.split("/")
+    ):
+        return True
+    return trimmed.rstrip("/") in {
+        "/etc",
+        "/usr",
+        "/bin",
+        "/sbin",
+        "/lib",
+        "/lib64",
+        "/boot",
+        "/dev",
+        "/proc",
+        "/sys",
+        "/home",
+        "/root",
+    }
 
 
 def _typed_text(proposal: ActionProposal) -> str | None:

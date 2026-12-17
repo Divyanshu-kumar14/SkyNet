@@ -1,0 +1,433 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
+export PYTHONPATH="${ROOT}/agent:${ROOT}/.venv/lib/python3.14/site-packages"
+export SKYNET_PROBE_BIN="${ROOT}/target/debug/skynet-probe"
+export SKYNET_OVERLAY_BIN="${ROOT}/target/debug/skynet-overlay"
+
+exec /usr/bin/python3 - "${ROOT}" "$@" <<'PY'
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+ROOT = Path(sys.argv[1])
+SKYNETD = ROOT / "target" / "debug" / "skynetd"
+PYTHON = "/usr/bin/python3"
+
+
+def run_cmd(
+    args: list[str],
+    *,
+    env: dict[str, str] | None = None,
+    timeout: float = 15.0,
+) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        args,
+        check=False,
+        capture_output=True,
+        text=True,
+        env=env,
+        timeout=timeout,
+    )
+
+
+def run_skynet(
+    argv: list[str],
+    *,
+    env: dict[str, str] | None = None,
+    timeout: float = 15.0,
+) -> subprocess.CompletedProcess[str]:
+    return run_cmd([PYTHON, "-m", "skynet_agent.cli", *argv], env=env, timeout=timeout)
+
+
+def wait_file(path: Path, *, timeout: float = 5.0) -> None:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if path.exists():
+            return
+        time.sleep(0.05)
+    raise RuntimeError(f"timed out waiting for ready file {path}")
+
+
+def wait_until(predicate, *, timeout: float = 6.0, label: str = "condition") -> None:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if predicate():
+            return
+        time.sleep(0.1)
+    raise RuntimeError(f"timed out waiting for {label}")
+
+
+def terminate_proc(proc: subprocess.Popen[str] | None) -> None:
+    if proc is None or proc.poll() is not None:
+        return
+    proc.terminate()
+    try:
+        proc.wait(timeout=3.0)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.wait(timeout=2.0)
+
+
+def hyprctl_json(args: list[str]) -> object:
+    res = run_cmd(["hyprctl", *args, "-j"], timeout=3.0)
+    assert res.returncode == 0, f"hyprctl {args} failed: {res.stderr}"
+    return json.loads(res.stdout)
+
+
+def sha256_or_none(path_str: str | None) -> str | None:
+    if not path_str:
+        return None
+    p = Path(path_str)
+    if not p.is_file():
+        return None
+    return hashlib.sha256(p.read_bytes()).hexdigest()
+
+
+def start_pair(
+    work: Path,
+    *,
+    mode: str,
+    monitor: str,
+    env: dict[str, str],
+    extra_skynetd_args: list[str] | None = None,
+) -> tuple[dict[str, Path], subprocess.Popen[str], subprocess.Popen[str]]:
+    work.mkdir(parents=True, exist_ok=True, mode=0o700)
+    os.chmod(work, 0o700)
+    journal_dir = work / "journal"
+    journal_dir.mkdir(mode=0o700)
+    daemon_sock = work / "daemon.sock"
+    control_sock = work / "control.sock"
+    stop_sock = work / "skynet-stop.sock"
+    daemon_ready = work / "daemon.ready"
+    agent_sock = work / "agent.sock"
+    agent_ready = work / "agent.ready"
+
+    daemon_cmd = [
+        str(SKYNETD),
+        "serve",
+        "--socket",
+        str(daemon_sock),
+        "--control-socket",
+        str(control_sock),
+        "--stop-socket",
+        str(stop_sock),
+        "--journal-dir",
+        str(journal_dir),
+        "--mode",
+        mode,
+        "--target-monitor",
+        monitor,
+        "--ready-file",
+        str(daemon_ready),
+        *(extra_skynetd_args or []),
+    ]
+    daemon_proc = subprocess.Popen(
+        daemon_cmd,
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        wait_file(daemon_ready)
+        auth = run_cmd([str(SKYNETD), "authorize-start", "--control-socket", str(control_sock)], env=env)
+        assert auth.returncode == 0, f"authorize-start failed: {auth.stderr} {auth.stdout}"
+    except Exception:
+        terminate_proc(daemon_proc)
+        raise
+
+    agent_cmd = [
+        PYTHON,
+        "-m",
+        "skynet_agent.cli",
+        "serve",
+        "--agent-socket",
+        str(agent_sock),
+        "--daemon-socket",
+        str(daemon_sock),
+        "--control-socket",
+        str(control_sock),
+        "--stop-socket",
+        str(stop_sock),
+        "--ready-file",
+        str(agent_ready),
+    ]
+    agent_proc = subprocess.Popen(
+        agent_cmd,
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        wait_file(agent_ready)
+    except Exception:
+        terminate_proc(agent_proc)
+        terminate_proc(daemon_proc)
+        raise
+
+    paths = {
+        "daemon_sock": daemon_sock,
+        "control_sock": control_sock,
+        "stop_sock": stop_sock,
+        "agent_sock": agent_sock,
+    }
+    return paths, daemon_proc, agent_proc
+
+
+def main() -> int:
+    preflight = run_cmd([PYTHON, str(ROOT / "scripts" / "session-preflight.py")])
+    assert preflight.returncode == 0, f"preflight failed: {preflight.stdout}\n{preflight.stderr}"
+
+    sentinel_path = os.environ.get("SKYNET_EXTERNAL_SENTINEL")
+    sentinel_before = sha256_or_none(sentinel_path)
+
+    monitors = hyprctl_json(["monitors"])
+    assert isinstance(monitors, list) and monitors, f"expected monitors, got {monitors!r}"
+    monitor_name = str(monitors[0]["name"])
+
+    temp_root = Path(tempfile.mkdtemp(prefix="skynet-t9-"))
+    os.chmod(temp_root, 0o700)
+    try:
+        state_home = temp_root / "state"
+        fixture_state = temp_root / "fixture-state"
+        state_home.mkdir(mode=0o700)
+        (fixture_state / "drafts").mkdir(parents=True, mode=0o700)
+        (fixture_state / "drafts" / "draft-1.json").write_text(
+            json.dumps({"id": "draft-1", "to": "team@example.com", "body": "hello"}),
+            encoding="utf-8",
+        )
+
+        env = os.environ.copy()
+        env["PATH"] = f"{ROOT / 'target' / 'debug'}:{env.get('PATH', '/usr/bin:/bin')}"
+        env["XDG_STATE_HOME"] = str(state_home)
+        env["SKYNET_FIXTURE_STATE_DIR"] = str(fixture_state)
+        for k in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"):
+            env.pop(k, None)
+
+        # 1. Verify skynet doctor --json & redacted --report (no uinput check).
+        doc = run_skynet(["doctor", "--json"], env=env)
+        assert doc.returncode == 0, f"skynet doctor failed: {doc.stdout}\n{doc.stderr}"
+        doc_json = json.loads(doc.stdout)
+        assert doc_json["ok"] is True, f"doctor not ok: {doc_json}"
+        assert "uinput" not in doc.stdout.lower()
+
+        doc_rep = run_skynet(["doctor", "--report"], env=env)
+        assert doc_rep.returncode == 0, f"doctor --report failed: {doc_rep.stderr}"
+        rep_json = json.loads(doc_rep.stdout)
+        assert rep_json["redacted"] is True
+        assert str(ROOT) not in doc_rep.stdout
+        assert os.environ["HOME"] not in doc_rep.stdout
+
+        # 2. Balanced mode: structured 'open firefox on workspace 2' -> model_calls == 0.
+        p1_dir = temp_root / "phase1"
+        paths1, d1, a1 = start_pair(p1_dir, mode="balanced", monitor=monitor_name, env=env)
+        try:
+            res_ff = run_skynet(
+                ["do", "open firefox on workspace 2", "--agent-socket", str(paths1["agent_sock"]), "--json"],
+                env=env,
+                timeout=20.0,
+            )
+            assert res_ff.returncode == 0, f"firefox launch failed: {res_ff.stdout}\n{res_ff.stderr}"
+            ff_payload = json.loads(res_ff.stdout)
+            ff_result = ff_payload["result"]
+            assert ff_result["ok"] is True
+            assert ff_result["model_calls"] == 0
+            assert ff_result["executed_actions"] == 1
+            assert ff_result["route_kind"] == "structured"
+            assert ff_result["latency_ms"] > 0
+
+            def has_ff_ws2() -> bool:
+                clients = hyprctl_json(["clients"])
+                assert isinstance(clients, list)
+                return any(
+                    isinstance(c, dict)
+                    and str(c.get("class", "")).lower() == "firefox"
+                    and isinstance(c.get("workspace"), dict)
+                    and c["workspace"].get("id") == 2
+                    for c in clients
+                )
+
+            wait_until(has_ff_ws2, timeout=6.0, label="firefox on workspace 2")
+
+            # Workspace switch + focus window via thin CLI with zero model calls.
+            res_ws1 = run_skynet(
+                ["do", "switch to workspace 1", "--agent-socket", str(paths1["agent_sock"]), "--json"],
+                env=env,
+            )
+            assert res_ws1.returncode == 0, f"workspace switch failed: {res_ws1.stdout}"
+            assert json.loads(res_ws1.stdout)["result"]["model_calls"] == 0
+
+            res_focus = run_skynet(
+                ["do", "focus firefox", "--agent-socket", str(paths1["agent_sock"]), "--json"],
+                env=env,
+            )
+            assert res_focus.returncode == 0, f"focus failed: {res_focus.stdout}"
+            assert json.loads(res_focus.stdout)["result"]["model_calls"] == 0
+
+            # Safety boundaries: terminal command rejected, consequential draft requires confirmation.
+            res_term = run_skynet(
+                ["do", "in terminal run id", "--agent-socket", str(paths1["agent_sock"]), "--json"],
+                env=env,
+            )
+            assert res_term.returncode == 1, f"expected term reject: {res_term.stdout}"
+            assert json.loads(res_term.stdout)["result"]["route_kind"] == "rejected", (
+                f"unexpected term payload: {res_term.stdout}"
+            )
+
+            res_send = run_skynet(
+                [
+                    "do",
+                    "send fixture draft draft-1 to team@example.com",
+                    "--agent-socket",
+                    str(paths1["agent_sock"]),
+                    "--json",
+                ],
+                env=env,
+            )
+            assert res_send.returncode == 1, f"expected send to halt: {res_send.stdout}"
+            send_payload = json.loads(res_send.stdout)
+            assert send_payload.get("ok") is True, f"unexpected send error: {res_send.stdout}"
+            assert send_payload["result"]["error"] == "confirmation_pending", (
+                f"unexpected send result: {res_send.stdout}"
+            )
+        finally:
+            run_skynet(["stop", "--agent-socket", str(paths1["agent_sock"]), "--json"], env=env)
+            terminate_proc(a1)
+            terminate_proc(d1)
+            run_cmd(["pkill", "-x", "firefox"], timeout=3.0)
+
+        # 3. Direct egress & proxy bypass fail-closed checks.
+        try:
+            sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            sock.settimeout(1.0)
+            sock.connect(("192.0.2.1", 443))
+            sock.close()
+            raise AssertionError("unexpected outbound TCP connection succeeded inside sandbox")
+        except OSError:
+            pass
+
+        proxy_env = env.copy()
+        proxy_env["HTTPS_PROXY"] = "http://proxy.example.com:3128"
+        proxy_env["SKYNET_MODEL_ENDPOINT"] = "https://remote.example.com/v1"
+        doc_bad = run_skynet(["doctor", "--json"], env=proxy_env)
+        assert doc_bad.returncode == 1
+        bad_json = json.loads(doc_bad.stdout)
+        assert bad_json["ok"] is False
+        assert bad_json["checks"]["model"]["status"] == "fail"
+        assert bad_json["checks"]["isolation"]["status"] == "fail"
+
+        unshare_check = run_cmd(
+            [
+                "unshare",
+                "-rn",
+                PYTHON,
+                "-c",
+                "import socket\n"
+                "s=socket.socket(); s.settimeout(1)\n"
+                "try:\n"
+                " s.connect(('192.0.2.1', 443)); raise SystemExit(2)\n"
+                "except OSError:\n"
+                " raise SystemExit(0)\n",
+            ],
+            env=proxy_env,
+        )
+        assert unshare_check.returncode == 0, (
+            f"unshare -rn egress check failed: {unshare_check.stdout} {unshare_check.stderr}"
+        )
+
+        # 4. Stop preemption: cancel pending confirmation/overlay & block subsequent side effects.
+        slow_script = temp_root / "slow-task.sh"
+        slow_marker = temp_root / "slow-started"
+        slow_script.write_text(
+            f"#!/bin/sh\nset -eu\nprintf 'started\\n' > '{slow_marker}'\nsleep 15\n",
+            encoding="utf-8",
+        )
+        os.chmod(slow_script, 0o700)
+
+        p2_dir = temp_root / "phase2"
+        paths2, d2, a2 = start_pair(
+            p2_dir,
+            mode="balanced",
+            monitor=monitor_name,
+            env=env,
+            extra_skynetd_args=["--allowed-executable", str(slow_script)],
+        )
+        try:
+            # Consequential / unverified program must never run unconfirmed, even when allowlisted.
+            unconfirmed = run_skynet(
+                [
+                    "do",
+                    f"run program {slow_script}",
+                    "--agent-socket",
+                    str(paths2["agent_sock"]),
+                    "--json",
+                ],
+                env=env,
+            )
+            assert unconfirmed.returncode == 1, f"expected confirm hold: {unconfirmed.stdout}"
+            assert json.loads(unconfirmed.stdout)["result"]["error"] == "confirmation_pending"
+            assert not slow_marker.exists(), "unconfirmed run_program executed without approval!"
+
+            # Live overlay prompt should now be cleared cleanly by `skynet stop`.
+            stop_res = run_skynet(
+                ["stop", "--agent-socket", str(paths2["agent_sock"]), "--json"],
+                env=env,
+                timeout=5.0,
+            )
+            assert stop_res.returncode == 0, f"skynet stop failed: {stop_res.stdout} {stop_res.stderr}"
+            stop_json = json.loads(stop_res.stdout)
+            assert stop_json["ok"] is True and stop_json["result"]["stopped"] is True
+
+            # Verify skynet-overlay was dismissed and subsequent actions remain blocked.
+            wait_until(
+                lambda: run_cmd(["pgrep", "-x", "skynet-overlay"]).returncode != 0,
+                timeout=3.0,
+                label="skynet-overlay exit after stop",
+            )
+            blocked = run_skynet(
+                ["do", "switch to workspace 1", "--agent-socket", str(paths2["agent_sock"]), "--json"],
+                env=env,
+            )
+            assert blocked.returncode == 1, f"expected post-stop refusal: {blocked.stdout}"
+        finally:
+            terminate_proc(a2)
+            terminate_proc(d2)
+            run_cmd(["pkill", "-x", "skynet-overlay"], timeout=2.0)
+
+        sentinel_after = sha256_or_none(sentinel_path)
+        assert sentinel_before == sentinel_after, "external sentinel was modified!"
+
+        sys.stdout.write(
+            json.dumps(
+                {
+                    "ok": True,
+                    "doctor_ok": True,
+                    "firefox_launch_latency_ms": ff_result["latency_ms"],
+                    "firefox_model_calls": ff_result["model_calls"],
+                    "stop_clears_overlay_and_blocks_followup": True,
+                    "egress_and_proxy_blocked": True,
+                    "unshare_rn_blocked": True,
+                }
+            )
+            + "\n"
+        )
+        return 0
+    finally:
+        shutil.rmtree(temp_root, ignore_errors=True)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
+PY

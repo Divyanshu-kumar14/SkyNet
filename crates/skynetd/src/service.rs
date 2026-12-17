@@ -16,6 +16,7 @@ use skynet_protocol::{
     Action, ActionProposal, Button, ErrorCode, Target, wire::validate_action_value,
 };
 
+use crate::adapters::AdapterRegistry;
 use crate::capture::{
     CaptureBackend, CaptureError, CaptureRequest, Observation, SamplingGate, WaylandCapture,
 };
@@ -219,6 +220,7 @@ pub struct ServiceConfig {
     pub capture: Option<Box<dyn ServiceCapture + Send>>,
     pub input_factory: Option<InputBackendFactory>,
     pub target_resolver: Option<Arc<dyn TargetResolver>>,
+    pub adapters: Option<AdapterRegistry>,
 }
 
 impl ServiceConfig {
@@ -236,6 +238,7 @@ impl ServiceConfig {
             capture: None,
             input_factory: None,
             target_resolver: None,
+            adapters: None,
         }
     }
 }
@@ -253,8 +256,9 @@ struct InputRequest {
 }
 
 struct ServiceExecutor {
-    input_tx: Sender<InputRequest>,
-    resolver: Arc<dyn TargetResolver>,
+    input_tx: Option<Sender<InputRequest>>,
+    resolver: Option<Arc<dyn TargetResolver>>,
+    adapters: Option<AdapterRegistry>,
     recent_observations: Arc<Mutex<HashMap<u64, Observation>>>,
     active: Mutex<HashMap<u64, ActiveExecution>>,
     cancelled_connections: Mutex<HashSet<u64>>,
@@ -265,47 +269,56 @@ struct ServiceExecutor {
 
 impl ServiceExecutor {
     fn spawn(
-        factory: InputBackendFactory,
-        resolver: Arc<dyn TargetResolver>,
+        factory: Option<InputBackendFactory>,
+        resolver: Option<Arc<dyn TargetResolver>>,
+        adapters: Option<AdapterRegistry>,
         recent_observations: Arc<Mutex<HashMap<u64, Observation>>>,
         base_cancel: CancellationToken,
         pause_flag: Arc<AtomicBool>,
     ) -> Result<Self, ServiceError> {
-        let (input_tx, input_rx) = mpsc::channel::<InputRequest>();
-        let (ready_tx, ready_rx) = mpsc::channel::<Result<(), String>>();
-        let spawned = thread::Builder::new()
-            .name("skynetd-input".to_owned())
-            .spawn(move || match factory() {
-                Ok(mut backend) => {
-                    let _ = ready_tx.send(Ok(()));
-                    while let Ok(request) = input_rx.recv() {
-                        let result =
-                            backend.execute(request.action, &request.target, &request.token);
-                        let _ = request.reply.send(result);
+        let input_tx = if let Some(factory) = factory {
+            let (input_tx, input_rx) = mpsc::channel::<InputRequest>();
+            let (ready_tx, ready_rx) = mpsc::channel::<Result<(), String>>();
+            let spawned = thread::Builder::new()
+                .name("skynetd-input".to_owned())
+                .spawn(move || match factory() {
+                    Ok(mut backend) => {
+                        let _ = ready_tx.send(Ok(()));
+                        while let Ok(request) = input_rx.recv() {
+                            let result =
+                                backend.execute(request.action, &request.target, &request.token);
+                            let _ = request.reply.send(result);
+                        }
                     }
+                    Err(error) => {
+                        let _ = ready_tx.send(Err(error));
+                    }
+                })
+                .map_err(|error| ServiceError::InputBackend(error.to_string()))?;
+            let _ = spawned;
+            match ready_rx.recv() {
+                Ok(Ok(())) => Some(input_tx),
+                Ok(Err(error)) => return Err(ServiceError::InputBackend(error)),
+                Err(_) => {
+                    return Err(ServiceError::InputBackend(
+                        "input worker exited during startup".to_owned(),
+                    ));
                 }
-                Err(error) => {
-                    let _ = ready_tx.send(Err(error));
-                }
-            })
-            .map_err(|error| ServiceError::InputBackend(error.to_string()))?;
-        let _ = spawned;
-        match ready_rx.recv() {
-            Ok(Ok(())) => Ok(Self {
-                input_tx,
-                resolver,
-                recent_observations,
-                active: Mutex::new(HashMap::new()),
-                cancelled_connections: Mutex::new(HashSet::new()),
-                next_id: AtomicU64::new(1),
-                base_cancel,
-                pause_flag,
-            }),
-            Ok(Err(error)) => Err(ServiceError::InputBackend(error)),
-            Err(_) => Err(ServiceError::InputBackend(
-                "input worker exited during startup".to_owned(),
-            )),
-        }
+            }
+        } else {
+            None
+        };
+        Ok(Self {
+            input_tx,
+            resolver,
+            adapters,
+            recent_observations,
+            active: Mutex::new(HashMap::new()),
+            cancelled_connections: Mutex::new(HashSet::new()),
+            next_id: AtomicU64::new(1),
+            base_cancel,
+            pause_flag,
+        })
     }
 
     fn connection_cancelled(&self, connection_id: u64) -> bool {
@@ -389,6 +402,66 @@ impl ActionExecutor for ServiceExecutor {
         if matches!(proposal.action, Action::Stop) {
             return ExecutionOutcome::success(elapsed(), 0);
         }
+        if let Some(adapters) = &self.adapters
+            && adapters.supports(&proposal.action)
+        {
+            if let Some(resolver) = &self.resolver {
+                let observation = {
+                    let observations = self
+                        .recent_observations
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    observations
+                        .get(&proposal.target.observation_seq)
+                        .filter(|observation| observation.target == proposal.target)
+                        .cloned()
+                };
+                if let Some(observation) = observation
+                    && let Err(message) = resolver.resolve(&observation)
+                {
+                    return ExecutionOutcome::failure(
+                        elapsed(),
+                        ErrorCode::StaleTarget,
+                        sanitize_message(&message),
+                    );
+                }
+            }
+            let token = CancellationToken::new();
+            let execution_id = self.next_id.fetch_add(1, Ordering::Relaxed);
+            self.active.lock().expect("active executions lock").insert(
+                execution_id,
+                ActiveExecution {
+                    connection_id,
+                    token: token.clone(),
+                },
+            );
+            if self.base_cancel.is_cancelled()
+                || self.pause_flag.load(Ordering::SeqCst)
+                || self.connection_cancelled(connection_id)
+            {
+                token.cancel();
+            }
+            let outcome = adapters.execute(proposal, &token);
+            self.active
+                .lock()
+                .expect("active executions lock")
+                .remove(&execution_id);
+            return outcome;
+        }
+        let Some(input_tx) = &self.input_tx else {
+            return ExecutionOutcome::failure(
+                elapsed(),
+                ErrorCode::PolicyDenied,
+                "action has no native input backend configured",
+            );
+        };
+        let Some(resolver) = &self.resolver else {
+            return ExecutionOutcome::failure(
+                elapsed(),
+                ErrorCode::Internal,
+                "native input backend requires a target resolver",
+            );
+        };
         let native = match native_action_from_proposal(proposal) {
             Ok(action) => action,
             Err((code, message)) => {
@@ -424,7 +497,7 @@ impl ActionExecutor for ServiceExecutor {
                 },
             );
         }
-        let current = match self.resolver.resolve(&observation) {
+        let current = match resolver.resolve(&observation) {
             Ok(current) => current,
             Err(message) => {
                 self.active
@@ -454,8 +527,7 @@ impl ActionExecutor for ServiceExecutor {
             );
         }
         let (reply_tx, reply_rx) = mpsc::channel();
-        let result = if self
-            .input_tx
+        let result = if input_tx
             .send(InputRequest {
                 action: native,
                 target: current,
@@ -725,7 +797,11 @@ impl DaemonService {
             capture,
             input_factory,
             target_resolver,
+            adapters,
         } = config;
+        if let Some(ref registry) = adapters {
+            registry.register_policy(&mut server.policy);
+        }
         let journal_dir = match journal_dir {
             Some(dir) => dir,
             None => resolve_journal_dir()?,
@@ -769,13 +845,14 @@ impl DaemonService {
         let executor: Option<Arc<dyn ActionExecutor>> =
             if let Some(executor) = server.executor.clone() {
                 Some(executor)
-            } else if let Some(factory) = input_factory {
-                let resolver = target_resolver
-                    .clone()
-                    .ok_or(ServiceError::MissingTargetResolver)?;
+            } else if input_factory.is_some() || adapters.is_some() {
+                if input_factory.is_some() && target_resolver.is_none() {
+                    return Err(ServiceError::MissingTargetResolver);
+                }
                 Some(Arc::new(ServiceExecutor::spawn(
-                    factory,
-                    resolver,
+                    input_factory,
+                    target_resolver.clone(),
+                    adapters,
                     recent_observations.clone(),
                     cancel.clone(),
                     pause_flag.clone(),

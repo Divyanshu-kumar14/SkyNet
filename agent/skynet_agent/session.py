@@ -1,0 +1,648 @@
+"""Agent session state machine, pre-dispatch revalidation, and verification."""
+
+from __future__ import annotations
+
+import os
+import socket
+import threading
+import time
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Literal, Protocol
+
+from skynet_agent.action import ActionProposal, Expectation
+from skynet_agent.audit import AgentAudit, InDoubtError
+from skynet_agent.protocol import ProtocolError, parse_response
+from skynet_agent.router import Router
+from skynet_agent.transport import JsonlConnection, verify_same_uid
+
+SessionState = Literal[
+    "idle",
+    "observing",
+    "proposing",
+    "confirming",
+    "acting",
+    "verifying",
+    "paused",
+    "stopped",
+]
+
+_ALLOWED_TRANSITIONS: dict[SessionState, frozenset[SessionState]] = {
+    "idle": frozenset({"observing", "paused", "stopped"}),
+    "observing": frozenset({"proposing", "paused", "stopped", "idle"}),
+    "proposing": frozenset({"confirming", "acting", "paused", "stopped", "idle"}),
+    "confirming": frozenset({"acting", "paused", "stopped", "idle"}),
+    "acting": frozenset({"verifying", "confirming", "paused", "stopped", "idle"}),
+    "verifying": frozenset({"idle", "paused", "stopped"}),
+    "paused": frozenset({"idle", "stopped"}),
+    "stopped": frozenset(),
+}
+
+
+class DaemonPeer(Protocol):
+    """Abstract IPC boundary to `skynetd` for testing and live UDS execution."""
+
+    def get_context(self) -> dict[str, Any]: ...
+
+    def propose(self, action: dict[str, Any]) -> dict[str, Any]: ...
+
+
+class SocketDaemonPeer:
+    """Live Unix-socket `skynetd` client over `$XDG_RUNTIME_DIR/skynet/daemon.sock`."""
+
+    def __init__(self, socket_path: Path, *, timeout: float = 10.0) -> None:
+        self._socket_path = socket_path
+        self._timeout = timeout
+        self._lock = threading.Lock()
+        self._sock: socket.socket | None = None
+        self._conn: JsonlConnection | None = None
+        self._session_id: str | None = None
+        self._seq = 0
+
+    @property
+    def session_id(self) -> str | None:
+        return self._session_id
+
+    def connect_and_start(self) -> str:
+        with self._lock:
+            if self._conn is not None and self._session_id is not None:
+                return self._session_id
+            sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            sock.settimeout(self._timeout)
+            sock.connect(str(self._socket_path))
+            verify_same_uid(sock)
+            conn = JsonlConnection(sock)
+            self._sock = sock
+            self._conn = conn
+            result = self._request_locked("session.start", None, {})
+            handle = result["session_handle"]
+            self._session_id = str(handle["id"])
+            return self._session_id
+
+    def close(self, *, end_session: bool = False) -> None:
+        with self._lock:
+            if end_session and self._conn is not None and self._session_id is not None:
+                try:
+                    self._request_locked("session.end", self._session_id, {})
+                except Exception:
+                    pass
+            if self._conn is not None:
+                self._conn.close_pending()
+            if self._sock is not None:
+                try:
+                    self._sock.close()
+                except OSError:
+                    pass
+            self._conn = None
+            self._sock = None
+            self._session_id = None
+
+    def _request_locked(
+        self,
+        op: str,
+        session_handle: str | None,
+        payload: dict[str, Any],
+    ) -> dict[str, Any]:
+        if self._conn is None:
+            raise RuntimeError("daemon connection is not open")
+        self._seq += 1
+        req_id = f"agent-{self._seq}"
+        self._conn.send_frame(
+            {
+                "id": req_id,
+                "op": op,
+                "session_handle": session_handle,
+                "payload": payload,
+            }
+        )
+        while True:
+            with self._conn.recv_frame() as frame:
+                val = frame.value
+            if isinstance(val, dict) and "event" in val:
+                continue
+            resp = parse_response(val)
+            if resp.id != req_id:
+                raise ProtocolError("transport_error", f"unexpected response id {resp.id!r}")
+            if not resp.ok:
+                err = resp.error
+                code = err.code if err else "internal"
+                msg = err.message if err else "daemon error"
+                raise RuntimeError(f"{code}: {msg}")
+            result = resp.result
+            return result if isinstance(result, dict) else {"value": result}
+
+    def get_context(self) -> dict[str, Any]:
+        with self._lock:
+            session_id = self._session_id
+            if self._conn is None or session_id is None:
+                raise RuntimeError("daemon session is not started")
+            return self._request_locked("context.get", session_id, {})
+
+    def propose(self, action: dict[str, Any]) -> dict[str, Any]:
+        with self._lock:
+            if self._conn is None or self._session_id is None:
+                return {
+                    "ok": False,
+                    "error": {"code": "session_not_active", "message": "session not started"},
+                }
+            self._seq += 1
+            req_id = f"agent-{self._seq}"
+            self._conn.send_frame(
+                {
+                    "id": req_id,
+                    "op": "action.propose",
+                    "session_handle": self._session_id,
+                    "payload": {"action": action},
+                }
+            )
+            while True:
+                with self._conn.recv_frame() as frame:
+                    val = frame.value
+                if isinstance(val, dict) and "event" in val:
+                    continue
+                if isinstance(val, dict) and "ok" in val:
+                    return val
+
+
+@dataclass(frozen=True)
+class SessionResult:
+    ok: bool
+    state: SessionState
+    model_calls: int = 0
+    executed_actions: int = 0
+    route_kind: str | None = None
+    error: str | None = None
+    latency_ms: float = 0.0
+    details: dict[str, Any] = field(default_factory=dict)
+
+
+def _extract_observation_target(context: dict[str, Any]) -> tuple[dict[str, Any], int] | None:
+    obs = context.get("observation")
+    if isinstance(obs, dict) and isinstance(obs.get("target"), dict):
+        raw_seq = obs.get("seq")
+        if raw_seq is None:
+            raw_seq = obs["target"].get("observation_seq")
+        seq = int(raw_seq) if raw_seq is not None else 0
+        target = dict(obs["target"])
+        target["observation_seq"] = seq
+        return target, seq
+    active = context.get("active")
+    if isinstance(active, dict) and active.get("address"):
+        return {
+            "kind": "window",
+            "address": str(active["address"]),
+            "observation_seq": 0,
+        }, 0
+    monitors = context.get("monitors")
+    if isinstance(monitors, list):
+        for monitor in monitors:
+            if isinstance(monitor, dict) and monitor.get("name"):
+                return {
+                    "kind": "monitor",
+                    "connector": str(monitor["name"]),
+                    "observation_seq": 0,
+                }, 0
+    return None
+
+
+def _verify_expectation(
+    expect: Expectation | None,
+    *,
+    fresh_context: dict[str, Any],
+    daemon_result: dict[str, Any],
+) -> tuple[bool, str | None]:
+    if expect is None:
+        return True, None
+    active = fresh_context.get("active")
+    active_map = active if isinstance(active, dict) else {}
+    if expect.active_window_class is not None:
+        actual = str(active_map.get("class") or "")
+        if actual.lower() != expect.active_window_class.lower():
+            return (
+                False,
+                f"expected active_window_class={expect.active_window_class!r}, got {actual!r}",
+            )
+    if expect.title_contains is not None:
+        title = str(active_map.get("title") or "")
+        if expect.title_contains not in title:
+            return False, f"expected title containing {expect.title_contains!r}, got {title!r}"
+    if expect.workspace is not None:
+        ws = active_map.get("workspace")
+        if ws != expect.workspace:
+            monitors = fresh_context.get("monitors")
+            matched_ws = False
+            if isinstance(monitors, list):
+                for mon in monitors:
+                    if (
+                        isinstance(mon, dict)
+                        and mon.get("focused")
+                        and mon.get("active_workspace") == expect.workspace
+                    ):
+                        matched_ws = True
+                        break
+            if not matched_ws:
+                return False, f"expected workspace {expect.workspace}, got {ws!r}"
+    if expect.fixture_state is not None:
+        detail = daemon_result.get("detail")
+        actual_state = detail.get("fixture_state") if isinstance(detail, dict) else None
+        if actual_state != expect.fixture_state:
+            return (
+                False,
+                f"expected fixture_state={expect.fixture_state!r}, got {actual_state!r}",
+            )
+    return True, None
+
+
+class AgentSession:
+    """Structured-first agent session state machine."""
+
+    def __init__(
+        self,
+        *,
+        daemon: DaemonPeer,
+        router: Router | None = None,
+        audit: AgentAudit | None = None,
+        session_id: str = "sess_local",
+        on_state_change: Callable[[SessionState], None] | None = None,
+        verify_poll_interval_s: float = 0.05,
+        max_launch_wait_s: float = 8.0,
+    ) -> None:
+        self._daemon = daemon
+        self._router = router if router is not None else Router()
+        self._audit = audit if audit is not None else AgentAudit()
+        self._session_id = session_id
+        self._on_state_change = on_state_change
+        self._verify_poll_interval_s = max(0.01, verify_poll_interval_s)
+        self._max_launch_wait_s = max(0.0, max_launch_wait_s)
+        self._state_lock = threading.RLock()
+        self._state: SessionState = "idle"
+        self._stop_event = threading.Event()
+        self._pre_dispatch_probe: Callable[[], dict[str, Any]] | None = None
+        self.model_calls = 0
+        self._action_seq = 0
+
+    @property
+    def state(self) -> SessionState:
+        with self._state_lock:
+            return self._state
+
+    def _transition(self, target: SessionState) -> None:
+        with self._state_lock:
+            if target == self._state:
+                return
+            if target not in _ALLOWED_TRANSITIONS[self._state]:
+                raise RuntimeError(f"illegal session state transition {self._state} -> {target}")
+            self._state = target
+            if self._on_state_change is not None:
+                self._on_state_change(target)
+
+    def _transition_unless_stopped(self, target: SessionState) -> bool:
+        with self._state_lock:
+            if self._stop_event.is_set() or self._state in {"paused", "stopped"}:
+                if self._state not in {"paused", "stopped"}:
+                    self._transition("paused")
+                return False
+            self._transition(target)
+            return True
+
+    def set_pre_dispatch_context_probe(self, probe: Callable[[], dict[str, Any]]) -> None:
+        """Override pre-dispatch context revalidation (used for stale/race tests)."""
+
+        self._pre_dispatch_probe = probe
+
+    def request_stop(self, source: str = "cli") -> None:
+        """Preempt active work immediately and block subsequent side effects."""
+
+        with self._state_lock:
+            self._stop_event.set()
+            if self._state not in {"paused", "stopped"}:
+                self._transition("paused")
+        self._audit.append_event("session.stop", session_id=self._session_id, source=source)
+
+    def resume(self) -> None:
+        """Explicit user resume after a pause (never resumes a terminal stop)."""
+
+        with self._state_lock:
+            if self._state == "stopped":
+                raise RuntimeError("stopped session cannot be resumed")
+            self._stop_event.clear()
+            if self._state == "paused":
+                self._transition("idle")
+
+    def mark_stopped(self) -> None:
+        with self._state_lock:
+            self._stop_event.set()
+            if self._state != "stopped":
+                self._transition("stopped")
+
+    def run_instruction(self, instruction: str) -> SessionResult:
+        started = time.monotonic()
+
+        def elapsed_ms() -> float:
+            return round((time.monotonic() - started) * 1000.0, 3)
+
+        with self._state_lock:
+            if self._stop_event.is_set() or self._state in {"paused", "stopped"}:
+                return SessionResult(
+                    ok=False,
+                    state=self._state,
+                    model_calls=self.model_calls,
+                    error="session is paused or stopped",
+                    latency_ms=elapsed_ms(),
+                )
+        try:
+            self._audit.ensure_actionable()
+        except InDoubtError as exc:
+            self._transition("paused")
+            return SessionResult(
+                ok=False,
+                state=self.state,
+                model_calls=self.model_calls,
+                error=str(exc),
+                latency_ms=elapsed_ms(),
+            )
+
+        if not self._transition_unless_stopped("observing"):
+            return SessionResult(
+                ok=False,
+                state=self.state,
+                model_calls=self.model_calls,
+                error="stopped during observe",
+                latency_ms=elapsed_ms(),
+            )
+
+        context = self._daemon.get_context()
+        if isinstance(self._daemon, SocketDaemonPeer) and context.get("observation") is None:
+            obs_deadline = time.monotonic() + 2.0
+            while context.get("observation") is None and time.monotonic() < obs_deadline:
+                if self._stop_event.wait(0.05):
+                    with self._state_lock:
+                        if self._state not in {"paused", "stopped"}:
+                            self._transition("paused")
+                    return SessionResult(
+                        ok=False,
+                        state=self.state,
+                        model_calls=self.model_calls,
+                        error="stopped during observe",
+                        latency_ms=elapsed_ms(),
+                    )
+                context = self._daemon.get_context()
+        extracted = _extract_observation_target(context)
+        if extracted is None:
+            self._transition_unless_stopped("idle")
+            return SessionResult(
+                ok=False,
+                state=self.state,
+                model_calls=self.model_calls,
+                error="no active observation target available",
+                latency_ms=elapsed_ms(),
+            )
+        target, observed_seq = extracted
+
+        if not self._transition_unless_stopped("proposing"):
+            return SessionResult(
+                ok=False,
+                state=self.state,
+                model_calls=self.model_calls,
+                error="stopped before routing",
+                latency_ms=elapsed_ms(),
+            )
+        self._action_seq += 1
+        decision = self._router.route(
+            instruction,
+            target=target,
+            context=context,
+            action_id_prefix=f"act-{self._action_seq}",
+        )
+        if decision.kind == "rejected":
+            self._audit.append_event(
+                "route.rejected",
+                session_id=self._session_id,
+                intent_id=decision.intent_id,
+                reason=decision.reason,
+            )
+            self._transition_unless_stopped("idle")
+            return SessionResult(
+                ok=False,
+                state=self.state,
+                model_calls=self.model_calls,
+                route_kind="rejected",
+                error=decision.reason,
+                latency_ms=elapsed_ms(),
+            )
+        if decision.kind == "fallback_vision" or decision.proposal is None:
+            self._transition_unless_stopped("idle")
+            return SessionResult(
+                ok=False,
+                state=self.state,
+                model_calls=self.model_calls,
+                route_kind="fallback_vision",
+                error="no_local_vlm_configured",
+                latency_ms=elapsed_ms(),
+            )
+
+        proposal: ActionProposal = decision.proposal
+
+        # Revalidate stop, session, and target freshness immediately before dispatch.
+        if self._stop_event.is_set():
+            with self._state_lock:
+                if self._state not in {"paused", "stopped"}:
+                    self._transition("paused")
+            return SessionResult(
+                ok=False,
+                state=self.state,
+                model_calls=self.model_calls,
+                route_kind="structured",
+                error="stopped before dispatch",
+                latency_ms=elapsed_ms(),
+            )
+        probe = self._pre_dispatch_probe or self._daemon.get_context
+        fresh_ctx = probe()
+        fresh_extracted = _extract_observation_target(fresh_ctx)
+        if fresh_extracted is None:
+            self._transition_unless_stopped("idle")
+            return SessionResult(
+                ok=False,
+                state=self.state,
+                model_calls=self.model_calls,
+                route_kind="structured",
+                error="stale_target: target disappeared before dispatch",
+                latency_ms=elapsed_ms(),
+            )
+        fresh_target, fresh_seq = fresh_extracted
+        if fresh_seq != observed_seq or fresh_target != target:
+            self._transition_unless_stopped("idle")
+            return SessionResult(
+                ok=False,
+                state=self.state,
+                model_calls=self.model_calls,
+                route_kind="structured",
+                error="stale_target: observation changed before dispatch",
+                latency_ms=elapsed_ms(),
+            )
+
+        if not self._transition_unless_stopped("acting"):
+            return SessionResult(
+                ok=False,
+                state=self.state,
+                model_calls=self.model_calls,
+                route_kind="structured",
+                error="stopped before dispatch",
+                latency_ms=elapsed_ms(),
+            )
+        wire_action = proposal.model_dump(by_alias=True, exclude_none=True, mode="json")
+        self._audit.before_propose(
+            session_id=self._session_id,
+            action_id=proposal.id,
+            action=wire_action,
+            target=target,
+        )
+
+        response = self._daemon.propose(wire_action)
+        with self._state_lock:
+            stopped_now = self._stop_event.is_set() or self._state in {"paused", "stopped"}
+            if stopped_now and self._state not in {"paused", "stopped"}:
+                self._transition("paused")
+            state_after = self._state
+        if stopped_now:
+            self._audit.after_result(
+                session_id=self._session_id,
+                action_id=proposal.id,
+                ok=False,
+                error_code="injection_suspended",
+            )
+            return SessionResult(
+                ok=False,
+                state=state_after,
+                model_calls=self.model_calls,
+                route_kind="structured",
+                error="stopped during execution",
+                latency_ms=elapsed_ms(),
+            )
+
+        if not response.get("ok"):
+            err = response.get("error")
+            code = str(err.get("code", "internal")) if isinstance(err, dict) else "internal"
+            msg = (
+                str(err.get("message", "daemon rejected action"))
+                if isinstance(err, dict)
+                else "err"
+            )
+            self._audit.after_result(
+                session_id=self._session_id,
+                action_id=proposal.id,
+                ok=False,
+                error_code=code,
+            )
+            if code == "injection_suspended":
+                with self._state_lock:
+                    if self._state not in {"paused", "stopped"}:
+                        self._transition("paused")
+            else:
+                self._transition_unless_stopped("idle")
+            return SessionResult(
+                ok=False,
+                state=self.state,
+                model_calls=self.model_calls,
+                route_kind="structured",
+                error=f"{code}: {msg}",
+                latency_ms=elapsed_ms(),
+            )
+
+        result = response.get("result")
+        result_map = result if isinstance(result, dict) else {}
+        if result_map.get("pending") is True or result_map.get("decision") == "confirm":
+            if self._transition_unless_stopped("confirming"):
+                self._audit.append_event(
+                    "confirmation.requested",
+                    session_id=self._session_id,
+                    action_id=proposal.id,
+                    confirmation_id=result_map.get("confirmation_session_id"),
+                )
+                self._transition_unless_stopped("idle")
+            return SessionResult(
+                ok=False,
+                state=self.state,
+                model_calls=self.model_calls,
+                route_kind="structured",
+                error="confirmation_pending",
+                latency_ms=elapsed_ms(),
+                details=result_map,
+            )
+
+        self._audit.after_result(
+            session_id=self._session_id,
+            action_id=proposal.id,
+            ok=True,
+            decision=str(result_map.get("decision", "allow")),
+        )
+
+        if not self._transition_unless_stopped("verifying"):
+            return SessionResult(
+                ok=False,
+                state=self.state,
+                model_calls=self.model_calls,
+                route_kind="structured",
+                error="stopped before verification",
+                latency_ms=elapsed_ms(),
+            )
+
+        verify_ctx = self._daemon.get_context()
+        verified, mismatch = _verify_expectation(
+            proposal.expect,
+            fresh_context=verify_ctx,
+            daemon_result=result_map,
+        )
+        if not verified and proposal.action == "adapter.launch" and self._max_launch_wait_s > 0:
+            deadline = time.monotonic() + min(proposal.timeout_ms / 1000.0, self._max_launch_wait_s)
+            while not verified and time.monotonic() < deadline:
+                if self._stop_event.wait(self._verify_poll_interval_s):
+                    with self._state_lock:
+                        if self._state not in {"paused", "stopped"}:
+                            self._transition("paused")
+                    return SessionResult(
+                        ok=False,
+                        state=self.state,
+                        model_calls=self.model_calls,
+                        executed_actions=1,
+                        route_kind="structured",
+                        error="stopped during verification",
+                        latency_ms=elapsed_ms(),
+                    )
+                verify_ctx = self._daemon.get_context()
+                verified, mismatch = _verify_expectation(
+                    proposal.expect,
+                    fresh_context=verify_ctx,
+                    daemon_result=result_map,
+                )
+        if not verified:
+            self._transition_unless_stopped("idle")
+            return SessionResult(
+                ok=False,
+                state=self.state,
+                model_calls=self.model_calls,
+                executed_actions=1,
+                route_kind="structured",
+                error=mismatch,
+                latency_ms=elapsed_ms(),
+                details=result_map,
+            )
+
+        self._transition_unless_stopped("idle")
+        return SessionResult(
+            ok=True,
+            state=self.state,
+            model_calls=self.model_calls,
+            executed_actions=1,
+            route_kind="structured",
+            latency_ms=elapsed_ms(),
+            details=result_map,
+        )
+
+
+def default_runtime_dir() -> Path:
+    raw = os.environ.get("XDG_RUNTIME_DIR")
+    if not raw:
+        raise RuntimeError("XDG_RUNTIME_DIR is required")
+    return Path(raw) / "skynet"

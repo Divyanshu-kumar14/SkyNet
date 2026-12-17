@@ -1,0 +1,56 @@
+[Unit]
+Description=SkyNet Constrained Local Agent Service
+Documentation=file:///usr/share/doc/skynet/SAFETY.md
+PartOf=graphical-session.target
+After=graphical-session.target skynetd.service
+Wants=skynetd.service
+
+[Service]
+Type=notify
+ExecStart=/usr/bin/skynet serve
+Restart=on-failure
+RestartSec=2s
+TimeoutStopSec=5s
+UMask=0077
+Environment=PYTHONUNBUFFERED=1
+
+# Network confinement: dedicated PrivateNetwork namespace eliminates external
+# routes even for unprivileged `--user` systemd managers (where cgroup-bpf
+# IPAddressDeny=any requires privileges), while retaining filesystem AF_UNIX
+# sockets (`daemon.sock`, `wayland-*`, D-Bus `/run/user/.../bus`, `llama.sock`).
+PrivateNetwork=yes
+IPAddressDeny=any
+IPAddressAllow=localhost
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+
+# Filesystem & privilege confinement
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+CapabilityBoundingSet=
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+
+# Runtime and durable audit state under XDG user directories
+RuntimeDirectory=skynet
+RuntimeDirectoryMode=0700
+StateDirectory=skynet
+StateDirectoryMode=0700
+ReadWritePaths=%t/skynet %S/skynet
+
+[Install]
+WantedBy=graphical-session.target

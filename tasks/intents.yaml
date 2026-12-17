@@ -1,0 +1,99 @@
+version: 1
+intents:
+  - id: launch_on_workspace
+    description: Launch an allowlisted application, optionally on a target workspace.
+    effect: launch
+    action: adapter.launch
+    patterns:
+      - "^(?:open|launch|start)\\s+(?P<command>[a-z0-9._-]+)(?:\\s+on\\s+workspace\\s+(?P<workspace>[1-9][0-9]*))?$"
+    allowlisted_commands:
+      - firefox
+      - alacritty
+      - code
+      - nautilus
+      - mpv
+      - gimp
+      - fixture-gui
+
+  - id: switch_workspace
+    description: Switch focus to a numbered Hyprland workspace.
+    effect: workspace
+    action: adapter.workspace
+    patterns:
+      - "^(?:switch|go)\\s+to\\s+workspace\\s+(?P<workspace>[1-9][0-9]*)$"
+      - "^workspace\\s+(?P<workspace>[1-9][0-9]*)$"
+
+  - id: focus_window
+    description: Focus an open window by window class or Hyprland address.
+    effect: focus
+    action: adapter.focus
+    patterns:
+      - "^focus\\s+window\\s+(?P<address>0x[0-9a-fA-F]+)$"
+      - "^(?:focus|switch\\s+to)\\s+(?P<window_class>[a-zA-Z0-9._-]+)$"
+
+  - id: media_transport
+    description: Control active media player transport over MPRIS2 D-Bus.
+    effect: media
+    action: adapter.media
+    patterns:
+      - "^(?P<transport>play|pause|next|previous|stop)\\s+(?:media|music|playback|track)$"
+      - "^(?P<transport>next|previous)\\s+track$"
+      - "^toggle\\s+(?:media|music|playback)$"
+
+  - id: volume_control
+    description: Set or toggle default audio sink volume via PipeWire wpctl.
+    effect: media
+    action: adapter.media
+    patterns:
+      - "^set\\s+volume\\s+to\\s+(?P<percent>[0-9]{1,3})%?$"
+      - "^(?P<mute_action>mute|unmute|toggle\\s+mute)(?:\\s+(?:volume|audio))?$"
+
+  - id: requested_screenshot
+    description: Capture an explicit user-requested PNG screenshot via fixed-argv grim.
+    effect: unknown
+    action: run_program
+    patterns:
+      - "^take\\s+(?:a\\s+)?screenshot(?:\\s+of\\s+(?:monitor\\s+)?(?P<connector>[A-Za-z0-9._-]+))?(?:\\s+to\\s+(?P<output_path>[^\\s]+))?$"
+
+  - id: run_program_fixed_argv
+    description: Run an allowlisted executable with literal argv and shell=false.
+    effect: unknown
+    action: run_program
+    patterns:
+      - "^run\\s+program\\s+(?P<executable>/[^\\s]+)(?:\\s+(?P<raw_args>.+))?$"
+
+  - id: terminal_command_denied
+    description: Arbitrary real-terminal command typing is denied in the MVP.
+    effect: unknown
+    action: terminal.command
+    patterns:
+      - "^(?:in\\s+terminal|terminal)\\s+(?:run|type|exec)\\s+(?P<command>.+)$"
+      - "^type\\s+(?P<command>.+)\\s+in\\s+(?:the\\s+)?terminal$"
+
+  - id: fixture_send_mail
+    description: Send an existing fixture mail draft after explicit confirmation.
+    effect: send
+    action: adapter.send
+    patterns:
+      - "^send\\s+fixture\\s+(?:mail|draft)\\s+(?P<draft_id>[A-Za-z0-9._-]+)\\s+to\\s+(?P<recipient>[^\\s]+)$"
+
+  - id: fixture_trash_file
+    description: Move an explicit fixture-scoped path to trash after confirmation.
+    effect: delete
+    action: adapter.delete
+    patterns:
+      - "^(?:trash|move\\s+to\\s+trash)\\s+fixture\\s+file\\s+(?P<path>[^\\s]+)$"
+
+  - id: adapter_permission
+    description: Request a canonical app/feature permission change requiring confirmation.
+    effect: permission
+    action: adapter.permission
+    patterns:
+      - "^(?P<action>grant|revoke)\\s+(?P<scope>[a-z_]+)\\s+permission\\s+(?:for|to)\\s+(?P<subject>[A-Za-z0-9._-]+)$"
+
+  - id: adapter_package_install
+    description: Request a canonical package operation requiring confirmation.
+    effect: package_install
+    action: adapter.package_install
+    patterns:
+      - "^(?P<operation>install|remove)\\s+package\\s+(?P<package>[^\\s]+)(?:\\s+with\\s+(?P<manager>[a-z0-9._-]+))?$"

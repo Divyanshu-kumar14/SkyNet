@@ -1,0 +1,496 @@
+"""Task 9 unit tests for AgentSession state machine, revalidation, stop, and CLI."""
+
+from __future__ import annotations
+
+import json
+import os
+import socket
+import stat
+import threading
+from pathlib import Path
+from typing import Any
+
+from skynet_agent.audit import AgentAudit
+from skynet_agent.cli import main as cli_main
+from skynet_agent.router import Router
+from skynet_agent.service import AgentService
+from skynet_agent.session import AgentSession
+from skynet_agent.transport import JsonlConnection
+
+
+class FakeDaemonTransport:
+    """In-memory daemon IPC peer simulating context.get, action.propose, and stop."""
+
+    def __init__(self) -> None:
+        self.requests: list[tuple[str, dict[str, Any]]] = []
+        self.active_class = "alacritty"
+        self.workspace = 1
+        self.seq = 10
+        self.stopped = False
+        self.fail_on_propose: str | None = None
+        self.on_propose_hook: Any = None
+
+    def get_context(self) -> dict[str, Any]:
+        return {
+            "active": {
+                "address": "0xabc",
+                "class": self.active_class,
+                "title": "Workspace window",
+                "workspace": self.workspace,
+            },
+            "monitors": [{"name": "HEADLESS-1", "focused": True}],
+            "clients": [
+                {
+                    "address": "0xabc",
+                    "class": self.active_class,
+                    "title": "Workspace window",
+                    "workspace": self.workspace,
+                }
+            ],
+            "observation": {
+                "target": {"kind": "window", "address": "0xabc", "observation_seq": self.seq},
+                "seq": self.seq,
+            },
+            "source": "daemon",
+        }
+
+    def propose(self, action: dict[str, Any]) -> dict[str, Any]:
+        self.requests.append(("action.propose", action))
+        if self.on_propose_hook is not None:
+            self.on_propose_hook(action)
+        if self.stopped:
+            return {"ok": False, "error": {"code": "injection_suspended", "message": "stopped"}}
+        if self.fail_on_propose is not None:
+            return {"ok": False, "error": {"code": self.fail_on_propose, "message": "failed"}}
+        if action.get("action") == "adapter.launch":
+            params = action["parameters"]
+            self.active_class = str(params["command"])
+            self.workspace = int(params.get("workspace") or self.workspace)
+        elif action.get("action") == "adapter.workspace":
+            self.workspace = int(action["parameters"]["workspace"])
+        elif action.get("action") == "adapter.focus":
+            if "class" in action["parameters"]:
+                self.active_class = str(action["parameters"]["class"])
+        return {
+            "ok": True,
+            "result": {
+                "decision": "allow",
+                "reason": "routine_adapter_verified",
+                "action_id": action["id"],
+                "executed": True,
+                "event_count": 1,
+                "duration_ms": 4,
+            },
+        }
+
+
+def make_audit(tmp_path: Path) -> AgentAudit:
+    audit_path = tmp_path / "state" / "audit.jsonl"
+    journal_dir = tmp_path / "state" / "daemon-journal"
+    journal_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+    return AgentAudit(path=audit_path, journal_dir=journal_dir)
+
+
+def test_session_runs_structured_firefox_workspace_with_zero_model_calls(tmp_path: Path) -> None:
+    daemon = FakeDaemonTransport()
+    transitions: list[str] = []
+    session = AgentSession(
+        daemon=daemon,
+        router=Router(),
+        audit=make_audit(tmp_path),
+        on_state_change=transitions.append,
+    )
+    result = session.run_instruction("open firefox on workspace 2")
+    assert result.ok is True
+    assert result.model_calls == 0
+    assert result.executed_actions == 1
+    assert result.route_kind == "structured"
+    assert transitions[:3] == ["observing", "proposing", "acting"]
+    assert "verifying" in transitions
+    assert result.state == "idle"
+    assert len(daemon.requests) == 1
+
+
+def test_session_preempts_on_stop_and_blocks_subsequent_side_effect(tmp_path: Path) -> None:
+    daemon = FakeDaemonTransport()
+    session = AgentSession(
+        daemon=daemon,
+        router=Router(),
+        audit=make_audit(tmp_path),
+    )
+
+    def stop_during_propose(_action: dict[str, Any]) -> None:
+        session.request_stop("cli")
+        daemon.stopped = True
+
+    daemon.on_propose_hook = stop_during_propose
+    result = session.run_instruction("open firefox on workspace 2")
+    assert result.ok is False
+    assert result.state in {"paused", "stopped"}
+
+    # Subsequent instruction must refuse while stopped/paused without proposing.
+    before = len(daemon.requests)
+    blocked = session.run_instruction("focus firefox")
+    assert blocked.ok is False
+    assert len(daemon.requests) == before
+
+
+def test_session_revalidates_target_freshness_before_side_effect(tmp_path: Path) -> None:
+    daemon = FakeDaemonTransport()
+    session = AgentSession(
+        daemon=daemon,
+        router=Router(),
+        audit=make_audit(tmp_path),
+    )
+    stale_hook_called = False
+
+    def change_observation_before_dispatch() -> dict[str, Any]:
+        nonlocal stale_hook_called
+        if not stale_hook_called:
+            stale_hook_called = True
+            daemon.seq += 1
+        return daemon.get_context()
+
+    session.set_pre_dispatch_context_probe(change_observation_before_dispatch)
+    result = session.run_instruction("focus firefox")
+    assert result.ok is False
+    assert "stale" in (result.error or "").lower()
+    assert daemon.requests == []
+
+
+def test_cli_do_and_stop_are_thin_ipc_clients_of_agent_service(tmp_path: Path) -> None:
+    agent_sock = tmp_path / "agent.sock"
+    received: list[dict[str, Any]] = []
+    server_sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    server_sock.bind(str(agent_sock))
+    os.chmod(agent_sock, 0o600)
+    server_sock.listen(4)
+
+    def serve_two() -> None:
+        for _ in range(2):
+            conn, _ = server_sock.accept()
+            with conn:
+                transport = JsonlConnection(conn)
+                frame = transport.recv_frame()
+                received.append(frame.value)
+                op = frame.value["op"]
+                if op == "agent.do":
+                    transport.send_frame(
+                        {
+                            "id": frame.value["id"],
+                            "ok": True,
+                            "result": {
+                                "ok": True,
+                                "state": "idle",
+                                "model_calls": 0,
+                                "executed_actions": 1,
+                                "route_kind": "structured",
+                                "latency_ms": 5.0,
+                            },
+                        }
+                    )
+                else:
+                    transport.send_frame(
+                        {
+                            "id": frame.value["id"],
+                            "ok": True,
+                            "result": {"stopped": True},
+                        }
+                    )
+
+    thread = threading.Thread(target=serve_two, daemon=True)
+    thread.start()
+    try:
+        rc_do = cli_main(
+            ["do", "open firefox on workspace 2", "--agent-socket", str(agent_sock), "--json"]
+        )
+        rc_stop = cli_main(["stop", "--agent-socket", str(agent_sock), "--json"])
+        thread.join(timeout=3.0)
+    finally:
+        server_sock.close()
+
+    assert rc_do == 0
+    assert rc_stop == 0
+    assert [msg["op"] for msg in received] == ["agent.do", "agent.stop"]
+    assert received[0]["payload"]["instruction"] == "open firefox on workspace 2"
+
+
+def test_agent_service_serves_do_and_preempts_concurrent_stop(tmp_path: Path) -> None:
+    runtime_dir = tmp_path / "runtime"
+    runtime_dir.mkdir(mode=0o700)
+    agent_sock = runtime_dir / "agent.sock"
+    control_sock = runtime_dir / "control.sock"
+    stop_sock = runtime_dir / "skynet-stop.sock"
+    ready_file = runtime_dir / "agent.ready"
+
+    control_msgs: list[str] = []
+    stop_msgs: list[str] = []
+
+    def serve_fake_stop(sock_path: Path, sink: list[str]) -> socket.socket:
+        srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        srv.bind(str(sock_path))
+        os.chmod(sock_path, 0o600)
+        srv.listen(4)
+
+        def accept_once() -> None:
+            try:
+                conn, _ = srv.accept()
+            except OSError:
+                return
+            with conn:
+                data = conn.recv(4096).decode("utf-8", errors="replace")
+                sink.append(data.strip())
+                conn.sendall(b'{"ok":true}\n')
+
+        threading.Thread(target=accept_once, daemon=True).start()
+        return srv
+
+    ctrl_srv = serve_fake_stop(control_sock, control_msgs)
+    stop_srv = serve_fake_stop(stop_sock, stop_msgs)
+
+    daemon = FakeDaemonTransport()
+    audit = make_audit(tmp_path)
+    service = AgentService(
+        agent_socket=agent_sock,
+        control_socket=control_sock,
+        stop_socket=stop_sock,
+        daemon_factory=lambda: (daemon, "sess-test-1"),
+        audit=audit,
+        ready_file=ready_file,
+    )
+    service.start()
+    try:
+        assert ready_file.exists()
+        assert stat.S_IMODE(runtime_dir.lstat().st_mode) == 0o700
+        assert stat.S_IMODE(agent_sock.lstat().st_mode) == 0o600
+
+        assert (
+            cli_main(
+                ["do", "open firefox on workspace 2", "--agent-socket", str(agent_sock), "--json"]
+            )
+            == 0
+        )
+        assert cli_main(["status", "--agent-socket", str(agent_sock), "--json"]) == 0
+        assert len(daemon.requests) == 1
+
+        entered_propose = threading.Event()
+        release_propose = threading.Event()
+
+        def block_in_propose(_action: dict[str, Any]) -> None:
+            entered_propose.set()
+            release_propose.wait(timeout=3.0)
+            daemon.stopped = True
+
+        daemon.on_propose_hook = block_in_propose
+        do_rc: list[int] = []
+
+        def run_blocked_do() -> None:
+            do_rc.append(
+                cli_main(["do", "focus firefox", "--agent-socket", str(agent_sock), "--json"])
+            )
+
+        worker = threading.Thread(target=run_blocked_do, daemon=True)
+        worker.start()
+        assert entered_propose.wait(timeout=3.0)
+
+        assert cli_main(["stop", "--agent-socket", str(agent_sock), "--json"]) == 0
+        release_propose.set()
+        worker.join(timeout=3.0)
+
+        assert do_rc == [1]
+        assert control_msgs == ["stop"]
+        assert len(stop_msgs) == 1
+        assert json.loads(stop_msgs[0])["command"] == "stop"
+
+        before = len(daemon.requests)
+        assert cli_main(["do", "focus firefox", "--agent-socket", str(agent_sock), "--json"]) == 1
+        assert len(daemon.requests) == before
+    finally:
+        service.stop_serving()
+        ctrl_srv.close()
+        stop_srv.close()
+
+
+def test_session_records_confirmation_pending(tmp_path: Path) -> None:
+    class ConfirmDaemon(FakeDaemonTransport):
+        def propose(self, action: dict[str, Any]) -> dict[str, Any]:
+            self.requests.append(("action.propose", action))
+            return {
+                "ok": True,
+                "result": {
+                    "decision": "confirm",
+                    "reason": "consequential_action",
+                    "action_id": action["id"],
+                    "pending": True,
+                    "confirmation_session_id": "conf-42",
+                },
+            }
+
+    daemon = ConfirmDaemon()
+    session = AgentSession(daemon=daemon, router=Router(), audit=make_audit(tmp_path))
+    result = session.run_instruction("send fixture draft draft-1 to team@example.com")
+    assert result.ok is False
+    assert result.error == "confirmation_pending"
+    assert result.details.get("confirmation_session_id") == "conf-42"
+    assert session.state == "idle"
+
+
+def test_doctor_report_redacts_paths_and_rejects_remote_model_or_proxy(
+    tmp_path: Path,
+    monkeypatch: Any,
+    capsys: Any,
+) -> None:
+    fake_home = tmp_path / "secret_home"
+    fake_home.mkdir()
+    fake_runtime = tmp_path / "secret_runtime"
+    skynet_dir = fake_runtime / "skynet"
+    skynet_dir.mkdir(parents=True, mode=0o700)
+    (fake_runtime / "wayland-1").write_text("", encoding="utf-8")
+
+    sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    agent_sock = skynet_dir / "agent.sock"
+    sock.bind(str(agent_sock))
+    os.chmod(agent_sock, 0o600)
+
+    probe = tmp_path / "skynet-probe"
+    probe.write_text(
+        "#!/bin/sh\n"
+        'printf \'{"capabilities":{"screencopy":true,"layer_shell":true},'
+        '"globals":[{"interface":"zwlr_screencopy_manager_v1"},'
+        '{"interface":"zwlr_layer_shell_v1"}],"missing_native_input":[]}\\n\'\n',
+        encoding="utf-8",
+    )
+    os.chmod(probe, 0o700)
+
+    try:
+        monkeypatch.setenv("HOME", str(fake_home))
+        monkeypatch.setenv("XDG_RUNTIME_DIR", str(fake_runtime))
+        monkeypatch.setenv("WAYLAND_DISPLAY", "wayland-1")
+        monkeypatch.setenv("HYPRLAND_INSTANCE_SIGNATURE", "")
+        monkeypatch.delenv("HTTP_PROXY", raising=False)
+        monkeypatch.delenv("HTTPS_PROXY", raising=False)
+        monkeypatch.delenv("ALL_PROXY", raising=False)
+        monkeypatch.delenv("http_proxy", raising=False)
+        monkeypatch.delenv("https_proxy", raising=False)
+        monkeypatch.delenv("all_proxy", raising=False)
+        monkeypatch.delenv("SKYNET_MODEL_ENDPOINT", raising=False)
+
+        rc = cli_main(
+            [
+                "doctor",
+                "--agent-socket",
+                str(agent_sock),
+                "--probe-bin",
+                str(probe),
+                "--report",
+            ]
+        )
+        captured = capsys.readouterr()
+        assert rc == 0
+        payload = json.loads(captured.out)
+        assert payload["ok"] is True
+        assert payload["redacted"] is True
+        assert "uinput" not in captured.out.lower()
+        assert str(fake_runtime) not in captured.out
+        assert str(fake_home) not in captured.out
+        assert "<runtime>" in captured.out
+
+        monkeypatch.setenv("SKYNET_MODEL_ENDPOINT", "https://remote.example.com/v1")
+        monkeypatch.setenv("HTTPS_PROXY", "http://proxy.example.com:3128")
+        rc_bad = cli_main(
+            [
+                "doctor",
+                "--agent-socket",
+                str(agent_sock),
+                "--probe-bin",
+                str(probe),
+                "--json",
+            ]
+        )
+        bad_out = capsys.readouterr().out
+        bad_payload = json.loads(bad_out)
+        assert rc_bad == 1
+        assert bad_payload["ok"] is False
+        assert bad_payload["checks"]["model"]["status"] == "fail"
+        assert bad_payload["checks"]["isolation"]["status"] == "fail"
+    finally:
+        sock.close()
+
+
+def test_systemd_agent_unit_hardening_directives() -> None:
+    unit_path = Path(__file__).resolve().parents[2] / "config" / "skynet-agent-local.service"
+    text = unit_path.read_text(encoding="utf-8")
+    for required in (
+        "Type=notify",
+        "ExecStart=/usr/bin/skynet serve",
+        "PrivateNetwork=yes",
+        "IPAddressDeny=any",
+        "IPAddressAllow=localhost",
+        "NoNewPrivileges=yes",
+        "ProtectSystem=strict",
+        "ProtectHome=read-only",
+        "StateDirectory=skynet",
+        "RuntimeDirectory=skynet",
+        "PrivateTmp=yes",
+        "LockPersonality=yes",
+        "MemoryDenyWriteExecute=yes",
+        "RestrictNamespaces=yes",
+        "RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6",
+    ):
+        assert required in text, f"missing systemd directive: {required}"
+
+
+def test_agent_service_defaults_live_daemon_stop_sockets(
+    tmp_path: Path,
+    monkeypatch: Any,
+) -> None:
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))
+    monkeypatch.delenv("SKYNET_STOP_SOCKET", raising=False)
+    live_service = AgentService()
+    assert live_service._control_socket == tmp_path / "skynet" / "control.sock"
+    assert live_service._stop_socket == tmp_path / "skynet" / "skynet-stop.sock"
+
+
+def test_doctor_fails_on_missing_capture_or_layer_shell_or_model_creds(
+    tmp_path: Path,
+    monkeypatch: Any,
+    capsys: Any,
+) -> None:
+    runtime = tmp_path / "rt"
+    skynet_dir = runtime / "skynet"
+    skynet_dir.mkdir(parents=True, mode=0o700)
+    (runtime / "wayland-1").write_text("", encoding="utf-8")
+    agent_sock = skynet_dir / "agent.sock"
+    sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    sock.bind(str(agent_sock))
+    os.chmod(agent_sock, 0o600)
+
+    bad_probe = tmp_path / "skynet-probe-no-cap"
+    bad_probe.write_text(
+        "#!/bin/sh\n"
+        'printf \'{"capabilities":{"screencopy":false,"layer_shell":false},'
+        '"globals":[],"missing_native_input":[]}\\n\'\n',
+        encoding="utf-8",
+    )
+    os.chmod(bad_probe, 0o700)
+    try:
+        monkeypatch.setenv("XDG_RUNTIME_DIR", str(runtime))
+        monkeypatch.setenv("WAYLAND_DISPLAY", "wayland-1")
+        monkeypatch.setenv("HYPRLAND_INSTANCE_SIGNATURE", "")
+        monkeypatch.setenv("SKYNET_MODEL_ENDPOINT", "http://user:pass@127.0.0.1:8080")
+        rc = cli_main(
+            [
+                "doctor",
+                "--agent-socket",
+                str(agent_sock),
+                "--probe-bin",
+                str(bad_probe),
+                "--json",
+            ]
+        )
+        out = json.loads(capsys.readouterr().out)
+        assert rc == 1
+        assert out["checks"]["capture_and_overlay"]["status"] == "fail"
+        assert out["checks"]["model"]["status"] == "fail"
+    finally:
+        sock.close()

@@ -4,6 +4,7 @@
 //! probe. Daemon startup must pass the native-input capability gate before it
 //! accepts frames or actions.
 
+pub mod adapters;
 pub mod capture;
 pub mod confirmation;
 pub mod context;

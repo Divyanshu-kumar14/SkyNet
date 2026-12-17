@@ -10,7 +10,7 @@ use std::io::{self, Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 
-use crate::context::{CompositorState, HyprlandEvent};
+use crate::context::{CompositorState, ContextProvider, HyprlandEvent};
 
 /// Errors while reading or subscribing to compositor context.
 #[derive(Debug)]
@@ -124,6 +124,35 @@ impl HyprlandContext {
         CompositorState::from_hyprctl_with_active(&clients, &monitors, Some(&layers), Some(&active))
     }
 
+    /// Issue a Hyprland 0.57+ `dispatch` expression via the command socket or `hyprctl`.
+    pub fn dispatch(&self, expression: &str) -> Result<String, ContextError> {
+        if expression.is_empty()
+            || expression
+                .bytes()
+                .any(|b| b == 0 || b == b'\r' || b == b'\n')
+        {
+            return Err(ContextError::Malformed(
+                "invalid dispatch expression".to_owned(),
+            ));
+        }
+        if let Ok(response) = self.command_query(&format!("dispatch {expression}"))
+            && response.trim() == "ok"
+        {
+            return Ok(response);
+        }
+        self.hyprctl_spawn(&["dispatch", expression])
+    }
+
+    /// Issue a Hyprland `eval` Lua string via `hyprctl` or command socket.
+    pub fn eval(&self, lua: &str) -> Result<String, ContextError> {
+        if lua.is_empty() || lua.bytes().any(|b| b == 0 || b == b'\r' || b == b'\n') {
+            return Err(ContextError::Malformed(
+                "invalid eval expression".to_owned(),
+            ));
+        }
+        self.hyprctl_spawn(&["eval", lua])
+    }
+
     /// Subscribe to the compositor event socket.
     pub fn subscribe(&self) -> Result<EventStream, ContextError> {
         let path = self.event_socket_path();
@@ -184,6 +213,12 @@ impl HyprlandContext {
             program: "hyprctl".to_owned(),
             message: format!("non-UTF-8 output: {error}"),
         })
+    }
+}
+
+impl ContextProvider for HyprlandContext {
+    fn snapshot(&self) -> Result<CompositorState, String> {
+        self.query_state().map_err(|error| error.to_string())
     }
 }
 

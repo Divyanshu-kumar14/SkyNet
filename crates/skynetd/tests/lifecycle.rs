@@ -637,6 +637,7 @@ fn config_clone_without_backends(config: &mut ServiceConfig) -> ServiceConfig {
         capture,
         input_factory: None,
         target_resolver: None,
+        adapters: None,
     }
 }
 
