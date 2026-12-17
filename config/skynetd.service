@@ -31,6 +31,7 @@ LockPersonality=yes
 MemoryDenyWriteExecute=yes
 SystemCallFilter=@system-service
 CapabilityBoundingSet=
+UMask=0077
 
 [Install]
 WantedBy=graphical-session.target
