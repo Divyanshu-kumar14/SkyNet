@@ -15,7 +15,7 @@ use skynetd::context::{LogicalGeometry, PixelGeometry, Transform};
 use skynetd::coordinates::{CurrentTarget, LayoutBounds};
 use skynetd::input::{
     AbsolutePointer, CancellationToken, InputError, InputGuard, InputSink, Keymap, NativeAction,
-    ScrollAxis, execute_with_sink,
+    ReleasedInput, ScrollAxis, execute_with_sink, execute_with_sink_tracked,
 };
 
 #[derive(Debug, Clone, PartialEq)]
@@ -452,6 +452,69 @@ fn cancellation_during_modifier_hold_releases_every_owned_key() {
     let mut released = releases.clone();
     released.sort_unstable();
     assert_eq!(released, expected, "exactly the held keys are released");
+}
+
+#[test]
+fn hold_action_presses_modifier_and_releases_it() {
+    let keymap = us_keymap();
+    let obs = window_observation();
+    let target = target_for(&obs);
+    let cancel = CancellationToken::new();
+    let mut sink = RecordingSink::default();
+
+    let receipt = execute_with_sink(
+        &mut sink,
+        &keymap,
+        NativeAction::Hold {
+            keys: vec!["SHIFT".to_owned()],
+            duration_ms: 15,
+        },
+        &target,
+        &cancel,
+    )
+    .expect("hold completes");
+    assert_eq!(receipt.action, "hold");
+    assert!(
+        sink.pressed_keys.is_empty(),
+        "held modifier must be released"
+    );
+    let events = sink.key_events();
+    assert_eq!(events.len(), 2, "one modifier press and one release");
+    assert!(events[0].1 && !events[1].1);
+    assert_eq!(events[0].0, events[1].0);
+    assert!(
+        receipt.released.contains(&ReleasedInput::Key(events[0].0)),
+        "receipt must report the released modifier"
+    );
+}
+
+#[test]
+fn hold_cancellation_reports_released_inputs() {
+    let keymap = us_keymap();
+    let obs = window_observation();
+    let target = target_for(&obs);
+    let cancel = CancellationToken::new();
+    let mut sink = RecordingSink::with_cancel_after(1, cancel.clone());
+
+    let (result, released) = execute_with_sink_tracked(
+        &mut sink,
+        &keymap,
+        NativeAction::Hold {
+            keys: vec!["SHIFT".to_owned()],
+            duration_ms: 5000,
+        },
+        &target,
+        &cancel,
+    );
+    let error = result.expect_err("hold cancellation stops the action");
+    assert_eq!(error.code(), "cancelled");
+    assert!(sink.pressed_keys.is_empty());
+    assert!(
+        released
+            .iter()
+            .any(|item| matches!(item, ReleasedInput::Key(_))),
+        "cancelled hold must report released key input: {released:?}"
+    );
 }
 
 #[test]

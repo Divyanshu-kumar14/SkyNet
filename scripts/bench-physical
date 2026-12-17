@@ -1,0 +1,1051 @@
+#!/usr/bin/env python3
+"""Physical-loop benchmark in the disposable Hyprland fixture session.
+
+Runs 200 iterations of capture -> move/click or type -> verify against the
+GTK4 fixture window using the native capture/input binaries, measures the
+unchanged-screen wakeups (rusage voluntary context switches), fresh-frame
+checks on an unchanged window, and capture-process CPU while sampling at
+12 fps. Raw per-iteration and CPU samples plus the recorded environment are
+written to `results/phase0/bench-physical.json`.
+
+Provenance: this runs against the nested fixture compositor with SkyNet's
+virtual-pointer/virtual-keyboard input. It is NOT a physical-display or
+physical-input measurement and makes no physical-input provenance claim.
+
+Run directly on the host (wrapper launches the disposable session and writes
+results into `results/phase0/`):
+
+    ./scripts/bench-physical
+
+Or inside an existing disposable session (emits the raw JSON on stdout;
+the repository bind is read-only there):
+
+    ./scripts/test-session --timeout 400 -- ./scripts/bench-physical --in-session
+"""
+
+from __future__ import annotations
+
+import datetime
+import hashlib
+import json
+import math
+import os
+import resource
+import stat
+import string
+import subprocess
+import sys
+import time
+from pathlib import Path
+from typing import Any
+
+ROOT = Path(__file__).resolve().parent.parent
+IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".ppm", ".pnm", ".tiff"}
+ITERATIONS = 200
+CLICK_ITERATIONS = 100
+TYPE_ITERATIONS = 100
+FRESH_CHECK_TRIALS = 5
+SAMPLE_SECONDS = 10.0
+SAMPLE_FPS = 12
+CPU_SAMPLE_PERIOD_S = 1.0 / SAMPLE_FPS
+LOOP_P95_LIMIT_MS = 250.0
+CPU_LIMIT_PERCENT = 8.0
+SAMPLE_FPS_LIMIT = 12.05
+BENCH_TIMEOUT_S = 400
+OUTPUT_RELATIVE = Path("results") / "phase0" / "bench-physical.json"
+
+
+def fail(message: str) -> None:
+    raise SystemExit(f"bench-physical: {message}")
+
+
+def _percentile(values: list[float], fraction: float) -> float:
+    if not values:
+        return 0.0
+    ordered = sorted(values)
+    rank = max(1, math.ceil(fraction * len(ordered)))
+    return ordered[min(rank - 1, len(ordered) - 1)]
+
+
+def _summary(values: list[float]) -> dict[str, Any]:
+    if not values:
+        return {"n": 0}
+    return {
+        "n": len(values),
+        "p50_ms": round(_percentile(values, 0.50), 4),
+        "p95_ms": round(_percentile(values, 0.95), 4),
+        "p99_ms": round(_percentile(values, 0.99), 4),
+        "min_ms": round(min(values), 4),
+        "max_ms": round(max(values), 4),
+        "mean_ms": round(sum(values) / len(values), 4),
+    }
+
+
+def _run_preflight() -> None:
+    result = subprocess.run(
+        [sys.executable, str(ROOT / "scripts" / "session-preflight.py")],
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=20,
+    )
+    if result.returncode != 0:
+        fail(f"session preflight failed: {result.stderr.strip()}")
+
+
+def _check_session() -> Path:
+    marker_path = Path(os.environ["SKYNET_SESSION_MARKER"])
+    marker = json.loads(marker_path.read_text(encoding="utf-8"))
+    if marker.get("uid") != os.geteuid():
+        fail("marker uid mismatch")
+    runtime = Path(os.environ["XDG_RUNTIME_DIR"])
+    display = os.environ.get("WAYLAND_DISPLAY", "")
+    display_path = Path(display) if Path(display).is_absolute() else runtime / display
+    if not display or not display_path.exists() or not stat.S_ISSOCK(display_path.stat().st_mode):
+        fail("isolated Wayland socket is missing")
+    signature = os.environ.get("HYPRLAND_INSTANCE_SIGNATURE", "")
+    if not signature:
+        fail("isolated Hyprland signature is missing")
+    if not (runtime / "hypr" / signature / ".socket2.sock").exists():
+        fail("isolated Hyprland command socket is missing")
+    if marker.get("compositor_pid", 0) <= 0:
+        fail("marker has no compositor pid")
+    if not os.environ.get("DBUS_SESSION_BUS_ADDRESS"):
+        fail("private session bus address is missing")
+    state = Path(os.environ["SKYNET_FIXTURE_STATE_DIR"])
+    if not state.is_dir():
+        fail("fixture state directory is missing")
+    return state
+
+
+def _binary(name: str, override_env: str) -> Path:
+    override = os.environ.get(override_env)
+    candidates = [Path(override)] if override else []
+    candidates.extend(
+        [
+            ROOT / "target" / "debug" / name,
+            ROOT / "target" / "release" / name,
+        ]
+    )
+    for candidate in candidates:
+        if candidate.is_file() and os.access(candidate, os.X_OK):
+            return candidate
+    fail(f"{name} binary is missing; run cargo build --workspace --locked")
+
+
+def _sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1 << 20), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _binary_info(path: Path) -> dict[str, Any]:
+    return {
+        "path": str(path),
+        "profile": path.parent.name,
+        "sha256": _sha256(path),
+    }
+
+
+def _json_from_output(stdout: str, stderr: str, context: str) -> dict[str, Any]:
+    text = stdout.strip()
+    if not text:
+        fail(f"{context} produced no JSON (stderr={stderr.strip()[-300:]!r})")
+    try:
+        payload = json.loads(text)
+    except json.JSONDecodeError:
+        # Some companion tools print progress lines before a final JSON line.
+        lines = [line for line in text.splitlines() if line.strip()]
+        try:
+            payload = json.loads(lines[-1])
+        except (json.JSONDecodeError, IndexError) as error:
+            fail(f"{context} produced invalid JSON: {error}: {text[-300:]!r}")
+    if not isinstance(payload, dict):
+        fail(f"{context} JSON is not an object")
+    return payload
+
+
+def _rusage_delta(before: Any, after: Any) -> dict[str, float | int]:
+    return {
+        "user_seconds": round(float(after.ru_utime - before.ru_utime), 6),
+        "system_seconds": round(float(after.ru_stime - before.ru_stime), 6),
+        "cpu_seconds": round(
+            float((after.ru_utime + after.ru_stime) - (before.ru_utime + before.ru_stime)), 6
+        ),
+        "voluntary_context_switches": int(after.ru_nvcsw - before.ru_nvcsw),
+        "involuntary_context_switches": int(after.ru_nivcsw - before.ru_nivcsw),
+    }
+
+
+def _run_child(
+    command: list[str], *, timeout: float, label: str
+) -> tuple[subprocess.CompletedProcess[str], float, dict[str, float | int]]:
+    before = resource.getrusage(resource.RUSAGE_CHILDREN)
+    started = time.perf_counter()
+    try:
+        result = subprocess.run(
+            command,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            check=False,
+        )
+    except subprocess.TimeoutExpired:
+        fail(f"{label} timed out after {timeout:.1f}s")
+    elapsed_ms = (time.perf_counter() - started) * 1000.0
+    after = resource.getrusage(resource.RUSAGE_CHILDREN)
+    return result, elapsed_ms, _rusage_delta(before, after)
+
+
+def _run_json_child(
+    command: list[str], *, timeout: float, label: str
+) -> tuple[dict[str, Any], float, dict[str, float | int]]:
+    result, elapsed_ms, rusage = _run_child(command, timeout=timeout, label=label)
+    payload = _json_from_output(result.stdout, result.stderr, label)
+    if result.returncode != 0 or payload.get("ok") is not True:
+        summary = {key: value for key, value in payload.items() if key != "released"}
+        fail(f"{label} failed (rc={result.returncode}): {summary}")
+    return payload, elapsed_ms, rusage
+
+
+def _hyprctl_json(*args: str) -> Any:
+    result = subprocess.run(
+        ["hyprctl", "-j", *args],
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=True,
+    )
+    return json.loads(result.stdout)
+
+
+def _hyprctl_eval(expression: str) -> None:
+    result = subprocess.run(
+        ["hyprctl", "eval", expression],
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=False,
+    )
+    if result.returncode != 0 or result.stdout.strip() != "ok":
+        fail(f"hyprctl eval {expression!r} failed: {result.stdout.strip()} {result.stderr.strip()}")
+
+
+def _wait_for(predicate: Any, timeout: float, label: str, interval: float = 0.01) -> Any:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        value = predicate()
+        if value:
+            return value
+        time.sleep(interval)
+    fail(f"timed out after {timeout:.1f}s waiting for {label}")
+
+
+def _read_state(state_file: Path) -> dict[str, Any]:
+    return json.loads(state_file.read_text(encoding="utf-8"))
+
+
+def _wait_state(
+    state_file: Path, predicate: Any, timeout: float, label: str, interval: float = 0.001
+) -> dict[str, Any]:
+    def check() -> dict[str, Any] | None:
+        try:
+            payload = _read_state(state_file)
+        except (json.JSONDecodeError, FileNotFoundError):
+            return None
+        return payload if predicate(payload) else None
+
+    return _wait_for(check, timeout, label, interval=interval)
+
+
+def _image_files(root: Path) -> set[Path]:
+    found: set[Path] = set()
+    if not root.exists():
+        return found
+    for path in root.rglob("*"):
+        if path.is_file() and path.suffix.lower() in IMAGE_SUFFIXES:
+            found.add(path)
+    return found
+
+
+def _terminate(process: subprocess.Popen[Any] | None) -> None:
+    if process is None:
+        return
+    if process.poll() is None:
+        process.terminate()
+        try:
+            process.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait(timeout=5)
+
+
+def _settle_checksum(capture_bin: Path, address: str) -> int:
+    last: int | None = None
+    for _ in range(20):
+        result, _, _ = _run_child(
+            [
+                str(capture_bin),
+                "--window",
+                address,
+                "--checksum",
+                "--deadline-ms",
+                "1000",
+            ],
+            timeout=20,
+            label="settle capture",
+        )
+        try:
+            payload = _json_from_output(result.stdout, result.stderr, "settle capture")
+        except SystemExit:
+            time.sleep(0.15)
+            continue
+        checksum = (
+            payload.get("frame", {}).get("checksum") if payload.get("ok") is True else None
+        )
+        if isinstance(checksum, int):
+            if last == checksum:
+                return checksum
+            last = checksum
+        time.sleep(0.15)
+    fail(f"window {address} checksum never stabilized (last {last})")
+    raise AssertionError("unreachable")
+
+
+def _proc_cpu_seconds(pid: int, ticks_per_second: int) -> float | None:
+    try:
+        text = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8")
+    except (FileNotFoundError, ProcessLookupError, PermissionError):
+        return None
+    end = text.rfind(")")
+    if end < 0:
+        return None
+    fields = text[end + 1 :].split()
+    if len(fields) < 13:
+        return None
+    try:
+        user_ticks = int(fields[11])
+        system_ticks = int(fields[12])
+    except ValueError:
+        return None
+    return (user_ticks + system_ticks) / float(ticks_per_second)
+
+
+def _run_sampled_capture(capture_bin: Path, address: str) -> dict[str, Any]:
+    """Run 10 s of 12 fps capture and sample the child CPU at 12 fps."""
+    ticks_per_second = int(os.sysconf("SC_CLK_TCK"))
+    command = [
+        str(capture_bin),
+        "--window",
+        address,
+        "--sample-seconds",
+        f"{SAMPLE_SECONDS:.3f}",
+        "--fps",
+        str(SAMPLE_FPS),
+    ]
+    before = resource.getrusage(resource.RUSAGE_CHILDREN)
+    started = time.perf_counter()
+    process = subprocess.Popen(
+        command,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    cpu_samples: list[dict[str, Any]] = []
+    next_sample = started
+    while process.poll() is None:
+        now = time.perf_counter()
+        cpu_seconds = _proc_cpu_seconds(process.pid, ticks_per_second)
+        cpu_samples.append(
+            {
+                "t_s": round(now - started, 4),
+                "cpu_seconds": None if cpu_seconds is None else round(cpu_seconds, 6),
+            }
+        )
+        next_sample += CPU_SAMPLE_PERIOD_S
+        delay = next_sample - time.perf_counter()
+        if delay > 0:
+            time.sleep(min(delay, 0.05))
+        elif next_sample < time.perf_counter() - CPU_SAMPLE_PERIOD_S:
+            # Do not burst-sample to catch up after a scheduler stall.
+            next_sample = time.perf_counter()
+    try:
+        stdout, stderr = process.communicate(timeout=10)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        stdout, stderr = process.communicate(timeout=5)
+        fail("12 fps capture sample timed out after exit polling")
+    wall_seconds = time.perf_counter() - started
+    after = resource.getrusage(resource.RUSAGE_CHILDREN)
+    rusage = _rusage_delta(before, after)
+    report = _json_from_output(stdout, stderr, "12 fps capture sample")
+    if process.returncode != 0 or report.get("ok") is not True:
+        fail(f"12 fps capture sample failed (rc={process.returncode}): {report}")
+    cpu_seconds = float(rusage["cpu_seconds"])
+    cpu_percent = (cpu_seconds / wall_seconds) * 100.0 if wall_seconds > 0 else 0.0
+    frames = int(report.get("frames", 0))
+    voluntary = int(rusage["voluntary_context_switches"])
+    involuntary = int(rusage["involuntary_context_switches"])
+    return {
+        "seconds_requested": SAMPLE_SECONDS,
+        "wall_seconds": round(wall_seconds, 4),
+        "fps_cap": SAMPLE_FPS,
+        "frames": frames,
+        "report": report,
+        "cpu": {
+            "cpu_seconds": rusage["cpu_seconds"],
+            "user_seconds": rusage["user_seconds"],
+            "system_seconds": rusage["system_seconds"],
+            "cpu_percent_of_one_core": round(cpu_percent, 4),
+            "sampling_rate_hz": SAMPLE_FPS,
+            "sample_count": len(cpu_samples),
+            "samples": cpu_samples,
+            "method": "child /proc/<pid>/stat sampled at 12 Hz; percent uses wait4/getrusage(RUSAGE_CHILDREN) CPU seconds over wall seconds",
+        },
+        "unchanged_screen_wakeups": {
+            "voluntary_context_switches": voluntary,
+            "involuntary_context_switches": involuntary,
+            "voluntary_per_second": round(voluntary / wall_seconds, 3)
+            if wall_seconds > 0
+            else 0.0,
+            "involuntary_per_second": round(involuntary / wall_seconds, 3)
+            if wall_seconds > 0
+            else 0.0,
+            "voluntary_switches_per_frame": round(voluntary / frames, 3)
+            if frames > 0
+            else None,
+            "method": "rusage(RUSAGE_CHILDREN) delta ru_nvcsw/ru_nivcsw around one skynet-capture process sampling an unchanged window; voluntary switches are the wakeup proxy",
+        },
+    }
+
+
+def _collect_fresh_checks(capture_bin: Path, address: str) -> dict[str, Any]:
+    trials: list[dict[str, Any]] = []
+    for index in range(FRESH_CHECK_TRIALS):
+        payload, wall_ms, rusage = _run_json_child(
+            [
+                str(capture_bin),
+                "--window",
+                address,
+                "--fresh-check",
+                "--deadline-ms",
+                "300",
+            ],
+            timeout=10,
+            label=f"fresh check {index}",
+        )
+        trials.append(
+            {
+                "trial": index,
+                "wall_ms": round(wall_ms, 4),
+                "elapsed_ms": payload.get("elapsed_ms"),
+                "deadline_ms": payload.get("deadline_ms"),
+                "deadline_met": payload.get("deadline_met"),
+                "seq_advanced": payload.get("seq_advanced"),
+                "unchanged_checksum": payload.get("unchanged_checksum"),
+                "first_seq": payload.get("previous_seq"),
+                "second_seq": payload.get("seq"),
+                "rusage": rusage,
+            }
+        )
+        time.sleep(0.03)
+    elapsed = [float(trial["elapsed_ms"]) for trial in trials if trial.get("elapsed_ms") is not None]
+    return {
+        "n": len(trials),
+        "deadline_ms": 300,
+        "all_deadline_met": all(trial.get("deadline_met") is True for trial in trials),
+        "all_seq_advanced": all(trial.get("seq_advanced") is True for trial in trials),
+        "all_unchanged_checksum": all(
+            trial.get("unchanged_checksum") is True for trial in trials
+        ),
+        "voluntary_context_switches_per_trial": [
+            trial["rusage"]["voluntary_context_switches"] for trial in trials
+        ],
+        "involuntary_context_switches_per_trial": [
+            trial["rusage"]["involuntary_context_switches"] for trial in trials
+        ],
+        "elapsed_summary": _summary(elapsed),
+        "samples": trials,
+        "method": "skynet-capture --fresh-check on an unchanged focused window; context switches from rusage deltas around each fresh-check process",
+    }
+
+
+def _collect_environment(
+    capture_bin: Path, input_bin: Path, fixture_bin: Path, state_dir: Path
+) -> dict[str, Any]:
+    uname = os.uname()
+    cpu_model = "unknown"
+    try:
+        for line in Path("/proc/cpuinfo").read_text(encoding="utf-8").splitlines():
+            if line.lower().startswith("model name"):
+                cpu_model = line.split(":", 1)[1].strip()
+                break
+    except OSError:
+        pass
+    mem_total_kib: int | None = None
+    try:
+        for line in Path("/proc/meminfo").read_text(encoding="utf-8").splitlines():
+            if line.startswith("MemTotal:"):
+                mem_total_kib = int(line.split()[1])
+                break
+    except (OSError, ValueError, IndexError):
+        pass
+    hyprland: dict[str, Any] = {}
+    try:
+        raw = _hyprctl_json("version")
+        if isinstance(raw, dict):
+            hyprland = {
+                key: raw.get(key)
+                for key in ("version", "tag", "commit", "branch", "buildAquamarine", "buildHyprlang")
+            }
+    except (subprocess.SubprocessError, json.JSONDecodeError, OSError) as error:
+        hyprland = {"error": str(error)}
+    monitors: list[dict[str, Any]] = []
+    try:
+        for monitor in _hyprctl_json("monitors"):
+            monitors.append(
+                {
+                    key: monitor.get(key)
+                    for key in (
+                        "name",
+                        "width",
+                        "height",
+                        "refreshRate",
+                        "scale",
+                        "x",
+                        "y",
+                        "transform",
+                        "disabled",
+                    )
+                }
+            )
+    except (subprocess.SubprocessError, json.JSONDecodeError, OSError) as error:
+        monitors = [{"error": str(error)}]
+    gpu: dict[str, Any] = {}
+    for label, command in (
+        (
+            "nvidia_smi",
+            [
+                "nvidia-smi",
+                "--query-gpu=name,driver_version,memory.total",
+                "--format=csv,noheader",
+            ],
+        ),
+        ("lspci", ["lspci"]),
+    ):
+        try:
+            result = subprocess.run(
+                command, capture_output=True, text=True, timeout=5, check=False
+            )
+            if result.returncode == 0:
+                text = result.stdout.strip()
+                if label == "lspci":
+                    lines = [
+                        line
+                        for line in text.splitlines()
+                        if any(token in line.lower() for token in ("vga", "3d", "display"))
+                    ]
+                    gpu[label] = lines[:8]
+                else:
+                    gpu[label] = text.splitlines()[:8]
+            else:
+                gpu[label] = f"unavailable (rc={result.returncode})"
+        except (OSError, subprocess.SubprocessError):
+            gpu[label] = "unavailable"
+    git: dict[str, Any] = {}
+    try:
+        head = subprocess.run(
+            ["git", "-C", str(ROOT), "rev-parse", "HEAD"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+        if head.returncode == 0:
+            git["head"] = head.stdout.strip()
+            status = subprocess.run(
+                ["git", "-C", str(ROOT), "status", "--porcelain"],
+                capture_output=True,
+                text=True,
+                timeout=5,
+                check=False,
+            )
+            if status.returncode == 0:
+                git["dirty"] = bool(status.stdout.strip())
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return {
+        "timestamp_utc": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+        "kernel": {
+            "system": uname.sysname,
+            "release": uname.release,
+            "version": uname.version,
+            "machine": uname.machine,
+        },
+        "cpu_model": cpu_model,
+        "cpu_count": os.cpu_count(),
+        "mem_total_kib": mem_total_kib,
+        "python": sys.version.split()[0],
+        "hyprland": hyprland,
+        "monitors": monitors,
+        "gpu": gpu,
+        "git": git,
+        "binaries": {
+            "capture": _binary_info(capture_bin),
+            "input": _binary_info(input_bin),
+            "fixture": _binary_info(fixture_bin),
+        },
+        "fixture_state_dir": str(state_dir),
+        "session": {
+            "wayland_display": os.environ.get("WAYLAND_DISPLAY"),
+            "hyprland_instance_signature": os.environ.get("HYPRLAND_INSTANCE_SIGNATURE"),
+            "uid": os.geteuid(),
+            "sandboxed": True,
+        },
+        "provenance": {
+            "loop": "nested-compositor-fixture",
+            "compositor": "nested Hyprland (Aquamarine Wayland backend)",
+            "input": "SkyNet native zwlr_virtual_pointer_v1 + zwp_virtual_keyboard_v1",
+            "physical_display": False,
+            "physical_input_provenance": False,
+            "note": "Measured inside the disposable nested Hyprland fixture session; not a physical display or physical-input run",
+        },
+    }
+
+
+def _spawn_fixture(
+    fixture_bin: Path, base_state: Path, runtime: Path
+) -> tuple[subprocess.Popen[Any], Path, Path]:
+    state_dir = base_state / "bench-physical"
+    state_dir.mkdir(mode=0o700, exist_ok=True)
+    os.chmod(state_dir, 0o700)
+    state_file = state_dir / "state.json"
+    if state_file.exists():
+        state_file.unlink()
+    log_path = runtime / "bench-fixture.log"
+    log_handle = log_path.open("wb")
+    env = dict(os.environ)
+    env["SKYNET_FIXTURE_STATE_DIR"] = str(state_dir)
+    env["GDK_BACKEND"] = "wayland"
+    process = subprocess.Popen(
+        [str(fixture_bin), "--scenario", "basic", "--non-unique"],
+        env=env,
+        stdin=subprocess.DEVNULL,
+        stdout=log_handle,
+        stderr=subprocess.STDOUT,
+    )
+    return process, state_file, log_path
+
+
+def _fixture_address(pid: int) -> str:
+    clients = _hyprctl_json("clients")
+    for client in clients:
+        if (
+            client.get("pid") == pid
+            and client.get("mapped") is True
+            and client.get("hidden") is False
+        ):
+            return str(client["address"])
+    fail(f"fixture pid {pid} window did not map")
+    raise AssertionError("unreachable")
+
+
+def _normalized_point(
+    observation: dict[str, Any], bounds: list[float], local_x: float, local_y: float
+) -> tuple[float, float]:
+    logical = observation.get("logical_geometry", {})
+    width = float(logical.get("width", 0.0))
+    height = float(logical.get("height", 0.0))
+    if width <= 0.0 or height <= 0.0:
+        fail(f"invalid observation logical geometry: {logical}")
+    x = (float(bounds[0]) + local_x) / width
+    y = (float(bounds[1]) + local_y) / height
+    return x, y
+
+
+def _capture_observation(capture_bin: Path, address: str) -> tuple[dict[str, Any], float]:
+    payload, elapsed_ms, _ = _run_json_child(
+        [str(capture_bin), "--window", address, "--deadline-ms", "1000"],
+        timeout=10,
+        label="capture window",
+    )
+    target = payload.get("target", {})
+    if target.get("address") != address:
+        fail(f"capture observation target mismatch: {target} != {address}")
+    return payload, elapsed_ms
+
+
+def _run_input_action(
+    input_bin: Path, observation: dict[str, Any], args: list[str], label: str
+) -> tuple[dict[str, Any], float]:
+    payload, elapsed_ms, _ = _run_json_child(
+        [
+            str(input_bin),
+            "--observation-json",
+            json.dumps(observation, separators=(",", ":")),
+            *args,
+        ],
+        timeout=15,
+        label=label,
+    )
+    return payload, elapsed_ms
+
+
+def _run_loop(
+    *,
+    capture_bin: Path,
+    input_bin: Path,
+    address: str,
+    state_file: Path,
+    canvas_bounds: list[float],
+    notes_bounds: list[float],
+) -> dict[str, Any]:
+    initial_state = _read_state(state_file)
+    current_clicks = int(initial_state.get("canvas", {}).get("click_count", 0))
+    samples: list[dict[str, Any]] = []
+
+    for iteration in range(CLICK_ITERATIONS):
+        started = time.perf_counter()
+        observation, capture_ms = _capture_observation(capture_bin, address)
+        capture_done = time.perf_counter()
+        center_x = float(canvas_bounds[2]) / 2.0
+        center_y = float(canvas_bounds[3]) / 2.0
+        nx, ny = _normalized_point(observation, canvas_bounds, center_x, center_y)
+        input_payload, input_ms = _run_input_action(
+            input_bin,
+            observation,
+            ["--action", "click", "--x", f"{nx:.9f}", "--y", f"{ny:.9f}"],
+            f"canvas click {iteration}",
+        )
+        input_done = time.perf_counter()
+        expected_clicks = current_clicks + 1
+        final_state = _wait_state(
+            state_file,
+            lambda payload: int(payload.get("canvas", {}).get("click_count", 0))
+            == expected_clicks,
+            5.0,
+            f"canvas click {iteration} verification",
+        )
+        finished = time.perf_counter()
+        actual_clicks = int(final_state["canvas"]["click_count"])
+        if actual_clicks != expected_clicks:
+            fail(
+                f"click iteration {iteration} count mismatch: {actual_clicks} != {expected_clicks}"
+            )
+        current_clicks = expected_clicks
+        samples.append(
+            {
+                "iteration": iteration + 1,
+                "kind": "click",
+                "capture_ms": round(capture_ms, 4),
+                "input_ms": round(input_ms, 4),
+                "verify_ms": round((finished - input_done) * 1000.0, 4),
+                "total_ms": round((finished - started) * 1000.0, 4),
+                "observation_seq": observation.get("seq"),
+                "input_event_count": input_payload.get("event_count"),
+                "verified_click_count": actual_clicks,
+            }
+        )
+        if (iteration + 1) % 50 == 0:
+            print(
+                f"bench-physical: click iterations {iteration + 1}/{CLICK_ITERATIONS}",
+                file=sys.stderr,
+            )
+        if finished < capture_done or finished < input_done:
+            fail("monotonic clock moved backwards during click iteration")
+
+    # Focus the Notes entry once before the typing phase.
+    observation, _ = _capture_observation(capture_bin, address)
+    notes_x = float(notes_bounds[2]) / 2.0
+    notes_y = float(notes_bounds[3]) / 2.0
+    nx, ny = _normalized_point(observation, notes_bounds, notes_x, notes_y)
+    _run_input_action(
+        input_bin,
+        observation,
+        ["--action", "click", "--x", f"{nx:.9f}", "--y", f"{ny:.9f}"],
+        "focus Notes field",
+    )
+    _wait_for(
+        lambda: _hyprctl_json("activewindow").get("address") == address,
+        5.0,
+        "fixture focus after clicking Notes",
+    )
+    time.sleep(0.1)
+
+    notes_expected = str(_read_state(state_file).get("fields", {}).get("Notes", ""))
+    alphabet = string.ascii_lowercase
+    for offset in range(TYPE_ITERATIONS):
+        iteration = CLICK_ITERATIONS + offset
+        character = alphabet[offset % len(alphabet)]
+        started = time.perf_counter()
+        observation, capture_ms = _capture_observation(capture_bin, address)
+        input_payload, input_ms = _run_input_action(
+            input_bin,
+            observation,
+            ["--action", "type", "--text", character],
+            f"type iteration {iteration}",
+        )
+        input_done = time.perf_counter()
+        notes_expected += character
+        expected_notes = notes_expected
+        final_state = _wait_state(
+            state_file,
+            lambda payload: payload.get("fields", {}).get("Notes") == expected_notes,
+            5.0,
+            f"type iteration {iteration} verification",
+        )
+        finished = time.perf_counter()
+        actual_notes = str(final_state["fields"]["Notes"])
+        if actual_notes != expected_notes:
+            fail(f"type iteration {iteration} notes mismatch: {actual_notes!r}")
+        samples.append(
+            {
+                "iteration": iteration + 1,
+                "kind": "type",
+                "text": character,
+                "capture_ms": round(capture_ms, 4),
+                "input_ms": round(input_ms, 4),
+                "verify_ms": round((finished - input_done) * 1000.0, 4),
+                "total_ms": round((finished - started) * 1000.0, 4),
+                "observation_seq": observation.get("seq"),
+                "input_event_count": input_payload.get("event_count"),
+                "verified_notes_length": len(actual_notes),
+            }
+        )
+        if (offset + 1) % 50 == 0:
+            print(
+                f"bench-physical: type iterations {offset + 1}/{TYPE_ITERATIONS}",
+                file=sys.stderr,
+            )
+
+    total = [float(sample["total_ms"]) for sample in samples]
+    click_total = [
+        float(sample["total_ms"]) for sample in samples if sample["kind"] == "click"
+    ]
+    type_total = [float(sample["total_ms"]) for sample in samples if sample["kind"] == "type"]
+    return {
+        "iterations": len(samples),
+        "click_iterations": len(click_total),
+        "type_iterations": len(type_total),
+        "successes": len(samples),
+        "loop_summary": _summary(total),
+        "click_summary": _summary(click_total),
+        "type_summary": _summary(type_total),
+        "capture_summary": _summary([float(sample["capture_ms"]) for sample in samples]),
+        "input_summary": _summary([float(sample["input_ms"]) for sample in samples]),
+        "verify_summary": _summary([float(sample["verify_ms"]) for sample in samples]),
+        "samples": samples,
+    }
+
+
+def _benchmark() -> dict[str, Any]:
+    _run_preflight()
+    base_state = _check_session()
+    runtime = Path(os.environ["XDG_RUNTIME_DIR"])
+    capture_bin = _binary("skynet-capture", "SKYNET_BENCH_CAPTURE_BIN")
+    input_bin = _binary("skynet-input", "SKYNET_BENCH_INPUT_BIN")
+    fixture_bin = _binary("fixture-gui", "SKYNET_FIXTURE_GUI")
+    images_before = _image_files(base_state)
+
+    fixture: subprocess.Popen[Any] | None = None
+    try:
+        fixture, state_file, log_path = _spawn_fixture(fixture_bin, base_state, runtime)
+        state = _wait_state(
+            state_file,
+            lambda payload: payload.get("window_present") is True
+            and "canvas" in payload.get("bounds", {})
+            and "field:Notes" in payload.get("bounds", {}),
+            15.0,
+            "fixture window, canvas and Notes bounds",
+            interval=0.02,
+        )
+        address = _fixture_address(fixture.pid)
+        _hyprctl_eval(f'hl.dispatch(hl.dsp.focus({{ window = "address:{address}" }}))')
+        _wait_for(
+            lambda: _hyprctl_json("activewindow").get("address") == address,
+            5.0,
+            "fixture focus",
+        )
+        _settle_checksum(capture_bin, address)
+        environment = _collect_environment(capture_bin, input_bin, fixture_bin, state_file.parent)
+        print("bench-physical: running unchanged-screen fresh checks", file=sys.stderr)
+        fresh_checks = _collect_fresh_checks(capture_bin, address)
+        print(
+            f"bench-physical: sampling unchanged screen for {SAMPLE_SECONDS:.1f}s at {SAMPLE_FPS} fps",
+            file=sys.stderr,
+        )
+        sampled = _run_sampled_capture(capture_bin, address)
+
+        # Refresh the state after the sampling interval so loop baselines are
+        # exact, and re-check bounds (the fixture window stays static).
+        state = _read_state(state_file)
+        canvas_bounds = [float(value) for value in state["bounds"]["canvas"]]
+        notes_bounds = [float(value) for value in state["bounds"]["field:Notes"]]
+        print(
+            f"bench-physical: running {ITERATIONS} capture->input->verify iterations",
+            file=sys.stderr,
+        )
+        loop = _run_loop(
+            capture_bin=capture_bin,
+            input_bin=input_bin,
+            address=address,
+            state_file=state_file,
+            canvas_bounds=canvas_bounds,
+            notes_bounds=notes_bounds,
+        )
+        images_after = _image_files(base_state)
+        new_images = sorted(str(path) for path in images_after - images_before)
+
+        loop_p95 = float(loop["loop_summary"]["p95_ms"])
+        cpu_percent = float(sampled["cpu"]["cpu_percent_of_one_core"])
+        sample_report = sampled["report"]
+        actual_fps = float(sample_report.get("actual_fps", 0.0))
+        deadline_misses = int(sample_report.get("deadline_misses", 0))
+        gates = {
+            "loop_p95_target_ms": LOOP_P95_LIMIT_MS,
+            "loop_p95_ms": loop_p95,
+            "loop_p95_under_250ms": loop_p95 < LOOP_P95_LIMIT_MS,
+            "cpu_target_percent_of_one_core": CPU_LIMIT_PERCENT,
+            "cpu_percent_of_one_core": cpu_percent,
+            "cpu_under_8_percent": cpu_percent < CPU_LIMIT_PERCENT,
+            "sampling_fps_at_most_12": actual_fps <= SAMPLE_FPS_LIMIT,
+            "sampling_deadline_misses": deadline_misses,
+            "fresh_unchanged_deadline_met": fresh_checks["all_deadline_met"],
+            "fresh_unchanged_seq_advanced": fresh_checks["all_seq_advanced"],
+            "fresh_unchanged_checksum_stable": fresh_checks["all_unchanged_checksum"],
+        }
+        blocked: list[str] = []
+        if not gates["loop_p95_under_250ms"]:
+            blocked.append(
+                f"physical-loop p95 {loop_p95:.2f} ms misses <{LOOP_P95_LIMIT_MS:.0f} ms gate"
+            )
+        if not gates["cpu_under_8_percent"]:
+            blocked.append(
+                f"capture CPU {cpu_percent:.2f}% misses <{CPU_LIMIT_PERCENT:.0f}% of one core gate"
+            )
+        if not gates["sampling_fps_at_most_12"]:
+            blocked.append(f"sampling rate {actual_fps:.2f} fps exceeds 12 fps cap")
+        if deadline_misses != 0:
+            blocked.append(f"12 fps sampling had {deadline_misses} deadline misses")
+        if not gates["fresh_unchanged_deadline_met"]:
+            blocked.append("unchanged-screen fresh-frame check missed deadline")
+        if not gates["fresh_unchanged_seq_advanced"]:
+            blocked.append("unchanged-screen fresh-frame check did not advance seq")
+        if not gates["fresh_unchanged_checksum_stable"]:
+            blocked.append("unchanged-screen fresh-frame checksum changed")
+        if new_images:
+            fail(f"routine image files were created during benchmark: {new_images}")
+        gates["blocked_gates"] = blocked
+        gates["passed"] = not blocked
+
+        return {
+            "ok": True,
+            "mode": "bench-physical",
+            "provenance": environment["provenance"],
+            "environment": environment,
+            "environment_note": "recorded inside the disposable nested Hyprland session",
+            "unchanged_screen": {
+                "fresh_checks": fresh_checks,
+                "sampling": sampled,
+            },
+            "loop": loop,
+            "gates": gates,
+            "routine_image_files": False,
+            "per_iteration_success": f"{loop['successes']}/{loop['iterations']}",
+            "method": {
+                "loop": "per iteration: skynet-capture window observation -> skynet-input click or type -> poll fixture state.json until exact expected state",
+                "percentiles": "nearest-rank on all samples; no trimming or outlier exclusion",
+                "first_phase": f"{CLICK_ITERATIONS} canvas clicks, then Notes focus click, then {TYPE_ITERATIONS} single-character lowercase types",
+                "fresh_checks": "skynet-capture --fresh-check --deadline-ms 300 on unchanged focused window",
+                "sampling": "skynet-capture --sample-seconds 10 --fps 12 on unchanged window while sampling /proc child CPU at 12 Hz",
+            },
+        }
+    finally:
+        _terminate(fixture)
+        if fixture is not None and "log_path" in locals():
+            try:
+                if fixture.returncode not in (0, None) and log_path.is_file():
+                    tail = log_path.read_text(encoding="utf-8", errors="replace")[-1000:]
+                    if tail:
+                        print(f"bench-physical: fixture log tail:\n{tail}", file=sys.stderr)
+            except OSError:
+                pass
+
+
+def _write_results(payload: dict[str, Any]) -> Path:
+    output = ROOT / OUTPUT_RELATIVE
+    output.parent.mkdir(parents=True, exist_ok=True)
+    output.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    return output
+
+
+def _run_outer() -> int:
+    inner = [str(Path(__file__).resolve()), "--in-session"]
+    command = [
+        str(ROOT / "scripts" / "test-session"),
+        "--timeout",
+        str(BENCH_TIMEOUT_S),
+        "--",
+        *inner,
+    ]
+    try:
+        result = subprocess.run(
+            command,
+            stdout=subprocess.PIPE,
+            text=True,
+            check=False,
+        )
+    except OSError as error:
+        fail(f"could not launch test-session: {error}")
+        raise AssertionError("unreachable")
+    if result.returncode != 0:
+        if result.stdout:
+            sys.stderr.write(result.stdout[-2000:])
+        fail(f"in-session benchmark exited with status {result.returncode}")
+    payload = _json_from_output(result.stdout, "", "in-session benchmark")
+    output = _write_results(payload)
+    print(
+        "bench-physical: raw samples and environment recorded in "
+        f"{OUTPUT_RELATIVE}: {output}",
+        file=sys.stderr,
+    )
+    loop = payload["loop"]["loop_summary"]
+    summary = {
+        "ok": True,
+        "iterations": payload["loop"]["iterations"],
+        "successes": payload["loop"]["successes"],
+        "p50_ms": loop["p50_ms"],
+        "p95_ms": loop["p95_ms"],
+        "p99_ms": loop["p99_ms"],
+        "cpu_percent_of_one_core": payload["gates"]["cpu_percent_of_one_core"],
+        "unchanged_screen_wakeups": payload["unchanged_screen"]["sampling"][
+            "unchanged_screen_wakeups"
+        ],
+        "fresh_checks_all_deadline_met": payload["gates"]["fresh_unchanged_deadline_met"],
+        "gates_passed": payload["gates"]["passed"],
+        "blocked_gates": payload["gates"]["blocked_gates"],
+        "output": str(OUTPUT_RELATIVE),
+        "provenance": payload["provenance"],
+    }
+    print(json.dumps(summary, sort_keys=True))
+    if payload["gates"]["blocked_gates"]:
+        print(
+            f"bench-physical: gates blocked: {payload['gates']['blocked_gates']}",
+            file=sys.stderr,
+        )
+        return 1
+    return 0
+
+
+def main(argv: list[str]) -> int:
+    if "--in-session" in argv or os.environ.get("SKYNET_SESSION_MARKER"):
+        payload = _benchmark()
+        print(json.dumps(payload, sort_keys=True))
+        return 0
+    return _run_outer()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

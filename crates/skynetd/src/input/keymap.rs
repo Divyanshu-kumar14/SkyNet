@@ -269,6 +269,33 @@ impl Keymap {
         Ok(strokes)
     }
 
+    /// Resolve one or more modifier tokens (for example `["SHIFT"]`) to their
+    /// Linux evdev keycodes for a held-modifier action.
+    pub fn resolve_modifier_keys(&self, keys: &[String]) -> Result<Vec<u32>, InputError> {
+        if keys.is_empty() {
+            return Err(InputError::InvalidAction(
+                "hold keys must not be empty".to_owned(),
+            ));
+        }
+        let mut keycodes = Vec::new();
+        for raw in keys {
+            let token = raw.trim();
+            if token.is_empty() {
+                return Err(InputError::UnsupportedKey("empty key token".to_owned()));
+            }
+            let upper = token.to_ascii_uppercase();
+            let Some(modifier) = self.modifier_tokens.get(upper.as_str()) else {
+                return Err(InputError::UnsupportedKey(format!(
+                    "hold key {raw:?} is not a modifier"
+                )));
+            };
+            if !keycodes.contains(modifier) {
+                keycodes.push(*modifier);
+            }
+        }
+        Ok(keycodes)
+    }
+
     /// Resolve a fixed key chord such as `["CTRL", "S"]`.
     pub fn resolve_key_chord(&self, keys: &[String]) -> Result<KeyStroke, InputError> {
         if keys.is_empty() {

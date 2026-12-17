@@ -4,6 +4,12 @@ hl.config({
     disable_hyprland_logo = true,
     disable_splash_rendering = true,
     force_default_wallpaper = 0,
+    name_vk_after_proc = false,
+  },
+  input = {
+    virtualkeyboard = {
+      release_pressed_on_close = true,
+    },
   },
   ecosystem = { enforce_permissions = false },
   animations = { enabled = false },
@@ -28,3 +34,11 @@ hl.monitor({
   scale = "1.25",
   transform = 1,
 })
+-- SkyNet's virtual keyboard must not trigger compositor keybinds/global
+-- shortcuts (stop or confirmation chords); it still delivers text to apps.
+hl.device({
+  name = "hl-virtual-keyboard",
+  keybinds = false,
+  release_pressed_on_close = true,
+})
+hl.bind("SUPER + SHIFT + SPACE", hl.dsp.global("skynet:stop"))

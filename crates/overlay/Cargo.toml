@@ -6,3 +6,7 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
+gtk4 = "0.11.5"
+gtk4-layer-shell = "0.9.0"
+serde.workspace = true
+serde_json.workspace = true

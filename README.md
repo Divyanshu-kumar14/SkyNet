@@ -2,7 +2,7 @@
 
 **A local-first, structured-first desktop agent for Arch Linux + Hyprland.**
 
-Working name. Status: **implementation planned** — no application code yet. See [IMPLEMENTATION.md](IMPLEMENTATION.md) for the test-first build plan.
+Working name. Status: **Phase 0 prototype** — Tasks 1–6 spike code (native capture, input, click-through overlay, and global stop) is implemented and measured in the disposable nested fixture; see [IMPLEMENTATION.md](IMPLEMENTATION.md) and [spike/FINDINGS.md](spike/FINDINGS.md).
 
 SkyNet lets you talk or type to your computer and have it operate real apps: it sees the screen, understands which window is focused, prefers structured actions (IPC, D-Bus, AT-SPI) over clicking, falls back to a real mouse/keyboard when it must, draws on screen to show you what it is doing, and asks before anything risky.
 

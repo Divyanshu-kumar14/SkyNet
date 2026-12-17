@@ -271,11 +271,13 @@ assuming a fixed delay. Under sustained heavy host load the nested compositor
 can still stall frames past the pace interval; that is recorded as a
 performance blocker, not silently ignored.
 
-Limits: a real layer-shell overlay window does not exist until Task 6, so
-layer-surface detection is verified from `hyprctl -j layers` and the
-intersection unit test; GTK popup/menu clipping by the compositor is exercised
-via other-window occlusion here and should be re-checked once Task 5 input can
-open the menu fixture interactively.
+Limits: real layer-shell overlay surfaces are verified in
+`scripts/test-stop` (overlay layer, `skynet-overlay` namespace, empty input
+region, keyboard mode `none`, exclusive zone 0, monitor hotplug, workspace
+switch, clear on stop). GTK popup/menu clipping by the compositor is exercised
+via other-window occlusion here; interactive menu/popup clipping beneath the
+overlay is re-checked with the fixture menus in the overlay task (the overlay
+has no interactive widgets and never grabs input).
 
 ## Native input checks
 
@@ -344,6 +346,126 @@ cargo build --workspace --locked
   created.
 
 Blockers/limits recorded by the script: arbitrary Unicode/IME typing is not
-claimed; overlay-underlay click exclusion is not claimed until the Task 6
-overlay suite (the 50-click check here verifies click delivery to a focused
-underlay fixture without an overlay).
+claimed. Overlay-underlay click-through is covered separately in the Task 6
+suite (`scripts/test-stop`, above), including clicks and typing beneath the
+real layer-shell overlay.
+
+## Click-through overlay and global stop checks
+
+Fast contract tests run without a compositor:
+
+```bash
+cargo test -p skynet-overlay --test overlay
+cargo test -p skynetd --lib stop::tests
+```
+
+They cover `Annotation::{Point, Circle, Text, Clear}`, state counting/clear
+and validation, control-command JSON parsing, the separate
+`ConfirmationSurface` contract, the overlay surface specification (overlay
+layer, `skynet-overlay` namespace, empty input region, keyboard mode `none`,
+exclusive zone 0, no interactive widgets), and stop protocol registration /
+event serialization.
+
+Compositor integration requires the built workspace and runs in the disposable
+nested session:
+
+```bash
+cargo build --workspace --locked
+./scripts/test-session --timeout 400 -- ./scripts/test-stop
+```
+
+`scripts/test-stop` runs two fixture monitors (`HEADLESS-1` 1920x1080@1.25 and
+`HEADLESS-2` 1600x900@1.25 rotated 90°) and verifies:
+
+- the GTK4 + `gtk4-layer-shell` overlay initializes before realization, maps
+  real layer surfaces with an empty input region, keyboard mode `none`,
+  exclusive zone 0 and no interactive widgets; 50/50 clicks and typing
+  (`Overlay pass 123`) reach the focused underlay fixture without changing
+  focus;
+- `Annotation::{Point, Circle, Text, Clear}` drawing and invalid annotation
+  rejection, clear on CLI stop and clear on every global stop event;
+- workspace switching and monitor hotplug/removal (the per-monitor overlay
+  windows rebuild and keep accepting clicks);
+- `hyprland_global_shortcuts_manager_v1` registration for app ID `skynet`, ID
+  `stop`, description `Stop SkyNet`, chord `SUPER+SHIFT+SPACE` exposed as
+  `skynet:stop -> Stop SkyNet`; bare `Esc` is absent from the fixture global
+  binds;
+- SkyNet's virtual keyboard sending `SUPER+SHIFT+SPACE` does not trigger the
+  global stop (`skynet_generated_stop_chord_rejected`);
+- global stop 20/20 with alternating fixture focus between two windows;
+  overlays clear and focus stays unchanged;
+- interrupt-to-last-event `<100 ms`: measured 7.180 ms during maximum-length
+  typing, 7.717 ms during a modifier hold, and 7.515 ms mid-drag (internal
+  cancellation 0.15–0.53 ms), with post-stop clicks and clean lowercase typing
+  proving no held button or modifier remained;
+- normal exit with held input 20/20 clean; direct `SIGKILL` of `skynet-input`
+  20/20 clean via compositor resource destruction (`input.virtualkeyboard.
+  release_pressed_on_close = true` in the fixture config releases held keys;
+  pointer destruction releases held buttons); `SIGKILL` of a worker behind an
+  independent input supervisor 20/20 clean (supervisor cancels/releases on
+  worker EOF);
+- `SIGKILL` of `skynet-stop` destroys the compositor shortcut resource;
+  while the stop subscription is disconnected the overlay clears annotations
+  and rejects annotate with `stop_unavailable` (fail closed), then a
+  replacement service re-registers while the overlay reconnects its stop
+  subscription; no routine image files are created.
+
+**Provenance label:** the stop chord is fired by an independent Hyprland client
+running `hyprctl eval 'hl.dispatch(hl.dsp.global("skynet:stop"))'`. This is
+**independent-client injection**, not physical-input provenance; the nested
+session has no independent physical input source. The generated-chord check
+proves SkyNet's own virtual keyboard cannot authorize stop/approval actions.
+Activity-only observation was evaluated only in isolation through the
+compositor shortcut subscription; no universal HID event stream or any-key
+key identity is provided, so `Esc×2` remains disabled pending a separately
+tested non-invasive observer.
+
+**Working-tree provenance:** these measurements were taken from baseline
+commit `a4b4c6e` plus the uncommitted Task 6 working-tree changes
+(`git.dirty=true` is recorded in `results/phase0/bench-physical.json`);
+re-run after committing for a clean-tree artifact. `scripts/bench-physical`
+writes the raw JSON artifact before exiting non-zero if any gate is blocked.
+
+## Physical-loop benchmark
+
+`scripts/bench-physical` runs inside the disposable nested session (it launches
+`scripts/test-session` itself when invoked on the host) and writes raw
+per-iteration samples, 12 Hz CPU samples, unchanged-screen fresh-check samples
+and the recorded environment to `results/phase0/bench-physical.json`:
+
+```bash
+cargo build --workspace --locked
+./scripts/bench-physical
+```
+
+It runs 200 iterations of capture → move/click or type → verify (100 canvas
+clicks and 100 single-character lowercase types into the fixture Notes field,
+each verified against exact fixture state), 5 unchanged-window fresh checks
+(`--deadline-ms 300`), and a 10 s unchanged-screen capture sampling run at
+12 fps while sampling the capture process CPU from `/proc/<pid>/stat` at
+12 Hz. Wakeups are reported as `rusage(RUSAGE_CHILDREN)` voluntary/involuntary
+context-switch deltas for the sampling process (a wakeup proxy, not a hardware
+wakeup count).
+
+Measured on 2026-12-17 (debug binaries, nested `WAYLAND-1` 1841x1038@60 scale
+2, Hyprland 0.57.2, i5-13450HX 16 GB, raw data in
+`results/phase0/bench-physical.json`):
+
+- complete loop 200/200 verified: p50 43.12 ms, p95 52.85 ms, p99 54.84 ms
+  (click p95 52.80 ms, type p95 52.86 ms; capture step p50 23.11 ms / p95
+  30.67 ms; input step p50 19.59 ms / p95 23.14 ms; verify p50 0.15 ms);
+- unchanged-screen fresh checks 5/5 deadline met, seq advanced, unchanged
+  checksum; p50 18.22 ms / p95 22.24 ms;
+- 12 fps sampling: 120 frames, 11.9998 fps, 0 errors, 0 deadline misses, 120
+  nonblank; CPU 3.92% of one core (0.393 s CPU / 10.032 s wall); 2173
+  voluntary + 11 involuntary context switches (18.11 voluntary switches/frame);
+- gates: loop p95 <250 ms pass, CPU <8% pass, no blocked gates.
+
+**Provenance label:** this is a nested-compositor-fixture measurement using
+SkyNet's native virtual-pointer/virtual-keyboard input, not a physical-display
+or physical-input run. The raw artifact was measured with the uncommitted
+Task 6 working tree (`git.dirty=true` in the recorded environment); re-run on a
+clean commit for a clean-tree artifact. See `spike/FINDINGS.md` for the go/no-go summary,
+recorded blockers (strict capture p95 <20 ms miss below the 40 ms portal
+trigger; no portal benchmark in the disposable session), and the
+`SIGKILL`-cleanup dependency on compositor resource teardown settings.

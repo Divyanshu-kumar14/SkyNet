@@ -9,4 +9,5 @@ pub mod context;
 pub mod coordinates;
 pub mod frames;
 pub mod input;
+pub mod stop;
 pub mod wayland;

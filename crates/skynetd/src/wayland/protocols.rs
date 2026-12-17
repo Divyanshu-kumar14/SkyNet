@@ -43,3 +43,32 @@ pub mod hyprland_toplevel_export {
 pub mod virtual_keyboard {
     pub use wayland_protocols_misc::zwp_virtual_keyboard_v1::client::*;
 }
+/// Hyprland global shortcut protocol client bindings.
+///
+/// Stop registration binds `hyprland_global_shortcuts_manager_v1` and listens
+/// for `hyprland_global_shortcut_v1` pressed/released events.
+pub mod hyprland_global_shortcuts {
+    #![allow(
+        dead_code,
+        non_camel_case_types,
+        non_upper_case_globals,
+        non_snake_case,
+        unused_imports,
+        unused_unsafe,
+        unused_variables,
+        clippy::all
+    )]
+
+    use wayland_client;
+    use wayland_client::protocol::*;
+
+    pub mod __interfaces {
+        use wayland_client::protocol::__interfaces::*;
+
+        wayland_scanner::generate_interfaces!("../../proto/xml/hyprland-global-shortcuts-v1.xml");
+    }
+
+    use self::__interfaces::*;
+
+    wayland_scanner::generate_client_code!("../../proto/xml/hyprland-global-shortcuts-v1.xml");
+}

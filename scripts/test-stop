@@ -1,0 +1,1604 @@
+#!/usr/bin/env python3
+"""Overlay click-through and global-stop checks in the disposable session.
+
+Covers the GTK4/layer-shell click-through overlay (50 clicks and typing beneath
+it, focus preservation, monitor/workspace switching, annotation primitives and
+clear-on-stop), Hyprland global-shortcut registration and triggering, SkyNet
+virtual-keyboard chord isolation, stop latency during typing/modifier-hold/
+mid-drag, and SIGKILL resource teardown plus an independent input supervisor.
+
+The stop chord is triggered through an independent Hyprland client evaluating
+`hl.dispatch(hl.dsp.global("skynet:stop"))`; it is labelled independent-client
+injection, not physical-input provenance.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import signal
+import socket
+import stat
+import subprocess
+import sys
+import time
+from pathlib import Path
+from typing import Any
+
+ROOT = Path(__file__).resolve().parent.parent
+IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".ppm", ".pnm", ".tiff"}
+MONITOR_SPECS = {
+    "HEADLESS-1": {
+        "width": 1920,
+        "height": 1080,
+        "x": 0,
+        "y": 0,
+        "scale": 1.25,
+        "transform": 0,
+    },
+    "HEADLESS-2": {
+        "width": 1600,
+        "height": 900,
+        "x": -720,
+        "y": 0,
+        "scale": 1.25,
+        "transform": 1,
+    },
+}
+CANCEL_LIMIT_MS = 100.0
+OVERLAY_CLICKS = 50
+GLOBAL_STOP_TRIALS = 20
+KILL_TRIALS = 20
+NORMAL_TRIALS = 20
+
+
+def fail(message: str) -> None:
+    raise SystemExit(f"test-stop: {message}")
+
+
+def _run_preflight() -> None:
+    result = subprocess.run(
+        [sys.executable, str(ROOT / "scripts" / "session-preflight.py")],
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=20,
+    )
+    if result.returncode != 0:
+        fail(f"session preflight failed: {result.stderr.strip()}")
+
+
+def _check_session() -> Path:
+    marker_path = Path(os.environ["SKYNET_SESSION_MARKER"])
+    marker = json.loads(marker_path.read_text(encoding="utf-8"))
+    if marker.get("uid") != os.geteuid():
+        fail("marker uid mismatch")
+    runtime = Path(os.environ["XDG_RUNTIME_DIR"])
+    display = os.environ.get("WAYLAND_DISPLAY", "")
+    display_path = Path(display) if Path(display).is_absolute() else runtime / display
+    if not display or not display_path.exists() or not stat.S_ISSOCK(display_path.stat().st_mode):
+        fail("isolated Wayland socket is missing")
+    signature = os.environ.get("HYPRLAND_INSTANCE_SIGNATURE", "")
+    if not signature:
+        fail("isolated Hyprland signature is missing")
+    command_socket = runtime / "hypr" / signature / ".socket2.sock"
+    if not command_socket.exists():
+        fail("isolated Hyprland command socket is missing")
+    if marker.get("compositor_pid", 0) <= 0:
+        fail("marker has no compositor pid")
+    if not os.environ.get("DBUS_SESSION_BUS_ADDRESS"):
+        fail("private session bus address is missing")
+    state = Path(os.environ["SKYNET_FIXTURE_STATE_DIR"])
+    if not state.is_dir():
+        fail("fixture state directory is missing")
+    return state
+
+
+def _binary(name: str) -> Path:
+    override_env = {
+        "fixture-gui": "SKYNET_FIXTURE_GUI",
+        "skynet-capture": "SKYNET_CAPTURE_BIN",
+        "skynet-input": "SKYNET_INPUT_BIN",
+        "skynet-stop": "SKYNET_STOP_BIN",
+        "skynet-overlay": "SKYNET_OVERLAY_BIN",
+    }[name]
+    override = os.environ.get(override_env)
+    candidates = [Path(override)] if override else []
+    candidates.extend(
+        [
+            ROOT / "target" / "debug" / name,
+            ROOT / "target" / "release" / name,
+        ]
+    )
+    for candidate in candidates:
+        if candidate.is_file() and os.access(candidate, os.X_OK):
+            return candidate
+    fail(f"{name} binary is missing; run cargo build --workspace --locked")
+
+
+def _json_from_output(stdout: str, stderr: str, context: str) -> dict[str, Any]:
+    text = stdout.strip()
+    if not text:
+        fail(f"{context} produced no JSON (stderr={stderr.strip()[-400:]!r})")
+    try:
+        payload = json.loads(text)
+    except json.JSONDecodeError:
+        lines = [line for line in text.splitlines() if line.strip()]
+        try:
+            payload = json.loads(lines[-1])
+        except (json.JSONDecodeError, IndexError) as error:
+            fail(f"{context} produced invalid JSON: {error}: {text[-400:]!r}")
+    if not isinstance(payload, dict):
+        fail(f"{context} JSON is not an object")
+    return payload
+
+
+def _run_json(
+    command: list[str],
+    *,
+    expect_ok: bool = True,
+    timeout: float = 30.0,
+    context: str | None = None,
+    env: dict[str, str] | None = None,
+) -> dict[str, Any]:
+    label = context or " ".join(command[:3])
+    result = subprocess.run(
+        command,
+        env=env or os.environ.copy(),
+        capture_output=True,
+        text=True,
+        timeout=timeout,
+        check=False,
+    )
+    payload = _json_from_output(result.stdout, result.stderr, label)
+    if expect_ok:
+        if result.returncode != 0 or payload.get("ok") is not True:
+            fail(f"{label} failed (rc={result.returncode}): {payload}")
+    elif result.returncode == 0 and payload.get("ok") is True:
+        fail(f"{label} unexpectedly succeeded: {payload}")
+    return payload
+
+
+def _hyprctl_json(query: str) -> Any:
+    result = subprocess.run(
+        ["hyprctl", "-j", query],
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=True,
+    )
+    return json.loads(result.stdout)
+
+
+def _hyprctl(*args: str) -> str:
+    result = subprocess.run(
+        ["hyprctl", *args],
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=False,
+    )
+    if result.returncode != 0:
+        fail(f"hyprctl {' '.join(args)} failed: {result.stderr.strip()}")
+    return result.stdout.strip()
+
+
+def _trigger_global_stop() -> dict[str, Any]:
+    before = time.time_ns()
+    output = _hyprctl("eval", 'hl.dispatch(hl.dsp.global("skynet:stop"))')
+    after = time.time_ns()
+    return {"output": output, "trigger_start_ns": before, "trigger_end_ns": after}
+
+
+def _wait_for(predicate: Any, timeout: float, message: str, interval: float = 0.03) -> Any:
+    deadline = time.monotonic() + timeout
+    last: Any = None
+    while time.monotonic() < deadline:
+        last = predicate()
+        if last:
+            return last
+        time.sleep(interval)
+    fail(f"timed out after {timeout:.1f}s waiting for {message} (last={last!r})")
+
+
+def _stop_process(process: subprocess.Popen[Any]) -> None:
+    if process.poll() is None:
+        process.terminate()
+        try:
+            process.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait(timeout=5)
+    for stream in (process.stdout, process.stderr):
+        if stream is not None:
+            stream.close()
+
+
+def _setup_monitors() -> None:
+    for _ in range(2):
+        _hyprctl("output", "create", "headless")
+    time.sleep(0.3)
+    monitors = _hyprctl_json("monitors")
+    wayland = [m for m in monitors if m.get("name") == "WAYLAND-1"]
+    if wayland:
+        _hyprctl("output", "remove", "WAYLAND-1")
+        time.sleep(0.3)
+
+    def ready() -> bool:
+        current = _hyprctl_json("monitors")
+        return {m.get("name") for m in current} >= set(MONITOR_SPECS)
+
+    _wait_for(ready, 5.0, "two configured HEADLESS fixture monitors")
+    by_name = {m["name"]: m for m in _hyprctl_json("monitors")}
+    for name, spec in MONITOR_SPECS.items():
+        monitor = by_name.get(name)
+        if monitor is None:
+            fail(f"fixture monitor {name} is missing")
+        for field in ("width", "height", "x", "y", "scale", "transform"):
+            if monitor.get(field) != spec[field]:
+                fail(f"monitor {name} {field}={monitor.get(field)!r}, expected {spec[field]!r}")
+
+
+def _wait_ready_file(
+    path: Path, timeout: float, label: str, interval: float = 0.03
+) -> dict[str, Any]:
+    def ready() -> dict[str, Any] | None:
+        if not path.is_file():
+            return None
+        try:
+            payload = json.loads(path.read_text(encoding="utf-8"))
+        except json.JSONDecodeError:
+            return None
+        return payload if isinstance(payload, dict) else None
+
+    return _wait_for(ready, timeout, label, interval=interval)
+
+
+def _socket_command(socket_path: Path, command: dict[str, Any], timeout: float = 5.0) -> dict[str, Any]:
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+        client.settimeout(timeout)
+        client.connect(str(socket_path))
+        client.sendall((json.dumps(command, separators=(",", ":")) + "\n").encode())
+        data = b""
+        while b"\n" not in data:
+            chunk = client.recv(65536)
+            if not chunk:
+                break
+            data += chunk
+    line = data.split(b"\n", 1)[0].decode("utf-8", errors="replace")
+    if not line:
+        fail(f"control socket {socket_path} returned no data")
+    payload = json.loads(line)
+    if not isinstance(payload, dict):
+        fail(f"control socket {socket_path} returned non-object: {payload!r}")
+    return payload
+
+
+def _stop_status(stop_socket: Path) -> dict[str, Any]:
+    return _socket_command(stop_socket, {"command": "status"})
+
+
+def _overlay_status(overlay_socket: Path) -> dict[str, Any]:
+    return _socket_command(overlay_socket, {"command": "status"})
+
+
+def _overlay_command(overlay_socket: Path, command: dict[str, Any]) -> dict[str, Any]:
+    return _socket_command(overlay_socket, command)
+
+
+def _overlay_annotations(overlay_socket: Path, annotation: dict[str, Any]) -> dict[str, Any]:
+    return _overlay_command(
+        overlay_socket, {"command": "annotate", "annotation": annotation}
+    )
+
+
+def _layers_by_namespace(namespace: str) -> list[dict[str, Any]]:
+    layers = _hyprctl_json("layers")
+    found: list[dict[str, Any]] = []
+    if not isinstance(layers, dict):
+        return found
+    for monitor_name, monitor in layers.items():
+        if not isinstance(monitor, dict):
+            continue
+        levels = monitor.get("levels", {})
+        if not isinstance(levels, dict):
+            continue
+        for surfaces in levels.values():
+            for surface in surfaces or []:
+                if isinstance(surface, dict) and surface.get("namespace") == namespace:
+                    item = dict(surface)
+                    item["monitor"] = monitor_name
+                    found.append(item)
+    return found
+
+
+def _fixture_env(state_dir: Path) -> dict[str, str]:
+    env = os.environ.copy()
+    env["SKYNET_FIXTURE_STATE_DIR"] = str(state_dir)
+    env["GDK_BACKEND"] = "wayland"
+    return env
+
+
+def _spawn_fixture(
+    binary: Path, base_state: Path, name: str, scenario: str
+) -> tuple[subprocess.Popen[str], Path, Path, str]:
+    state_dir = base_state / f"stop-{name}"
+    state_dir.mkdir(mode=0o700, exist_ok=True)
+    os.chmod(state_dir, 0o700)
+    state_file = state_dir / "state.json"
+    if state_file.exists():
+        state_file.unlink()
+    process = subprocess.Popen(
+        [str(binary), "--scenario", scenario, "--non-unique"],
+        env=_fixture_env(state_dir),
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+
+    def ready() -> dict[str, Any] | None:
+        if process.poll() is not None:
+            stdout, stderr = process.communicate(timeout=2)
+            fail(f"fixture {scenario} exited early ({process.returncode}): {stdout}{stderr}")
+        if not state_file.is_file():
+            return None
+        try:
+            payload = json.loads(state_file.read_text(encoding="utf-8"))
+        except json.JSONDecodeError:
+            return None
+        if payload.get("window_present") is True and payload.get("bounds"):
+            return payload
+        return None
+
+    try:
+        initial = _wait_for(ready, 12.0, f"fixture {scenario} window and bounds")
+    except SystemExit:
+        _stop_process(process)
+        raise
+    address = _find_fixture_address(str(initial["window_title"]))
+    return process, state_dir, state_file, address
+
+
+def _find_fixture_address(title: str) -> str:
+    def find() -> str | None:
+        clients = _hyprctl_json("clients")
+        matches = [
+            client
+            for client in clients
+            if client.get("mapped") is True and client.get("title") == title
+        ]
+        if not matches:
+            return None
+        return str(matches[-1]["address"])
+
+    return str(_wait_for(find, 8.0, f"mapped fixture window {title!r}"))
+
+
+def _focus_window(address: str) -> None:
+    if _hyprctl_json("activewindow").get("address") == address:
+        return
+    _hyprctl("eval", f'hl.dispatch(hl.dsp.focus({{ window = "address:{address}" }}))')
+    _wait_for(
+        lambda: _hyprctl_json("activewindow").get("address") == address,
+        5.0,
+        f"focus window {address}",
+    )
+
+
+def _focus_workspace(workspace_id: int) -> None:
+    _hyprctl("eval", f"hl.dispatch(hl.dsp.focus({{ workspace = {workspace_id} }}))")
+    _wait_for(
+        lambda: _hyprctl_json("activeworkspace").get("id") == workspace_id,
+        5.0,
+        f"workspace {workspace_id} active",
+    )
+
+
+def _read_state(state_file: Path) -> dict[str, Any]:
+    return json.loads(state_file.read_text(encoding="utf-8"))
+
+
+def _wait_state(state_file: Path, predicate: Any, timeout: float, description: str) -> dict[str, Any]:
+    def check() -> dict[str, Any] | None:
+        try:
+            payload = _read_state(state_file)
+        except (json.JSONDecodeError, FileNotFoundError):
+            return None
+        return payload if predicate(payload) else None
+
+    return _wait_for(check, timeout, description)
+
+
+def _capture_window(capture_bin: Path, address: str) -> dict[str, Any]:
+    return _run_json(
+        [str(capture_bin), "--window", address, "--deadline-ms", "1000"],
+        context=f"capture window {address}",
+    )
+
+
+def _normalized_for_widget(
+    observation: dict[str, Any], bounds: list[float], local_x: float, local_y: float
+) -> tuple[float, float]:
+    logical = observation["logical_geometry"]
+    width = float(logical["width"])
+    height = float(logical["height"])
+    if width <= 0 or height <= 0:
+        fail(f"window observation has invalid logical geometry: {logical}")
+    x = float(bounds[0]) + local_x
+    y = float(bounds[1]) + local_y
+    return x / width, y / height
+
+
+def _run_input(
+    binary: Path,
+    observation: dict[str, Any],
+    *args: str,
+    expect_ok: bool = True,
+    timeout: float = 30.0,
+) -> dict[str, Any]:
+    command = [
+        str(binary),
+        "--observation-json",
+        json.dumps(observation, separators=(",", ":")),
+        *args,
+    ]
+    return _run_json(command, expect_ok=expect_ok, timeout=timeout)
+
+
+def _click_widget(
+    input_bin: Path,
+    observation: dict[str, Any],
+    bounds: list[float],
+    local_x: float,
+    local_y: float,
+) -> dict[str, Any]:
+    nx, ny = _normalized_for_widget(observation, bounds, local_x, local_y)
+    return _run_input(
+        input_bin, observation, "--action", "click", "--x", f"{nx:.9f}", "--y", f"{ny:.9f}"
+    )
+
+
+def _canvas_center(observation: dict[str, Any], bounds: list[float]) -> tuple[float, float]:
+    return float(bounds[2]) / 2.0, float(bounds[3]) / 2.0
+
+
+def _find_image_files(root: Path) -> set[Path]:
+    found: set[Path] = set()
+    if not root.exists():
+        return found
+    for path in root.rglob("*"):
+        if path.is_file() and path.suffix.lower() in IMAGE_SUFFIXES:
+            found.add(path)
+    return found
+
+
+def _wait_process(process: subprocess.Popen[str], timeout: float, label: str) -> tuple[int, str, str]:
+    try:
+        stdout, stderr = process.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        process.communicate(timeout=5)
+        fail(f"{label} timed out after {timeout:.1f}s")
+    return process.returncode, stdout, stderr
+
+
+def _event_log_lines(path: Path) -> list[dict[str, Any]]:
+    if not path.is_file():
+        return []
+    lines: list[dict[str, Any]] = []
+    for raw in path.read_text(encoding="utf-8").splitlines():
+        raw = raw.strip()
+        if not raw:
+            continue
+        try:
+            parsed = json.loads(raw)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(parsed, dict):
+            lines.append(parsed)
+    return lines
+
+
+def _run_latency_case(
+    *,
+    label: str,
+    input_bin: Path,
+    stop_socket: Path,
+    observation: dict[str, Any],
+    action_args: list[str],
+    ready_path: Path,
+    pre_trigger_delay: float = 0.04,
+) -> dict[str, Any]:
+    if ready_path.exists():
+        ready_path.unlink()
+    command = [
+        str(input_bin),
+        "--observation-json",
+        json.dumps(observation, separators=(",", ":")),
+        "--stop-socket",
+        str(stop_socket),
+        "--ready-file",
+        str(ready_path),
+        *action_args,
+    ]
+    process = subprocess.Popen(
+        command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True
+    )
+    try:
+        _wait_ready_file(ready_path, 8.0, f"{label} ready file", interval=0.002)
+        if pre_trigger_delay > 0:
+            time.sleep(pre_trigger_delay)
+        stop_before = int(_stop_status(stop_socket).get("stop_count", 0))
+        trigger = _trigger_global_stop()
+        returncode, stdout, stderr = _wait_process(process, 8.0, label)
+    finally:
+        if process.poll() is None:
+            process.kill()
+            process.wait(timeout=5)
+    report = _json_from_output(stdout, stderr, label)
+    if report.get("ok") is not False or report.get("code") != "cancelled":
+        summary = {key: value for key, value in report.items() if key != "released"}
+        fail(f"{label} was not cancelled by stop: rc={returncode} report={summary}")
+    last_event_ns = report.get("last_event_unix_ns")
+    if not isinstance(last_event_ns, int):
+        fail(f"{label} report lacks last_event_unix_ns: {report}")
+    latency_ms = (last_event_ns - int(trigger["trigger_start_ns"])) / 1_000_000.0
+    if latency_ms < 0.0:
+        fail(f"{label} produced negative interrupt latency: {latency_ms}")
+    if latency_ms > CANCEL_LIMIT_MS:
+        fail(
+            f"{label} interrupt-to-last-event {latency_ms:.3f}ms exceeds "
+            f"{CANCEL_LIMIT_MS:.0f}ms (report={report})"
+        )
+    stop_after = int(_stop_status(stop_socket).get("stop_count", 0))
+    if stop_after != stop_before + 1:
+        fail(f"{label} stop service count did not advance: {stop_before} -> {stop_after}")
+    stop_info = report.get("stop") if isinstance(report.get("stop"), dict) else {}
+    if stop_info.get("source") != "global_shortcut":
+        fail(f"{label} report has wrong stop source: {report}")
+    print(
+        f"test-stop: {label} interrupt-to-last-event {latency_ms:.3f} ms "
+        f"(internal cancellation {report.get('cancel_latency_ms')} ms)",
+        file=sys.stderr,
+    )
+    return {"latency_ms": latency_ms, "report": report}
+
+
+def _verify_lowercase_typing(
+    *,
+    label: str,
+    input_bin: Path,
+    observation: dict[str, Any],
+    notes_bounds: list[float],
+    state_file: Path,
+) -> None:
+    time.sleep(0.12)
+    _click_widget(
+        input_bin,
+        observation,
+        notes_bounds,
+        float(notes_bounds[2]) / 2.0,
+        float(notes_bounds[3]) / 2.0,
+    )
+    target_address = observation.get("target", {}).get("address")
+    _wait_for(
+        lambda: _hyprctl_json("activewindow").get("address") == target_address,
+        4.0,
+        f"{label} fixture focus after clicking Notes",
+    )
+    _run_input(input_bin, observation, "--action", "key", "--keys", "CTRL,A")
+    _run_input(input_bin, observation, "--action", "type", "--text", "abc")
+    _wait_state(
+        state_file,
+        lambda payload: payload.get("fields", {}).get("Notes") == "abc",
+        4.0,
+        f"{label} clean lowercase typing after release (expected 'abc')",
+    )
+
+
+def _verify_no_stuck_input(
+    *,
+    label: str,
+    input_bin: Path,
+    observation: dict[str, Any],
+    canvas_bounds: list[float],
+    notes_bounds: list[float],
+    state_file: Path,
+) -> None:
+    canvas_x, canvas_y = _canvas_center(observation, canvas_bounds)
+    before = _read_state(state_file)
+    click_before = int(before.get("canvas", {}).get("click_count", 0))
+    _click_widget(input_bin, observation, canvas_bounds, canvas_x, canvas_y)
+    after_click = _wait_state(
+        state_file,
+        lambda payload: int(payload.get("canvas", {}).get("click_count", 0)) > click_before,
+        4.0,
+        f"{label} post-trial click",
+    )
+    if int(after_click["canvas"]["click_count"]) != click_before + 1:
+        fail(f"{label} post-trial click count jumped unexpectedly: {after_click}")
+    time.sleep(0.05)
+    stable = _read_state(state_file)
+    if int(stable["canvas"]["click_count"]) != click_before + 1:
+        fail(f"{label} post-trial canvas click changed again without input (stuck button?)")
+    _verify_lowercase_typing(
+        label=label,
+        input_bin=input_bin,
+        observation=observation,
+        notes_bounds=notes_bounds,
+        state_file=state_file,
+    )
+
+
+def main() -> int:
+    _run_preflight()
+    base_state = _check_session()
+    runtime = Path(os.environ["XDG_RUNTIME_DIR"])
+    stop_socket = runtime / "skynet-stop.sock"
+    overlay_socket = runtime / "skynet-overlay.sock"
+    supervisor_socket = runtime / "skynet-input-supervisor.sock"
+    stop_ready = runtime / "stop-ready.json"
+    overlay_ready = runtime / "overlay-ready.json"
+    supervisor_ready = runtime / "supervisor-ready.json"
+    for leftover in (
+        stop_socket,
+        overlay_socket,
+        supervisor_socket,
+        stop_ready,
+        overlay_ready,
+        supervisor_ready,
+    ):
+        if leftover.exists():
+            leftover.unlink()
+
+    fixture_bin = _binary("fixture-gui")
+    capture_bin = _binary("skynet-capture")
+    input_bin = _binary("skynet-input")
+    stop_bin = _binary("skynet-stop")
+    overlay_bin = _binary("skynet-overlay")
+
+    images_before = _find_image_files(base_state)
+    _setup_monitors()
+
+    fixtures: list[subprocess.Popen[str]] = []
+    background: list[subprocess.Popen[Any]] = []
+    stop_process: subprocess.Popen[str] | None = None
+    overlay_process: subprocess.Popen[str] | None = None
+    supervisor_process: subprocess.Popen[str] | None = None
+    summary: dict[str, Any] = {
+        "ok": True,
+        "stop_chord_provenance": "independent-client injection via hyprctl eval hl.dispatch(hl.dsp.global('skynet:stop'))",
+        "physical_input_provenance": False,
+    }
+    try:
+        # 1. Start the global-stop service and verify registration through the
+        # compositor protocol and `hyprctl globalshortcuts`.
+        stop_env = os.environ.copy()
+        stop_process = subprocess.Popen(
+            [
+                str(stop_bin),
+                "serve",
+                "--socket",
+                str(stop_socket),
+                "--ready-file",
+                str(stop_ready),
+            ],
+            env=stop_env,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        stop_ready_payload = _wait_ready_file(stop_ready, 8.0, "stop service ready file")
+        if stop_ready_payload.get("shortcut_registered") is not True:
+            fail(f"stop service did not report shortcut registration: {stop_ready_payload}")
+        if stop_ready_payload.get("app_id") != "skynet" or stop_ready_payload.get("shortcut_id") != "stop":
+            fail(f"stop service registered wrong shortcut identity: {stop_ready_payload}")
+        if stop_ready_payload.get("trigger_description") != "SUPER+SHIFT+SPACE":
+            fail(f"stop service trigger description mismatch: {stop_ready_payload}")
+
+        def has_shortcut() -> bool:
+            raw = _hyprctl("globalshortcuts")
+            return "skynet:stop" in raw
+
+        _wait_for(has_shortcut, 5.0, "hyprland global shortcut skynet:stop")
+        shortcut_text = _hyprctl("globalshortcuts")
+        if "Stop SkyNet" not in shortcut_text:
+            fail(f"hyprland global shortcut description mismatch: {shortcut_text!r}")
+        status = _stop_status(stop_socket)
+        if status.get("ok") is not True or status.get("app_id") != "skynet":
+            fail(f"stop status invalid: {status}")
+        if status.get("description") != "Stop SkyNet":
+            fail(f"stop service description mismatch: {status}")
+
+        if shortcut_text.strip():
+            summary["hyprland_shortcut"] = shortcut_text.strip()
+
+        # The compositor must have the configured chord bound to the global
+        # dispatcher (the actual chord cannot be injected from independent
+        # physical input in this nested fixture, so triggering below remains
+        # labelled independent-client injection).
+        binds = _hyprctl_json("binds")
+        if not isinstance(binds, list):
+            fail(f"hyprctl binds returned invalid payload: {binds!r}")
+        stop_bind = None
+        for bind in binds:
+            if not isinstance(bind, dict):
+                continue
+            if int(bind.get("modmask", -1)) == 65 and str(bind.get("key", "")).upper() == "SPACE":
+                dispatcher = str(bind.get("dispatcher", ""))
+                if "global" not in dispatcher.lower():
+                    fail(f"SUPER+SHIFT+SPACE bound to unexpected dispatcher: {bind}")
+                stop_bind = bind
+            if int(bind.get("modmask", -1)) == 0 and str(bind.get("key", "")).upper() in (
+                "ESC",
+                "ESCAPE",
+            ):
+                fail(f"bare Escape is bound globally: {bind}")
+        if stop_bind is None:
+            fail("SUPER+SHIFT+SPACE is not bound in hyprctl binds")
+        summary["stop_chord_bind"] = {
+            "modmask": int(stop_bind["modmask"]),
+            "key": stop_bind["key"],
+            "dispatcher": stop_bind["dispatcher"],
+        }
+
+        # The fixture config must bind the stop chord to the SkyNet global
+        # dispatcher and never bind bare Esc globally.
+        hyprland_config = ROOT / "tests" / "isolation" / "fixture-home" / ".config" / "hypr" / "hyprland.lua"
+        config_text = hyprland_config.read_text(encoding="utf-8")
+        found_stop_bind = False
+        for line in config_text.splitlines():
+            stripped = line.strip()
+            if "hl.bind" in stripped and "SUPER + SHIFT + SPACE" in stripped:
+                if 'hl.dsp.global("skynet:stop")' not in stripped:
+                    fail(f"fixture stop chord has unexpected dispatcher: {stripped}")
+                found_stop_bind = True
+        if not found_stop_bind:
+            fail("fixture config does not bind SUPER+SHIFT+SPACE to skynet:stop")
+        summary["bare_escape_global_bind_absent"] = True
+
+        # 2. Start the GTK4 click-through overlay and wait for one layer surface
+        # per configured monitor.
+        overlay_env = os.environ.copy()
+        overlay_env["GDK_BACKEND"] = "wayland"
+        overlay_process = subprocess.Popen(
+            [
+                str(overlay_bin),
+                "--socket",
+                str(overlay_socket),
+                "--stop-socket",
+                str(stop_socket),
+                "--ready-file",
+                str(overlay_ready),
+            ],
+            env=overlay_env,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        overlay_ready_payload = _wait_ready_file(overlay_ready, 12.0, "overlay ready file")
+        if overlay_ready_payload.get("ready") is not True:
+            fail(f"overlay ready payload invalid: {overlay_ready_payload}")
+
+        def overlay_ready_state() -> dict[str, Any] | None:
+            if overlay_process is not None and overlay_process.poll() is not None:
+                stdout, stderr = overlay_process.communicate(timeout=2)
+                fail(
+                    f"overlay exited early ({overlay_process.returncode}): "
+                    f"{stdout[-1000:]}{stderr[-1000:]}"
+                )
+            try:
+                status = _overlay_status(overlay_socket)
+            except OSError:
+                return None
+            if status.get("ok") is not True:
+                return None
+            if int(status.get("windows", 0)) == len(MONITOR_SPECS) and status.get(
+                "input_region"
+            ) == "empty":
+                return status
+            return None
+
+        overlay_status = _wait_for(overlay_ready_state, 10.0, "overlay windows on both monitors")
+        if set(overlay_status.get("monitors", [])) != set(MONITOR_SPECS):
+            fail(f"overlay monitor list mismatch: {overlay_status.get('monitors')}")
+        if overlay_status.get("layer_shell") is not True:
+            fail(f"overlay windows are not layer-shell surfaces: {overlay_status}")
+        if overlay_status.get("namespace") != "skynet-overlay":
+            fail(f"overlay namespace mismatch: {overlay_status}")
+        if overlay_status.get("keyboard_mode") != "none":
+            fail(f"overlay keyboard mode is not none: {overlay_status}")
+        if overlay_status.get("input_region") != "empty":
+            fail(f"overlay input region is not empty: {overlay_status}")
+        if int(overlay_status.get("exclusive_zone", -1)) != 0:
+            fail(f"overlay exclusive zone is not zero: {overlay_status}")
+        if overlay_status.get("layer") != "overlay":
+            fail(f"overlay layer is not overlay: {overlay_status}")
+        _wait_for(
+            lambda: _overlay_status(overlay_socket).get("stop_watch_connected") is True,
+            5.0,
+            "overlay stop subscription connected",
+        )
+
+        def layer_surfaces_ready() -> list[dict[str, Any]] | None:
+            found = _layers_by_namespace("skynet-overlay")
+            if len(found) >= len(MONITOR_SPECS):
+                return found
+            return None
+
+        surfaces = _wait_for(layer_surfaces_ready, 8.0, "overlay layer surfaces on both monitors")
+        summary["overlay_monitors"] = sorted(overlay_status["monitors"])
+        summary["overlay_layer_surfaces"] = len(surfaces)
+
+        # 3. Annotation primitives and clear through the overlay control socket.
+        revision_before = int(overlay_status.get("revision", 0))
+        draws_before = int(overlay_status.get("draw_calls", 0))
+        for annotation in (
+            {"type": "point", "x": 120.0, "y": 140.0},
+            {"type": "circle", "x": 240.0, "y": 260.0, "radius": 42.0},
+            {"type": "text", "x": 300.0, "y": 320.0, "text": "SkyNet overlay", "size": 20.0},
+        ):
+            response = _overlay_annotations(overlay_socket, annotation)
+            if response.get("ok") is not True:
+                fail(f"annotate command failed: {response}")
+        annotated_status = _wait_for(
+            lambda: (
+                s
+                if (s := _overlay_status(overlay_socket)).get("annotations_count") == 3
+                and int(s.get("draw_calls", 0)) > draws_before
+                and int(s.get("last_draw_primitives", 0)) >= 3
+                and int(s.get("revision", 0)) > revision_before
+                else None
+            ),
+            5.0,
+            "overlay primitives drawn",
+        )
+        if annotated_status.get("point_count") != 1 or annotated_status.get("circle_count") != 1 or annotated_status.get("text_count") != 1:
+            fail(f"overlay primitive counts mismatch: {annotated_status}")
+        invalid = _overlay_annotations(
+            overlay_socket, {"type": "circle", "x": 10.0, "y": 10.0, "radius": 0.0}
+        )
+        if invalid.get("ok") is not False:
+            fail(f"invalid annotation was accepted: {invalid}")
+        clear_response = _overlay_command(overlay_socket, {"command": "clear"})
+        if clear_response.get("ok") is not True:
+            fail(f"overlay clear failed: {clear_response}")
+        _wait_for(
+            lambda: _overlay_status(overlay_socket).get("annotations_count") == 0,
+            5.0,
+            "overlay clear",
+        )
+        summary["annotation_primitives"] = ["point", "circle", "text", "clear"]
+        summary["invalid_annotation_rejected"] = True
+
+        # 4. Spawn fixture A (basic) and test 50 clicks + typing beneath the
+        # click-through overlay while annotations are present.
+        fixture_a, state_dir_a, state_file_a, address_a = _spawn_fixture(
+            fixture_bin, base_state, "a", "basic"
+        )
+        fixtures.append(fixture_a)
+        _focus_window(address_a)
+        state_a = _wait_state(
+            state_file_a,
+            lambda payload: payload.get("window_present") is True
+            and "canvas" in payload.get("bounds", {})
+            and "field:Notes" in payload.get("bounds", {}),
+            10.0,
+            "fixture A bounds",
+        )
+        canvas_bounds = state_a["bounds"]["canvas"]
+        notes_bounds = state_a["bounds"]["field:Notes"]
+        observation_a = _capture_window(capture_bin, address_a)
+        if observation_a.get("target", {}).get("address") != address_a:
+            fail(f"capture observation target mismatch: {observation_a.get('target')}")
+
+        for annotation in (
+            {"type": "point", "x": 100.0, "y": 100.0},
+            {"type": "circle", "x": 300.0, "y": 300.0, "radius": 30.0},
+            {"type": "text", "x": 400.0, "y": 400.0, "text": "click-through"},
+        ):
+            _overlay_annotations(overlay_socket, annotation)
+        _wait_for(
+            lambda: _overlay_status(overlay_socket).get("annotations_count") == 3,
+            5.0,
+            "annotations before click-through loop",
+        )
+        canvas_x, canvas_y = _canvas_center(observation_a, canvas_bounds)
+        click_baseline = int(_read_state(state_file_a)["canvas"]["click_count"])
+        for _ in range(OVERLAY_CLICKS):
+            if _hyprctl_json("activewindow").get("address") != address_a:
+                fail("fixture focus changed while clicking through overlay")
+            _click_widget(input_bin, observation_a, canvas_bounds, canvas_x, canvas_y)
+        final_click_state = _wait_state(
+            state_file_a,
+            lambda payload: int(payload.get("canvas", {}).get("click_count", 0))
+            == click_baseline + OVERLAY_CLICKS,
+            8.0,
+            f"{OVERLAY_CLICKS} clicks through overlay",
+        )
+        if int(final_click_state["canvas"]["click_count"]) != click_baseline + OVERLAY_CLICKS:
+            fail("click count did not match exactly 50 clicks through overlay")
+        if _hyprctl_json("activewindow").get("address") != address_a:
+            fail("focus changed after overlay click loop")
+
+        _click_widget(
+            input_bin,
+            observation_a,
+            notes_bounds,
+            float(notes_bounds[2]) / 2.0,
+            float(notes_bounds[3]) / 2.0,
+        )
+        typed = "Overlay pass 123"
+        _run_input(input_bin, observation_a, "--action", "type", "--text", typed)
+        _wait_state(
+            state_file_a,
+            lambda payload: payload.get("fields", {}).get("Notes") == typed,
+            5.0,
+            "typing beneath overlay",
+        )
+        if _hyprctl_json("activewindow").get("address") != address_a:
+            fail("focus changed after typing beneath overlay")
+        summary["overlay_clicks"] = OVERLAY_CLICKS
+        summary["overlay_typing"] = typed
+        summary["overlay_no_focus_change"] = True
+
+        # 5. Clear on stop through the CLI/control socket, then check it again
+        # in the global-shortcut loop below.
+        _overlay_command(overlay_socket, {"command": "clear"})
+        _wait_for(
+            lambda: _overlay_status(overlay_socket).get("annotations_count") == 0,
+            4.0,
+            "overlay clear before CLI stop",
+        )
+        _overlay_annotations(overlay_socket, {"type": "point", "x": 50.0, "y": 75.0})
+        _wait_for(
+            lambda: _overlay_status(overlay_socket).get("annotations_count") == 1,
+            4.0,
+            "annotation before CLI stop",
+        )
+        cli_stop = _run_json(
+            [str(stop_bin), "stop", "--socket", str(stop_socket)],
+            context="skynet-stop stop",
+        )
+        if cli_stop.get("source") != "cli":
+            fail(f"CLI stop source mismatch: {cli_stop}")
+        _wait_for(
+            lambda: (
+                s
+                if (s := _overlay_status(overlay_socket)).get("annotations_count") == 0
+                and int(s.get("stop_clear_count", 0)) >= 1
+                else None
+            ),
+            5.0,
+            "overlay clear after CLI stop",
+        )
+        summary["overlay_clear_on_cli_stop"] = True
+
+        # 6. Workspace and monitor switching.
+        start_workspace = int(_hyprctl_json("activeworkspace").get("id", 1))
+        other_workspace = 2 if start_workspace != 2 else 1
+        _focus_workspace(other_workspace)
+        time.sleep(0.2)
+        ws_status = _overlay_status(overlay_socket)
+        if int(ws_status.get("windows", 0)) != len(MONITOR_SPECS):
+            fail(f"overlay lost windows on workspace switch: {ws_status}")
+        _focus_workspace(start_workspace)
+        _focus_window(address_a)
+        _click_widget(input_bin, observation_a, canvas_bounds, canvas_x, canvas_y)
+        _wait_state(
+            state_file_a,
+            lambda payload: int(payload.get("canvas", {}).get("click_count", 0))
+            == click_baseline + OVERLAY_CLICKS + 1,
+            5.0,
+            "click after workspace switch",
+        )
+
+        monitors_before = {m["name"] for m in _hyprctl_json("monitors")}
+        _hyprctl("output", "create", "headless")
+        new_monitors = _wait_for(
+            lambda: (
+                m
+                if len(m := _hyprctl_json("monitors")) > len(MONITOR_SPECS)
+                else None
+            ),
+            5.0,
+            "additional headless monitor",
+        )
+        new_name = next(m["name"] for m in new_monitors if m["name"] not in monitors_before)
+        _wait_for(
+            lambda: (
+                s
+                if (s := _overlay_status(overlay_socket)).get("windows") == len(MONITOR_SPECS) + 1
+                and len(s.get("monitors", [])) == len(MONITOR_SPECS) + 1
+                else None
+            ),
+            6.0,
+            "overlay window on added monitor",
+        )
+        _hyprctl("output", "remove", new_name)
+        _wait_for(
+            lambda: len(_hyprctl_json("monitors")) == len(MONITOR_SPECS),
+            5.0,
+            "added monitor removed",
+        )
+        _wait_for(
+            lambda: (
+                s
+                if (s := _overlay_status(overlay_socket)).get("windows") == len(MONITOR_SPECS)
+                and set(s.get("monitors", [])) == set(overlay_status["monitors"])
+                else None
+            ),
+            6.0,
+            "overlay windows after monitor removal",
+        )
+        _focus_window(address_a)
+        _click_widget(input_bin, observation_a, canvas_bounds, canvas_x, canvas_y)
+        _wait_state(
+            state_file_a,
+            lambda payload: int(payload.get("canvas", {}).get("click_count", 0))
+            == click_baseline + OVERLAY_CLICKS + 2,
+            5.0,
+            "click after monitor hotplug",
+        )
+        summary["overlay_survived_workspace_switch"] = True
+        summary["overlay_survived_monitor_hotplug"] = True
+
+        # 7. SkyNet-generated stop chord cannot authorize stop: the fixture
+        # disables keybinds for the virtual keyboard device.
+        _click_widget(
+            input_bin,
+            observation_a,
+            notes_bounds,
+            float(notes_bounds[2]) / 2.0,
+            float(notes_bounds[3]) / 2.0,
+        )
+        stop_before_chord = int(_stop_status(stop_socket).get("stop_count", 0))
+        _run_input(input_bin, observation_a, "--action", "key", "--keys", "SUPER,SHIFT,SPACE")
+        time.sleep(0.3)
+        stop_after_chord = int(_stop_status(stop_socket).get("stop_count", 0))
+        if stop_after_chord != stop_before_chord:
+            fail(
+                "SkyNet virtual-keyboard SUPER+SHIFT+SPACE triggered the global stop shortcut "
+                f"({stop_before_chord} -> {stop_after_chord})"
+            )
+        summary["skynet_generated_stop_chord_rejected"] = True
+
+        # 8. Global stop 20/20 with arbitrary fixture focus (two fixtures on
+        # separate workspaces so they never retile each other).
+        _focus_workspace(other_workspace)
+        fixture_b, _state_dir_b, state_file_b, address_b = _spawn_fixture(
+            fixture_bin, base_state, "b", "canvas"
+        )
+        fixtures.append(fixture_b)
+        _focus_window(address_b)
+        _wait_state(
+            state_file_b,
+            lambda payload: payload.get("window_present") is True,
+            8.0,
+            "fixture B window",
+        )
+        stop_trials: list[dict[str, Any]] = []
+        for trial in range(GLOBAL_STOP_TRIALS):
+            target_address = address_a if trial % 2 == 0 else address_b
+            target_workspace = start_workspace if trial % 2 == 0 else other_workspace
+            _focus_workspace(target_workspace)
+            _focus_window(target_address)
+            if _hyprctl_json("activewindow").get("address") != target_address:
+                fail(f"trial {trial}: fixture {target_address} did not gain focus")
+            _overlay_annotations(
+                overlay_socket, {"type": "point", "x": 80.0 + trial, "y": 90.0}
+            )
+            _wait_for(
+                lambda: _overlay_status(overlay_socket).get("annotations_count", 0) >= 1,
+                3.0,
+                f"trial {trial} annotation",
+            )
+            before_status = _stop_status(stop_socket)
+            before_overlay = _overlay_status(overlay_socket)
+            before_count = int(before_status.get("stop_count", 0))
+            before_clears = int(before_overlay.get("stop_clear_count", 0))
+            trigger = _trigger_global_stop()
+            after_status = _wait_for(
+                lambda: (
+                    s
+                    if (s := _stop_status(stop_socket)).get("stop_count") == before_count + 1
+                    and (s.get("last_stop") or {}).get("source") == "global_shortcut"
+                    else None
+                ),
+                4.0,
+                f"trial {trial} global shortcut stop",
+            )
+            after_overlay = _wait_for(
+                lambda: (
+                    s
+                    if (s := _overlay_status(overlay_socket)).get("annotations_count") == 0
+                    and int(s.get("stop_clear_count", 0)) == before_clears + 1
+                    else None
+                ),
+                4.0,
+                f"trial {trial} overlay clear on stop",
+            )
+            if _hyprctl_json("activewindow").get("address") != target_address:
+                fail(f"trial {trial}: stop changed fixture focus")
+            stop_trials.append(
+                {
+                    "trial": trial,
+                    "focus_address": target_address,
+                    "seq": after_status.get("last_stop", {}).get("seq"),
+                    "trigger_elapsed_ms": (trigger["trigger_end_ns"] - trigger["trigger_start_ns"]) / 1e6,
+                    "stop_clear_count": after_overlay.get("stop_clear_count"),
+                }
+            )
+        if len(stop_trials) != GLOBAL_STOP_TRIALS:
+            fail(f"expected {GLOBAL_STOP_TRIALS} global-stop trials, got {len(stop_trials)}")
+        summary["global_stop_trials"] = len(stop_trials)
+        summary["global_stop_successes"] = len(stop_trials)
+        summary["global_stop_focuses"] = [item["focus_address"] for item in stop_trials]
+        print(
+            f"test-stop: global stop {len(stop_trials)}/{GLOBAL_STOP_TRIALS} with alternating fixture focus",
+            file=sys.stderr,
+        )
+
+        # 9. Stop latency during typing, modifier hold, and mid-drag.
+        _focus_workspace(start_workspace)
+        _focus_window(address_a)
+        state_a = _wait_state(
+            state_file_a,
+            lambda payload: payload.get("window_present") is True
+            and "canvas" in payload.get("bounds", {})
+            and "field:Notes" in payload.get("bounds", {}),
+            8.0,
+            "fixture A bounds",
+        )
+        canvas_bounds = state_a["bounds"]["canvas"]
+        notes_bounds = state_a["bounds"]["field:Notes"]
+        observation_a = _capture_window(capture_bin, address_a)
+        canvas_x, canvas_y = _canvas_center(observation_a, canvas_bounds)
+        _click_widget(
+            input_bin,
+            observation_a,
+            notes_bounds,
+            float(notes_bounds[2]) / 2.0,
+            float(notes_bounds[3]) / 2.0,
+        )
+        typing_text = "AbCd" * 1000
+        typing_case = _run_latency_case(
+            label="typing stop",
+            input_bin=input_bin,
+            stop_socket=stop_socket,
+            observation=observation_a,
+            action_args=["--action", "type", "--text", typing_text],
+            ready_path=runtime / "ready-typing",
+            pre_trigger_delay=0.005,
+        )
+        _verify_lowercase_typing(
+            label="typing stop",
+            input_bin=input_bin,
+            observation=observation_a,
+            notes_bounds=notes_bounds,
+            state_file=state_file_a,
+        )
+        hold_case = _run_latency_case(
+            label="modifier-hold stop",
+            input_bin=input_bin,
+            stop_socket=stop_socket,
+            observation=observation_a,
+            action_args=["--action", "hold", "--keys", "SHIFT", "--duration-ms", "5000"],
+            ready_path=runtime / "ready-hold",
+        )
+        _verify_lowercase_typing(
+            label="modifier-hold stop",
+            input_bin=input_bin,
+            observation=observation_a,
+            notes_bounds=notes_bounds,
+            state_file=state_file_a,
+        )
+
+        center_nx, center_ny = _normalized_for_widget(
+            observation_a, canvas_bounds, canvas_x, canvas_y
+        )
+        edge_nx, edge_ny = _normalized_for_widget(
+            observation_a, canvas_bounds, canvas_x + 80.0, canvas_y + 30.0
+        )
+        drag_case = _run_latency_case(
+            label="mid-drag stop",
+            input_bin=input_bin,
+            stop_socket=stop_socket,
+            observation=observation_a,
+            action_args=[
+                "--action",
+                "drag",
+                "--from-x",
+                f"{center_nx:.9f}",
+                "--from-y",
+                f"{center_ny:.9f}",
+                "--to-x",
+                f"{edge_nx:.9f}",
+                "--to-y",
+                f"{edge_ny:.9f}",
+                "--duration-ms",
+                "5000",
+            ],
+            ready_path=runtime / "ready-drag",
+        )
+        time.sleep(0.1)
+        canvas_before_post_drag_stop = int(_read_state(state_file_a)["canvas"]["click_count"])
+        _click_widget(input_bin, observation_a, canvas_bounds, canvas_x, canvas_y)
+        after_drag_stop = _wait_state(
+            state_file_a,
+            lambda payload: int(payload.get("canvas", {}).get("click_count", 0))
+            > canvas_before_post_drag_stop,
+            4.0,
+            "click after mid-drag stop",
+        )
+        if int(after_drag_stop["canvas"]["click_count"]) != canvas_before_post_drag_stop + 1:
+            fail("mid-drag stop left a stuck pointer button (post-stop click count mismatch)")
+        summary["stop_latency_ms"] = {
+            "typing": round(typing_case["latency_ms"], 3),
+            "modifier_hold": round(hold_case["latency_ms"], 3),
+            "mid_drag": round(drag_case["latency_ms"], 3),
+        }
+
+        # 10. Normal exit leaves no stuck input (20/20).
+        normal_successes = 0
+        for trial in range(NORMAL_TRIALS):
+            _focus_window(address_a)
+            if trial % 2 == 0:
+                _run_input(
+                    input_bin,
+                    observation_a,
+                    "--action",
+                    "hold",
+                    "--keys",
+                    "SHIFT",
+                    "--duration-ms",
+                    "15",
+                )
+            else:
+                _run_input(
+                    input_bin,
+                    observation_a,
+                    "--action",
+                    "drag",
+                    "--from-x",
+                    f"{center_nx:.9f}",
+                    "--from-y",
+                    f"{center_ny:.9f}",
+                    "--to-x",
+                    f"{edge_nx:.9f}",
+                    "--to-y",
+                    f"{edge_ny:.9f}",
+                    "--duration-ms",
+                    "15",
+                )
+            _verify_no_stuck_input(
+                label=f"normal trial {trial}",
+                input_bin=input_bin,
+                observation=observation_a,
+                canvas_bounds=canvas_bounds,
+                notes_bounds=notes_bounds,
+                state_file=state_file_a,
+            )
+            normal_successes += 1
+        summary["normal_exit_clean_trials"] = normal_successes
+        print(
+            f"test-stop: normal exit clean input {normal_successes}/{NORMAL_TRIALS}",
+            file=sys.stderr,
+        )
+
+        # 11. SIGKILL resource destruction via direct injector death (20/20).
+        direct_kill_successes = 0
+        for trial in range(KILL_TRIALS):
+            _focus_window(address_a)
+            ready = runtime / f"ready-direct-kill-{trial}"
+            if ready.exists():
+                ready.unlink()
+            if trial % 2 == 0:
+                args = [
+                    "--action",
+                    "hold",
+                    "--keys",
+                    "SHIFT",
+                    "--duration-ms",
+                    "5000",
+                ]
+            else:
+                args = [
+                    "--action",
+                    "drag",
+                    "--from-x",
+                    f"{center_nx:.9f}",
+                    "--from-y",
+                    f"{center_ny:.9f}",
+                    "--to-x",
+                    f"{edge_nx:.9f}",
+                    "--to-y",
+                    f"{edge_ny:.9f}",
+                    "--duration-ms",
+                    "5000",
+                ]
+            process = subprocess.Popen(
+                [
+                    str(input_bin),
+                    "--observation-json",
+                    json.dumps(observation_a, separators=(",", ":")),
+                    "--ready-file",
+                    str(ready),
+                    *args,
+                ],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+            try:
+                _wait_ready_file(ready, 6.0, f"direct kill trial {trial} ready")
+                time.sleep(0.03)
+                if process.poll() is not None:
+                    fail(f"direct kill trial {trial} exited before SIGKILL")
+                process.send_signal(signal.SIGKILL)
+                process.wait(timeout=5)
+            finally:
+                if process.poll() is None:
+                    process.kill()
+                    process.wait(timeout=5)
+                for stream in (process.stdout, process.stderr):
+                    if stream is not None:
+                        stream.close()
+            time.sleep(0.05)
+            _verify_no_stuck_input(
+                label=f"direct kill trial {trial}",
+                input_bin=input_bin,
+                observation=observation_a,
+                canvas_bounds=canvas_bounds,
+                notes_bounds=notes_bounds,
+                state_file=state_file_a,
+            )
+            direct_kill_successes += 1
+        summary["sigkill_resource_destruction_trials"] = direct_kill_successes
+        print(
+            "test-stop: SIGKILL direct resource destruction clean input "
+            f"{direct_kill_successes}/{KILL_TRIALS}",
+            file=sys.stderr,
+        )
+
+        # 12. Independent supervisor: the supervisor owns the virtual devices;
+        # killing the worker closes its socket and the supervisor cancels and
+        # releases held input (20/20).
+        event_log = runtime / "supervisor-events.jsonl"
+        if event_log.exists():
+            event_log.unlink()
+        supervisor_process = subprocess.Popen(
+            [
+                str(input_bin),
+                "--supervise",
+                str(supervisor_socket),
+                "--stop-socket",
+                str(stop_socket),
+                "--ready-file",
+                str(supervisor_ready),
+                "--event-log",
+                str(event_log),
+            ],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        _wait_ready_file(supervisor_ready, 8.0, "input supervisor ready file")
+        supervisor_successes = 0
+        for trial in range(KILL_TRIALS):
+            _focus_window(address_a)
+            ready = runtime / f"ready-supervisor-kill-{trial}"
+            if ready.exists():
+                ready.unlink()
+            previous_finished = sum(
+                1 for item in _event_log_lines(event_log) if item.get("event") == "finished"
+            )
+            if trial % 2 == 0:
+                action_args = [
+                    "--action",
+                    "hold",
+                    "--keys",
+                    "SHIFT",
+                    "--duration-ms",
+                    "5000",
+                ]
+            else:
+                action_args = [
+                    "--action",
+                    "drag",
+                    "--from-x",
+                    f"{center_nx:.9f}",
+                    "--from-y",
+                    f"{center_ny:.9f}",
+                    "--to-x",
+                    f"{edge_nx:.9f}",
+                    "--to-y",
+                    f"{edge_ny:.9f}",
+                    "--duration-ms",
+                    "5000",
+                ]
+            worker = subprocess.Popen(
+                [
+                    str(input_bin),
+                    "--supervisor-socket",
+                    str(supervisor_socket),
+                    "--observation-json",
+                    json.dumps(observation_a, separators=(",", ":")),
+                    "--ready-file",
+                    str(ready),
+                    *action_args,
+                ],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+            try:
+                _wait_ready_file(ready, 6.0, f"supervisor kill trial {trial} ready")
+                time.sleep(0.03)
+                if worker.poll() is not None:
+                    fail(f"supervisor kill trial {trial} worker exited before SIGKILL")
+                worker.send_signal(signal.SIGKILL)
+                worker.wait(timeout=5)
+            finally:
+                if worker.poll() is None:
+                    worker.kill()
+                    worker.wait(timeout=5)
+                for stream in (worker.stdout, worker.stderr):
+                    if stream is not None:
+                        stream.close()
+
+            def supervisor_finished() -> dict[str, Any] | None:
+                finished = [
+                    item
+                    for item in _event_log_lines(event_log)
+                    if item.get("event") == "finished"
+                ]
+                if len(finished) <= previous_finished:
+                    return None
+                return finished[previous_finished]
+
+            finished = _wait_for(
+                supervisor_finished,
+                5.0,
+                f"supervisor kill trial {trial} action cleanup",
+            )
+            if finished.get("code") != "cancelled":
+                fail(f"supervisor kill trial {trial} did not cancel: {finished}")
+            if not finished.get("worker_disconnected"):
+                fail(f"supervisor kill trial {trial} lacked worker disconnect: {finished}")
+            if not finished.get("released"):
+                fail(f"supervisor kill trial {trial} released no held input: {finished}")
+            time.sleep(0.03)
+            _verify_no_stuck_input(
+                label=f"supervisor kill trial {trial}",
+                input_bin=input_bin,
+                observation=observation_a,
+                canvas_bounds=canvas_bounds,
+                notes_bounds=notes_bounds,
+                state_file=state_file_a,
+            )
+            supervisor_successes += 1
+        summary["sigkill_supervisor_trials"] = supervisor_successes
+        print(
+            "test-stop: SIGKILL independent-supervisor cleanup clean input "
+            f"{supervisor_successes}/{KILL_TRIALS}",
+            file=sys.stderr,
+        )
+
+        # 13. SIGKILL of the stop service destroys its compositor shortcut
+        # resource and drops the overlay subscription; the overlay annotate
+        # path fails closed and clears annotations until a replacement service
+        # registers again on the stale socket path and stop handling resumes.
+        _overlay_annotations(overlay_socket, {"type": "point", "x": 11.0, "y": 22.0})
+        _wait_for(
+            lambda: _overlay_status(overlay_socket).get("annotations_count") == 1,
+            4.0,
+            "annotation before stop service SIGKILL",
+        )
+        if stop_process is not None and stop_process.poll() is None:
+            stop_process.send_signal(signal.SIGKILL)
+            stop_process.wait(timeout=5)
+        _wait_for(lambda: not has_shortcut(), 5.0, "shortcut removal after service SIGKILL")
+        disconnected = _wait_for(
+            lambda: (
+                s
+                if (s := _overlay_status(overlay_socket)).get("stop_watch_connected")
+                is False
+                and s.get("annotations_count") == 0
+                else None
+            ),
+            5.0,
+            "overlay stop subscription disconnect and clear after service SIGKILL",
+        )
+        if disconnected.get("annotations_count") != 0:
+            fail(f"overlay did not clear annotations on stop disconnect: {disconnected}")
+        rejected = _overlay_annotations(
+            overlay_socket, {"type": "point", "x": 12.0, "y": 23.0}
+        )
+        if rejected.get("ok") is not False or rejected.get("error") != "stop_unavailable":
+            fail(f"overlay annotate did not fail closed without stop service: {rejected}")
+        summary["overlay_annotate_fails_closed_without_stop"] = True
+        stop_ready.unlink(missing_ok=True)
+        replacement = subprocess.Popen(
+            [
+                str(stop_bin),
+                "serve",
+                "--socket",
+                str(stop_socket),
+                "--ready-file",
+                str(stop_ready),
+            ],
+            env=stop_env,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        background.append(replacement)
+        replacement_ready = _wait_ready_file(stop_ready, 8.0, "replacement stop service ready")
+        if replacement_ready.get("shortcut_registered") is not True:
+            fail(f"replacement stop service not registered: {replacement_ready}")
+        _wait_for(has_shortcut, 5.0, "shortcut re-registration after service restart")
+        _wait_for(
+            lambda: _overlay_status(overlay_socket).get("stop_watch_connected") is True,
+            5.0,
+            "overlay stop subscription reconnect after service restart",
+        )
+        _overlay_annotations(overlay_socket, {"type": "point", "x": 60.0, "y": 70.0})
+        _wait_for(
+            lambda: _overlay_status(overlay_socket).get("annotations_count") == 1,
+            4.0,
+            "annotation after service restart",
+        )
+        before_restart = int(_stop_status(stop_socket).get("stop_count", 0))
+        _run_json(
+            [str(stop_bin), "stop", "--socket", str(stop_socket)],
+            context="skynet-stop stop after restart",
+        )
+        _wait_for(
+            lambda: (
+                s
+                if (s := _overlay_status(overlay_socket)).get("annotations_count") == 0
+                and int(_stop_status(stop_socket).get("stop_count", 0)) == before_restart + 1
+                else None
+            ),
+            5.0,
+            "overlay clear after restarted stop service CLI stop",
+        )
+        _socket_command(stop_socket, {"command": "quit"})
+        _wait_process(replacement, 5.0, "replacement stop service quit")
+        summary["stop_service_sigkill_resource_destruction"] = True
+        summary["stop_service_restart_registration"] = True
+        summary["overlay_stop_watch_reconnected"] = True
+
+        images_after = _find_image_files(base_state)
+        new_images = sorted(str(path) for path in images_after - images_before)
+        if new_images:
+            fail(f"routine image files were created: {new_images}")
+        summary["routine_image_files"] = False
+        print("test-stop: " + json.dumps(summary, sort_keys=True))
+        print(
+            "test-stop: overlay click-through, global stop 20/20, stop latency, "
+            "normal exit and SIGKILL cleanup checks passed "
+            "(stop chord label: independent-client injection; no physical-input provenance)"
+        )
+        return 0
+    finally:
+        for process in background:
+            _stop_process(process)
+        if supervisor_process is not None:
+            _stop_process(supervisor_process)
+        if overlay_process is not None:
+            _stop_process(overlay_process)
+        if stop_process is not None and stop_process.poll() is None:
+            _stop_process(stop_process)
+        for process in fixtures:
+            _stop_process(process)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

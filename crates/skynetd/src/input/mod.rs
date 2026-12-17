@@ -17,6 +17,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
+use serde::{Deserialize, Serialize};
 use skynet_protocol::{Button, Target};
 use wayland_client::globals::{GlobalListContents, registry_queue_init};
 use wayland_client::protocol::{wl_output, wl_pointer, wl_registry, wl_seat};
@@ -91,7 +92,8 @@ impl CancellationToken {
 }
 
 /// A native input action with normalized target coordinates where applicable.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case")]
 pub enum NativeAction {
     Move {
         x: f64,
@@ -121,6 +123,10 @@ pub enum NativeAction {
     },
     Key {
         keys: Vec<String>,
+    },
+    Hold {
+        keys: Vec<String>,
+        duration_ms: u64,
     },
 }
 
@@ -416,6 +422,10 @@ enum PreparedAction {
     Key {
         stroke: KeyStroke,
     },
+    Hold {
+        keycodes: Vec<u32>,
+        duration_ms: u64,
+    },
 }
 
 impl PreparedAction {
@@ -427,6 +437,7 @@ impl PreparedAction {
             Self::Drag { .. } => "drag",
             Self::Type { .. } => "type",
             Self::Key { .. } => "key",
+            Self::Hold { .. } => "hold",
         }
     }
 
@@ -436,7 +447,7 @@ impl PreparedAction {
                 Some(*pointer)
             }
             Self::Drag { end, .. } => Some(*end),
-            Self::Type { .. } | Self::Key { .. } => None,
+            Self::Type { .. } | Self::Key { .. } | Self::Hold { .. } => None,
         }
     }
 }
@@ -449,8 +460,25 @@ pub fn execute_with_sink<S: InputSink>(
     target: &CurrentTarget,
     cancel: &CancellationToken,
 ) -> Result<InputReceipt, InputError> {
-    cancel.check()?;
-    let prepared = prepare_action(keymap, action, target)?;
+    execute_with_sink_tracked(sink, keymap, action, target, cancel).0
+}
+
+/// Execute an action and also return the inputs released by the guard even on
+/// cancellation or error, so callers can prove held keys/buttons were released.
+pub fn execute_with_sink_tracked<S: InputSink>(
+    sink: &mut S,
+    keymap: &Keymap,
+    action: NativeAction,
+    target: &CurrentTarget,
+    cancel: &CancellationToken,
+) -> (Result<InputReceipt, InputError>, Vec<ReleasedInput>) {
+    if let Err(error) = cancel.check() {
+        return (Err(error), Vec::new());
+    }
+    let prepared = match prepare_action(keymap, action, target) {
+        Ok(prepared) => prepared,
+        Err(error) => return (Err(error), Vec::new()),
+    };
     let action_name = prepared.name().to_owned();
     let pointer = prepared.pointer();
     let target_identity = target.observation.target.clone();
@@ -458,24 +486,29 @@ pub fn execute_with_sink<S: InputSink>(
     let mut guard = InputGuard::new(sink);
     let outcome = run_prepared(&mut guard, prepared, cancel);
     let event_count = guard.event_count();
-    let released = guard.released().to_vec();
     let release_result = guard.release_all();
+    let released = guard.released().to_vec();
     drop(guard);
 
     match outcome {
         Ok(()) => {
-            release_result?;
-            Ok(InputReceipt {
-                action: action_name,
-                target: target_identity,
-                event_count,
-                pointer,
+            if let Err(error) = release_result {
+                return (Err(error), released);
+            }
+            (
+                Ok(InputReceipt {
+                    action: action_name,
+                    target: target_identity,
+                    event_count,
+                    pointer,
+                    released: released.clone(),
+                }),
                 released,
-            })
+            )
         }
         Err(error) => {
             let _ = release_result;
-            Err(error)
+            (Err(error), released)
         }
     }
 }
@@ -550,6 +583,19 @@ fn prepare_action(
             validate_target(target)?;
             let stroke = keymap.resolve_key_chord(&keys)?;
             PreparedAction::Key { stroke }
+        }
+        NativeAction::Hold { keys, duration_ms } => {
+            validate_target(target)?;
+            if duration_ms == 0 {
+                return Err(InputError::InvalidAction(
+                    "hold duration_ms must be positive".to_owned(),
+                ));
+            }
+            let keycodes = keymap.resolve_modifier_keys(&keys)?;
+            PreparedAction::Hold {
+                keycodes,
+                duration_ms,
+            }
         }
     })
 }
@@ -655,6 +701,26 @@ fn run_prepared<S: InputSink>(
             Ok(())
         }
         PreparedAction::Key { stroke } => run_stroke(guard, stroke, cancel),
+        PreparedAction::Hold {
+            keycodes,
+            duration_ms,
+        } => {
+            for &keycode in &keycodes {
+                cancel.check()?;
+                guard.key_down(keycode)?;
+                guard.flush()?;
+            }
+            if cancel.wait_timeout(Duration::from_millis(duration_ms)) {
+                return Err(InputError::Cancelled);
+            }
+            cancel.check()?;
+            for &keycode in keycodes.iter().rev() {
+                cancel.check()?;
+                guard.key_up(keycode)?;
+                guard.flush()?;
+            }
+            Ok(())
+        }
     }
 }
 
@@ -759,6 +825,8 @@ pub struct NativeInput {
     active_layout: Option<LayoutBounds>,
     active_output_bounds: Option<LayoutBounds>,
     started: Instant,
+    last_event_unix_ns: Option<u64>,
+    last_released: Vec<ReleasedInput>,
 }
 
 impl NativeInput {
@@ -868,12 +936,28 @@ impl NativeInput {
             active_layout: None,
             active_output_bounds: None,
             started,
+            last_event_unix_ns: None,
+            last_released: Vec::new(),
         })
     }
 
     /// Keymap layout currently configured on the virtual keyboard.
     pub fn layout(&self) -> &str {
         self.keymap.layout()
+    }
+
+    /// Wall-clock timestamp of the last event/sync sent to the compositor.
+    pub fn last_event_unix_ns(&self) -> Option<u64> {
+        self.last_event_unix_ns
+    }
+
+    /// Inputs released by the guard during the most recent action.
+    pub fn last_released(&self) -> &[ReleasedInput] {
+        &self.last_released
+    }
+
+    fn touch_event(&mut self) {
+        self.last_event_unix_ns = Some(crate::stop::unix_now_ns());
     }
 
     fn select_pointer(
@@ -959,6 +1043,7 @@ impl InputSink for NativeInput {
             };
         pointer.motion_absolute(self.time_ms(), x, y, x_extent, y_extent);
         pointer.frame();
+        self.touch_event();
         Ok(())
     }
 
@@ -974,6 +1059,7 @@ impl InputSink for NativeInput {
             },
         );
         pointer.frame();
+        self.touch_event();
         Ok(())
     }
 
@@ -985,11 +1071,14 @@ impl InputSink for NativeInput {
         };
         pointer.axis(self.time_ms(), wayland_axis, value);
         pointer.frame();
+        self.touch_event();
         Ok(())
     }
 
     fn key(&mut self, keycode: u32, pressed: bool) -> Result<(), InputError> {
-        self.keyboard.key(keycode, pressed)
+        self.keyboard.key(keycode, pressed)?;
+        self.touch_event();
+        Ok(())
     }
 
     fn modifiers(
@@ -1001,13 +1090,16 @@ impl InputSink for NativeInput {
     ) -> Result<(), InputError> {
         self.keyboard
             .set_modifiers(depressed, latched, locked, group);
+        self.touch_event();
         Ok(())
     }
 
     fn flush(&mut self) -> Result<(), InputError> {
         self.connection
             .flush()
-            .map_err(|error| InputError::Wayland(format!("flush: {error}")))
+            .map_err(|error| InputError::Wayland(format!("flush: {error}")))?;
+        self.touch_event();
+        Ok(())
     }
 }
 
@@ -1047,7 +1139,8 @@ impl InputBackend for NativeInput {
             self.select_pointer(&live.monitor, output_bounds)?;
         }
         let keymap = self.keymap.clone();
-        let result = execute_with_sink(self, &keymap, action, &live, cancel);
+        let (result, released) = execute_with_sink_tracked(self, &keymap, action, &live, cancel);
+        self.last_released = released;
         // Ensure the compositor has processed every queued request (including
         // release events and any newly created output pointer) before the
         // caller observes the result or this one-shot client disconnects.
@@ -1058,10 +1151,12 @@ impl InputBackend for NativeInput {
         match result {
             Ok(receipt) => {
                 sync?;
+                self.touch_event();
                 Ok(receipt)
             }
             Err(error) => {
                 let _ = sync;
+                self.touch_event();
                 Err(error)
             }
         }
