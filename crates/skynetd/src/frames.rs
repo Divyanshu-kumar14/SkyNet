@@ -507,49 +507,22 @@ fn verify_mapping_readable(fd: &OwnedFd, length: usize) -> Result<(), FrameError
     if length == 0 {
         return Ok(());
     }
-    // SAFETY: the memfd holds exactly `length` bytes; the mapping is read-only,
-    // shared, and unmapped before returning.
-    unsafe {
-        let pointer = mmap(
-            std::ptr::null_mut::<c_void>(),
-            length,
-            ProtFlags::READ,
-            MapFlags::SHARED,
-            fd,
-            0,
-        )
-        .map_err(|error| FrameError::Mapping(error.into()))?;
-        // Touch both ends through volatile reads so the mapping is proven readable.
-        let _first = std::ptr::read_volatile(pointer.cast::<u8>());
-        let _last = std::ptr::read_volatile(pointer.cast::<u8>().add(length - 1));
-        let unmapped = munmap(pointer, length);
-        unmapped.map_err(|error| FrameError::Mapping(error.into()))?;
-    }
-    Ok(())
+    // Touch both ends so the mapping is proven readable.
+    with_read_only_mapping(fd, length, |bytes| {
+        std::hint::black_box((bytes[0], bytes[length - 1]));
+    })
+    .map_err(FrameError::Mapping)
 }
 
 fn verify_sealed_mapping(fd: &OwnedFd, length: usize, expected: &[u8]) -> Result<(), FrameError> {
-    // SAFETY: `fd` is a sealed memfd holding exactly `length` bytes. The
-    // mapping is read-only, shared, and unmapped before returning.
-    unsafe {
-        let pointer = mmap(
-            std::ptr::null_mut::<c_void>(),
-            length,
-            ProtFlags::READ,
-            MapFlags::SHARED,
-            fd,
-            0,
-        )
-        .map_err(|error| FrameError::Mapping(error.into()))?;
-        let mapped = std::slice::from_raw_parts(pointer.cast::<u8>(), length);
-        let matches = length == expected.len()
+    let matches = with_read_only_mapping(fd, length, |mapped| {
+        length == expected.len()
             && (length == 0
-                || (mapped[0] == expected[0] && mapped[length - 1] == expected[length - 1]));
-        let unmapped = munmap(pointer, length);
-        if !matches {
-            return Err(FrameError::MappingMismatch);
-        }
-        unmapped.map_err(|error| FrameError::Mapping(error.into()))?;
+                || (mapped[0] == expected[0] && mapped[length - 1] == expected[length - 1]))
+    })
+    .map_err(FrameError::Mapping)?;
+    if !matches {
+        return Err(FrameError::MappingMismatch);
     }
     Ok(())
 }
@@ -559,8 +532,36 @@ fn verify_read_only_mapping(
     length: usize,
     expected: &[u8],
 ) -> Result<(), FrameError> {
-    // SAFETY: `fd` is a memfd holding exactly `length` bytes. The mapping is
-    // read-only, shared, and unmapped before returning.
+    let matches = with_read_only_mapping(fd, length, |mapped| mapped == expected)
+        .map_err(FrameError::Mapping)?;
+    if !matches {
+        return Err(FrameError::MappingMismatch);
+    }
+    Ok(())
+}
+
+/// Map the first `length` bytes of `fd` read-only, pass them to `read`, then unmap.
+///
+/// Refuses to map past the end of the file, which would fault on access.
+pub fn with_read_only_mapping<T>(
+    fd: impl AsFd,
+    length: usize,
+    read: impl FnOnce(&[u8]) -> T,
+) -> io::Result<T> {
+    let fd = fd.as_fd();
+    let size = rustix::fs::fstat(fd)?.st_size;
+    if u64::try_from(size).map_or(true, |size| size < length as u64) {
+        return Err(io::Error::new(
+            io::ErrorKind::UnexpectedEof,
+            "mapping is longer than the file",
+        ));
+    }
+    if length == 0 {
+        return Ok(read(&[]));
+    }
+    // SAFETY: the file holds at least `length` bytes (checked above). The
+    // mapping is read-only and shared, the slice does not outlive `read`, and
+    // the mapping is unmapped before returning.
     unsafe {
         let pointer = mmap(
             std::ptr::null_mut::<c_void>(),
@@ -569,17 +570,11 @@ fn verify_read_only_mapping(
             MapFlags::SHARED,
             fd,
             0,
-        )
-        .map_err(|error| FrameError::Mapping(error.into()))?;
-        let mapped = std::slice::from_raw_parts(pointer.cast::<u8>(), length);
-        let matches = mapped == expected;
-        let unmapped = munmap(pointer, length);
-        if !matches {
-            return Err(FrameError::MappingMismatch);
-        }
-        unmapped.map_err(|error| FrameError::Mapping(error.into()))?;
+        )?;
+        let result = read(std::slice::from_raw_parts(pointer.cast::<u8>(), length));
+        munmap(pointer, length)?;
+        Ok(result)
     }
-    Ok(())
 }
 
 /// Errors from frame publication and lease handling.

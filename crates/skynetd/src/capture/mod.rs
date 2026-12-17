@@ -23,7 +23,9 @@ use wayland_protocols_wlr::screencopy::v1::client::{
 };
 
 use crate::context::{ContextError, EventStream, HyprlandContext, TargetTracker};
-use crate::frames::{BgraFrame, FrameError, FrameLease, FrameRegistry, LeaseId};
+use crate::frames::{
+    BgraFrame, FrameError, FrameLease, FrameRegistry, LeaseId, with_read_only_mapping,
+};
 use crate::wayland::protocols::hyprland_toplevel_export::{
     hyprland_toplevel_export_frame_v1, hyprland_toplevel_export_manager_v1,
 };
@@ -1172,36 +1174,17 @@ impl WaylandCapture {
                         Err(FrameError::Sealing(_)) => {
                             // The compositor may still hold a writable mapping of
                             // the shm memfd. Fall back to a sealed copy.
-                            let length = holder.len;
-                            // SAFETY: the memfd length is `length`; read-only mapping.
-                            let pointer = unsafe {
-                                mmap(
-                                    std::ptr::null_mut(),
-                                    length,
-                                    ProtFlags::READ,
-                                    MapFlags::SHARED,
-                                    &holder.fd,
-                                    0,
+                            with_read_only_mapping(&holder.fd, holder.len, |slice| {
+                                self.registry.publish_from_fd(
+                                    holder.fd.as_fd(),
+                                    slice,
+                                    target.clone(),
+                                    width,
+                                    height,
+                                    width * 4,
+                                    captured_at,
                                 )
-                            }
-                            .map_err(io::Error::from)?;
-                            // SAFETY: mapping covers `length` readable bytes.
-                            let slice =
-                                unsafe { std::slice::from_raw_parts(pointer.cast::<u8>(), length) };
-                            let result = self.registry.publish_from_fd(
-                                holder.fd.as_fd(),
-                                slice,
-                                target.clone(),
-                                width,
-                                height,
-                                width * 4,
-                                captured_at,
-                            );
-                            // SAFETY: unmaps the mapping created above.
-                            unsafe {
-                                let _ = munmap(pointer, length);
-                            }
-                            result?
+                            })??
                         }
                         Err(error) => return Err(CaptureError::Frame(error)),
                     }

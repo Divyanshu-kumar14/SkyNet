@@ -12,11 +12,8 @@
 //! failure, 2 on usage errors. No routine image files are written.
 
 use std::collections::HashSet;
-use std::ffi::c_void;
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
-
-use rustix::mm::{MapFlags, ProtFlags, mmap, munmap};
 
 use serde_json::{Value, json};
 use skynet_protocol::{Target, TargetKind};
@@ -25,7 +22,7 @@ use skynetd::capture::{
     WaylandCapture,
 };
 use skynetd::context::{HyprlandContext, LogicalGeometry, Transform};
-use skynetd::frames::{FrameLease, PixelFormat};
+use skynetd::frames::{FrameLease, PixelFormat, with_read_only_mapping};
 
 struct Options {
     target: Option<Target>,
@@ -180,64 +177,41 @@ fn inspect_frame(lease: &FrameLease, checksum: bool) -> Result<FrameStats, Strin
             .ok_or_else(|| "frame size overflows".to_owned())?,
     )
     .map_err(|_| "frame size overflows".to_owned())?;
-    // SAFETY: the published frame is a sealed memfd of at least `expected`
-    // bytes; the mapping is read-only and unmapped before returning.
-    let pointer = unsafe {
-        mmap(
-            std::ptr::null_mut::<c_void>(),
-            expected,
-            ProtFlags::READ,
-            MapFlags::SHARED,
-            &frame.fd,
-            0,
-        )
-    }
-    .map_err(|error| {
-        let io_error: std::io::Error = error.into();
-        format!("map frame bytes: {io_error}")
-    })?;
-    let bytes = unsafe { std::slice::from_raw_parts(pointer.cast::<u8>(), expected) };
-
-    let pixels = expected / 4;
-    let step = (pixels / 512).max(1);
-    let mut colors = HashSet::new();
-    let mut any_nonzero = false;
-    for index in (0..pixels).step_by(step) {
-        let offset = index * 4;
-        let pixel = [
-            bytes[offset],
-            bytes[offset + 1],
-            bytes[offset + 2],
-            bytes[offset + 3],
-        ];
-        any_nonzero |= pixel[0] != 0 || pixel[1] != 0 || pixel[2] != 0;
-        if colors.len() < 513 {
-            colors.insert(u32::from_le_bytes(pixel));
+    with_read_only_mapping(&frame.fd, expected, |bytes| {
+        let pixels = expected / 4;
+        let step = (pixels / 512).max(1);
+        let mut colors = HashSet::new();
+        let mut any_nonzero = false;
+        for index in (0..pixels).step_by(step) {
+            let offset = index * 4;
+            let pixel = [
+                bytes[offset],
+                bytes[offset + 1],
+                bytes[offset + 2],
+                bytes[offset + 3],
+            ];
+            any_nonzero |= pixel[0] != 0 || pixel[1] != 0 || pixel[2] != 0;
+            if colors.len() < 513 {
+                colors.insert(u32::from_le_bytes(pixel));
+            }
         }
-    }
-    let distinct_colors = colors.len();
-    let nonblank = any_nonzero && distinct_colors > 1;
-    let checksum = if checksum {
-        let mut hash = 0xcbf2_9ce4_8422_2325_u64;
-        for byte in bytes {
-            hash ^= u64::from(*byte);
-            hash = hash.wrapping_mul(0x1000_0000_01b3);
+        let distinct_colors = colors.len();
+        let checksum = checksum.then(|| {
+            let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+            for byte in bytes {
+                hash ^= u64::from(*byte);
+                hash = hash.wrapping_mul(0x1000_0000_01b3);
+            }
+            hash
+        });
+        FrameStats {
+            bytes: expected,
+            nonblank: any_nonzero && distinct_colors > 1,
+            distinct_colors,
+            checksum,
         }
-        Some(hash)
-    } else {
-        None
-    };
-    let mapped = unsafe { munmap(pointer, expected) };
-    mapped.map_err(|error| {
-        let io_error: std::io::Error = error.into();
-        format!("unmap frame bytes: {io_error}")
-    })?;
-    Ok(FrameStats {
-        bytes: expected,
-        nonblank,
-        distinct_colors,
-        checksum,
     })
+    .map_err(|error| format!("map frame bytes: {error}"))
 }
 
 fn observation_json(
