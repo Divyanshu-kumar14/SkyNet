@@ -75,14 +75,9 @@ impl AdapterConfig {
             }
         }
         let mut allowed_executables = BTreeSet::new();
-        for path in [
-            "/usr/bin/grim",
-            "/usr/bin/wpctl",
-            "/usr/bin/dbus-send",
-            "/usr/bin/true",
-            "/usr/bin/echo",
-            "/usr/bin/printf",
-        ] {
+        // No generic tools here: run_program argv is free, so dbus-send would reach any
+        // session-bus service. The media adapter runs dbus-send/wpctl with fixed argv itself.
+        for path in ["/usr/bin/grim", "/usr/bin/true"] {
             if PathBuf::from(path).is_file() {
                 allowed_executables.insert(path.to_owned());
             }
@@ -316,8 +311,4 @@ impl AdapterRegistry {
             )),
         }
     }
-}
-
-pub fn detail_from_outcome(outcome: &ExecutionOutcome) -> Option<&Value> {
-    outcome.detail.as_ref()
 }

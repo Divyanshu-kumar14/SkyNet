@@ -19,9 +19,7 @@ use skynet_protocol::policy::{
 use skynet_protocol::{
     ActionProposal, ErrorCode, SessionBudget, Target, TargetKind, wire::validate_action_value,
 };
-use skynetd::adapters::{
-    AdapterConfig, AdapterRegistry, MediaConfig, ProgramSpec, detail_from_outcome,
-};
+use skynetd::adapters::{AdapterConfig, AdapterRegistry, MediaConfig, ProgramSpec};
 use skynetd::confirmation::SurfaceLauncher;
 use skynetd::context::{ContextProvider, HyprlandContext};
 use skynetd::input::CancellationToken;
@@ -67,6 +65,22 @@ fn policy_ctx(obs: &ObservationState, mode: SessionMode) -> PolicyContext<'_> {
 }
 
 #[test]
+fn default_run_program_allowlist_excludes_generic_dbus_audio_and_echo_tools() {
+    let config = AdapterConfig::from_environment(None);
+    for executable in [
+        "/usr/bin/dbus-send",
+        "/usr/bin/wpctl",
+        "/usr/bin/echo",
+        "/usr/bin/printf",
+    ] {
+        assert!(
+            !config.allowed_executables.contains(executable),
+            "{executable} must not take free run_program argv by default"
+        );
+    }
+}
+
+#[test]
 fn run_program_keeps_shell_metacharacters_as_literal_argv_and_sanitizes_env() {
     let dir = temp_dir("run-program");
     let out = dir.join("argv.txt");
@@ -103,7 +117,7 @@ fn run_program_keeps_shell_metacharacters_as_literal_argv_and_sanitizes_env() {
     }
 
     assert!(outcome.ok, "expected ok, got {:?}", outcome.error);
-    let detail = detail_from_outcome(&outcome).expect("program outcome detail");
+    let detail = outcome.detail.as_ref().expect("program outcome detail");
     let stdout = detail["stdout"].as_str().expect("stdout string");
     assert!(
         stdout.contains("ENV:unset"),
