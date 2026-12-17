@@ -225,9 +225,8 @@ impl SessionState {
         if let Some(skynet_protocol::BudgetLimit::CloudCalls) = snapshot.exhausted() {
             return Err(SessionError::BudgetExhausted);
         }
-        if self.cloud_calls_used >= self.handle.budget.max_cloud_calls
-            && self.handle.budget.max_cloud_calls > 0
-        {
+        // A zero cap means no cloud calls; `exhausted()` skips 0 only so local steps stay allowed.
+        if self.cloud_calls_used >= self.handle.budget.max_cloud_calls {
             return Err(SessionError::BudgetExhausted);
         }
         self.cloud_calls_used = self.cloud_calls_used.saturating_add(1);
@@ -624,5 +623,21 @@ mod tests {
         assert_eq!(clamped.action_rate_per_s, 10);
         assert_eq!(clamped.max_consecutive_failures, 1);
         assert_eq!(clamped.max_typed_chars_per_action, 4000);
+    }
+
+    #[test]
+    fn zero_cloud_call_budget_refuses_every_cloud_call_but_not_local_steps() {
+        let budget = SessionBudget {
+            max_cloud_calls: 0,
+            ..SessionBudget::default()
+        };
+        let mut sessions = SessionManager::new(SessionMode::Balanced, budget).expect("manager");
+        sessions.start(1, true).expect("start");
+        let session = sessions.active_mut().expect("active");
+        assert_eq!(
+            session.record_cloud_call().unwrap_err(),
+            SessionError::BudgetExhausted
+        );
+        session.record_step().expect("local step still allowed");
     }
 }
