@@ -447,39 +447,50 @@ each verified against exact fixture state), 5 unchanged-window fresh checks
 context-switch deltas for the sampling process (a wakeup proxy, not a hardware
 wakeup count).
 
-Measured on 2026-12-17 (debug binaries, nested `WAYLAND-1` 1841x1038@60 scale
-2, Hyprland 0.57.2, i5-13450HX 16 GB, raw data in
+Measured on 2026-12-17 at commit `091941b` (debug binaries, nested `WAYLAND-1`
+1600x900@60 scale 2, Hyprland 0.57.2, i5-13450HX 16 GB, raw data in
 `results/phase0/bench-physical.json`):
 
-- complete loop 200/200 verified: p50 43.12 ms, p95 52.85 ms, p99 54.84 ms
-  (click p95 52.80 ms, type p95 52.86 ms; capture step p50 23.11 ms / p95
-  30.67 ms; input step p50 19.59 ms / p95 23.14 ms; verify p50 0.15 ms);
+- complete loop 200/200 verified: p50 39.57 ms, p95 56.14 ms, p99 60.62 ms
+  (click p95 58.72 ms, type p95 52.08 ms; capture step p50 17.81 ms / p95
+  29.44 ms; input step p50 20.98 ms / p95 26.27 ms);
 - unchanged-screen fresh checks 5/5 deadline met, seq advanced, unchanged
-  checksum; p50 18.22 ms / p95 22.24 ms;
-- 12 fps sampling: 120 frames, 11.9998 fps, 0 errors, 0 deadline misses, 120
-  nonblank; CPU 3.92% of one core (0.393 s CPU / 10.032 s wall); 2173
-  voluntary + 11 involuntary context switches (18.11 voluntary switches/frame);
+  checksum; p50 14.17 ms / p95 15.03 ms;
+- 12 fps sampling: 120 frames, 11.9999 fps, 0 errors, 0 deadline misses, 120
+  nonblank, capture p95 27.95 ms; CPU 4.03% of one core;
 - gates: loop p95 <250 ms pass, CPU <8% pass, no blocked gates.
 
 **Provenance label:** this is a nested-compositor-fixture measurement using
 SkyNet's native virtual-pointer/virtual-keyboard input, not a physical-display
-or physical-input run. The raw artifact was measured with the uncommitted
-Task 6 working tree (`git.dirty=true` in the recorded environment); re-run on a
-clean commit for a clean-tree artifact. See `spike/FINDINGS.md` for the go/no-go summary,
+or physical-input run. The artifact records `git.dirty=true` only because the
+untracked `SKYDIVE-RESEARCH.md` was present; no tracked file differed from
+`091941b`. The earlier Task 6 artifact (dirty working tree, p95 52.85 ms) is
+superseded. See `spike/FINDINGS.md` for the go/no-go summary,
 recorded blockers (strict capture p95 <20 ms miss below the 40 ms portal
 trigger; no portal benchmark in the disposable session), and the
 `SIGKILL`-cleanup dependency on compositor resource teardown settings.
 
-**Clean-tree re-run attempt (2026-12-17):** `./scripts/bench-physical` was
-re-run on clean commits `4a232ee` (Tasks 1–8) and `a213293` (audit fixes). Both
-failed the 12 fps unchanged-screen sampling step with
-`timeout: capture timed out during toplevel copy` (`4a232ee`: 10 errors, 6.0
-fps; `a213293`: 9 and 14 errors, 6.7 and 3.3 fps). Because the same failure
-appears on the commit before the fixes, the fixes are not the cause. The root
-cause has not been diagnosed. The script writes no artifact when this step
-fails, so the dirty-tree artifact above remains the only recorded run.
-Re-run on an idle host before quoting the Phase 0 numbers as clean-tree
-evidence.
+**Host-visibility requirement (diagnosed 2026-12-17):** the nested Hyprland
+renders through its host window, and capture stalls when the host stops
+showing that window. Earlier clean-tree re-runs failed the 12 fps sampling
+step with `timeout: capture timed out during toplevel copy` (3–10 fps). A
+5 s, 12 fps `skynet-capture` loop in the disposable session showed:
+
+- nested window behind host fullscreen or on a hidden host workspace: 6 of 7
+  trials failed (0–9.6 fps), 1 passed;
+- nested window visible: 5 of 6 trials ran at 12.0 fps with 0 errors. The
+  failure came right after the window was moved back from a hidden workspace;
+- nested window pinned (visible on every host workspace): 2 of 2 trials passed.
+
+Visibility explains most of the failures but not all of them, so treat it as
+the main cause, not a proven one. A host re-tile when the user switched
+workspaces also resized the nested output mid-run. That made input correctly
+fail with `stale_target`. `scripts/bench-physical` now floats, sizes
+(1600x900) and pins only its own disposable nested window on the host. The
+in-session run waits for the nested output to stop changing before it starts
+the fixture. With that change, 2 of 2 full benchmark runs passed, including
+one where the user switched host workspaces three times. The host display
+must stay on and unlocked.
 
 ## Daemon lifecycle checks (Task 8)
 

@@ -104,6 +104,11 @@ samples and recorded environment to `results/phase0/bench-physical.json`.
 - **No routine image files:** none were created by the suite.
 
 ## Physical-loop benchmark (`scripts/bench-physical`)
+> **Update 2026-12-17:** the numbers below come from the dirty Task 6 tree.
+> They were re-measured on commit `091941b` (loop p95 56.14 ms, CPU 4.03%,
+> 12 fps sampling with 0 errors, all gates pass). That run replaced
+> `results/phase0/bench-physical.json`; see `docs/testing.md`. The go/no-go
+> decision does not change.
 
 Raw per-iteration samples, CPU samples at 12 Hz, fresh-check samples, and
 environment are in `results/phase0/bench-physical.json`.
