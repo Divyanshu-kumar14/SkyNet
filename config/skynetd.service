@@ -1,0 +1,36 @@
+[Unit]
+Description=SkyNet native desktop agent daemon
+Documentation=https://github.com/Divyanshu-kumar14/SkyNet
+PartOf=graphical-session.target
+After=graphical-session.target
+ConditionEnvironment=WAYLAND_DISPLAY
+ConditionEnvironment=HYPRLAND_INSTANCE_SIGNATURE
+
+[Service]
+Type=notify
+NotifyAccess=main
+ExecStart=/usr/bin/skynetd
+Restart=on-failure
+RestartSec=1
+
+# Native-only least-privilege sandbox. Sockets and sealed memfd frames live
+# in the runtime directory; only the redacted recovery journal is persistent.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=%S/skynet/daemon-journal
+StateDirectory=skynet/daemon-journal
+StateDirectoryMode=0700
+RuntimeDirectory=skynet
+RuntimeDirectoryMode=0700
+PrivateTmp=yes
+PrivateDevices=yes
+RestrictAddressFamilies=AF_UNIX
+RestrictNamespaces=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallFilter=@system-service
+CapabilityBoundingSet=
+
+[Install]
+WantedBy=graphical-session.target

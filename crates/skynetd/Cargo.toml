@@ -16,4 +16,5 @@ wayland-protocols-misc = { version = "0.3", features = ["client"] }
 wayland-protocols-wlr = { version = "0.3", features = ["client"] }
 wayland-scanner = "0.31"
 bitflags = "2"
+libc = "0.2"
 xkbcommon = { version = "0.9", default-features = false }

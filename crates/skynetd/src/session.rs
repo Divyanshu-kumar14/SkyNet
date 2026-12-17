@@ -13,6 +13,7 @@ use std::fs::File;
 use std::io::Read;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use skynet_protocol::{
     BudgetSnapshot, PolicyDecision, SessionBudget, SessionHandle, SessionMode,
@@ -91,6 +92,20 @@ impl ConsentState {
     }
 }
 
+/// Redacted persistent session state used to restore accounting after a daemon
+/// restart. It never contains the raw recovery token.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SessionSnapshot {
+    pub handle: SessionHandle,
+    pub mode: SessionMode,
+    pub delegated_routine: bool,
+    pub steps_used: u64,
+    pub cloud_calls_used: u64,
+    pub consecutive_failures: u64,
+    pub elapsed_seconds: u64,
+}
+
 /// Live session state including authoritative budget accounting.
 #[derive(Debug)]
 pub struct SessionState {
@@ -99,6 +114,7 @@ pub struct SessionState {
     connection_lease: String,
     connection_id: u64,
     created: Instant,
+    elapsed_offset_seconds: u64,
     steps_used: u64,
     cloud_calls_used: u64,
     action_times: VecDeque<Instant>,
@@ -126,8 +142,47 @@ impl SessionState {
         self.connection_id
     }
 
+    /// True when this session is bound to a live client connection lease.
+    pub fn is_bound(&self) -> bool {
+        self.connection_id != 0 && !self.connection_lease.is_empty()
+    }
+
     pub fn recovery_token_hash(&self) -> &str {
         &self.handle.recovery_token_hash
+    }
+
+    /// Redacted snapshot persisted in the daemon journal.
+    pub fn snapshot(&mut self) -> SessionSnapshot {
+        let elapsed = self
+            .elapsed_offset_seconds
+            .saturating_add(self.created.elapsed().as_secs());
+        SessionSnapshot {
+            handle: self.handle.clone(),
+            mode: self.consent.mode,
+            delegated_routine: self.consent.delegated_routine,
+            steps_used: self.steps_used,
+            cloud_calls_used: self.cloud_calls_used,
+            consecutive_failures: self.consecutive_failures,
+            elapsed_seconds: elapsed,
+        }
+    }
+
+    fn from_snapshot(snapshot: SessionSnapshot) -> Self {
+        Self {
+            handle: snapshot.handle,
+            consent: ConsentState {
+                mode: snapshot.mode,
+                delegated_routine: snapshot.delegated_routine,
+            },
+            connection_lease: String::new(),
+            connection_id: 0,
+            created: Instant::now(),
+            elapsed_offset_seconds: snapshot.elapsed_seconds,
+            steps_used: snapshot.steps_used,
+            cloud_calls_used: snapshot.cloud_calls_used,
+            action_times: VecDeque::new(),
+            consecutive_failures: snapshot.consecutive_failures,
+        }
     }
 
     /// Current budget accounting snapshot with the elapsed session time and
@@ -143,7 +198,10 @@ impl SessionState {
         }
         let mut snapshot = BudgetSnapshot::from_budget(&self.handle.budget);
         snapshot.steps_used = self.steps_used;
-        snapshot.elapsed_seconds = self.created.elapsed().as_secs();
+        snapshot.elapsed_seconds = self
+            .elapsed_offset_seconds
+            .saturating_add(self.created.elapsed().as_secs())
+            .min(snapshot.max_seconds.saturating_add(1));
         snapshot.cloud_calls_used = self.cloud_calls_used;
         snapshot.actions_last_second = self.action_times.len() as u64;
         snapshot.consecutive_failures = self.consecutive_failures;
@@ -324,6 +382,7 @@ impl SessionManager {
             connection_lease: lease.id.clone(),
             connection_id,
             created: Instant::now(),
+            elapsed_offset_seconds: 0,
             steps_used: 0,
             cloud_calls_used: 0,
             action_times: VecDeque::new(),
@@ -336,6 +395,22 @@ impl SessionManager {
             connection_lease: lease,
             mode: self.default_mode,
         })
+    }
+
+    /// Restore an unresolved active session snapshot after daemon restart.
+    ///
+    /// The restored session has no connection lease until an explicit
+    /// user-authorized rebind with the matching recovery token succeeds.
+    pub fn restore(&mut self, snapshot: SessionSnapshot) -> Result<(), SessionError> {
+        if self.active.is_some() {
+            return Err(SessionError::AlreadyActive);
+        }
+        snapshot
+            .handle
+            .validate()
+            .map_err(|_| SessionError::InvalidHandle)?;
+        self.active = Some(SessionState::from_snapshot(snapshot));
+        Ok(())
     }
 
     /// Recover/rebind a live session with a valid token **and** an out-of-band
@@ -388,7 +463,9 @@ impl SessionManager {
         let Some(state) = self.active.as_ref() else {
             return Err(SessionError::NotActive);
         };
-        if state.handle.id != handle_id || state.connection_id != connection_id {
+        if state.handle.id != handle_id
+            || (state.connection_id != 0 && state.connection_id != connection_id)
+        {
             return Err(SessionError::InvalidHandle);
         }
         if !user_authorized {

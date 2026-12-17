@@ -1,0 +1,693 @@
+"""Agent-owned durable audit log and daemon journal replay.
+
+This module is the Python agent's sole audit writer. The daemon writes only a
+small redacted recovery journal; the agent appends its audit record before
+proposing the next action and reconciles the daemon journal after restarts.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import threading
+import time
+from collections.abc import Mapping
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+AUDIT_VERSION = 1
+JOURNAL_FILES = ("journal.jsonl.1", "journal.jsonl")
+SENSITIVE_KEYS = frozenset(
+    {
+        "audio",
+        "command",
+        "credentials",
+        "private_key",
+        "parameters",
+        "password",
+        "recovery_token",
+        "secret",
+        "secrets",
+        "text",
+        "title",
+        "token",
+        "transcript",
+        "typed_text",
+        "utf8_command_with_enter",
+    }
+)
+_SECRET_MARKERS = (
+    "sk-",
+    "ghp_",
+    "-----begin",
+    "password=",
+    "api_key=",
+    "bearer ",
+)
+_SAFE_TARGET_KEYS = ("kind", "address", "connector", "observation_seq")
+_ANSI_OR_CONTROL = re.compile(r"[\x00-\x1f\x7f]")
+
+
+class AuditError(Exception):
+    """Base error for audit persistence and replay failures."""
+
+
+class InDoubtError(AuditError):
+    """Raised when an unresolved journal gap blocks further agent action."""
+
+
+@dataclass(frozen=True)
+class InDoubt:
+    daemon_boot_epoch: str
+    session_id: str | None
+    seq: int | None
+    action_id: str | None
+    target: Mapping[str, Any] | None
+    reason: str
+
+
+@dataclass(frozen=True)
+class ReplayOutcome:
+    blocked: bool
+    in_doubt: tuple[InDoubt, ...]
+    epochs_seen: tuple[str, ...]
+    last_seq_by_epoch: Mapping[str, int]
+    records_read: int
+
+
+def _env_path(name: str) -> Path | None:
+    value = os.environ.get(name, "").strip()
+    if not value:
+        return None
+    return Path(value)
+
+
+def resolve_audit_path(
+    *,
+    home: Path | None = None,
+    xdg_state_home: Path | None = None,
+) -> Path:
+    """Resolve ``audit.jsonl`` under the state home.
+
+    Explicit arguments override the environment. With no arguments the
+    environment's ``XDG_STATE_HOME`` (or ``$HOME/.local/state``) is used.
+    """
+
+    if xdg_state_home is None and home is None:
+        xdg_state_home = _env_path("XDG_STATE_HOME")
+        home = _env_path("HOME")
+    if home is None:
+        home = Path.home()
+    base = xdg_state_home if xdg_state_home is not None else home / ".local" / "state"
+    return base / "skynet" / "audit.jsonl"
+
+
+def resolve_journal_dir(
+    *,
+    state_directory: Path | None = None,
+    xdg_state_home: Path | None = None,
+    home: Path | None = None,
+) -> Path:
+    """Resolve the daemon's recovery journal directory.
+
+    Mirrors the Rust daemon: an explicit/systemd ``STATE_DIRECTORY`` is used
+    directly (first entry if colon-separated), otherwise
+    ``$XDG_STATE_HOME/skynet/daemon-journal`` or
+    ``$HOME/.local/state/skynet/daemon-journal``.
+    """
+
+    if state_directory is None and xdg_state_home is None and home is None:
+        raw_state_dir = os.environ.get("STATE_DIRECTORY", "").strip()
+        if raw_state_dir:
+            first = raw_state_dir.split(":", 1)[0].strip()
+            if first:
+                state_directory = Path(first)
+        if state_directory is None:
+            xdg_state_home = _env_path("XDG_STATE_HOME")
+            home = _env_path("HOME")
+    if state_directory is not None:
+        return state_directory
+    if home is None and xdg_state_home is None:
+        home = Path.home()
+    if xdg_state_home is not None:
+        base = xdg_state_home
+    else:
+        assert home is not None
+        base = home / ".local" / "state"
+    return base / "skynet" / "daemon-journal"
+
+
+def redact_text(text: str) -> dict[str, Any]:
+    """Return the only log-safe representation of typed or free-form text."""
+
+    encoded = text.encode("utf-8", errors="replace")
+    return {
+        "type": "redacted",
+        "chars": len(text),
+        "sha256_prefix": hashlib.sha256(encoded).hexdigest()[:16],
+    }
+
+
+def _looks_secret(value: str) -> bool:
+    normalized = value.lower()
+    return any(marker in normalized for marker in _SECRET_MARKERS)
+
+
+def _redact_mapping(value: Mapping[str, Any]) -> dict[str, Any]:
+    redacted: dict[str, Any] = {}
+    for key, entry in value.items():
+        key_text = str(key)
+        if key_text.lower() in SENSITIVE_KEYS:
+            if isinstance(entry, str):
+                redacted[key_text] = redact_text(entry)
+            elif isinstance(entry, Mapping):
+                redacted[key_text] = {
+                    "type": "redacted",
+                    "fields": sorted(str(field) for field in entry),
+                }
+            elif isinstance(entry, list):
+                redacted[key_text] = {
+                    "type": "redacted",
+                    "items": len(entry),
+                }
+            elif entry is None:
+                redacted[key_text] = None
+            else:
+                redacted[key_text] = {"type": "redacted"}
+            continue
+        redacted[key_text] = redact_value(entry)
+    return redacted
+
+
+def redact_value(value: Any) -> Any:
+    """Recursively remove secret-bearing text and sensitive values."""
+
+    if isinstance(value, str):
+        if _looks_secret(value):
+            return redact_text(value)
+        cleaned = _ANSI_OR_CONTROL.sub("", value)
+        if len(cleaned) > 240:
+            return cleaned[:240] + "…"
+        return cleaned
+    if isinstance(value, Mapping):
+        return _redact_mapping(value)
+    if isinstance(value, (list, tuple)):
+        return [redact_value(item) for item in value]
+    return value
+
+
+def _safe_target(target: Mapping[str, Any] | None) -> dict[str, Any] | None:
+    if target is None:
+        return None
+    safe: dict[str, Any] = {}
+    for key in _SAFE_TARGET_KEYS:
+        if key in target:
+            safe[key] = redact_value(target[key])
+    return safe
+
+
+def load_daemon_records(journal_dir: Path) -> list[dict[str, Any]]:
+    """Read rotated and current daemon journal files in replay order.
+
+    A crash can leave an incomplete trailing line or partial object; such
+    entries are ignored here rather than treated as valid records.
+    """
+
+    records: list[dict[str, Any]] = []
+    for name in JOURNAL_FILES:
+        path = journal_dir / name
+        try:
+            text = path.read_text(encoding="utf-8", errors="replace")
+        except FileNotFoundError:
+            continue
+        for raw_line in text.splitlines():
+            line = raw_line.strip()
+            if not line:
+                continue
+            try:
+                value = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if not isinstance(value, dict):
+                continue
+            required = ("v", "daemon_boot_epoch", "seq", "kind")
+            if any(key not in value for key in required):
+                continue
+            if not isinstance(value.get("daemon_boot_epoch"), str):
+                continue
+            if not isinstance(value.get("seq"), int) or isinstance(value.get("seq"), bool):
+                continue
+            if not isinstance(value.get("kind"), str):
+                continue
+            value.setdefault("session_id", None)
+            value.setdefault("data", {})
+            records.append(value)
+    return records
+
+
+def _existing_audit_records(path: Path) -> list[dict[str, Any]]:
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except FileNotFoundError:
+        return []
+    records: list[dict[str, Any]] = []
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        try:
+            value = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(value, dict):
+            records.append(value)
+    return records
+
+
+class AgentAudit:
+    """Durable agent audit log with daemon-journal reconciliation."""
+
+    def __init__(
+        self,
+        path: Path | None = None,
+        journal_dir: Path | None = None,
+    ) -> None:
+        self._path = path if path is not None else resolve_audit_path()
+        self._journal_dir = journal_dir if journal_dir is not None else resolve_journal_dir()
+        self._lock = threading.Lock()
+        self._start_monotonic_ns = time.monotonic_ns()
+        self._blocked = self._recover_blocked_state()
+        # Reconcile the daemon journal on agent startup so a daemon restart or
+        # unrecoverable gap blocks the next proposal before it is sent.
+        self.replay()
+
+    @property
+    def path(self) -> Path:
+        return self._path
+
+    @property
+    def journal_dir(self) -> Path:
+        return self._journal_dir
+
+    @property
+    def is_blocked(self) -> bool:
+        return self._blocked
+
+    def _recover_blocked_state(self) -> bool:
+        blocked = False
+        for record in _existing_audit_records(self._path):
+            kind = record.get("kind")
+            if kind == "in_doubt":
+                blocked = True
+            elif kind == "in_doubt.resolved":
+                blocked = False
+        return blocked
+
+    def ensure_actionable(self) -> None:
+        if self._blocked:
+            raise InDoubtError(
+                "unresolved in_doubt journal gap blocks further action pending user review"
+            )
+
+    def _append_locked(
+        self,
+        kind: str,
+        fields: Mapping[str, Any],
+    ) -> dict[str, Any]:
+        record: dict[str, Any] = {
+            "v": AUDIT_VERSION,
+            "kind": kind,
+            "ts": datetime.now(UTC).isoformat().replace("+00:00", "Z"),
+            "monotonic_ns": time.monotonic_ns() - self._start_monotonic_ns,
+        }
+        record.update(fields)
+        encoded = (json.dumps(record, sort_keys=True, separators=(",", ":")) + "\n").encode("utf-8")
+        parent = self._path.parent
+        parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        os.chmod(parent, 0o700)
+        created = not self._path.exists()
+        fd = os.open(
+            self._path,
+            os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_CLOEXEC,
+            0o600,
+        )
+        try:
+            os.fchmod(fd, 0o600)
+            offset = 0
+            while offset < len(encoded):
+                written = os.write(fd, encoded[offset:])
+                if written <= 0:
+                    raise AuditError("short write appending audit record")
+                offset += written
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        if created:
+            dir_fd = os.open(parent, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+            try:
+                os.fsync(dir_fd)
+            finally:
+                os.close(dir_fd)
+        return record
+
+    def _append(self, kind: str, fields: Mapping[str, Any]) -> dict[str, Any]:
+        with self._lock:
+            return self._append_locked(kind, fields)
+
+    def before_propose(
+        self,
+        *,
+        session_id: str,
+        action_id: str,
+        action: Mapping[str, Any],
+        target: Mapping[str, Any],
+        daemon_boot_epoch: str | None = None,
+        daemon_seq: int | None = None,
+    ) -> dict[str, Any]:
+        with self._lock:
+            if self._blocked:
+                raise InDoubtError(
+                    "unresolved in_doubt journal gap blocks further action pending user review"
+                )
+            summary: dict[str, Any] = {}
+            for key, value in action.items():
+                key_text = str(key)
+                if key_text == "text" or key_text == "utf8_command_with_enter":
+                    summary[key_text] = (
+                        redact_text(value) if isinstance(value, str) else {"type": "redacted"}
+                    )
+                elif key_text in SENSITIVE_KEYS:
+                    summary[key_text] = redact_value({key_text: value})[key_text]
+                else:
+                    summary[key_text] = redact_value(value)
+            fields: dict[str, Any] = {
+                "session_id": session_id,
+                "action_id": action_id,
+                "target": _safe_target(target),
+                "summary": summary,
+            }
+            if daemon_boot_epoch is not None:
+                fields["daemon_boot_epoch"] = daemon_boot_epoch
+            if daemon_seq is not None:
+                fields["daemon_seq"] = daemon_seq
+            return self._append_locked("action.intent", fields)
+
+    def after_result(
+        self,
+        *,
+        session_id: str,
+        action_id: str,
+        ok: bool,
+        decision: str | None = None,
+        error_code: str | None = None,
+        daemon_boot_epoch: str | None = None,
+        daemon_seq: int | None = None,
+    ) -> dict[str, Any]:
+        fields: dict[str, Any] = {
+            "session_id": session_id,
+            "action_id": action_id,
+            "ok": bool(ok),
+        }
+        if decision is not None:
+            fields["decision"] = redact_value(decision)
+        if error_code is not None:
+            fields["error_code"] = redact_value(error_code)
+        if daemon_boot_epoch is not None:
+            fields["daemon_boot_epoch"] = daemon_boot_epoch
+        if daemon_seq is not None:
+            fields["daemon_seq"] = daemon_seq
+        return self._append("action.result", fields)
+
+    def append_event(
+        self,
+        kind: str,
+        *,
+        session_id: str | None = None,
+        action_id: str | None = None,
+        target: Mapping[str, Any] | None = None,
+        daemon_boot_epoch: str | None = None,
+        daemon_seq: int | None = None,
+        **fields: Any,
+    ) -> dict[str, Any]:
+        safe_fields: dict[str, Any] = {}
+        for key, value in fields.items():
+            key_text = str(key)
+            if key_text in {"text", "utf8_command_with_enter"} and isinstance(value, str):
+                safe_fields[key_text] = redact_text(value)
+            else:
+                safe_fields[key_text] = redact_value(value)
+        record_fields: dict[str, Any] = {"session_id": session_id}
+        if action_id is not None:
+            record_fields["action_id"] = action_id
+        if target is not None:
+            record_fields["target"] = _safe_target(target)
+        if daemon_boot_epoch is not None:
+            record_fields["daemon_boot_epoch"] = daemon_boot_epoch
+        if daemon_seq is not None:
+            record_fields["daemon_seq"] = daemon_seq
+        record_fields.update(safe_fields)
+        return self._append(kind, record_fields)
+
+    def replay(self, journal_dir: Path | None = None) -> ReplayOutcome:
+        directory = journal_dir if journal_dir is not None else self._journal_dir
+        with self._lock:
+            records = load_daemon_records(directory)
+            existing = _existing_audit_records(self._path)
+            resolved_keys = _resolved_audit_keys(existing)
+            existing_in_doubt = {
+                _record_doubt_key(record) for record in existing if record.get("kind") == "in_doubt"
+            }
+            doubts: list[InDoubt] = []
+            epochs: list[str] = []
+            last_by_epoch: dict[str, int] = {}
+            by_epoch: dict[str, list[dict[str, Any]]] = {}
+
+            for record in records:
+                epoch = str(record["daemon_boot_epoch"])
+                if epoch not in by_epoch:
+                    by_epoch[epoch] = []
+                    epochs.append(epoch)
+                by_epoch[epoch].append(record)
+
+            for epoch in epochs:
+                epoch_records = by_epoch[epoch]
+                expected = 1
+                for record in epoch_records:
+                    seq = int(record["seq"])
+                    data = record.get("data")
+                    data_map: dict[str, Any] = data if isinstance(data, dict) else {}
+                    session_id = record.get("session_id")
+                    if seq != expected:
+                        doubts.append(
+                            InDoubt(
+                                daemon_boot_epoch=epoch,
+                                session_id=session_id if isinstance(session_id, str) else None,
+                                seq=seq,
+                                action_id=_str_or_none(data_map.get("action_id")),
+                                target=_mapping_or_none(data_map.get("target")),
+                                reason="sequence_gap",
+                            )
+                        )
+                    expected = max(expected, seq + 1)
+                    last_by_epoch[epoch] = max(last_by_epoch.get(epoch, 0), seq)
+
+                pending: dict[tuple[str | None, str], list[tuple[int, dict[str, Any]]]] = {}
+                for record in epoch_records:
+                    data = record.get("data")
+                    data_map = data if isinstance(data, dict) else {}
+                    action_id = _str_or_none(data_map.get("action_id"))
+                    session_id = _str_or_none(record.get("session_id"))
+                    if record.get("kind") == "action.dispatch" and action_id is not None:
+                        record_seq = record.get("seq")
+                        seq_number = record_seq if isinstance(record_seq, int) else 0
+                        pending.setdefault((session_id, action_id), []).append(
+                            (seq_number, data_map)
+                        )
+                    elif (
+                        record.get("kind") in {"action.result", "action.in_doubt"}
+                        and action_id is not None
+                    ):
+                        matches = pending.get((session_id, action_id))
+                        if not matches:
+                            continue
+                        dispatch_seq = data_map.get("dispatch_seq")
+                        if isinstance(dispatch_seq, int):
+                            index = next(
+                                (
+                                    position
+                                    for position, (seq_number, _) in enumerate(matches)
+                                    if seq_number == dispatch_seq
+                                ),
+                                None,
+                            )
+                            if index is not None:
+                                matches.pop(index)
+                                continue
+                        if matches:
+                            matches.pop(0)
+                for (session_id, action_id), entries in pending.items():
+                    for _seq, data_map in entries:
+                        doubts.append(
+                            InDoubt(
+                                daemon_boot_epoch=epoch,
+                                session_id=session_id,
+                                seq=None,
+                                action_id=action_id,
+                                target=_mapping_or_none(data_map.get("target")),
+                                reason="unknown_outcome",
+                            )
+                        )
+
+            unresolved_doubts = [
+                doubt
+                for doubt in doubts
+                if _in_doubt_key(
+                    doubt.daemon_boot_epoch,
+                    doubt.session_id,
+                    doubt.action_id,
+                    doubt.reason,
+                )
+                not in resolved_keys
+            ]
+            for doubt in unresolved_doubts:
+                key = _in_doubt_key(
+                    doubt.daemon_boot_epoch,
+                    doubt.session_id,
+                    doubt.action_id,
+                    doubt.reason,
+                )
+                if key in existing_in_doubt:
+                    continue
+                fields: dict[str, Any] = {
+                    "session_id": doubt.session_id,
+                    "daemon_boot_epoch": doubt.daemon_boot_epoch,
+                    "status": "in_doubt",
+                    "blocking": True,
+                    "outcome": "unknown",
+                    "presented_as_success": False,
+                    "reason": doubt.reason,
+                }
+                if doubt.seq is not None:
+                    fields["daemon_seq"] = doubt.seq
+                if doubt.action_id is not None:
+                    fields["action_id"] = doubt.action_id
+                if doubt.target is not None:
+                    fields["target"] = _safe_target(doubt.target)
+                self._append_locked("in_doubt", fields)
+                existing_in_doubt.add(key)
+
+            if unresolved_doubts:
+                self._blocked = True
+            else:
+                self._blocked = self._recover_blocked_state()
+                signature = {
+                    "epochs_seen": epochs,
+                    "last_seq_by_epoch": dict(sorted(last_by_epoch.items())),
+                }
+                already = any(
+                    record.get("kind") == "daemon.replayed"
+                    and record.get("epochs_seen") == epochs
+                    and record.get("last_seq_by_epoch") == dict(sorted(last_by_epoch.items()))
+                    for record in existing
+                )
+                if records and not already and not self._blocked:
+                    self._append_locked(
+                        "daemon.replayed",
+                        {
+                            "epochs_seen": signature["epochs_seen"],
+                            "last_seq_by_epoch": signature["last_seq_by_epoch"],
+                            "records_read": len(records),
+                        },
+                    )
+
+            return ReplayOutcome(
+                blocked=self._blocked or bool(unresolved_doubts),
+                in_doubt=tuple(unresolved_doubts),
+                epochs_seen=tuple(epochs),
+                last_seq_by_epoch=dict(last_by_epoch),
+                records_read=len(records),
+            )
+
+    def resolve_in_doubt(self, note: str) -> dict[str, Any]:
+        with self._lock:
+            existing = _existing_audit_records(self._path)
+            resolved_keys = _resolved_audit_keys(existing)
+            resolves: list[dict[str, Any]] = []
+            for record in existing:
+                if record.get("kind") != "in_doubt":
+                    continue
+                epoch, session_id, action_id, reason = _record_doubt_key(record)
+                key = _in_doubt_key(epoch, session_id, action_id, reason)
+                if key in resolved_keys:
+                    continue
+                resolves.append(
+                    {
+                        "daemon_boot_epoch": epoch,
+                        "session_id": session_id,
+                        "action_id": action_id,
+                        "reason": reason,
+                    }
+                )
+                resolved_keys.add(key)
+            record = self._append_locked(
+                "in_doubt.resolved",
+                {
+                    "note": redact_text(note),
+                    "explicit_user_review": True,
+                    "resolves": resolves,
+                },
+            )
+            self._blocked = False
+            return record
+
+
+def _str_or_none(value: Any) -> str | None:
+    return value if isinstance(value, str) else None
+
+
+def _mapping_or_none(value: Any) -> Mapping[str, Any] | None:
+    return value if isinstance(value, Mapping) else None
+
+
+type DoubtKey = tuple[str | None, str | None, str | None, str | None]
+
+
+def _in_doubt_key(
+    epoch: Any,
+    session_id: Any,
+    action_id: Any,
+    reason: Any,
+) -> DoubtKey:
+    return (
+        _str_or_none(epoch),
+        _str_or_none(session_id),
+        _str_or_none(action_id),
+        _str_or_none(reason),
+    )
+
+
+def _record_doubt_key(record: Mapping[str, Any]) -> DoubtKey:
+    return _in_doubt_key(
+        record.get("daemon_boot_epoch"),
+        record.get("session_id"),
+        record.get("action_id"),
+        record.get("reason"),
+    )
+
+
+def _resolved_audit_keys(records: list[dict[str, Any]]) -> set[DoubtKey]:
+    resolved: set[DoubtKey] = set()
+    for record in records:
+        if record.get("kind") != "in_doubt.resolved":
+            continue
+        entries = record.get("resolves")
+        if not isinstance(entries, list):
+            continue
+        for entry in entries:
+            if isinstance(entry, Mapping):
+                resolved.add(_record_doubt_key(entry))
+    return resolved

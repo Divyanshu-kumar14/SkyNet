@@ -246,6 +246,38 @@ impl FrameRegistry {
         self.finish_publish(fd, target, width, height, stride, timestamp)
     }
 
+    /// Adopt an already-sealed memfd produced by another registry.
+    ///
+    /// The descriptor must already carry every mandatory seal and expose a
+    /// readable mapping of exactly `stride * height` bytes. Sealing is never
+    /// skipped or relaxed on this path.
+    #[allow(clippy::too_many_arguments)]
+    pub fn adopt_sealed_fd(
+        &mut self,
+        fd: OwnedFd,
+        target: Target,
+        width: u32,
+        height: u32,
+        stride: u32,
+        timestamp: f64,
+    ) -> Result<FrameLease, FrameError> {
+        target
+            .validate()
+            .map_err(|error| FrameError::InvalidTarget(error.to_string()))?;
+        let expected = u64::from(stride)
+            .checked_mul(u64::from(height))
+            .ok_or(FrameError::InvalidFrame("frame size overflows"))?;
+        let length = usize::try_from(expected)
+            .map_err(|_| FrameError::InvalidFrame("frame size overflows"))?;
+        validate_frame_parts(length, width, height, stride, timestamp)?;
+        let seals = fcntl_get_seals(&fd).map_err(|error| FrameError::Sealing(error.into()))?;
+        if !seals.contains(MANDATORY_SEALS) {
+            return Err(FrameError::MissingSeals(seals));
+        }
+        verify_mapping_readable(&fd, length)?;
+        self.finish_publish(fd, target, width, height, stride, timestamp)
+    }
+
     /// Publication body with an injectable allocator so tests can force a
     /// post-allocation failure and verify that cleanup closes the descriptor.
     fn publish_with<F>(&mut self, frame: BgraFrame, allocate: F) -> Result<FrameLease, FrameError>

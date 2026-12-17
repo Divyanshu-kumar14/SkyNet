@@ -704,6 +704,7 @@ name = "skynetd"
 version = "0.1.0"
 dependencies = [
  "bitflags",
+ "libc",
  "rustix",
  "serde",
  "serde_json",

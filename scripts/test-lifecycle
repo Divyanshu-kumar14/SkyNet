@@ -1,0 +1,1368 @@
+#!/usr/bin/env python3
+"""Task 8 native daemon lifecycle, watchdog, forced-kill, and journal checks.
+
+Runs inside `scripts/test-session` with a disposable Hyprland compositor. The
+confirmation decision is supplied by the test-only independent actor wrapper;
+it is labelled independent-client injection, not physical-input provenance.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import signal
+import socket
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+from typing import Any
+
+ROOT = Path(__file__).resolve().parent.parent
+IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".ppm", ".pnm", ".tiff"}
+KILL_TRIALS = 50
+MONITOR_SPECS = {
+    "HEADLESS-1": {
+        "width": 1920,
+        "height": 1080,
+        "x": 0,
+        "y": 0,
+        "scale": 1.25,
+        "transform": 0,
+    },
+    "HEADLESS-2": {
+        "width": 1600,
+        "height": 900,
+        "x": -720,
+        "y": 0,
+        "scale": 1.25,
+        "transform": 1,
+    },
+}
+
+
+def fail(message: str) -> None:
+    raise SystemExit(f"test-lifecycle: {message}")
+
+
+def run_preflight() -> None:
+    result = subprocess.run(
+        [sys.executable, str(ROOT / "scripts" / "session-preflight.py")],
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=20,
+    )
+    if result.returncode != 0:
+        fail(f"session preflight failed: {result.stderr.strip()}")
+
+
+def check_session() -> Path:
+    marker_path = Path(os.environ["SKYNET_SESSION_MARKER"])
+    marker = json.loads(marker_path.read_text(encoding="utf-8"))
+    if marker.get("uid") != os.geteuid():
+        fail("marker uid mismatch")
+    runtime = Path(os.environ["XDG_RUNTIME_DIR"])
+    display = os.environ.get("WAYLAND_DISPLAY", "")
+    display_path = Path(display) if Path(display).is_absolute() else runtime / display
+    if not display or not display_path.exists() or not stat.S_ISSOCK(display_path.stat().st_mode):
+        fail("isolated Wayland socket is missing")
+    signature = os.environ.get("HYPRLAND_INSTANCE_SIGNATURE", "")
+    if not signature:
+        fail("isolated Hyprland signature is missing")
+    if not (runtime / "hypr" / signature / ".socket2.sock").exists():
+        fail("isolated Hyprland command socket is missing")
+    if marker.get("compositor_pid", 0) <= 0:
+        fail("marker has no compositor pid")
+    if not os.environ.get("DBUS_SESSION_BUS_ADDRESS"):
+        fail("private session bus address is missing")
+    state = Path(os.environ["SKYNET_FIXTURE_STATE_DIR"])
+    if not state.is_dir():
+        fail("fixture state directory is missing")
+    return state
+
+
+def binary(name: str) -> Path:
+    overrides = {
+        "fixture-gui": "SKYNET_FIXTURE_GUI",
+        "skynetd": "SKYNETD_BIN",
+        "skynet-input": "SKYNET_INPUT_BIN",
+        "skynet-capture": "SKYNET_CAPTURE_BIN",
+    }
+    override = os.environ.get(overrides.get(name, ""))
+    candidates = [Path(override)] if override else []
+    candidates.extend([ROOT / "target" / "debug" / name, ROOT / "target" / "release" / name])
+    for candidate in candidates:
+        if candidate.is_file() and os.access(candidate, os.X_OK):
+            return candidate
+    fail(f"{name} binary is missing; run cargo build --workspace --locked")
+    raise AssertionError("unreachable")
+
+
+def hyprctl_json(query: str) -> Any:
+    result = subprocess.run(
+        ["/usr/bin/hyprctl", "-j", query],
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=True,
+    )
+    return json.loads(result.stdout)
+
+
+def hyprctl(*args: str) -> str:
+    result = subprocess.run(
+        ["/usr/bin/hyprctl", *args],
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=False,
+    )
+    if result.returncode != 0:
+        fail(f"hyprctl {' '.join(args)} failed: {result.stderr.strip()}")
+    return result.stdout.strip()
+
+
+def setup_monitors() -> None:
+    for _ in range(2):
+        hyprctl("output", "create", "headless")
+    time.sleep(0.3)
+    monitors = hyprctl_json("monitors")
+    if any(monitor.get("name") == "WAYLAND-1" for monitor in monitors):
+        hyprctl("output", "remove", "WAYLAND-1")
+        time.sleep(0.3)
+
+    def ready() -> bool:
+        current = hyprctl_json("monitors")
+        return {monitor.get("name") for monitor in current} >= set(MONITOR_SPECS)
+
+    wait_for(ready, 5.0, "two configured HEADLESS fixture monitors")
+    by_name = {monitor["name"]: monitor for monitor in hyprctl_json("monitors")}
+    for name, spec in MONITOR_SPECS.items():
+        monitor = by_name.get(name)
+        if monitor is None:
+            fail(f"fixture monitor {name} is missing")
+        for field in ("width", "height", "x", "y", "scale", "transform"):
+            if monitor.get(field) != spec[field]:
+                fail(f"monitor {name} {field}={monitor.get(field)!r}, expected {spec[field]!r}")
+
+
+def wait_for(predicate: Any, timeout: float, message: str, interval: float = 0.03) -> Any:
+    deadline = time.monotonic() + timeout
+    last: Any = None
+    while time.monotonic() < deadline:
+        last = predicate()
+        if last:
+            return last
+        time.sleep(interval)
+    fail(f"timed out after {timeout:.1f}s waiting for {message} (last={last!r})")
+
+
+def stop_process(process: subprocess.Popen[Any], *, kill: bool = False) -> None:
+    if process.poll() is None:
+        if kill:
+            process.kill()
+        else:
+            process.terminate()
+        try:
+            process.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait(timeout=5)
+    for stream in (process.stdout, process.stderr):
+        if stream is not None:
+            stream.close()
+
+
+def json_from_output(stdout: str, stderr: str, label: str) -> dict[str, Any]:
+    text = stdout.strip()
+    if not text:
+        fail(f"{label} produced no JSON output (stderr={stderr.strip()[-500:]!r})")
+    try:
+        payload = json.loads(text)
+    except json.JSONDecodeError:
+        lines = [line for line in text.splitlines() if line.strip()]
+        try:
+            payload = json.loads(lines[-1])
+        except json.JSONDecodeError, IndexError:
+            fail(f"{label} produced invalid JSON: {text[-500:]!r}")
+    if not isinstance(payload, dict):
+        fail(f"{label} JSON is not an object")
+    return payload
+
+
+def run_json(
+    command: list[str],
+    *,
+    env: dict[str, str] | None = None,
+    timeout: float = 30.0,
+    label: str | None = None,
+) -> dict[str, Any]:
+    label = label or " ".join(command[:3])
+    result = subprocess.run(
+        command,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=timeout,
+        check=False,
+    )
+    if result.returncode != 0:
+        fail(
+            f"{label} exited {result.returncode}: "
+            f"stdout={result.stdout.strip()[-500:]!r} "
+            f"stderr={result.stderr.strip()[-500:]!r}"
+        )
+    return json_from_output(result.stdout, result.stderr, label)
+
+
+def read_state(state_file: Path) -> dict[str, Any]:
+    return json.loads(state_file.read_text(encoding="utf-8"))
+
+
+def wait_state(
+    state_file: Path, predicate: Any, timeout: float, description: str
+) -> dict[str, Any]:
+    def check() -> dict[str, Any] | None:
+        try:
+            payload = read_state(state_file)
+        except json.JSONDecodeError, FileNotFoundError:
+            return None
+        return payload if predicate(payload) else None
+
+    return wait_for(check, timeout, description)
+
+
+def find_fixture_address(title: str) -> str:
+    def find() -> str | None:
+        clients = hyprctl_json("clients")
+        matches = [
+            client
+            for client in clients
+            if client.get("mapped") is True and client.get("title") == title
+        ]
+        if not matches:
+            return None
+        return str(matches[-1]["address"])
+
+    return str(wait_for(find, 8.0, f"mapped fixture window {title!r}"))
+
+
+def focus_window(address: str) -> None:
+    if hyprctl_json("activewindow").get("address") == address:
+        return
+    hyprctl("eval", f'hl.dispatch(hl.dsp.focus({{ window = "address:{address}" }}))')
+    wait_for(
+        lambda: hyprctl_json("activewindow").get("address") == address,
+        5.0,
+        f"focus window {address}",
+    )
+
+
+def spawn_fixture(
+    fixture_bin: Path, base_state: Path
+) -> tuple[subprocess.Popen[str], Path, Path, str]:
+    state_dir = base_state / "lifecycle-fixture"
+    state_dir.mkdir(mode=0o700, exist_ok=True)
+    os.chmod(state_dir, 0o700)
+    state_file = state_dir / "state.json"
+    env = dict(os.environ)
+    env["SKYNET_FIXTURE_STATE_DIR"] = str(state_dir)
+    env["GDK_BACKEND"] = "wayland"
+    process = subprocess.Popen(
+        [str(fixture_bin), "--scenario", "basic", "--non-unique"],
+        env=env,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+
+    def ready() -> dict[str, Any] | None:
+        if process.poll() is not None:
+            stdout, stderr = process.communicate(timeout=2)
+            fail(f"fixture exited early ({process.returncode}): {stdout}{stderr}")
+        if not state_file.is_file():
+            return None
+        try:
+            payload = read_state(state_file)
+        except json.JSONDecodeError:
+            return None
+        if (
+            payload.get("window_present") is True
+            and "canvas" in payload.get("bounds", {})
+            and "field:Notes" in payload.get("bounds", {})
+        ):
+            return payload
+        return None
+
+    initial = wait_for(ready, 12.0, "fixture window and bounds")
+    address = find_fixture_address(str(initial["window_title"]))
+    return process, state_dir, state_file, address
+
+
+def capture_window(capture_bin: Path, address: str) -> dict[str, Any]:
+    last_error = "no attempt"
+    for _ in range(8):
+        result = subprocess.run(
+            [str(capture_bin), "--window", address, "--deadline-ms", "1500"],
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+        if result.returncode == 0:
+            payload = json_from_output(result.stdout, result.stderr, "capture window")
+            if payload.get("ok") is not False:
+                return payload
+            last_error = str(payload)
+        else:
+            last_error = f"rc={result.returncode} {result.stdout.strip()} {result.stderr.strip()}"
+        time.sleep(0.15)
+    fail(f"capture window {address} failed after retries: {last_error}")
+    raise AssertionError("unreachable")
+
+
+def settle_capture(capture_bin: Path, address: str) -> dict[str, Any]:
+    previous: dict[str, Any] | None = None
+    for _ in range(12):
+        observation = capture_window(capture_bin, address)
+        key = {
+            "target": observation.get("target"),
+            "logical_geometry": observation.get("logical_geometry"),
+            "pixel_geometry": observation.get("pixel_geometry"),
+        }
+        if previous == key:
+            return observation
+        previous = key
+        time.sleep(0.15)
+    fail(f"fixture window geometry did not settle for {address}")
+    raise AssertionError("unreachable")
+
+
+def normalized_for_widget(
+    observation: dict[str, Any], bounds: list[float], local_x: float, local_y: float
+) -> tuple[float, float]:
+    logical = observation["logical_geometry"]
+    width = float(logical["width"])
+    height = float(logical["height"])
+    if width <= 0 or height <= 0:
+        fail(f"invalid capture logical geometry: {logical}")
+    x = float(bounds[0]) + local_x
+    y = float(bounds[1]) + local_y
+    return x / width, y / height
+
+
+def run_input(
+    input_bin: Path,
+    observation: dict[str, Any],
+    *args: str,
+    expect_ok: bool = True,
+) -> dict[str, Any]:
+    command = [
+        str(input_bin),
+        "--observation-json",
+        json.dumps(observation, separators=(",", ":")),
+        *args,
+    ]
+    result = subprocess.run(command, capture_output=True, text=True, timeout=30, check=False)
+    report = json_from_output(result.stdout, result.stderr, "skynet-input")
+    if expect_ok and (result.returncode != 0 or report.get("ok") is False):
+        fail(f"skynet-input failed for {' '.join(args)}: report={report}")
+    if not expect_ok and result.returncode == 0:
+        fail(f"skynet-input unexpectedly succeeded: {report}")
+    return report
+
+
+def click_widget(
+    input_bin: Path,
+    observation: dict[str, Any],
+    bounds: list[float],
+    local_x: float,
+    local_y: float,
+) -> dict[str, Any]:
+    nx, ny = normalized_for_widget(observation, bounds, local_x, local_y)
+    return run_input(
+        input_bin, observation, "--action", "click", "--x", f"{nx:.9f}", "--y", f"{ny:.9f}"
+    )
+
+
+def verify_no_stuck_input(
+    *,
+    label: str,
+    input_bin: Path,
+    observation: dict[str, Any],
+    state_file: Path,
+    bounds: dict[str, list[float]],
+) -> None:
+    canvas_bounds = bounds["canvas"]
+    notes_bounds = bounds["field:Notes"]
+    before = read_state(state_file)
+    click_before = int(before.get("canvas", {}).get("click_count", 0))
+    click_widget(
+        input_bin,
+        observation,
+        canvas_bounds,
+        float(canvas_bounds[2]) / 2.0,
+        float(canvas_bounds[3]) / 2.0,
+    )
+    after_click = wait_state(
+        state_file,
+        lambda payload: int(payload.get("canvas", {}).get("click_count", 0)) > click_before,
+        4.0,
+        f"{label} independent click after forced kill",
+    )
+    if int(after_click["canvas"]["click_count"]) != click_before + 1:
+        fail(f"{label} click count jumped: {after_click['canvas']}")
+    time.sleep(0.04)
+    stable = read_state(state_file)
+    if int(stable["canvas"]["click_count"]) != click_before + 1:
+        fail(f"{label} click count changed again without input (stuck button?)")
+
+    # Focus Notes, replace text, and type lowercase. A stuck modifier (Shift or
+    # Ctrl) changes or corrupts the result.
+    time.sleep(0.12)
+    click_widget(
+        input_bin,
+        observation,
+        notes_bounds,
+        float(notes_bounds[2]) / 2.0,
+        float(notes_bounds[3]) / 2.0,
+    )
+    wait_for(
+        lambda: (
+            hyprctl_json("activewindow").get("address")
+            == observation.get("target", {}).get("address")
+        ),
+        4.0,
+        f"{label} fixture focus after Notes click",
+    )
+    time.sleep(0.12)
+    run_input(input_bin, observation, "--action", "key", "--keys", "CTRL,A")
+    time.sleep(0.04)
+    run_input(input_bin, observation, "--action", "type", "--text", "abc")
+    wait_state(
+        state_file,
+        lambda payload: payload.get("fields", {}).get("Notes") == "abc",
+        4.0,
+        f"{label} clean lowercase typing after forced kill",
+    )
+
+
+def make_surface_wrapper(base_state: Path) -> tuple[Path, Path]:
+    decision_file = base_state / "decision.txt"
+    wrapper = base_state / "test-surface-actor"
+    actor = ROOT / "tests" / "isolation" / "input_actor.py"
+    wrapper.write_text(
+        "#!/bin/sh\n"
+        f'exec /usr/bin/python3 "{actor}" --surface-fd 3 '
+        '--decision-file "$SKYNET_TEST_DECISION_FILE"\n',
+        encoding="utf-8",
+    )
+    os.chmod(wrapper, 0o755)
+    return wrapper, decision_file
+
+
+def daemon_env(
+    *,
+    wrapper: Path,
+    decision_file: Path,
+    extra: dict[str, str] | None = None,
+    remove: tuple[str, ...] = (),
+) -> dict[str, str]:
+    env = dict(os.environ)
+    for key in remove:
+        env.pop(key, None)
+    env["SKYNET_CONFIRMATION_SURFACE"] = str(wrapper)
+    env["SKYNET_TEST_DECISION_FILE"] = str(decision_file)
+    env.setdefault("XDG_STATE_HOME", str(Path(env["HOME"]) / ".local" / "state"))
+    if extra:
+        env.update(extra)
+    return env
+
+
+class DaemonClient:
+    def __init__(self, socket_path: Path) -> None:
+        self.socket = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.socket.settimeout(10.0)
+        self.socket.connect(str(socket_path))
+        self.buffer = bytearray()
+        self.next_id = 1
+
+    def close(self) -> None:
+        try:
+            self.socket.close()
+        except OSError:
+            pass
+
+    def request(
+        self, op: str, session_handle: str | None, payload: dict[str, Any]
+    ) -> dict[str, Any]:
+        request_id = f"r{self.next_id}"
+        self.next_id += 1
+        envelope = {
+            "id": request_id,
+            "op": op,
+            "session_handle": session_handle,
+            "payload": payload,
+        }
+        encoded = json.dumps(envelope, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+        self.socket.sendall(encoded + b"\n")
+        while b"\n" not in self.buffer:
+            chunk = self.socket.recv(65536)
+            if not chunk:
+                fail(f"daemon closed connection during {op}")
+            self.buffer.extend(chunk)
+        line, _, remainder = self.buffer.partition(b"\n")
+        self.buffer = bytearray(remainder)
+        response = json.loads(line)
+        if response.get("id") != request_id:
+            fail(f"response id mismatch for {op}: {response}")
+        return response
+
+
+def wait_socket(path: Path, timeout: float = 8.0) -> None:
+    wait_for(
+        lambda: path.exists() and stat.S_ISSOCK(path.stat().st_mode), timeout, f"socket {path}"
+    )
+
+
+def wait_ready_file(path: Path, timeout: float = 10.0) -> dict[str, Any]:
+    def ready() -> dict[str, Any] | None:
+        if not path.is_file():
+            return None
+        try:
+            payload = json.loads(path.read_text(encoding="utf-8"))
+        except json.JSONDecodeError:
+            return None
+        return payload if isinstance(payload, dict) and payload.get("ready") is True else None
+
+    return wait_for(ready, timeout, f"ready file {path}")
+
+
+def read_journal(journal_dir: Path) -> list[dict[str, Any]]:
+    records: list[dict[str, Any]] = []
+    for name in ("journal.jsonl.1", "journal.jsonl"):
+        path = journal_dir / name
+        if not path.is_file():
+            continue
+        for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                value = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(value, dict) and isinstance(value.get("seq"), int):
+                records.append(value)
+    return records
+
+
+def start_daemon(
+    *,
+    skynetd_bin: Path,
+    env: dict[str, str],
+    target_address: str,
+    socket_path: Path,
+    control_socket: Path,
+    ready_file: Path,
+    extra_args: tuple[str, ...] = (),
+) -> tuple[subprocess.Popen[str], dict[str, Any]]:
+    for leftover in (ready_file, socket_path, control_socket):
+        if leftover.exists():
+            try:
+                leftover.unlink()
+            except OSError:
+                pass
+    command = [
+        str(skynetd_bin),
+        "--socket",
+        str(socket_path),
+        "--control-socket",
+        str(control_socket),
+        "--target-window",
+        target_address,
+        "--ready-file",
+        str(ready_file),
+        *extra_args,
+    ]
+    process = subprocess.Popen(
+        command,
+        env=env,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        ready = wait_ready_file(ready_file, 12.0)
+        wait_socket(socket_path)
+        wait_socket(control_socket)
+    except SystemExit:
+        stdout, stderr = process.communicate(timeout=3) if process.poll() is not None else ("", "")
+        stop_process(process, kill=True)
+        fail(f"daemon failed to start: stdout={stdout[-500:]!r} stderr={stderr[-500:]!r}")
+    return process, ready
+
+
+def control(skynetd_bin: Path, control_socket: Path, *args: str) -> dict[str, Any]:
+    return run_json(
+        [str(skynetd_bin), *args, "--control-socket", str(control_socket)],
+        label=f"skynetd {' '.join(args)}",
+    )
+
+
+def wait_daemon_observation(
+    client: DaemonClient, session_id: str, address: str, timeout: float = 8.0
+) -> int:
+    def observe() -> int | None:
+        response = client.request("context.get", session_id, {})
+        if not response.get("ok"):
+            return None
+        observation = response.get("result", {}).get("observation")
+        if not isinstance(observation, dict):
+            return None
+        target = observation.get("target", {})
+        if target.get("address") != address:
+            return None
+        seq = int(observation.get("seq", 0))
+        return seq if seq > 0 else None
+
+    return int(wait_for(observe, timeout, "daemon fresh observation"))
+
+
+def begin_session_with_token(
+    *,
+    skynetd_bin: Path,
+    socket_path: Path,
+    control_socket: Path,
+    address: str,
+) -> tuple[DaemonClient, str, str, int]:
+    control(skynetd_bin, control_socket, "authorize-start")
+    client = DaemonClient(socket_path)
+    response = client.request("session.start", None, {})
+    if not response.get("ok"):
+        fail(f"session.start failed: {response}")
+    session_id = response["result"]["session_handle"]["id"]
+    recovery_token = response["result"]["recovery_token"]
+    seq = wait_daemon_observation(client, session_id, address)
+    return client, session_id, recovery_token, seq
+
+
+def begin_session(
+    *,
+    skynetd_bin: Path,
+    socket_path: Path,
+    control_socket: Path,
+    address: str,
+) -> tuple[DaemonClient, str, int]:
+    client, session_id, _token, seq = begin_session_with_token(
+        skynetd_bin=skynetd_bin,
+        socket_path=socket_path,
+        control_socket=control_socket,
+        address=address,
+    )
+    return client, session_id, seq
+
+
+def proposed_action(
+    *, action_id: str, target: dict[str, Any], payload: dict[str, Any]
+) -> dict[str, Any]:
+    action = {
+        "v": 1,
+        "id": action_id,
+        "target": {
+            "kind": "window",
+            "address": target["address"],
+            "observation_seq": target["observation_seq"],
+        },
+        "effect": "unknown",
+        "timeout_ms": 6000,
+    }
+    action.update(payload)
+    return action
+
+
+def wait_held_drag_press(state_file: Path, before: int, label: str) -> None:
+    wait_state(
+        state_file,
+        lambda payload: int(payload.get("canvas", {}).get("click_count", 0)) > before,
+        4.0,
+        f"{label} held drag press",
+    )
+
+
+def wait_confirm_and_approve(
+    *,
+    client: DaemonClient,
+    session_id: str,
+    decision_file: Path,
+    action: dict[str, Any],
+) -> None:
+    if decision_file.exists():
+        decision_file.unlink()
+    response = client.request("action.propose", session_id, {"action": action})
+    if not response.get("ok") or response.get("result", {}).get("decision") != "confirm":
+        fail(f"expected confirmation, got {response}")
+    decision_file.write_text("approve\n", encoding="utf-8")
+
+
+def main() -> int:
+    run_preflight()
+    base_state = check_session()
+    runtime = Path(os.environ["XDG_RUNTIME_DIR"])
+    skynet_runtime = runtime / "skynet"
+    skynetd_bin = binary("skynetd")
+    input_bin = binary("skynet-input")
+    capture_bin = binary("skynet-capture")
+    fixture_bin = binary("fixture-gui")
+    wrapper, decision_file = make_surface_wrapper(base_state)
+    images_before = {
+        path
+        for path in base_state.rglob("*")
+        if path.is_file() and path.suffix.lower() in IMAGE_SUFFIXES
+    }
+
+    fixture_process: subprocess.Popen[str] | None = None
+    active_daemons: list[subprocess.Popen[str]] = []
+    summary: dict[str, Any] = {"ok": True}
+    try:
+        setup_monitors()
+        fixture_process, state_dir, state_file, address = spawn_fixture(fixture_bin, base_state)
+        focus_window(address)
+        state = wait_state(
+            state_file,
+            lambda payload: (
+                payload.get("window_present") is True
+                and "canvas" in payload.get("bounds", {})
+                and "field:Notes" in payload.get("bounds", {})
+            ),
+            8.0,
+            "fixture bounds",
+        )
+        bounds = state["bounds"]
+        observation = settle_capture(capture_bin, address)
+        if observation.get("target", {}).get("address") != address:
+            fail(f"capture observation target mismatch: {observation.get('target')}")
+        canvas_bounds = bounds["canvas"]
+        canvas_click_x = float(canvas_bounds[2]) / 2.0
+        canvas_click_y = float(canvas_bounds[3]) / 2.0
+        click_nx, click_ny = normalized_for_widget(
+            observation, canvas_bounds, canvas_click_x, canvas_click_y
+        )
+
+        daemon_socket = runtime / "skynet" / "daemon.sock"
+        control_socket = runtime / "skynet" / "control.sock"
+        ready_file = runtime / "lifecycle-ready.json"
+        env = daemon_env(wrapper=wrapper, decision_file=decision_file)
+
+        # 1. Real capture/input/confirmation through the daemon + journal + FD check.
+        process, ready = start_daemon(
+            skynetd_bin=skynetd_bin,
+            env=env,
+            target_address=address,
+            socket_path=daemon_socket,
+            control_socket=control_socket,
+            ready_file=ready_file,
+            extra_args=("--watchdog-timeout-ms", "30000"),
+        )
+        active_daemons.append(process)
+        journal_dir = Path(ready["journal_dir"])
+        if journal_dir != Path(env["HOME"]) / ".local" / "state" / "skynet" / "daemon-journal":
+            fail(f"default journal path mismatch: {journal_dir}")
+        if stat.S_IMODE(journal_dir.stat().st_mode) != 0o700:
+            fail(f"journal directory mode is not 0700: {oct(journal_dir.stat().st_mode)}")
+        client, session_id, seq = begin_session(
+            skynetd_bin=skynetd_bin,
+            socket_path=daemon_socket,
+            control_socket=control_socket,
+            address=address,
+        )
+        click_action = proposed_action(
+            action_id="lifecycle-click",
+            target={
+                "address": address,
+                "observation_seq": seq,
+            },
+            payload={
+                "action": "click",
+                "x": click_nx,
+                "y": click_ny,
+                "button": "left",
+                "count": 1,
+            },
+        )
+        click_before = int(read_state(state_file)["canvas"]["click_count"])
+        wait_confirm_and_approve(
+            client=client,
+            session_id=session_id,
+            decision_file=decision_file,
+            action=click_action,
+        )
+        wait_state(
+            state_file,
+            lambda payload: (
+                int(payload.get("canvas", {}).get("click_count", 0)) == click_before + 1
+            ),
+            5.0,
+            "daemon click delivery",
+        )
+        summary["daemon_click_delivery"] = True
+
+        fd_report = run_json(
+            [
+                sys.executable,
+                str(ROOT / "scripts" / "check-fds"),
+                "--pid",
+                str(process.pid),
+                "--socket",
+                str(daemon_socket),
+                "--cycles",
+                "100",
+                "--max-growth",
+                "0",
+                "--runtime-dir",
+                str(skynet_runtime),
+                "--runtime-dir",
+                str(state_dir),
+            ],
+            label="check-fds",
+        )
+        if fd_report.get("ok") is not True:
+            fail(f"fd leak check failed: {fd_report}")
+        summary["fd_cycles"] = 100
+        summary["fd_growth"] = fd_report.get("growth")
+        records = read_journal(journal_dir)
+        kinds = {record.get("kind") for record in records}
+        for required in (
+            "daemon.started",
+            "session.started",
+            "action.proposed",
+            "policy.decision",
+            "confirmation.requested",
+            "action.dispatch",
+            "action.result",
+            "confirmation.resolved",
+        ):
+            if required not in kinds:
+                fail(f"journal missing {required}: kinds={sorted(kinds)}")
+        client.close()
+        process.terminate()
+        returncode = process.wait(timeout=8)
+        if returncode != 0:
+            stdout, stderr = process.communicate(timeout=2)
+            fail(
+                f"daemon SIGTERM exit was {returncode}, expected 0 "
+                f"stdout={stdout[-500:]!r} stderr={stderr[-500:]!r}"
+            )
+        active_daemons.remove(process)
+        if daemon_socket.exists():
+            fail("daemon socket remained after graceful stop")
+        summary["sigterm_clean_exit"] = True
+
+        # 2. Default 2s watchdog heartbeat timeout, pause, and <2s explicit resume.
+        watchdog_journal = base_state / "watchdog-state"
+        watchdog_env = daemon_env(
+            wrapper=wrapper,
+            decision_file=decision_file,
+            extra={"XDG_STATE_HOME": str(watchdog_journal)},
+        )
+        process, ready = start_daemon(
+            skynetd_bin=skynetd_bin,
+            env=watchdog_env,
+            target_address=address,
+            socket_path=daemon_socket,
+            control_socket=control_socket,
+            ready_file=ready_file,
+        )
+        active_daemons.append(process)
+        client, session_id, seq = begin_session(
+            skynetd_bin=skynetd_bin,
+            socket_path=daemon_socket,
+            control_socket=control_socket,
+            address=address,
+        )
+        journal_dir = Path(ready["journal_dir"])
+        wait_for(
+            lambda: any(
+                record.get("kind") == "stop" and record.get("data", {}).get("source") == "watchdog"
+                for record in read_journal(journal_dir)
+            ),
+            4.0,
+            "watchdog stop journal record",
+        )
+        status = control(skynetd_bin, control_socket, "status")
+        if "watchdog" not in str(status.get("paused")):
+            fail(f"watchdog did not pause daemon: {status}")
+        resumed_started = time.monotonic()
+        control(skynetd_bin, control_socket, "resume")
+        wait_for(
+            lambda: control(skynetd_bin, control_socket, "status").get("paused") is None,
+            1.5,
+            "explicit resume cleared watchdog pause",
+        )
+        wait_daemon_observation(client, session_id, address, timeout=2.0)
+        elapsed = time.monotonic() - resumed_started
+        if elapsed >= 2.0:
+            fail(f"watchdog recovery took {elapsed:.2f}s (limit <2s)")
+        summary["watchdog_recovery_s"] = round(elapsed, 3)
+        client.close()
+        process.terminate()
+        if process.wait(timeout=8) != 0:
+            fail("watchdog daemon did not exit cleanly on SIGTERM")
+        active_daemons.remove(process)
+
+        # 3. Forced kill after dispatch, restart replay, and in_doubt.
+        kill_journal = base_state / "in-doubt-state"
+        kill_env = daemon_env(
+            wrapper=wrapper,
+            decision_file=decision_file,
+            extra={"XDG_STATE_HOME": str(kill_journal)},
+        )
+        process, ready = start_daemon(
+            skynetd_bin=skynetd_bin,
+            env=kill_env,
+            target_address=address,
+            socket_path=daemon_socket,
+            control_socket=control_socket,
+            ready_file=ready_file,
+            extra_args=("--watchdog-timeout-ms", "30000"),
+        )
+        active_daemons.append(process)
+        first_epoch = str(ready["boot_epoch"])
+        journal_dir = Path(ready["journal_dir"])
+        client, session_id, recovery_token, seq = begin_session_with_token(
+            skynetd_bin=skynetd_bin,
+            socket_path=daemon_socket,
+            control_socket=control_socket,
+            address=address,
+        )
+        wait_action = proposed_action(
+            action_id="restart-wait",
+            target={
+                "address": address,
+                "observation_seq": seq,
+            },
+            payload={"action": "wait", "ms": 1},
+        )
+        wait_response = client.request("action.propose", session_id, {"action": wait_action})
+        if not wait_response.get("ok"):
+            fail(f"wait action before forced kill failed: {wait_response}")
+        drag_action = proposed_action(
+            action_id="kill-drag",
+            target={
+                "address": address,
+                "observation_seq": seq,
+            },
+            payload={
+                "action": "drag",
+                "from": {"x": click_nx, "y": click_ny},
+                "to": {"x": click_nx + 0.05, "y": click_ny + 0.03},
+                "duration_ms": 5000,
+            },
+        )
+        kill_press_before = int(read_state(state_file)["canvas"]["click_count"])
+        wait_confirm_and_approve(
+            client=client,
+            session_id=session_id,
+            decision_file=decision_file,
+            action=drag_action,
+        )
+        wait_held_drag_press(state_file, kill_press_before, "forced-kill drag")
+        time.sleep(0.02)
+        process.kill()
+        process.wait(timeout=5)
+        active_daemons.remove(process)
+        client.close()
+        killed_records = read_journal(journal_dir)
+        if not any(
+            record.get("kind") == "action.dispatch"
+            and record.get("data", {}).get("action_id") == "kill-drag"
+            and record.get("daemon_boot_epoch") == first_epoch
+            for record in killed_records
+        ):
+            fail("forced kill did not leave a pre-dispatch action record")
+        if any(
+            record.get("kind") == "action.result"
+            and record.get("data", {}).get("action_id") == "kill-drag"
+            and record.get("daemon_boot_epoch") == first_epoch
+            for record in killed_records
+        ):
+            fail("forced kill unexpectedly appended a result record")
+        process, ready = start_daemon(
+            skynetd_bin=skynetd_bin,
+            env=kill_env,
+            target_address=address,
+            socket_path=daemon_socket,
+            control_socket=control_socket,
+            ready_file=ready_file,
+            extra_args=("--watchdog-timeout-ms", "30000"),
+        )
+        active_daemons.append(process)
+        second_epoch = str(ready["boot_epoch"])
+        if second_epoch == first_epoch:
+            fail("daemon boot epoch did not change across restart")
+        wait_for(
+            lambda: any(
+                record.get("kind") == "action.in_doubt"
+                and record.get("data", {}).get("action_id") == "kill-drag"
+                and record.get("data", {}).get("previous_boot_epoch") == first_epoch
+                for record in read_journal(journal_dir)
+            ),
+            3.0,
+            "restart in_doubt reconciliation record",
+        )
+        if any(
+            record.get("kind") == "action.result"
+            and record.get("data", {}).get("action_id") == "kill-drag"
+            and record.get("daemon_boot_epoch") == second_epoch
+            for record in read_journal(journal_dir)
+        ):
+            fail("restart rewrote unknown outcome as a result")
+        status = control(skynetd_bin, control_socket, "status")
+        if "in_doubt" not in str(status.get("paused")):
+            fail(f"recovered in_doubt did not block daemon actions: {status}")
+
+        # Recovery rebind requires the saved raw token and explicit user grant;
+        # daemon accounting (steps taken before the kill) survives restart.
+        control(skynetd_bin, control_socket, "authorize-rebind", session_id)
+        rebound = DaemonClient(daemon_socket)
+        bind_response = rebound.request(
+            "session.rebind",
+            session_id,
+            {"recovery_token": recovery_token},
+        )
+        if not bind_response.get("ok"):
+            fail(f"session.rebind after restart failed: {bind_response}")
+        rebound_status = rebound.request("session.status", session_id, {})
+        if not rebound_status.get("ok"):
+            fail(f"session.status after restart failed: {rebound_status}")
+        steps_used = int(rebound_status["result"]["budget"]["steps_used"])
+        if steps_used < 2:
+            fail(f"budget accounting did not survive restart: steps_used={steps_used}")
+        rebound.close()
+        summary["restart_budget_preserved"] = True
+
+        audit_path = base_state / "agent-audit.jsonl"
+        audit_code = (
+            "import json, sys\n"
+            "from pathlib import Path\n"
+            "sys.path.insert(0, sys.argv[3])\n"
+            "from skynet_agent.audit import AgentAudit, InDoubtError\n"
+            "audit = AgentAudit(path=Path(sys.argv[2]), journal_dir=Path(sys.argv[1]))\n"
+            "outcome = audit.replay()\n"
+            "before_blocked = False\n"
+            "try:\n"
+            "    audit.before_propose(session_id='sess_' + '0'*32, action_id='blocked', "
+            "action={'action': 'wait', 'effect': 'unknown'}, "
+            "target={'kind': 'window', 'address': '0xabc', 'observation_seq': 1})\n"
+            "except InDoubtError:\n"
+            "    before_blocked = True\n"
+            "audit.resolve_in_doubt('reviewed by the user')\n"
+            "after = audit.replay()\n"
+            "restarted = AgentAudit(path=Path(sys.argv[2]), journal_dir=Path(sys.argv[1]))\n"
+            "after_restart = restarted.replay()\n"
+            "print(json.dumps({\n"
+            "  'blocked_initial': outcome.blocked,\n"
+            "  'in_doubt_ids': [item.action_id for item in outcome.in_doubt],\n"
+            "  'before_blocked': before_blocked,\n"
+            "  'after_blocked': after.blocked,\n"
+            "  'after_restart_blocked': after_restart.blocked,\n"
+            "}))\n"
+        )
+        audit_result = subprocess.run(
+            [
+                "/usr/bin/python3",
+                "-c",
+                audit_code,
+                str(journal_dir),
+                str(audit_path),
+                str(ROOT / "agent"),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+        if audit_result.returncode != 0:
+            fail(
+                "real daemon journal agent replay failed: "
+                f"stdout={audit_result.stdout[-500:]!r} stderr={audit_result.stderr[-500:]!r}"
+            )
+        audit_payload = json_from_output(
+            audit_result.stdout, audit_result.stderr, "agent audit replay"
+        )
+        if (
+            audit_payload.get("blocked_initial") is not True
+            or "kill-drag" not in audit_payload.get("in_doubt_ids", [])
+            or audit_payload.get("before_blocked") is not True
+            or audit_payload.get("after_blocked") is not False
+            or audit_payload.get("after_restart_blocked") is not False
+        ):
+            fail(f"agent audit replay did not block/resolve correctly: {audit_payload}")
+        control(skynetd_bin, control_socket, "resume")
+        control(skynetd_bin, control_socket, "stop")
+        process.wait(timeout=8)
+        active_daemons.remove(process)
+        summary["forced_kill_in_doubt"] = True
+        summary["agent_audit_replay"] = True
+
+        # 3b. Graceful SIGTERM during a held drag releases owned input.
+        signal_journal = base_state / "signal-state"
+        signal_env = daemon_env(
+            wrapper=wrapper,
+            decision_file=decision_file,
+            extra={"XDG_STATE_HOME": str(signal_journal)},
+        )
+        process, ready = start_daemon(
+            skynetd_bin=skynetd_bin,
+            env=signal_env,
+            target_address=address,
+            socket_path=daemon_socket,
+            control_socket=control_socket,
+            ready_file=ready_file,
+            extra_args=("--watchdog-timeout-ms", "30000"),
+        )
+        active_daemons.append(process)
+        client, session_id, seq = begin_session(
+            skynetd_bin=skynetd_bin,
+            socket_path=daemon_socket,
+            control_socket=control_socket,
+            address=address,
+        )
+        signal_drag = proposed_action(
+            action_id="signal-drag",
+            target={
+                "address": address,
+                "observation_seq": seq,
+            },
+            payload={
+                "action": "drag",
+                "from": {"x": click_nx, "y": click_ny},
+                "to": {"x": min(click_nx + 0.05, 0.95), "y": click_ny},
+                "duration_ms": 5000,
+            },
+        )
+        signal_press_before = int(read_state(state_file)["canvas"]["click_count"])
+        wait_confirm_and_approve(
+            client=client,
+            session_id=session_id,
+            decision_file=decision_file,
+            action=signal_drag,
+        )
+        wait_held_drag_press(state_file, signal_press_before, "SIGTERM drag")
+        time.sleep(0.02)
+        process.terminate()
+        signal_rc = process.wait(timeout=8)
+        active_daemons.remove(process)
+        client.close()
+        if signal_rc != 0:
+            fail(f"SIGTERM during held drag exited {signal_rc}, expected 0")
+        verify_no_stuck_input(
+            label="SIGTERM held drag",
+            input_bin=input_bin,
+            observation=observation,
+            state_file=state_file,
+            bounds=bounds,
+        )
+        summary["sigterm_held_input_release"] = True
+
+        # 4. Fifty forced-kill trials with held pointer input and independent
+        # post-trial click/typing verification. Each trial uses a fresh state
+        # directory so recovery in_doubt from an earlier trial cannot interfere.
+        kill_successes = 0
+        for trial in range(KILL_TRIALS):
+            trial_journal = base_state / f"trial-state-{trial}"
+            trial_env = daemon_env(
+                wrapper=wrapper,
+                decision_file=decision_file,
+                extra={"XDG_STATE_HOME": str(trial_journal)},
+            )
+            process, ready = start_daemon(
+                skynetd_bin=skynetd_bin,
+                env=trial_env,
+                target_address=address,
+                socket_path=daemon_socket,
+                control_socket=control_socket,
+                ready_file=ready_file,
+                extra_args=("--watchdog-timeout-ms", "30000"),
+            )
+            active_daemons.append(process)
+            client = None
+            try:
+                client, session_id, seq = begin_session(
+                    skynetd_bin=skynetd_bin,
+                    socket_path=daemon_socket,
+                    control_socket=control_socket,
+                    address=address,
+                )
+                trial_action = proposed_action(
+                    action_id=f"trial-drag-{trial}",
+                    target={
+                        "address": address,
+                        "observation_seq": seq,
+                    },
+                    payload={
+                        "action": "drag",
+                        "from": {"x": click_nx, "y": click_ny},
+                        "to": {"x": min(click_nx + 0.05, 0.95), "y": click_ny},
+                        "duration_ms": 5000,
+                    },
+                )
+                trial_press_before = int(read_state(state_file)["canvas"]["click_count"])
+                wait_confirm_and_approve(
+                    client=client,
+                    session_id=session_id,
+                    decision_file=decision_file,
+                    action=trial_action,
+                )
+                wait_held_drag_press(state_file, trial_press_before, f"forced-kill trial {trial}")
+                time.sleep(0.02)
+                process.send_signal(signal.SIGKILL)
+                process.wait(timeout=5)
+            finally:
+                if client is not None:
+                    client.close()
+                if process in active_daemons:
+                    active_daemons.remove(process)
+            verify_no_stuck_input(
+                label=f"forced-kill trial {trial}",
+                input_bin=input_bin,
+                observation=observation,
+                state_file=state_file,
+                bounds=bounds,
+            )
+            kill_successes += 1
+        summary["forced_kill_trials"] = kill_successes
+
+        # 5. Overridden XDG_STATE_HOME and STATE_DIRECTORY resolution.
+        override_state = base_state / "xdg-state-override"
+        override_env = daemon_env(
+            wrapper=wrapper,
+            decision_file=decision_file,
+            extra={"XDG_STATE_HOME": str(override_state)},
+            remove=("STATE_DIRECTORY",),
+        )
+        process, ready = start_daemon(
+            skynetd_bin=skynetd_bin,
+            env=override_env,
+            target_address=address,
+            socket_path=daemon_socket,
+            control_socket=control_socket,
+            ready_file=ready_file,
+            extra_args=("--watchdog-timeout-ms", "30000"),
+        )
+        active_daemons.append(process)
+        expected_override = override_state / "skynet" / "daemon-journal"
+        if Path(ready["journal_dir"]) != expected_override:
+            fail(f"XDG_STATE_HOME journal mismatch: {ready['journal_dir']}")
+        if not (expected_override / "journal.jsonl").is_file():
+            fail("overridden journal file was not created")
+        control(skynetd_bin, control_socket, "stop")
+        process.wait(timeout=8)
+        active_daemons.remove(process)
+
+        state_directory = base_state / "systemd-state"
+        systemd_env = daemon_env(
+            wrapper=wrapper,
+            decision_file=decision_file,
+            extra={
+                "STATE_DIRECTORY": str(state_directory),
+                "XDG_STATE_HOME": str(base_state / "ignored-xdg-state"),
+            },
+        )
+        process, ready = start_daemon(
+            skynetd_bin=skynetd_bin,
+            env=systemd_env,
+            target_address=address,
+            socket_path=daemon_socket,
+            control_socket=control_socket,
+            ready_file=ready_file,
+            extra_args=("--watchdog-timeout-ms", "30000"),
+        )
+        active_daemons.append(process)
+        if Path(ready["journal_dir"]) != state_directory:
+            fail(f"STATE_DIRECTORY journal mismatch: {ready['journal_dir']}")
+        if not Path(ready["journal_dir"]).is_relative_to(state_directory):
+            fail("journal did not resolve inside STATE_DIRECTORY")
+        control(skynetd_bin, control_socket, "stop")
+        process.wait(timeout=8)
+        active_daemons.remove(process)
+        summary["state_home_resolution"] = True
+
+        # 6. No routine image/frame files were created.
+        images_after = {
+            path
+            for path in base_state.rglob("*")
+            if path.is_file() and path.suffix.lower() in IMAGE_SUFFIXES
+        }
+        if images_after - images_before:
+            fail(f"routine image files were created: {sorted(images_after - images_before)}")
+        summary["routine_image_files"] = False
+
+        # 7. systemd-analyze syntax/security review on the actual unit (using a
+        # temporary copy with a stub ExecStart because the package is not
+        # installed under /usr/bin in the test sandbox).
+        systemd_analyze = shutil.which("systemd-analyze", path="/usr/bin:/bin")
+        if systemd_analyze is None:
+            fail("systemd-analyze is unavailable")
+        unit_text = (ROOT / "config" / "skynetd.service").read_text(encoding="utf-8")
+        with tempfile.TemporaryDirectory(prefix="skynet-unit-") as temp:
+            unit_copy = Path(temp) / "skynetd.service"
+            unit_copy.write_text(
+                unit_text.replace("ExecStart=/usr/bin/skynetd", "ExecStart=/bin/true"),
+                encoding="utf-8",
+            )
+            verify = subprocess.run(
+                [systemd_analyze, "verify", str(unit_copy)],
+                capture_output=True,
+                text=True,
+                timeout=30,
+                check=False,
+            )
+            if verify.returncode != 0:
+                fail(f"systemd-analyze verify failed: {verify.stderr.strip()}")
+            security = subprocess.run(
+                [systemd_analyze, "security", "--offline=yes", str(unit_copy)],
+                capture_output=True,
+                text=True,
+                timeout=30,
+                check=False,
+            )
+            if security.returncode != 0:
+                fail(f"systemd-analyze security failed: {security.stderr.strip()}")
+            combined = verify.stdout + verify.stderr + security.stdout + security.stderr
+            for required in (
+                "NoNewPrivileges=",
+                "ProtectSystem=",
+                "ProtectHome=",
+                "PrivateDevices=",
+                "RestrictAddressFamilies=",
+                "CapabilityBoundingSet=",
+                "SystemCallFilter=",
+            ):
+                if required not in combined:
+                    fail(f"systemd-analyze security output lacks expected check {required}")
+        summary["systemd_analyze"] = True
+
+        print("test-lifecycle: " + json.dumps(summary, sort_keys=True))
+        print(
+            "test-lifecycle: daemon lifecycle, watchdog, forced-kill cleanup "
+            f"{KILL_TRIALS}/{KILL_TRIALS}, journal in_doubt, state-home resolution, "
+            "FD checks, and no-frames checks passed "
+            "(confirmation decisions: independent-client injection, not physical provenance)"
+        )
+        return 0
+    finally:
+        for process in active_daemons:
+            stop_process(process, kill=True)
+        if fixture_process is not None:
+            stop_process(fixture_process)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

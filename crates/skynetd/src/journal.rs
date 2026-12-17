@@ -1,0 +1,522 @@
+//! Durable, bounded, redacted daemon recovery journal.
+//!
+//! The daemon never writes raw frames, typed secrets, or recovery tokens to
+//! this journal. Every record is keyed by
+//! `{daemon_boot_epoch, session_id, seq}`. Intent is synced to disk before a
+//! side effect is dispatched and the result is appended afterward so a crash
+//! between those writes becomes an explicit `in_doubt` outcome on restart.
+
+use std::fmt;
+use std::fs::{self, File, OpenOptions};
+use std::io::{ErrorKind, Write};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use skynet_protocol::{ActionProposal, canonical::action_hash, sha256_hex};
+
+use crate::session::random_hex;
+
+pub const JOURNAL_VERSION: u32 = 1;
+pub const JOURNAL_FILE: &str = "journal.jsonl";
+pub const JOURNAL_PREVIOUS_FILE: &str = "journal.jsonl.1";
+pub const DEFAULT_MAX_JOURNAL_BYTES: u64 = 512 * 1024;
+pub const JOURNAL_DIR_NAME: &str = "daemon-journal";
+pub const SKYNET_STATE_DIR_NAME: &str = "skynet";
+
+/// Shared journal handle used by the service and server state.
+pub type JournalHandle = Arc<Mutex<DaemonJournal>>;
+
+#[derive(Debug)]
+pub struct JournalError(String);
+
+impl JournalError {
+    pub fn new(message: impl Into<String>) -> Self {
+        Self(message.into())
+    }
+}
+
+impl fmt::Display for JournalError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for JournalError {}
+
+impl From<std::io::Error> for JournalError {
+    fn from(error: std::io::Error) -> Self {
+        Self(format!("journal io error: {error}"))
+    }
+}
+
+impl From<serde_json::Error> for JournalError {
+    fn from(error: serde_json::Error) -> Self {
+        Self(format!("journal JSON error: {error}"))
+    }
+}
+
+/// One sequence-numbered journal record.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct JournalRecord {
+    pub v: u32,
+    pub daemon_boot_epoch: String,
+    pub session_id: Option<String>,
+    pub seq: u64,
+    pub monotonic_ms: u64,
+    pub ts_ms: u64,
+    pub kind: String,
+    #[serde(default)]
+    pub data: Value,
+}
+
+/// Resolve the journal directory from explicit path components.
+///
+/// `state_directory` wins because systemd sets `STATE_DIRECTORY` to the
+/// persistent state-directory path for `StateDirectory=skynet/daemon-journal`.
+/// Otherwise the path is `$XDG_STATE_HOME/skynet/daemon-journal` or
+/// `$HOME/.local/state/skynet/daemon-journal`.
+pub fn resolve_journal_dir_from(
+    home: Option<&Path>,
+    xdg_state_home: Option<&Path>,
+    state_directory: Option<&Path>,
+) -> Result<PathBuf, JournalError> {
+    if let Some(path) = state_directory {
+        let text = path.to_string_lossy();
+        if let Some(first) = text.split(':').find(|entry| !entry.is_empty()) {
+            return Ok(PathBuf::from(first));
+        }
+    }
+    if let Some(base) = xdg_state_home {
+        return Ok(base.join(SKYNET_STATE_DIR_NAME).join(JOURNAL_DIR_NAME));
+    }
+    let Some(home) = home else {
+        return Err(JournalError::new(
+            "HOME is required to resolve the daemon journal directory",
+        ));
+    };
+    Ok(home
+        .join(".local")
+        .join("state")
+        .join(SKYNET_STATE_DIR_NAME)
+        .join(JOURNAL_DIR_NAME))
+}
+
+/// Resolve the journal directory from the process environment.
+pub fn resolve_journal_dir() -> Result<PathBuf, JournalError> {
+    let state_directory = std::env::var_os("STATE_DIRECTORY")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from);
+    let xdg_state_home = std::env::var_os("XDG_STATE_HOME")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from);
+    let home = std::env::var_os("HOME")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from);
+    resolve_journal_dir_from(
+        home.as_deref(),
+        xdg_state_home.as_deref(),
+        state_directory.as_deref(),
+    )
+}
+
+/// Log-safe summary of typed or free-form text.
+pub fn redact_text_summary(text: &str) -> Value {
+    let digest = sha256_hex(text.as_bytes());
+    json!({
+        "type": "redacted",
+        "chars": text.chars().count(),
+        "sha256_prefix": &digest[..16],
+    })
+}
+
+/// Sanitize an internal error/status message before it touches the journal.
+pub fn sanitize_message(message: &str) -> String {
+    let normalized = message.to_ascii_lowercase();
+    for marker in [
+        "sk-",
+        "ghp_",
+        "-----begin",
+        "password=",
+        "api_key=",
+        "bearer ",
+    ] {
+        if normalized.contains(marker) {
+            return "<redacted>".to_owned();
+        }
+    }
+    let cleaned: String = message
+        .chars()
+        .filter(|character| !character.is_control())
+        .take(160)
+        .collect();
+    cleaned
+}
+
+/// Redact a proposal to audit-safe facts only.
+///
+/// The full canonical action hash is retained for correlation; typed text,
+/// command bytes, labels, and adapter parameter values never enter records.
+pub fn redacted_action(proposal: &ActionProposal) -> Value {
+    let mut object = serde_json::Map::new();
+    object.insert("action_id".to_owned(), Value::String(proposal.id.clone()));
+    object.insert(
+        "action".to_owned(),
+        Value::String(proposal.action.wire_name()),
+    );
+    object.insert(
+        "effect".to_owned(),
+        serde_json::to_value(proposal.effect).unwrap_or(Value::Null),
+    );
+    object.insert("target".to_owned(), redacted_target(&proposal.target));
+    object.insert("timeout_ms".to_owned(), Value::from(proposal.timeout_ms));
+    if let Ok(hash) = action_hash(proposal) {
+        object.insert("action_hash".to_owned(), Value::String(hash));
+    }
+    if let Some(text) = proposal.text.as_deref() {
+        object.insert("text".to_owned(), redact_text_summary(text));
+    }
+    if let Some(text) = proposal.utf8_command_with_enter.as_deref() {
+        object.insert("text".to_owned(), redact_text_summary(text));
+    }
+    if let Some(parameters) = proposal.parameters.as_ref() {
+        object.insert(
+            "parameter_keys".to_owned(),
+            Value::Array(
+                parameters
+                    .keys()
+                    .map(|key| Value::String(key.clone()))
+                    .collect(),
+            ),
+        );
+    }
+    if proposal.label.is_some() {
+        object.insert(
+            "label".to_owned(),
+            json!({"type": "redacted", "omitted": true}),
+        );
+    }
+    Value::Object(object)
+}
+
+/// Only identity fields of a target are audit-safe.
+pub fn redacted_target(target: &skynet_protocol::Target) -> Value {
+    json!({
+        "kind": target.kind,
+        "address": target.address,
+        "connector": target.connector,
+        "observation_seq": target.observation_seq,
+    })
+}
+
+/// Durable JSONL journal with bounded rotation.
+pub struct DaemonJournal {
+    dir: PathBuf,
+    current_path: PathBuf,
+    previous_path: PathBuf,
+    file: File,
+    boot_epoch: String,
+    next_seq: u64,
+    current_bytes: u64,
+    max_bytes: u64,
+    started: Instant,
+    records: Vec<JournalRecord>,
+}
+
+impl fmt::Debug for DaemonJournal {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("DaemonJournal")
+            .field("dir", &self.dir)
+            .field("boot_epoch", &self.boot_epoch)
+            .field("next_seq", &self.next_seq)
+            .field("current_bytes", &self.current_bytes)
+            .field("max_bytes", &self.max_bytes)
+            .finish()
+    }
+}
+
+impl DaemonJournal {
+    /// Open the journal directory with private permissions.
+    pub fn open(dir: impl AsRef<Path>, max_bytes: u64) -> Result<Self, JournalError> {
+        let dir = dir.as_ref().to_path_buf();
+        let mut builder = fs::DirBuilder::new();
+        builder.recursive(true).mode(0o700);
+        builder.create(&dir)?;
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700))?;
+        let current_path = dir.join(JOURNAL_FILE);
+        let previous_path = dir.join(JOURNAL_PREVIOUS_FILE);
+        let existed = current_path.exists();
+        repair_partial_tail(&current_path)?;
+        let records = read_records(&dir)?;
+        let boot_epoch = format!(
+            "boot_{}",
+            random_hex(16).map_err(|error| {
+                JournalError::new(format!("randomness unavailable for boot epoch: {error}"))
+            })?
+        );
+        let file = open_journal_file(&current_path)?;
+        if !existed {
+            sync_directory(&dir)?;
+        }
+        let current_bytes = fs::metadata(&current_path)?.len();
+        Ok(Self {
+            dir,
+            current_path,
+            previous_path,
+            file,
+            boot_epoch,
+            next_seq: 1,
+            current_bytes,
+            max_bytes: max_bytes.max(1024),
+            started: Instant::now(),
+            records,
+        })
+    }
+
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    pub fn current_path(&self) -> &Path {
+        &self.current_path
+    }
+
+    pub fn previous_path(&self) -> &Path {
+        &self.previous_path
+    }
+
+    pub fn boot_epoch(&self) -> &str {
+        &self.boot_epoch
+    }
+
+    pub fn next_seq(&self) -> u64 {
+        self.next_seq
+    }
+
+    pub fn records(&self) -> &[JournalRecord] {
+        &self.records
+    }
+
+    /// Append one record and sync it to disk before returning.
+    pub fn append(
+        &mut self,
+        kind: &str,
+        session_id: Option<&str>,
+        data: Value,
+    ) -> Result<JournalRecord, JournalError> {
+        let record = JournalRecord {
+            v: JOURNAL_VERSION,
+            daemon_boot_epoch: self.boot_epoch.clone(),
+            session_id: session_id.map(ToOwned::to_owned),
+            seq: self.next_seq,
+            monotonic_ms: u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX),
+            ts_ms: SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|duration| u64::try_from(duration.as_millis()).unwrap_or(u64::MAX))
+                .unwrap_or(0),
+            kind: kind.to_owned(),
+            data,
+        };
+        let mut encoded = serde_json::to_vec(&record)?;
+        encoded.push(b'\n');
+        if self.current_bytes > 0
+            && self.current_bytes.saturating_add(encoded.len() as u64) > self.max_bytes
+        {
+            self.rotate()?;
+        }
+        let previous_bytes = self.current_bytes;
+        if let Err(error) = self
+            .file
+            .write_all(&encoded)
+            .and_then(|()| self.file.sync_data())
+        {
+            let _ = self.file.set_len(previous_bytes);
+            let _ = self.file.sync_data();
+            return Err(error.into());
+        }
+        self.current_bytes = self.current_bytes.saturating_add(encoded.len() as u64);
+        self.next_seq = self.next_seq.saturating_add(1);
+        self.records.push(record.clone());
+        Ok(record)
+    }
+
+    fn rotate(&mut self) -> Result<(), JournalError> {
+        self.file.sync_data()?;
+        if self.previous_path.exists() {
+            fs::remove_file(&self.previous_path)?;
+        }
+        fs::rename(&self.current_path, &self.previous_path)?;
+        fs::set_permissions(&self.previous_path, fs::Permissions::from_mode(0o600))?;
+        self.file = open_journal_file(&self.current_path)?;
+        self.current_bytes = 0;
+        sync_directory(&self.dir)?;
+        Ok(())
+    }
+
+    /// Reconcile pre-dispatch records with no result from previous boots.
+    ///
+    /// Every unresolved dispatch becomes an explicit blocking `in_doubt`
+    /// record in the new boot epoch. It is never converted into a success.
+    pub fn recover_unresolved_intents(&mut self) -> Result<Vec<JournalRecord>, JournalError> {
+        let snapshot = self.records.clone();
+        let mut resolved_dispatches = std::collections::HashSet::<u64>::new();
+        let mut resolved_keys =
+            std::collections::HashSet::<(String, Option<String>, String)>::new();
+        for record in &snapshot {
+            let Some(action_id) = record
+                .data
+                .get("action_id")
+                .and_then(Value::as_str)
+                .map(ToOwned::to_owned)
+            else {
+                continue;
+            };
+            match record.kind.as_str() {
+                "action.result" | "action.in_doubt" => {
+                    if let Some(dispatch_seq) =
+                        record.data.get("dispatch_seq").and_then(Value::as_u64)
+                    {
+                        resolved_dispatches.insert(dispatch_seq);
+                    }
+                    if record.kind == "action.in_doubt"
+                        && let Some(previous) = record
+                            .data
+                            .get("previous_boot_epoch")
+                            .and_then(Value::as_str)
+                    {
+                        resolved_keys.insert((
+                            previous.to_owned(),
+                            record.session_id.clone(),
+                            action_id,
+                        ));
+                    } else {
+                        resolved_keys.insert((
+                            record.daemon_boot_epoch.clone(),
+                            record.session_id.clone(),
+                            action_id,
+                        ));
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut recovered = Vec::new();
+        for record in &snapshot {
+            if record.kind != "action.dispatch" {
+                continue;
+            }
+            let Some(action_id) = record
+                .data
+                .get("action_id")
+                .and_then(Value::as_str)
+                .map(ToOwned::to_owned)
+            else {
+                continue;
+            };
+            let key = (
+                record.daemon_boot_epoch.clone(),
+                record.session_id.clone(),
+                action_id.clone(),
+            );
+            if resolved_dispatches.contains(&record.seq) || resolved_keys.contains(&key) {
+                continue;
+            }
+            let mut data = serde_json::Map::new();
+            data.insert("action_id".to_owned(), Value::String(action_id.clone()));
+            data.insert("dispatch_seq".to_owned(), Value::from(record.seq));
+            data.insert(
+                "previous_boot_epoch".to_owned(),
+                Value::String(record.daemon_boot_epoch.clone()),
+            );
+            if let Some(kind) = record.data.get("action") {
+                data.insert("action".to_owned(), kind.clone());
+            }
+            if let Some(target) = record.data.get("target") {
+                data.insert("target".to_owned(), target.clone());
+            }
+            data.insert(
+                "reason".to_owned(),
+                Value::String("unknown_outcome".to_owned()),
+            );
+            data.insert("status".to_owned(), Value::String("in_doubt".to_owned()));
+            let appended = self.append(
+                "action.in_doubt",
+                record.session_id.as_deref(),
+                Value::Object(data),
+            )?;
+            resolved_keys.insert(key);
+            resolved_dispatches.insert(record.seq);
+            recovered.push(appended);
+        }
+        Ok(recovered)
+    }
+}
+
+fn repair_partial_tail(path: &Path) -> Result<(), JournalError> {
+    let metadata = match fs::metadata(path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error.into()),
+    };
+    if metadata.len() == 0 {
+        return Ok(());
+    }
+    let bytes = fs::read(path)?;
+    if bytes.last() == Some(&b'\n') {
+        return Ok(());
+    }
+    let complete_end = bytes
+        .iter()
+        .rposition(|byte| *byte == b'\n')
+        .map_or(0, |position| position + 1);
+    let file = OpenOptions::new().write(true).open(path)?;
+    file.set_len(complete_end as u64)?;
+    file.sync_all()?;
+    Ok(())
+}
+
+fn open_journal_file(path: &Path) -> Result<File, JournalError> {
+    let file = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .mode(0o600)
+        .open(path)?;
+    fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
+    Ok(file)
+}
+
+fn sync_directory(dir: &Path) -> Result<(), JournalError> {
+    match File::open(dir) {
+        Ok(handle) => handle.sync_all().map_err(JournalError::from),
+        Err(error) if error.kind() == ErrorKind::PermissionDenied => Ok(()),
+        Err(error) => Err(error.into()),
+    }
+}
+
+/// Read rotated and current journal files in replay order.
+pub fn read_records(dir: &Path) -> Result<Vec<JournalRecord>, JournalError> {
+    let mut records = Vec::new();
+    for name in [JOURNAL_PREVIOUS_FILE, JOURNAL_FILE] {
+        let path = dir.join(name);
+        let text = match fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(error) if error.kind() == ErrorKind::NotFound => continue,
+            Err(error) => return Err(error.into()),
+        };
+        for line in text.lines() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            match serde_json::from_str::<JournalRecord>(trimmed) {
+                Ok(record) => records.push(record),
+                Err(_) => continue,
+            }
+        }
+    }
+    Ok(records)
+}

@@ -23,7 +23,7 @@ use wayland_protocols_wlr::screencopy::v1::client::{
 };
 
 use crate::context::{ContextError, EventStream, HyprlandContext, TargetTracker};
-use crate::frames::{BgraFrame, FrameError, FrameLease, FrameRegistry};
+use crate::frames::{BgraFrame, FrameError, FrameLease, FrameRegistry, LeaseId};
 use crate::wayland::protocols::hyprland_toplevel_export::{
     hyprland_toplevel_export_frame_v1, hyprland_toplevel_export_manager_v1,
 };
@@ -1061,6 +1061,12 @@ impl WaylandCapture {
         let seq = lease.seq();
         let id = lease.lease();
         self.registry.release(seq, id)
+    }
+
+    /// Release a capture registry slot after its sealed descriptor was adopted
+    /// by the daemon frame registry.
+    pub fn release_sealed(&mut self, seq: u64, lease: LeaseId) -> Result<(), FrameError> {
+        self.registry.release(seq, lease)
     }
 
     /// Read-only access to the frame registry.
