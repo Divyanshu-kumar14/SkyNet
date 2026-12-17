@@ -511,3 +511,38 @@ Measured on 2026-12-17 on clean commit `a213293` (Hyprland 0.57.2, kernel
 
 **Provenance label:** confirmation decisions use independent-client injection,
 not physical input.
+
+## Structured agent service checks (Task 9)
+
+`scripts/test-agent-service` runs inside the disposable nested session:
+
+```bash
+cargo build --workspace --locked
+./scripts/test-session --timeout 600 -- ./scripts/test-agent-service
+```
+
+Measured on 2026-12-17 at `a2a6a73`. The raw summary is in
+`results/phase1/agent-service.json`:
+
+- `skynet do "open firefox on workspace 2"` uses only structured calls: 0
+  model calls, 904 ms end to end, Firefox mapped on workspace 2;
+- `skynet doctor --json` passes, and `--report` redacts the home and repository
+  paths. There is no `uinput` check;
+- consequential and unverified actions (fixture send, `run_program`) wait for
+  confirmation and never run unconfirmed;
+- stop clears the overlay and refuses the next structured action;
+- egress: the agent unit file must contain `PrivateNetwork=yes`. A probe
+  first reaches a listener in the test namespace, then fails to reach it from
+  a fresh network namespace (`unshare -rn`, which is what `PrivateNetwork=yes`
+  sets up). The real unit has not yet been checked under user systemd;
+- proxy environment variables and a remote model endpoint make `doctor` fail
+  its isolation and model checks;
+- the external sentinel is unchanged.
+
+Requested screenshots go to `~/Pictures/SkyNet/`: either
+`skynet-<timestamp>.png` or a plain `.png` file name the user gives. Other
+paths are rejected. `config/skynetd.service` creates the folder (mode 0700)
+in `ExecStartPre=+` and makes it writable with `ReadWritePaths=`. A
+`systemd-run --user` probe with the same settings could write inside the
+folder, but not elsewhere in home. When the daemon runs outside the unit,
+the folder must already exist.

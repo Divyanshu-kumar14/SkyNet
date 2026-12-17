@@ -1,0 +1,24 @@
+{
+  "command": "./scripts/test-session --timeout 600 -- ./scripts/test-agent-service",
+  "environment": {
+    "compositor": "Hyprland 0.57.2 built from branch v0.57.2 at commit 11cbc6c577b84ffb1edf4df3fc5b6128c3ae6947 clean (VERSION: bump to 0.57.2).",
+    "kernel": "7.3.9-1-cachyos-bore",
+    "session": "nested Hyprland in disposable bwrap session (scripts/test-session)"
+  },
+  "git": {
+    "commit": "a2a6a73",
+    "note": "run on an uncommitted tree whose diff is exactly commits 0efb393..a2a6a73"
+  },
+  "measured": "2026-12-17",
+  "summary": {
+    "doctor_ok": true,
+    "egress_control_reachable": true,
+    "egress_isolated_namespace_blocked": true,
+    "firefox_launch_latency_ms": 904.491,
+    "firefox_model_calls": 0,
+    "ok": true,
+    "proxy_env_flagged_by_doctor": true,
+    "stop_clears_overlay_and_blocks_followup": true
+  },
+  "task": 9
+}
