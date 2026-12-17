@@ -1,0 +1,34 @@
+{
+  "command": "./scripts/test-session --timeout 1500 -- ./scripts/test-lifecycle",
+  "environment": {
+    "approval_provenance": "independent-client injection, not physical input",
+    "compositor": "Hyprland 0.57.2 built from branch v0.57.2 at commit 11cbc6c577b84ffb1edf4df3fc5b6128c3ae6947 clean (VERSION: bump to 0.57.2).",
+    "kernel": "7.3.9-1-cachyos-bore",
+    "rustc": "rustc 1.100.1 (20ddd0171 2026-11-25)",
+    "session": "nested Hyprland in disposable bwrap session (scripts/test-session)",
+    "systemd": "systemd 262 (262.2-1-arch)"
+  },
+  "git": {
+    "commit": "a21329379049485271296317095ee88a1f571037a35607779c05447fac1f4621",
+    "dirty": false
+  },
+  "measured": "2026-12-17",
+  "summary": {
+    "agent_audit_replay": true,
+    "daemon_click_delivery": true,
+    "fd_cycles": 100,
+    "fd_growth": -1,
+    "forced_kill_in_doubt": true,
+    "forced_kill_trials": 50,
+    "ok": true,
+    "restart_budget_preserved": true,
+    "routine_image_files": false,
+    "sigterm_clean_exit": true,
+    "sigterm_held_input_release": true,
+    "state_home_resolution": true,
+    "systemd_analyze": true,
+    "watchdog_recovery_s": 0.098
+  },
+  "systemd_analyze_security_offline": "Overall exposure level for skynetd.service: 2.9 OK \ud83d\ude42",
+  "task": 8
+}

@@ -469,3 +469,45 @@ clean commit for a clean-tree artifact. See `spike/FINDINGS.md` for the go/no-go
 recorded blockers (strict capture p95 <20 ms miss below the 40 ms portal
 trigger; no portal benchmark in the disposable session), and the
 `SIGKILL`-cleanup dependency on compositor resource teardown settings.
+
+**Clean-tree re-run attempt (2026-12-17):** `./scripts/bench-physical` was
+re-run on clean commits `4a232ee` (Tasks 1–8) and `a213293` (audit fixes). Both
+failed the 12 fps unchanged-screen sampling step with
+`timeout: capture timed out during toplevel copy` (`4a232ee`: 10 errors, 6.0
+fps; `a213293`: 9 and 14 errors, 6.7 and 3.3 fps). Because the same failure
+appears on the commit before the fixes, the fixes are not the cause. The root
+cause has not been diagnosed. The script writes no artifact when this step
+fails, so the dirty-tree artifact above remains the only recorded run.
+Re-run on an idle host before quoting the Phase 0 numbers as clean-tree
+evidence.
+
+## Daemon lifecycle checks (Task 8)
+
+`scripts/test-lifecycle` runs inside the disposable nested session:
+
+```bash
+cargo build --workspace --locked
+./scripts/test-session --timeout 1500 -- ./scripts/test-lifecycle
+```
+
+Measured on 2026-12-17 on clean commit `a213293` (Hyprland 0.57.2, kernel
+7.3.9, systemd 262). The raw summary and environment are in
+`results/phase1/lifecycle.json`:
+
+- 50/50 forced-kill (`SIGKILL`) trials with no stuck input;
+- forced kill after dispatch, before agent receipt: restart replays the
+  pre-dispatch record as `in_doubt` and never claims success; agent audit
+  replay passes;
+- watchdog recovery 0.098 s (gate <2 s);
+- 100 connect/disconnect cycles with no FD growth (`fd_growth` -1);
+- `SIGTERM` exits cleanly and releases held input;
+- restart preserves the session budget and requires user-authorized rebind;
+- default and overridden `XDG_STATE_HOME` journal paths resolve inside the
+  state directory;
+- no routine image files;
+- the script's `systemd-analyze` check passes. Offline
+  `systemd-analyze --user security` on `config/skynetd.service` reports overall
+  exposure 2.9 (OK).
+
+**Provenance label:** confirmation decisions use independent-client injection,
+not physical input.
