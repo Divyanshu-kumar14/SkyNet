@@ -629,6 +629,22 @@ fn contains_credential_pattern(text: &str) -> bool {
         || normalized.contains("api_key=")
 }
 
+/// Programs denied by basename for both `launch` commands and `run_program` executables.
+const DANGEROUS_PROGRAMS: [&str; 12] = [
+    "sudo",
+    "su",
+    "pkexec",
+    "doas",
+    "mkfs",
+    "dd",
+    "fdisk",
+    "parted",
+    "wipefs",
+    "shred",
+    "grub-install",
+    "efibootmgr",
+];
+
 fn is_dangerous_command(command: &str) -> bool {
     let normalized = command.trim().to_ascii_lowercase();
     let first = normalized
@@ -637,21 +653,7 @@ fn is_dangerous_command(command: &str) -> bool {
         .unwrap_or_default()
         .trim_end_matches(';');
     let basename = first.rsplit('/').next().unwrap_or(first);
-    if matches!(
-        basename,
-        "sudo"
-            | "su"
-            | "pkexec"
-            | "doas"
-            | "mkfs"
-            | "dd"
-            | "fdisk"
-            | "parted"
-            | "wipefs"
-            | "shred"
-            | "grub-install"
-            | "efibootmgr"
-    ) {
+    if DANGEROUS_PROGRAMS.contains(&basename) {
         return true;
     }
     if normalized.contains("rm -rf /")
@@ -671,21 +673,7 @@ fn is_dangerous_command(command: &str) -> bool {
 
 fn is_dangerous_program(executable: &str, argv: &[String]) -> bool {
     let basename = executable.rsplit('/').next().unwrap_or(executable);
-    if matches!(
-        basename,
-        "sudo"
-            | "su"
-            | "pkexec"
-            | "doas"
-            | "mkfs"
-            | "dd"
-            | "fdisk"
-            | "parted"
-            | "wipefs"
-            | "shred"
-            | "grub-install"
-            | "efibootmgr"
-    ) {
+    if DANGEROUS_PROGRAMS.contains(&basename) {
         return true;
     }
     let joined = argv.join(" ").to_ascii_lowercase();
@@ -1016,6 +1004,45 @@ mod tests {
             connector: None,
             observation_seq: 7,
         })
+    }
+
+    #[test]
+    fn privileged_and_disk_tools_are_denied_for_launch_and_run_program_even_if_allowlisted() {
+        let observation = observation();
+        for name in [
+            "sudo",
+            "su",
+            "pkexec",
+            "doas",
+            "mkfs",
+            "dd",
+            "fdisk",
+            "parted",
+            "wipefs",
+            "shred",
+            "grub-install",
+            "efibootmgr",
+        ] {
+            let path = format!("/usr/bin/{name}");
+            let engine = PolicyEngine::new(
+                PolicyConfig::default()
+                    .allow_command(name)
+                    .allow_executable(path.clone()),
+            );
+            let launch = proposal("launch", json!({"command": name}));
+            let run = proposal(
+                "run_program",
+                json!({"executable": path, "argv": [], "shell": false}),
+            );
+            for value in [launch, run] {
+                assert_eq!(
+                    engine.evaluate_json(&value, &context(&observation, SessionMode::Permissive)),
+                    PolicyDecision::deny(DenyReason::DangerousCommand),
+                    "{name} via {}",
+                    value["action"]
+                );
+            }
+        }
     }
 
     #[test]
