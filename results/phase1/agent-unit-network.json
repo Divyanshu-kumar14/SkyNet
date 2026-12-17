@@ -1,0 +1,39 @@
+{
+  "command": "./scripts/test-agent-unit-network",
+  "environment": {
+    "manager": "user (unprivileged)",
+    "systemd": "systemd 262 (262.2-1-arch)"
+  },
+  "measured": "2026-12-17",
+  "mutation_without_private_network": {
+    "host_tcp": true,
+    "interfaces": [
+      "enp3s0",
+      "lo",
+      "tailscale0",
+      "wlp0s20f3"
+    ],
+    "unix": true
+  },
+  "summary": {
+    "control": {
+      "host_tcp": true,
+      "interfaces": [
+        "enp3s0",
+        "lo",
+        "tailscale0",
+        "wlp0s20f3"
+      ],
+      "unix": true
+    },
+    "ok": true,
+    "sandboxed": {
+      "host_tcp": false,
+      "interfaces": [
+        "lo"
+      ],
+      "unix": true
+    }
+  },
+  "task": 9
+}

@@ -317,7 +317,7 @@ def main() -> int:
         # Prove the probe can connect at all (a listener in this namespace), then prove a
         # fresh network namespace, which PrivateNetwork=yes gives the agent, cannot reach it.
         # shortcut: emulates PrivateNetwork with `unshare -rn`; there is no user systemd in
-        # the disposable session. Re-check against the real unit on a host lane.
+        # the disposable session. scripts/test-agent-unit-network checks the real unit.
         listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         listener.bind(("127.0.0.1", 0))
         listener.listen(1)

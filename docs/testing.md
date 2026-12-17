@@ -545,7 +545,8 @@ Measured on 2026-12-17 at `a2a6a73`. The raw summary is in
 - egress: the agent unit file must contain `PrivateNetwork=yes`. A probe
   first reaches a listener in the test namespace, then fails to reach it from
   a fresh network namespace (`unshare -rn`, which is what `PrivateNetwork=yes`
-  sets up). The real unit has not yet been checked under user systemd;
+  sets up). The real unit's settings are checked on the host by
+  `./scripts/test-agent-unit-network` (see below);
 - proxy environment variables and a remote model endpoint make `doctor` fail
   its isolation and model checks;
 - the external sentinel is unchanged.
@@ -557,3 +558,27 @@ in `ExecStartPre=+` and makes it writable with `ReadWritePaths=`. A
 `systemd-run --user` probe with the same settings could write inside the
 folder, but not elsewhere in home. When the daemon runs outside the unit,
 the folder must already exist.
+
+### Agent unit network isolation under user systemd (host lane)
+
+`./scripts/test-agent-unit-network` runs on the host, not inside
+`scripts/test-session`, because it needs the real user systemd manager. It
+takes every sandbox setting from the `[Service]` section of
+`config/skynet-agent-local.service`. It leaves out lifecycle and state keys
+(`ExecStart`, `StateDirectory`, `ReadWritePaths`…). It then runs a probe
+through `systemd-run --user` twice: once with no settings as a control, and
+once with the unit's settings. Measured on 2026-12-17 (systemd 262, results in
+`results/phase1/agent-unit-network.json`):
+
+| Run | Network interfaces | Host TCP listener | Unix socket in `$XDG_RUNTIME_DIR` |
+|---|---|---|---|
+| control (no settings) | `enp3s0`, `lo`, `tailscale0`, `wlp0s20f3` | reached | reached |
+| agent unit settings | `lo` only | blocked | reached |
+| unit settings without `PrivateNetwork=yes` | all four | reached | reached |
+
+The last row shows the check can fail: without `PrivateNetwork=yes`, the agent
+gets the host interfaces back and reaches the host listener. `IPAddressAllow`
+permits localhost, so that row does not test `IPAddressDeny` against external
+hosts. The script also fails if `PrivateNetwork=yes` is removed from the unit.
+`RestrictAddressFamilies` also blocks netlink inside the agent, so the probe
+reads interfaces from `/proc/net/dev`.

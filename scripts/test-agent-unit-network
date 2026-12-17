@@ -1,0 +1,104 @@
+#!/usr/bin/env python3
+"""Host lane: prove config/skynet-agent-local.service has no network route under user systemd.
+
+Runs a probe twice with `systemd-run --user`: once with no sandbox (control, must
+reach a host TCP listener) and once with every sandbox setting from the unit's
+[Service] section (must reach only loopback-in-its-own-namespace and Unix sockets).
+Needs the real user systemd manager, so it does not run inside scripts/test-session.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import socket
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+UNIT = ROOT / "config" / "skynet-agent-local.service"
+# Lifecycle/state keys that would start or touch real SkyNet state; not part of the sandbox.
+SKIP = {
+    "Type", "ExecStart", "Restart", "RestartSec", "TimeoutStopSec", "Environment",
+    "RuntimeDirectory", "RuntimeDirectoryMode", "StateDirectory", "StateDirectoryMode",
+    "ReadWritePaths",
+}
+PROBE = r"""
+import json, socket, sys
+port, unix_path = int(sys.argv[1]), sys.argv[2]
+def tcp(host):
+    s = socket.socket(); s.settimeout(1)
+    try:
+        s.connect((host, port)); return True
+    except OSError:
+        return False
+u = socket.socket(socket.AF_UNIX)
+try:
+    u.connect(unix_path); unix_ok = True
+except OSError:
+    unix_ok = False
+ifaces = sorted(l.split(":")[0].strip() for l in open("/proc/net/dev").readlines()[2:])
+print(json.dumps({"interfaces": ifaces,
+                  "host_tcp": tcp("127.0.0.1"), "unix": unix_ok}))
+"""
+
+
+def sandbox_properties() -> list[str]:
+    props, section = [], ""
+    for raw in UNIT.read_text(encoding="utf-8").splitlines():
+        line = raw.strip()
+        if line.startswith("["):
+            section = line
+        elif section == "[Service]" and "=" in line and not line.startswith("#"):
+            if line.split("=", 1)[0] not in SKIP:
+                props += ["-p", line]
+    return props
+
+
+def run_probe(props: list[str], port: int, unix_path: str) -> dict[str, object]:
+    result = subprocess.run(
+        ["systemd-run", "--user", "--wait", "--pipe", "--quiet", *props,
+         sys.executable, "-c", PROBE, str(port), unix_path],
+        capture_output=True, text=True, timeout=60, check=False,
+    )
+    if result.returncode != 0:
+        raise SystemExit(f"probe failed rc={result.returncode}: {result.stderr.strip()}")
+    return json.loads(result.stdout.strip().splitlines()[-1])
+
+
+def main() -> int:
+    if os.environ.get("SKYNET_SESSION_MARKER"):
+        raise SystemExit("run on the host: this lane needs the real user systemd manager")
+    props = sandbox_properties()
+    if "PrivateNetwork=yes" not in props:
+        raise SystemExit("agent unit lost PrivateNetwork=yes")
+    runtime = Path(os.environ["XDG_RUNTIME_DIR"])
+    with tempfile.TemporaryDirectory(dir=runtime, prefix="skynet-netprobe-") as tmp:
+        unix_path = str(Path(tmp) / "probe.sock")
+        unix_listener = socket.socket(socket.AF_UNIX)
+        unix_listener.bind(unix_path)
+        unix_listener.listen(4)
+        tcp_listener = socket.socket()
+        tcp_listener.bind(("127.0.0.1", 0))
+        tcp_listener.listen(4)
+        port = tcp_listener.getsockname()[1]
+        try:
+            control = run_probe([], port, unix_path)
+            sandboxed = run_probe(props, port, unix_path)
+        finally:
+            tcp_listener.close()
+            unix_listener.close()
+    summary = {"control": control, "sandboxed": sandboxed}
+    assert control["host_tcp"] is True, f"control cannot reach host listener: {summary}"
+    assert control["interfaces"] != ["lo"], f"control already isolated, check is blind: {summary}"
+    assert sandboxed["interfaces"] == ["lo"], f"agent sandbox has a network interface: {summary}"
+    assert sandboxed["host_tcp"] is False, f"agent sandbox reached the host network: {summary}"
+    assert sandboxed["unix"] is True, f"agent sandbox lost Unix-socket access: {summary}"
+    print(json.dumps({"ok": True, **summary}, sort_keys=True))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
