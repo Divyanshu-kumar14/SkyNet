@@ -33,5 +33,10 @@ SystemCallFilter=@system-service
 CapabilityBoundingSet=
 UMask=0077
 
+# User-requested screenshots (owner decision 2026-12-17): the only home-write
+# exception besides the journal. "+" creates the folder outside the sandbox.
+ExecStartPre=+/usr/bin/mkdir -p -m 0700 %h/Pictures/SkyNet
+ReadWritePaths=-%h/Pictures/SkyNet
+
 [Install]
 WantedBy=graphical-session.target

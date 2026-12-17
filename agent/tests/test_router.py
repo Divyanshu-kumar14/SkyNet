@@ -185,10 +185,14 @@ def test_intent_05_volume_control() -> None:
     assert mute.proposal.parameters == {"kind": "volume", "action": "mute"}
 
 
-def test_intent_06_requested_screenshot_uses_fixed_argv_no_shell() -> None:
+def test_intent_06_requested_screenshot_uses_fixed_argv_no_shell(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    shots = f"{tmp_path}/Pictures/SkyNet/"
     router = Router()
     decision = router.route(
-        "take a screenshot of monitor HEADLESS-1 to /tmp/shot.png",
+        "take a screenshot of monitor HEADLESS-1 to shot.png",
         target=monitor_target("HEADLESS-1"),
     )
     assert decision.kind == "structured"
@@ -196,7 +200,19 @@ def test_intent_06_requested_screenshot_uses_fixed_argv_no_shell() -> None:
     assert decision.proposal.action == "run_program"
     assert decision.proposal.executable == "/usr/bin/grim"
     assert decision.proposal.shell is False
-    assert decision.proposal.argv == ["-o", "HEADLESS-1", "/tmp/shot.png"]
+    assert decision.proposal.argv == ["-o", "HEADLESS-1", shots + "shot.png"]
+
+    unnamed = router.route("take a screenshot", target=monitor_target("HEADLESS-1"))
+    assert unnamed.proposal is not None and unnamed.proposal.argv is not None
+    saved_to = unnamed.proposal.argv[-1]
+    assert saved_to.startswith(shots + "skynet-") and saved_to.endswith(".png")
+
+    for outside in ("/tmp/shot.png", "../shot.png", "sub/shot.png", "shot.txt"):
+        rejected = router.route(
+            f"take a screenshot to {outside}", target=monitor_target("HEADLESS-1")
+        )
+        assert rejected.kind == "rejected", outside
+        assert rejected.reason == "invalid_screenshot_path"
     policy = policy_engine().evaluate_proposal(
         decision.proposal,
         policy_context(target_kind="monitor", identity="HEADLESS-1"),

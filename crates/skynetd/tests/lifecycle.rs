@@ -1277,6 +1277,9 @@ fn systemd_unit_contains_required_native_sandbox_and_state_directory() {
         "ProtectSystem=strict",
         "ProtectHome=read-only",
         "ReadWritePaths=%S/skynet/daemon-journal",
+        // Owner decision: requested screenshots are the second home-write exception.
+        "ExecStartPre=+/usr/bin/mkdir -p -m 0700 %h/Pictures/SkyNet",
+        "ReadWritePaths=-%h/Pictures/SkyNet",
         "StateDirectory=skynet/daemon-journal",
         "StateDirectoryMode=0700",
         "RuntimeDirectory=skynet",

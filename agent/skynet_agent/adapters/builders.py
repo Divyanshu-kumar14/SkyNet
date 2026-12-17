@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import shlex
 from dataclasses import dataclass
+from datetime import datetime
+from pathlib import Path
 from typing import Any
 
 from skynet_agent.action import ActionProposal, Expectation
@@ -171,9 +173,12 @@ def build_intent_proposal(
         connector = groups.get("connector") or _focused_monitor(context)
         if connector is None and target.get("kind") == "monitor":
             connector = target.get("connector")
-        output_path = str(groups.get("output_path") or "/tmp/skynet-screenshot.png")
-        if ".." in output_path.split("/") or "\x00" in output_path:
+        # Owner decision: screenshots only go to ~/Pictures/SkyNet, the daemon unit's
+        # only writable home path besides its journal.
+        name = groups.get("output_path") or datetime.now().strftime("skynet-%Y%m%d-%H%M%S-%f.png")
+        if "/" in name or name in {".", ".."} or not name.endswith(".png"):
             return BuildResult(kind="rejected", reason="invalid_screenshot_path")
+        output_path = str(Path.home() / "Pictures" / "SkyNet" / name)
         argv = ["-o", str(connector), output_path] if connector else [output_path]
         return BuildResult(
             kind="structured",
