@@ -309,14 +309,37 @@ def main() -> int:
             run_cmd(["pkill", "-x", "firefox"], timeout=3.0)
 
         # 3. Direct egress & proxy bypass fail-closed checks.
+        # The agent unit must keep its own network namespace.
+        unit_lines = (ROOT / "config" / "skynet-agent-local.service").read_text(
+            encoding="utf-8"
+        ).splitlines()
+        assert "PrivateNetwork=yes" in unit_lines, "agent unit lost PrivateNetwork=yes"
+        # Prove the probe can connect at all (a listener in this namespace), then prove a
+        # fresh network namespace, which PrivateNetwork=yes gives the agent, cannot reach it.
+        # shortcut: emulates PrivateNetwork with `unshare -rn`; there is no user systemd in
+        # the disposable session. Re-check against the real unit on a host lane.
+        listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(1)
+        port = str(listener.getsockname()[1])
+        probe = (
+            "import socket, sys\n"
+            "s = socket.socket(); s.settimeout(1)\n"
+            "try:\n"
+            "    s.connect(('127.0.0.1', int(sys.argv[1])))\n"
+            "except OSError:\n"
+            "    raise SystemExit(3)\n"
+        )
         try:
-            sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-            sock.settimeout(1.0)
-            sock.connect(("192.0.2.1", 443))
-            sock.close()
-            raise AssertionError("unexpected outbound TCP connection succeeded inside sandbox")
-        except OSError:
-            pass
+            reachable = run_cmd([PYTHON, "-c", probe, port])
+            assert reachable.returncode == 0, "egress probe cannot reach its control listener"
+            isolated = run_cmd(["unshare", "-rn", PYTHON, "-c", probe, port])
+            assert isolated.returncode == 3, (
+                f"isolated namespace reached the host listener: rc={isolated.returncode} "
+                f"{isolated.stdout} {isolated.stderr}"
+            )
+        finally:
+            listener.close()
 
         proxy_env = env.copy()
         proxy_env["HTTPS_PROXY"] = "http://proxy.example.com:3128"
@@ -327,25 +350,6 @@ def main() -> int:
         assert bad_json["ok"] is False
         assert bad_json["checks"]["model"]["status"] == "fail"
         assert bad_json["checks"]["isolation"]["status"] == "fail"
-
-        unshare_check = run_cmd(
-            [
-                "unshare",
-                "-rn",
-                PYTHON,
-                "-c",
-                "import socket\n"
-                "s=socket.socket(); s.settimeout(1)\n"
-                "try:\n"
-                " s.connect(('192.0.2.1', 443)); raise SystemExit(2)\n"
-                "except OSError:\n"
-                " raise SystemExit(0)\n",
-            ],
-            env=proxy_env,
-        )
-        assert unshare_check.returncode == 0, (
-            f"unshare -rn egress check failed: {unshare_check.stdout} {unshare_check.stderr}"
-        )
 
         # 4. Stop preemption: cancel pending confirmation/overlay & block subsequent side effects.
         slow_script = temp_root / "slow-task.sh"
@@ -417,8 +421,9 @@ def main() -> int:
                     "firefox_launch_latency_ms": ff_result["latency_ms"],
                     "firefox_model_calls": ff_result["model_calls"],
                     "stop_clears_overlay_and_blocks_followup": True,
-                    "egress_and_proxy_blocked": True,
-                    "unshare_rn_blocked": True,
+                    "egress_control_reachable": True,
+                    "egress_isolated_namespace_blocked": True,
+                    "proxy_env_flagged_by_doctor": True,
                 }
             )
             + "\n"
