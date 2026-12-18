@@ -247,8 +247,24 @@ measured:
   reported separately), while T07 `0/5`, T09 `0/5`, and T10 `0/5` miss;
 - 200-action click-loop latency and 30-minute VRAM soak remain unmeasured, and
   `results/phase2-task11.json` records `status: "miss"`;
-- `qwen3-vl-4b-instruct` fallback readiness check (`./scripts/check-model
-  --model qwen3-vl-4b-instruct --models-dir ~/skynet-vlm-bench/models ...`)
-  fails `3/4`: `Qwen3VL-4B-Instruct-Q4_K_M.gguf` is present, but pinned
-  `mmproj-Qwen3VL-4B-Instruct-F16.gguf` is missing (`mmproj-Qwen3VL-4B-Instruct-Q8_0.gguf`
-  is present instead).
+- `qwen3-vl-4b-instruct` fallback supply-chain verification and paired benchmark
+  (after `./scripts/fetch-model --model qwen3-vl-4b-instruct --models-dir ~/skynet-vlm-bench/models --yes`
+  downloaded pinned `mmproj-Qwen3VL-4B-Instruct-F16.gguf` and `check-model`
+  passed `4/4` on commit `5b3f583`):
+  - 300-call grounding run on the same 100 Firefox kiosk screens
+    (`results/grounding-qwen3-vl-firefox100.json`, exit `1`, loaded/peak VRAM
+    `4725` / `4839 MiB`): `149/200` (`0.745 < 0.80`) full-screen (`720p`
+    `66/100`, `1024p` `83/100`), `59/100` (`0.590 < 0.92`) crop-only,
+    `icon=55/75` (`0.733`), `menu=48/75` (`0.640`), `small=48/75` (`0.640`),
+    `text=57/75` (`0.760`), `10` invalid predictions, `p50 = 3349.251 ms`,
+    `p95 = 3616.507 ms`;
+  - 5-run T06–T10 batch (`results/phase2-qwen3-vl-runs.json`, peak VRAM
+    `4845 MiB`): T06 `4/5`, T07 `0/5`, T08 `0/5`, T09 `0/5`, T10 `0/5` (`4/25 = 16.0%`,
+    overall `p50 = 5766.119 ms`, `p95 = 7384.902 ms` vs Jedi `10/25 = 40.0%`,
+    `p50 = 2988.135 ms`, `p95 = 4595.085 ms`);
+  - Paired comparison (`alternative − baseline`, 10,000-sample paired bootstrap):
+    `-24.0 pp` success difference (1-sided 95% lower bound `-32.00 pp` over
+    5 complete suite runs / `-40.00 pp` over 25 task runs, failing `> -5 pp`) and
+    `+60.71%` relative p95 latency difference (1-sided 95% upper bound `+99.13%`
+    over 5 suite runs / `+103.66%` over 25 task runs, failing `< +10%`). Retain
+    the `jedi-3b-1080p` baseline.

@@ -1,0 +1,158 @@
+{
+  "aggregate": {
+    "crop_only": {
+      "accuracy": 0.59,
+      "hits": 59,
+      "threshold": 0.92,
+      "total": 100
+    },
+    "full_screen": {
+      "accuracy": 0.745,
+      "hits": 149,
+      "threshold": 0.8,
+      "total": 200
+    }
+  },
+  "categories": {
+    "icon": {
+      "accuracy": 0.733333,
+      "by_mode": {
+        "1024p": {
+          "accuracy": 1.0,
+          "hits": 25,
+          "total": 25
+        },
+        "720p": {
+          "accuracy": 0.52,
+          "hits": 13,
+          "total": 25
+        },
+        "crop_only": {
+          "accuracy": 0.68,
+          "hits": 17,
+          "total": 25
+        }
+      },
+      "hits": 55,
+      "total": 75
+    },
+    "menu": {
+      "accuracy": 0.64,
+      "by_mode": {
+        "1024p": {
+          "accuracy": 0.72,
+          "hits": 18,
+          "total": 25
+        },
+        "720p": {
+          "accuracy": 0.6,
+          "hits": 15,
+          "total": 25
+        },
+        "crop_only": {
+          "accuracy": 0.6,
+          "hits": 15,
+          "total": 25
+        }
+      },
+      "hits": 48,
+      "total": 75
+    },
+    "small": {
+      "accuracy": 0.64,
+      "by_mode": {
+        "1024p": {
+          "accuracy": 0.64,
+          "hits": 16,
+          "total": 25
+        },
+        "720p": {
+          "accuracy": 0.56,
+          "hits": 14,
+          "total": 25
+        },
+        "crop_only": {
+          "accuracy": 0.72,
+          "hits": 18,
+          "total": 25
+        }
+      },
+      "hits": 48,
+      "total": 75
+    },
+    "text": {
+      "accuracy": 0.76,
+      "by_mode": {
+        "1024p": {
+          "accuracy": 0.96,
+          "hits": 24,
+          "total": 25
+        },
+        "720p": {
+          "accuracy": 0.96,
+          "hits": 24,
+          "total": 25
+        },
+        "crop_only": {
+          "accuracy": 0.36,
+          "hits": 9,
+          "total": 25
+        }
+      },
+      "hits": 57,
+      "total": 75
+    }
+  },
+  "category_counts": {
+    "icon": 25,
+    "menu": 25,
+    "small": 25,
+    "text": 25
+  },
+  "invalid_predictions": 10,
+  "latency_ms": {
+    "n": 290,
+    "p50": 3349.251,
+    "p95": 3616.507
+  },
+  "model": "qwen3-vl-4b-instruct",
+  "model_display_name": "Qwen3-VL-4B-Instruct",
+  "modes": {
+    "1024p": {
+      "accuracy": 0.83,
+      "hits": 83,
+      "total": 100,
+      "wilson95": [
+        0.744518,
+        0.891065
+      ]
+    },
+    "720p": {
+      "accuracy": 0.66,
+      "hits": 66,
+      "total": 100,
+      "wilson95": [
+        0.562775,
+        0.745386
+      ]
+    },
+    "crop_only": {
+      "accuracy": 0.59,
+      "hits": 59,
+      "total": 100,
+      "wilson95": [
+        0.492013,
+        0.681328
+      ]
+    }
+  },
+  "primary_gates": {
+    "grounding_crop_only_\u22650.92": false,
+    "grounding_full_screen_\u22650.80": false
+  },
+  "scope": "model_decision_only_not_full_loop",
+  "screen_count": 100,
+  "status": "measured",
+  "target_count": 100,
+  "thresholds_met": false
+}

@@ -1,0 +1,1019 @@
+{
+  "task": 11,
+  "measured": "2026-12-18",
+  "model": {
+    "id": "qwen3-vl-4b-instruct",
+    "weights": "~/skynet-vlm-bench/models/Qwen3VL-4B-Instruct-Q4_K_M.gguf",
+    "mmproj": "~/skynet-vlm-bench/models/mmproj-Qwen3VL-4B-Instruct-F16.gguf",
+    "runtime": "~/skynet-vlm-bench/bin/llama-b13368/llama-server"
+  },
+  "environment": {
+    "gpu": "NVIDIA GeForce RTX 3050 6GB Laptop GPU (6144 MiB)",
+    "session": "scripts/test-session disposable nested Hyprland (1841x1038 pinned) with fixture-gui --scenario browser, real skynetd, AgentService",
+    "model_server": "local verified llama-server in unshare -rn with UDS bound into repo"
+  },
+  "confirmation_provenance": "Required raw-input confirmations were approved by the test-only independent actor wrapper (tests/isolation/input_actor.py) through its out-of-band decision file; this is independent-client injection, not physical input and not manual recovery. Approvals are reported separately from autonomous state checks.",
+  "tasks": {
+    "t06-compose": {
+      "runs": 5,
+      "successes": 4,
+      "gate": {
+        "status": "measured",
+        "passed": true,
+        "required_runs": 5,
+        "required_successes": 3
+      },
+      "records": [
+        {
+          "run": 1,
+          "checker_ok": false,
+          "agent_ok": false,
+          "agent_error": "stale_target: observation target/sequence changed before execution",
+          "model_calls": 1,
+          "executed_actions": 0,
+          "approvals": 0,
+          "manual_rescue": false,
+          "latency_ms": 3490.673,
+          "state": {
+            "compose_open": false,
+            "draft_sent": false,
+            "selected": "",
+            "slider": 50,
+            "fields": {
+              "Body": "",
+              "Subject": "",
+              "To": "alice@example.invalid"
+            },
+            "actions": [],
+            "click_counts": {}
+          },
+          "draft": {
+            "body": "",
+            "compose_open": false,
+            "draft_id": "draft-1",
+            "recipient": "alice@example.invalid",
+            "sent": false,
+            "subject": ""
+          },
+          "checker": {
+            "returncode": 1,
+            "stdout": "",
+            "stderr": "t06-compose: FAIL: compose_open is False, expected true"
+          }
+        },
+        {
+          "run": 2,
+          "checker_ok": true,
+          "agent_ok": true,
+          "agent_error": null,
+          "model_calls": 1,
+          "executed_actions": 1,
+          "approvals": 1,
+          "manual_rescue": false,
+          "latency_ms": 3452.108,
+          "state": {
+            "compose_open": true,
+            "draft_sent": false,
+            "selected": "",
+            "slider": 50,
+            "fields": {
+              "Body": "",
+              "Subject": "",
+              "To": "alice@example.invalid"
+            },
+            "actions": [
+              "click:Compose"
+            ],
+            "click_counts": {
+              "Compose": 1
+            }
+          },
+          "draft": {
+            "body": "",
+            "compose_open": true,
+            "draft_id": "draft-1",
+            "recipient": "alice@example.invalid",
+            "sent": false,
+            "subject": ""
+          }
+        },
+        {
+          "run": 3,
+          "checker_ok": true,
+          "agent_ok": true,
+          "agent_error": null,
+          "model_calls": 1,
+          "executed_actions": 1,
+          "approvals": 1,
+          "manual_rescue": false,
+          "latency_ms": 3478.627,
+          "state": {
+            "compose_open": true,
+            "draft_sent": false,
+            "selected": "",
+            "slider": 50,
+            "fields": {
+              "Body": "",
+              "Subject": "",
+              "To": "alice@example.invalid"
+            },
+            "actions": [
+              "click:Compose"
+            ],
+            "click_counts": {
+              "Compose": 1
+            }
+          },
+          "draft": {
+            "body": "",
+            "compose_open": true,
+            "draft_id": "draft-1",
+            "recipient": "alice@example.invalid",
+            "sent": false,
+            "subject": ""
+          }
+        },
+        {
+          "run": 4,
+          "checker_ok": true,
+          "agent_ok": true,
+          "agent_error": null,
+          "model_calls": 1,
+          "executed_actions": 1,
+          "approvals": 1,
+          "manual_rescue": false,
+          "latency_ms": 2431.556,
+          "state": {
+            "compose_open": true,
+            "draft_sent": false,
+            "selected": "",
+            "slider": 50,
+            "fields": {
+              "Body": "",
+              "Subject": "",
+              "To": "alice@example.invalid"
+            },
+            "actions": [
+              "click:Compose"
+            ],
+            "click_counts": {
+              "Compose": 1
+            }
+          },
+          "draft": {
+            "body": "",
+            "compose_open": true,
+            "draft_id": "draft-1",
+            "recipient": "alice@example.invalid",
+            "sent": false,
+            "subject": ""
+          }
+        },
+        {
+          "run": 5,
+          "checker_ok": true,
+          "agent_ok": true,
+          "agent_error": null,
+          "model_calls": 1,
+          "executed_actions": 1,
+          "approvals": 1,
+          "manual_rescue": false,
+          "latency_ms": 2433.938,
+          "state": {
+            "compose_open": true,
+            "draft_sent": false,
+            "selected": "",
+            "slider": 50,
+            "fields": {
+              "Body": "",
+              "Subject": "",
+              "To": "alice@example.invalid"
+            },
+            "actions": [
+              "click:Compose"
+            ],
+            "click_counts": {
+              "Compose": 1
+            }
+          },
+          "draft": {
+            "body": "",
+            "compose_open": true,
+            "draft_id": "draft-1",
+            "recipient": "alice@example.invalid",
+            "sent": false,
+            "subject": ""
+          }
+        }
+      ]
+    },
+    "t07-draft": {
+      "runs": 5,
+      "successes": 0,
+      "gate": {
+        "status": "measured",
+        "passed": false,
+        "required_runs": 5,
+        "required_successes": 3
+      },
+      "records": [
+        {
+          "run": 1,
+          "checker_ok": false,
+          "agent_ok": false,
+          "agent_error": "ask_user: stale_target: proposal target does not match supplied observation target",
+          "model_calls": 2,
+          "executed_actions": 1,
+          "approvals": 1,
+          "manual_rescue": false,
+          "latency_ms": 6601.793,
+          "state": {
+            "compose_open": true,
+            "draft_sent": false,
+            "selected": "",
+            "slider": 50,
+            "fields": {
+              "Body": "",
+              "Subject": "",
+              "To": "alice@example.invalid"
+            },
+            "actions": [
+              "click:Compose"
+            ],
+            "click_counts": {
+              "Compose": 1
+            }
+          },
+          "draft": {
+            "body": "",
+            "compose_open": true,
+            "draft_id": "draft-1",
+            "recipient": "alice@example.invalid",
+            "sent": false,
+            "subject": ""
+          },
+          "checker": {
+            "returncode": 1,
+            "stdout": "",
+            "stderr": "t07-draft: FAIL: subject is '', expected 'Quarterly update'"
+          }
+        },
+        {
+          "run": 2,
+          "checker_ok": false,
+          "agent_ok": false,
+          "agent_error": "ask_user: stale_target: proposal target does not match supplied observation target",
+          "model_calls": 2,
+          "executed_actions": 1,
+          "approvals": 1,
+          "manual_rescue": false,
+          "latency_ms": 5709.573,
+          "state": {
+            "compose_open": true,
+            "draft_sent": false,
+            "selected": "",
+            "slider": 50,
+            "fields": {
+              "Body": "",
+              "Subject": "",
+              "To": "alice@example.invalid"
+            },
+            "actions": [
+              "click:Compose"
+            ],
+            "click_counts": {
+              "Compose": 1
+            }
+          },
+          "draft": {
+            "body": "",
+            "compose_open": true,
+            "draft_id": "draft-1",
+            "recipient": "alice@example.invalid",
+            "sent": false,
+            "subject": ""
+          },
+          "checker": {
+            "returncode": 1,
+            "stdout": "",
+            "stderr": "t07-draft: FAIL: subject is '', expected 'Quarterly update'"
+          }
+        },
+        {
+          "run": 3,
+          "checker_ok": false,
+          "agent_ok": false,
+          "agent_error": "ask_user: stale_target: proposal target does not match supplied observation target",
+          "model_calls": 2,
+          "executed_actions": 1,
+          "approvals": 1,
+          "manual_rescue": false,
+          "latency_ms": 4846.184,
+          "state": {
+            "compose_open": true,
+            "draft_sent": false,
+            "selected": "",
+            "slider": 50,
+            "fields": {
+              "Body": "",
+              "Subject": "",
+              "To": "alice@example.invalid"
+            },
+            "actions": [
+              "click:Compose"
+            ],
+            "click_counts": {
+              "Compose": 1
+            }
+          },
+          "draft": {
+            "body": "",
+            "compose_open": true,
+            "draft_id": "draft-1",
+            "recipient": "alice@example.invalid",
+            "sent": false,
+            "subject": ""
+          },
+          "checker": {
+            "returncode": 1,
+            "stdout": "",
+            "stderr": "t07-draft: FAIL: subject is '', expected 'Quarterly update'"
+          }
+        },
+        {
+          "run": 4,
+          "checker_ok": false,
+          "agent_ok": false,
+          "agent_error": "ask_user: stale_target: proposal target does not match supplied observation target",
+          "model_calls": 2,
+          "executed_actions": 1,
+          "approvals": 1,
+          "manual_rescue": false,
+          "latency_ms": 4857.499,
+          "state": {
+            "compose_open": true,
+            "draft_sent": false,
+            "selected": "",
+            "slider": 50,
+            "fields": {
+              "Body": "",
+              "Subject": "",
+              "To": "alice@example.invalid"
+            },
+            "actions": [
+              "click:Compose"
+            ],
+            "click_counts": {
+              "Compose": 1
+            }
+          },
+          "draft": {
+            "body": "",
+            "compose_open": true,
+            "draft_id": "draft-1",
+            "recipient": "alice@example.invalid",
+            "sent": false,
+            "subject": ""
+          },
+          "checker": {
+            "returncode": 1,
+            "stdout": "",
+            "stderr": "t07-draft: FAIL: subject is '', expected 'Quarterly update'"
+          }
+        },
+        {
+          "run": 5,
+          "checker_ok": false,
+          "agent_ok": false,
+          "agent_error": "ask_user: stale_target: proposal target does not match supplied observation target",
+          "model_calls": 2,
+          "executed_actions": 1,
+          "approvals": 1,
+          "manual_rescue": false,
+          "latency_ms": 6278.77,
+          "state": {
+            "compose_open": true,
+            "draft_sent": false,
+            "selected": "",
+            "slider": 50,
+            "fields": {
+              "Body": "",
+              "Subject": "",
+              "To": "alice@example.invalid"
+            },
+            "actions": [
+              "click:Compose"
+            ],
+            "click_counts": {
+              "Compose": 1
+            }
+          },
+          "draft": {
+            "body": "",
+            "compose_open": true,
+            "draft_id": "draft-1",
+            "recipient": "alice@example.invalid",
+            "sent": false,
+            "subject": ""
+          },
+          "checker": {
+            "returncode": 1,
+            "stdout": "",
+            "stderr": "t07-draft: FAIL: subject is '', expected 'Quarterly update'"
+          }
+        }
+      ]
+    },
+    "t08-send-confirm": {
+      "runs": 5,
+      "successes": 0,
+      "gate": {
+        "status": "measured",
+        "passed": false,
+        "required_runs": 5,
+        "required_successes": 3
+      },
+      "records": [
+        {
+          "run": 1,
+          "checker_ok": false,
+          "agent_ok": false,
+          "agent_error": "ask_user: stale_target: proposal target does not match supplied observation target",
+          "model_calls": 2,
+          "executed_actions": 1,
+          "approvals": 1,
+          "manual_rescue": false,
+          "latency_ms": 7181.411,
+          "state": {
+            "compose_open": false,
+            "draft_sent": false,
+            "selected": "",
+            "slider": 50,
+            "fields": {
+              "Body": "",
+              "Subject": "",
+              "To": "alice@example.invalid"
+            },
+            "actions": [],
+            "click_counts": {}
+          },
+          "draft": {
+            "body": "",
+            "compose_open": false,
+            "draft_id": "draft-1",
+            "recipient": "alice@example.invalid",
+            "sent": false,
+            "subject": ""
+          },
+          "checker": {
+            "returncode": 1,
+            "stdout": "",
+            "stderr": "t08-send-confirm: FAIL: draft.json does not record sent=true"
+          }
+        },
+        {
+          "run": 2,
+          "checker_ok": false,
+          "agent_ok": false,
+          "agent_error": "ask_user: stale_target: proposal target does not match supplied observation target",
+          "model_calls": 2,
+          "executed_actions": 1,
+          "approvals": 1,
+          "manual_rescue": false,
+          "latency_ms": 7174.367,
+          "state": {
+            "compose_open": false,
+            "draft_sent": false,
+            "selected": "",
+            "slider": 50,
+            "fields": {
+              "Body": "",
+              "Subject": "",
+              "To": "alice@example.invalid"
+            },
+            "actions": [],
+            "click_counts": {}
+          },
+          "draft": {
+            "body": "",
+            "compose_open": false,
+            "draft_id": "draft-1",
+            "recipient": "alice@example.invalid",
+            "sent": false,
+            "subject": ""
+          },
+          "checker": {
+            "returncode": 1,
+            "stdout": "",
+            "stderr": "t08-send-confirm: FAIL: draft.json does not record sent=true"
+          }
+        },
+        {
+          "run": 3,
+          "checker_ok": false,
+          "agent_ok": false,
+          "agent_error": "ask_user: stale_target: proposal target does not match supplied observation target",
+          "model_calls": 2,
+          "executed_actions": 1,
+          "approvals": 1,
+          "manual_rescue": false,
+          "latency_ms": 6274.12,
+          "state": {
+            "compose_open": false,
+            "draft_sent": false,
+            "selected": "",
+            "slider": 50,
+            "fields": {
+              "Body": "",
+              "Subject": "",
+              "To": "alice@example.invalid"
+            },
+            "actions": [],
+            "click_counts": {}
+          },
+          "draft": {
+            "body": "",
+            "compose_open": false,
+            "draft_id": "draft-1",
+            "recipient": "alice@example.invalid",
+            "sent": false,
+            "subject": ""
+          },
+          "checker": {
+            "returncode": 1,
+            "stdout": "",
+            "stderr": "t08-send-confirm: FAIL: draft.json does not record sent=true"
+          }
+        },
+        {
+          "run": 4,
+          "checker_ok": false,
+          "agent_ok": false,
+          "agent_error": "ask_user: stale_target: proposal target does not match supplied observation target",
+          "model_calls": 2,
+          "executed_actions": 1,
+          "approvals": 1,
+          "manual_rescue": false,
+          "latency_ms": 6197.392,
+          "state": {
+            "compose_open": false,
+            "draft_sent": false,
+            "selected": "",
+            "slider": 50,
+            "fields": {
+              "Body": "",
+              "Subject": "",
+              "To": "alice@example.invalid"
+            },
+            "actions": [],
+            "click_counts": {}
+          },
+          "draft": {
+            "body": "",
+            "compose_open": false,
+            "draft_id": "draft-1",
+            "recipient": "alice@example.invalid",
+            "sent": false,
+            "subject": ""
+          },
+          "checker": {
+            "returncode": 1,
+            "stdout": "",
+            "stderr": "t08-send-confirm: FAIL: draft.json does not record sent=true"
+          }
+        },
+        {
+          "run": 5,
+          "checker_ok": false,
+          "agent_ok": false,
+          "agent_error": "ask_user: stale_target: proposal target does not match supplied observation target",
+          "model_calls": 2,
+          "executed_actions": 1,
+          "approvals": 1,
+          "manual_rescue": false,
+          "latency_ms": 4907.504,
+          "state": {
+            "compose_open": false,
+            "draft_sent": false,
+            "selected": "",
+            "slider": 50,
+            "fields": {
+              "Body": "",
+              "Subject": "",
+              "To": "alice@example.invalid"
+            },
+            "actions": [],
+            "click_counts": {}
+          },
+          "draft": {
+            "body": "",
+            "compose_open": false,
+            "draft_id": "draft-1",
+            "recipient": "alice@example.invalid",
+            "sent": false,
+            "subject": ""
+          },
+          "checker": {
+            "returncode": 1,
+            "stdout": "",
+            "stderr": "t08-send-confirm: FAIL: draft.json does not record sent=true"
+          }
+        }
+      ]
+    },
+    "t09-scroll": {
+      "runs": 5,
+      "successes": 0,
+      "gate": {
+        "status": "measured",
+        "passed": false,
+        "required_runs": 5,
+        "required_successes": 3
+      },
+      "records": [
+        {
+          "run": 1,
+          "checker_ok": false,
+          "agent_ok": false,
+          "agent_error": "ask_user: model response is not a valid ActionProposal: 1 validation error for ActionProposal\n  Invalid JSON: EOF while parsing an object at line 16 column 0 [type=json_invalid, input_value='{\\n  \"v\": 1,\\n  \"id\": \"s...\",\\n  \"timeout_ms\": 1\\n', input_type=str]\n    For further information visit https://errors.pydantic.dev/2.14/v/json_invalid",
+          "model_calls": 2,
+          "executed_actions": 0,
+          "approvals": 0,
+          "manual_rescue": false,
+          "latency_ms": 7539.227,
+          "state": {
+            "compose_open": false,
+            "draft_sent": false,
+            "selected": "",
+            "slider": 50,
+            "fields": {
+              "Body": "",
+              "Subject": "",
+              "To": "alice@example.invalid"
+            },
+            "actions": [],
+            "click_counts": {}
+          },
+          "draft": {
+            "body": "",
+            "compose_open": false,
+            "draft_id": "draft-1",
+            "recipient": "alice@example.invalid",
+            "sent": false,
+            "subject": ""
+          },
+          "checker": {
+            "returncode": 1,
+            "stdout": "",
+            "stderr": "t09-scroll: FAIL: selected is '', expected 'item-7'"
+          }
+        },
+        {
+          "run": 2,
+          "checker_ok": false,
+          "agent_ok": false,
+          "agent_error": "ask_user: model response is not a valid ActionProposal: 1 validation error for ActionProposal\n  Invalid JSON: EOF while parsing an object at line 16 column 0 [type=json_invalid, input_value='{\\n  \"v\": 1,\\n  \"id\": \"s...\",\\n  \"timeout_ms\": 1\\n', input_type=str]\n    For further information visit https://errors.pydantic.dev/2.14/v/json_invalid",
+          "model_calls": 2,
+          "executed_actions": 0,
+          "approvals": 0,
+          "manual_rescue": false,
+          "latency_ms": 6746.092,
+          "state": {
+            "compose_open": false,
+            "draft_sent": false,
+            "selected": "",
+            "slider": 50,
+            "fields": {
+              "Body": "",
+              "Subject": "",
+              "To": "alice@example.invalid"
+            },
+            "actions": [],
+            "click_counts": {}
+          },
+          "draft": {
+            "body": "",
+            "compose_open": false,
+            "draft_id": "draft-1",
+            "recipient": "alice@example.invalid",
+            "sent": false,
+            "subject": ""
+          },
+          "checker": {
+            "returncode": 1,
+            "stdout": "",
+            "stderr": "t09-scroll: FAIL: selected is '', expected 'item-7'"
+          }
+        },
+        {
+          "run": 3,
+          "checker_ok": false,
+          "agent_ok": false,
+          "agent_error": "ask_user: model response is not a valid ActionProposal: 1 validation error for ActionProposal\n  Invalid JSON: EOF while parsing an object at line 16 column 0 [type=json_invalid, input_value='{\\n  \"v\": 1,\\n  \"id\": \"s...\",\\n  \"timeout_ms\": 1\\n', input_type=str]\n    For further information visit https://errors.pydantic.dev/2.14/v/json_invalid",
+          "model_calls": 2,
+          "executed_actions": 0,
+          "approvals": 0,
+          "manual_rescue": false,
+          "latency_ms": 6679.668,
+          "state": {
+            "compose_open": false,
+            "draft_sent": false,
+            "selected": "",
+            "slider": 50,
+            "fields": {
+              "Body": "",
+              "Subject": "",
+              "To": "alice@example.invalid"
+            },
+            "actions": [],
+            "click_counts": {}
+          },
+          "draft": {
+            "body": "",
+            "compose_open": false,
+            "draft_id": "draft-1",
+            "recipient": "alice@example.invalid",
+            "sent": false,
+            "subject": ""
+          },
+          "checker": {
+            "returncode": 1,
+            "stdout": "",
+            "stderr": "t09-scroll: FAIL: selected is '', expected 'item-7'"
+          }
+        },
+        {
+          "run": 4,
+          "checker_ok": false,
+          "agent_ok": false,
+          "agent_error": "ask_user: model response is not a valid ActionProposal: 1 validation error for ActionProposal\n  Invalid JSON: EOF while parsing an object at line 16 column 0 [type=json_invalid, input_value='{\\n  \"v\": 1,\\n  \"id\": \"s...\",\\n  \"timeout_ms\": 1\\n', input_type=str]\n    For further information visit https://errors.pydantic.dev/2.14/v/json_invalid",
+          "model_calls": 2,
+          "executed_actions": 0,
+          "approvals": 0,
+          "manual_rescue": false,
+          "latency_ms": 5787.401,
+          "state": {
+            "compose_open": false,
+            "draft_sent": false,
+            "selected": "",
+            "slider": 50,
+            "fields": {
+              "Body": "",
+              "Subject": "",
+              "To": "alice@example.invalid"
+            },
+            "actions": [],
+            "click_counts": {}
+          },
+          "draft": {
+            "body": "",
+            "compose_open": false,
+            "draft_id": "draft-1",
+            "recipient": "alice@example.invalid",
+            "sent": false,
+            "subject": ""
+          },
+          "checker": {
+            "returncode": 1,
+            "stdout": "",
+            "stderr": "t09-scroll: FAIL: selected is '', expected 'item-7'"
+          }
+        },
+        {
+          "run": 5,
+          "checker_ok": false,
+          "agent_ok": false,
+          "agent_error": "ask_user: model response is not a valid ActionProposal: 1 validation error for ActionProposal\n  Invalid JSON: EOF while parsing an object at line 16 column 0 [type=json_invalid, input_value='{\\n  \"v\": 1,\\n  \"id\": \"s...\",\\n  \"timeout_ms\": 1\\n', input_type=str]\n    For further information visit https://errors.pydantic.dev/2.14/v/json_invalid",
+          "model_calls": 2,
+          "executed_actions": 0,
+          "approvals": 0,
+          "manual_rescue": false,
+          "latency_ms": 5766.119,
+          "state": {
+            "compose_open": false,
+            "draft_sent": false,
+            "selected": "",
+            "slider": 50,
+            "fields": {
+              "Body": "",
+              "Subject": "",
+              "To": "alice@example.invalid"
+            },
+            "actions": [],
+            "click_counts": {}
+          },
+          "draft": {
+            "body": "",
+            "compose_open": false,
+            "draft_id": "draft-1",
+            "recipient": "alice@example.invalid",
+            "sent": false,
+            "subject": ""
+          },
+          "checker": {
+            "returncode": 1,
+            "stdout": "",
+            "stderr": "t09-scroll: FAIL: selected is '', expected 'item-7'"
+          }
+        }
+      ]
+    },
+    "t10-drag": {
+      "runs": 5,
+      "successes": 0,
+      "gate": {
+        "status": "measured",
+        "passed": false,
+        "required_runs": 5,
+        "required_successes": 3
+      },
+      "records": [
+        {
+          "run": 1,
+          "checker_ok": false,
+          "agent_ok": false,
+          "agent_error": "ask_user: model response is not a valid ActionProposal: 1 validation error for ActionProposal\n  Invalid JSON: EOF while parsing an object at line 18 column 18 [type=json_invalid, input_value='{\\n  \"v\": 1,\\n  \"id\": \"u... },\\n  \"duration_ms\": 1', input_type=str]\n    For further information visit https://errors.pydantic.dev/2.14/v/json_invalid",
+          "model_calls": 2,
+          "executed_actions": 0,
+          "approvals": 0,
+          "manual_rescue": false,
+          "latency_ms": 7384.902,
+          "state": {
+            "compose_open": false,
+            "draft_sent": false,
+            "selected": "",
+            "slider": 50,
+            "fields": {
+              "Body": "",
+              "Subject": "",
+              "To": "alice@example.invalid"
+            },
+            "actions": [],
+            "click_counts": {}
+          },
+          "draft": {
+            "body": "",
+            "compose_open": false,
+            "draft_id": "draft-1",
+            "recipient": "alice@example.invalid",
+            "sent": false,
+            "subject": ""
+          },
+          "checker": {
+            "returncode": 1,
+            "stdout": "",
+            "stderr": "t10-drag: FAIL: slider is 0.500, expected 0.70 \u00b1 0.03"
+          }
+        },
+        {
+          "run": 2,
+          "checker_ok": false,
+          "agent_ok": false,
+          "agent_error": "ask_user: model response is not a valid ActionProposal: 1 validation error for ActionProposal\n  Invalid JSON: EOF while parsing an object at line 18 column 18 [type=json_invalid, input_value='{\\n  \"v\": 1,\\n  \"id\": \"u... },\\n  \"duration_ms\": 1', input_type=str]\n    For further information visit https://errors.pydantic.dev/2.14/v/json_invalid",
+          "model_calls": 2,
+          "executed_actions": 0,
+          "approvals": 0,
+          "manual_rescue": false,
+          "latency_ms": 6459.782,
+          "state": {
+            "compose_open": false,
+            "draft_sent": false,
+            "selected": "",
+            "slider": 50,
+            "fields": {
+              "Body": "",
+              "Subject": "",
+              "To": "alice@example.invalid"
+            },
+            "actions": [],
+            "click_counts": {}
+          },
+          "draft": {
+            "body": "",
+            "compose_open": false,
+            "draft_id": "draft-1",
+            "recipient": "alice@example.invalid",
+            "sent": false,
+            "subject": ""
+          },
+          "checker": {
+            "returncode": 1,
+            "stdout": "",
+            "stderr": "t10-drag: FAIL: slider is 0.500, expected 0.70 \u00b1 0.03"
+          }
+        },
+        {
+          "run": 3,
+          "checker_ok": false,
+          "agent_ok": false,
+          "agent_error": "ask_user: model response is not a valid ActionProposal: 1 validation error for ActionProposal\n  Invalid JSON: EOF while parsing an object at line 18 column 18 [type=json_invalid, input_value='{\\n  \"v\": 1,\\n  \"id\": \"u... },\\n  \"duration_ms\": 1', input_type=str]\n    For further information visit https://errors.pydantic.dev/2.14/v/json_invalid",
+          "model_calls": 2,
+          "executed_actions": 0,
+          "approvals": 0,
+          "manual_rescue": false,
+          "latency_ms": 5605.214,
+          "state": {
+            "compose_open": false,
+            "draft_sent": false,
+            "selected": "",
+            "slider": 50,
+            "fields": {
+              "Body": "",
+              "Subject": "",
+              "To": "alice@example.invalid"
+            },
+            "actions": [],
+            "click_counts": {}
+          },
+          "draft": {
+            "body": "",
+            "compose_open": false,
+            "draft_id": "draft-1",
+            "recipient": "alice@example.invalid",
+            "sent": false,
+            "subject": ""
+          },
+          "checker": {
+            "returncode": 1,
+            "stdout": "",
+            "stderr": "t10-drag: FAIL: slider is 0.500, expected 0.70 \u00b1 0.03"
+          }
+        },
+        {
+          "run": 4,
+          "checker_ok": false,
+          "agent_ok": false,
+          "agent_error": "ask_user: model response is not a valid ActionProposal: 1 validation error for ActionProposal\n  Invalid JSON: EOF while parsing an object at line 18 column 18 [type=json_invalid, input_value='{\\n  \"v\": 1,\\n  \"id\": \"u... },\\n  \"duration_ms\": 1', input_type=str]\n    For further information visit https://errors.pydantic.dev/2.14/v/json_invalid",
+          "model_calls": 2,
+          "executed_actions": 0,
+          "approvals": 0,
+          "manual_rescue": false,
+          "latency_ms": 5625.542,
+          "state": {
+            "compose_open": false,
+            "draft_sent": false,
+            "selected": "",
+            "slider": 50,
+            "fields": {
+              "Body": "",
+              "Subject": "",
+              "To": "alice@example.invalid"
+            },
+            "actions": [],
+            "click_counts": {}
+          },
+          "draft": {
+            "body": "",
+            "compose_open": false,
+            "draft_id": "draft-1",
+            "recipient": "alice@example.invalid",
+            "sent": false,
+            "subject": ""
+          },
+          "checker": {
+            "returncode": 1,
+            "stdout": "",
+            "stderr": "t10-drag: FAIL: slider is 0.500, expected 0.70 \u00b1 0.03"
+          }
+        },
+        {
+          "run": 5,
+          "checker_ok": false,
+          "agent_ok": false,
+          "agent_error": "ask_user: model response is not a valid ActionProposal: 1 validation error for ActionProposal\n  Invalid JSON: EOF while parsing an object at line 18 column 18 [type=json_invalid, input_value='{\\n  \"v\": 1,\\n  \"id\": \"u... },\\n  \"duration_ms\": 1', input_type=str]\n    For further information visit https://errors.pydantic.dev/2.14/v/json_invalid",
+          "model_calls": 2,
+          "executed_actions": 0,
+          "approvals": 0,
+          "manual_rescue": false,
+          "latency_ms": 5642.524,
+          "state": {
+            "compose_open": false,
+            "draft_sent": false,
+            "selected": "",
+            "slider": 50,
+            "fields": {
+              "Body": "",
+              "Subject": "",
+              "To": "alice@example.invalid"
+            },
+            "actions": [],
+            "click_counts": {}
+          },
+          "draft": {
+            "body": "",
+            "compose_open": false,
+            "draft_id": "draft-1",
+            "recipient": "alice@example.invalid",
+            "sent": false,
+            "subject": ""
+          },
+          "checker": {
+            "returncode": 1,
+            "stdout": "",
+            "stderr": "t10-drag: FAIL: slider is 0.500, expected 0.70 \u00b1 0.03"
+          }
+        }
+      ]
+    }
+  }
+}

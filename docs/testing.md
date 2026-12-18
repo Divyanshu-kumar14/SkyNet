@@ -738,12 +738,31 @@ clean live GPU re-verification ran against the isolated Jedi `llama-server`:
   `MODEL.md`, and `~/skynet-grounding-100` contains locally generated Firefox
   kiosk pages rather than 100 consented personal-app screens, so the Phase 2
   personal-app grounding gate remains unverified.
-- **Fallback readiness:** `./scripts/check-model --model qwen3-vl-4b-instruct
-  --models-dir ~/skynet-vlm-bench/models --llama-server
-  ~/skynet-vlm-bench/bin/llama-b13368/llama-server` exits `1` (`3/4` checks):
-  `Qwen3VL-4B-Instruct-Q4_K_M.gguf` is present, while the pinned
-  `mmproj-Qwen3VL-4B-Instruct-F16.gguf` is missing (the directory holds
-  `mmproj-Qwen3VL-4B-Instruct-Q8_0.gguf` instead).
+- **Fallback comparison (`qwen3-vl-4b-instruct`):** After `./scripts/fetch-model
+  --model qwen3-vl-4b-instruct --models-dir ~/skynet-vlm-bench/models --yes`
+  downloaded pinned `mmproj-Qwen3VL-4B-Instruct-F16.gguf` (`836180256` bytes)
+  and `./scripts/check-model` passed `4/4`, the same grounding and 5-run T06–T10
+  benchmarks ran cleanly on commit `5b3f583` (`4725 MiB` loaded VRAM):
+  - Grounding (`results/grounding-qwen3-vl-firefox100.json`, exit `1`, peak VRAM
+    `4839 MiB`): `full_screen = 149/200` (`0.745`; `720p` `66/100`, `1024p`
+    `83/100`), `crop_only = 59/100` (`0.590`), `icon = 55/75` (`0.733`),
+    `menu = 48/75` (`0.640`), `small = 48/75` (`0.640`), `text = 57/75` (`0.760`),
+    `10` invalid predictions, `p50 = 3349.251 ms`, `p95 = 3616.507 ms`.
+  - Visual tasks (`results/phase2-qwen3-vl-runs.json`, peak VRAM `4845 MiB`):
+    **T06 `4/5`** (1 run failed `stale_target`), **T07 `0/5`** (clicked Compose,
+    then step 2 failed `stale_target: proposal target does not match supplied
+    observation target`), **T08 `0/5`** (step 1 missed Send, step 2 failed
+    `stale_target`), **T09 `0/5`** and **T10 `0/5`** (pretty-printed JSON Schema
+    output truncated mid-object at `max_tokens=120`, failing JSON validation).
+  - Under the `MODEL.md` / `IMPLEMENTATION.md` paired decision rule (`alternative −
+    baseline`), Qwen3-VL-4B fails both non-inferiority bounds (`-24.0 pp` success,
+    5-suite paired bootstrap 1-sided 95% lower `-32.00 pp` vs `> -5 pp`;
+    `+60.71%` relative p95 task latency, 5-suite 1-sided 95% upper `+99.13%` vs
+    `< +10%`), misses both grounding accuracy gates, and uses `4845 MiB` VRAM.
+    **Retain the `jedi-3b-1080p` baseline**; improving T07/T09/T10 and `< 1500 ms`
+    p50 requires either tighter single-step Jedi loop/prompt tuning or testing a
+    distinct candidate/split planner-grounder (`<= 5.5 GB` total VRAM) under the
+    same paired comparison rule.
 
 Click-loop p50/p95 over 200 actions and the 30-minute VRAM high-water soak are
 also not measured (`4019 MiB` peak sampled during T06–T10). Phase 2 therefore

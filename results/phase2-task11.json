@@ -121,15 +121,98 @@
     },
     "fallback_model_readiness": {
       "model_id": "qwen3-vl-4b-instruct",
-      "status": "not_ready",
-      "checks_passed": 3,
+      "status": "ready",
+      "checks_passed": 4,
       "checks_total": 4,
-      "missing_pinned_artifact": "mmproj-Qwen3VL-4B-Instruct-F16.gguf",
+      "missing_pinned_artifact": null,
       "present_artifacts": [
         "Qwen3VL-4B-Instruct-Q4_K_M.gguf",
-        "mmproj-Qwen3VL-4B-Instruct-Q8_0.gguf"
+        "mmproj-Qwen3VL-4B-Instruct-F16.gguf"
       ],
-      "note": "./scripts/check-model --model qwen3-vl-4b-instruct fails (3/4) because ~/skynet-vlm-bench/models holds mmproj-Qwen3VL-4B-Instruct-Q8_0.gguf instead of pinned mmproj-Qwen3VL-4B-Instruct-F16.gguf."
+      "note": "./scripts/fetch-model --model qwen3-vl-4b-instruct downloaded and verified mmproj-Qwen3VL-4B-Instruct-F16.gguf (836180256 bytes); ./scripts/check-model passes 4/4."
+    },
+    "qwen3_vl_4b_fallback_comparison": {
+      "status": "measured_inferior_retain_baseline",
+      "model_id": "qwen3-vl-4b-instruct",
+      "baseline_model_id": "jedi-3b-1080p",
+      "decision": "retain_baseline_jedi",
+      "non_inferior_latency": false,
+      "non_inferior_success": false,
+      "superior_latency": false,
+      "superior_success": false,
+      "grounding": {
+        "report": "results/grounding-qwen3-vl-firefox100.json",
+        "full_screen_accuracy": 0.745,
+        "full_screen_hits": 149,
+        "full_screen_total": 200,
+        "mode_720p_accuracy": 0.66,
+        "mode_1024p_accuracy": 0.83,
+        "crop_only_accuracy": 0.59,
+        "crop_only_hits": 59,
+        "crop_only_total": 100,
+        "categories_accuracy": {
+          "text": 0.76,
+          "icon": 0.733333,
+          "menu": 0.64,
+          "small": 0.64
+        },
+        "invalid_predictions": 10,
+        "thresholds_met": false,
+        "model_decision_n": 290,
+        "model_decision_p50_ms": 3349.251,
+        "model_decision_p95_ms": 3616.507,
+        "vram_loaded_mib": 4725,
+        "vram_peak_sampled_mib": 4839
+      },
+      "t06_t10_runs": {
+        "report": "results/phase2-qwen3-vl-runs.json",
+        "vram_peak_sampled_mib": 4845,
+        "results": {
+          "t06-compose": {
+            "successes": 4,
+            "runs": 5,
+            "passed": true
+          },
+          "t07-draft": {
+            "successes": 0,
+            "runs": 5,
+            "passed": false
+          },
+          "t08-send-confirm": {
+            "successes": 0,
+            "runs": 5,
+            "passed": false
+          },
+          "t09-scroll": {
+            "successes": 0,
+            "runs": 5,
+            "passed": false
+          },
+          "t10-drag": {
+            "successes": 0,
+            "runs": 5,
+            "passed": false
+          }
+        },
+        "baseline_overall_success": 0.4,
+        "alternative_overall_success": 0.16,
+        "baseline_p50_ms": 2988.135,
+        "baseline_p95_ms": 4595.085,
+        "alternative_p50_ms": 5766.119,
+        "alternative_p95_ms": 7384.902,
+        "success_diff_pp": -24.0,
+        "relative_p95_latency_diff_pct": 60.71,
+        "bootstrap_resamples": 10000,
+        "suite_5_paired_bootstrap": {
+          "success_diff_one_sided_95_lower_pp": -32.0,
+          "relative_p95_one_sided_95_upper_pct": 99.13
+        },
+        "run_25_paired_bootstrap": {
+          "success_diff_one_sided_95_lower_pp": -40.0,
+          "relative_p95_one_sided_95_upper_pct": 103.66
+        }
+      },
+      "note": "Under IMPLEMENTATION.md/MODEL.md (alternative - baseline, thresholds > -5 pp and < +10%), qwen3-vl-4b-instruct fails both non-inferiority gates and grounding thresholds while peaking at 4845 MiB VRAM; retain jedi-3b-1080p baseline."
     },
     "task10_model_smoke": {
       "status": "measured",
@@ -164,13 +247,13 @@
       },
       {
         "command": "./scripts/test-session --timeout 240 -- ./scripts/test-capture",
-        "detail": "release strict_perf pass: window p95=18.085 ms, monitor p95=15.953 ms (<20 ms)",
-        "status": "pass"
+        "detail": "7218fab release strict_perf passed when unoccluded (17:25: window p95=18.085 ms, monitor p95=15.953 ms); 18:19 re-runs timed out during toplevel copy while Brave occluded unpinned host workspace 1",
+        "status": "flaky_host_occlusion"
       },
       {
         "command": "./scripts/test-session --timeout 300 -- ./scripts/test-input",
-        "detail": "100 pts p95=0.5999 px, mid_drag_cancel=0.508 ms, max_typing_cancel=0.261 ms",
-        "status": "pass"
+        "detail": "18:19 run 1 failed intermittent wayland_error; re-run passed (100 pts p95=0.5999 px, mid_drag_cancel=0.304 ms, max_typing_cancel=0.173 ms)",
+        "status": "pass_on_rerun"
       },
       {
         "command": "./scripts/test-session --timeout 400 -- ./scripts/test-stop",
@@ -214,14 +297,24 @@
       },
       {
         "command": "./scripts/check-model --model qwen3-vl-4b-instruct --models-dir ~/skynet-vlm-bench/models --llama-server ~/skynet-vlm-bench/bin/llama-b13368/llama-server",
-        "status": "fail",
-        "detail": "3/4 checks passed; missing pinned mmproj-Qwen3VL-4B-Instruct-F16.gguf (mmproj-Qwen3VL-4B-Instruct-Q8_0.gguf present)"
+        "status": "pass",
+        "detail": "4 checks passed after ./scripts/fetch-model downloaded pinned mmproj-Qwen3VL-4B-Instruct-F16.gguf (836180256 bytes)"
+      },
+      {
+        "command": "./scripts/bench-models --grounding --consent --model qwen3-vl-4b-instruct --labels ~/skynet-grounding-100/labels.json --images-dir ~/skynet-grounding-100 --model-socket /home/rtx/github/SkyNet/.skynet-test-llama.sock --out results/grounding-qwen3-vl-firefox100.json",
+        "status": "measured_miss",
+        "detail": "exit 1: full_screen 149/200 (0.745 < 0.80), crop_only 59/100 (0.59 < 0.92), 10 invalid_predictions, p50=3349.251 ms, p95=3616.507 ms, peak VRAM 4839 MiB"
+      },
+      {
+        "command": "./scripts/test-session task runs T06-T10 (5 each) with local Qwen3-VL-4B fallback on 5b3f583",
+        "status": "measured_miss",
+        "detail": "T06 4/5, T07 0/5, T08 0/5, T09 0/5, T10 0/5 (4/25 vs Jedi 10/25); peak VRAM 4845 MiB; see results/phase2-qwen3-vl-runs.json"
       }
     ],
     "measured": "2026-12-18"
   },
   "measured": "2026-12-18",
-  "reason": "Clean 7218fab GPU re-verification measured 300/300 grounding on 100 local generated Firefox kiosk screens (100% full-screen, 100% crop-only), but missed the Phase 2 exit gates: model decision p50 is 2298.072 ms (>1500 ms target), T06/T08 pass (5/5) while T07/T09/T10 miss (0/5), the grounding dataset uses generated local pages rather than 100 consented personal-app screens, 200-action click-loop latency and 30-min VRAM soak remain unmeasured, and Qwen3-VL-4B fallback artifacts are incomplete (missing pinned F16 mmproj; Q8_0 present).",
+  "reason": "Clean GPU benchmarks measured both pinned models: Jedi-3B-1080p achieved 300/300 grounding on 100 local generated Firefox kiosk screens (p50=2298.072 ms > 1500 ms target) and 10/25 on T06-T10 (T06/T08 5/5, T07/T09/T10 0/5, peak VRAM 4019 MiB). Pinned fallback Qwen3-VL-4B-Instruct missed both grounding gates (149/200 full-screen, 59/100 crop-only, p50=3349.251 ms) and regressed on T06-T10 (4/25: T06 4/5, T07-T10 0/5; peak VRAM 4845 MiB), failing paired non-inferiority (-24.0 pp success, +60.71% p95 latency) — retain Jedi baseline. Phase 2 remains a miss because T07/T09/T10 miss, grounding p50 exceeds 1500 ms, the grounding dataset uses generated local pages rather than 100 consented personal-app screens, and 200-action click-loop latency and 30-min VRAM soak remain unmeasured.",
   "status": "miss",
   "task": 11
 }
