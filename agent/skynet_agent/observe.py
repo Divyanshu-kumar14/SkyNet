@@ -233,6 +233,13 @@ class ImageBuffer:
         total = first.width * first.height
         return changed / total if total else 0.0
 
+    def identical(self, other: ImageBuffer) -> bool:
+        """True only when every RGB pixel is identical (used for safe rebinding)."""
+
+        if (self.width, self.height) != (other.width, other.height):
+            return False
+        return self._to_pil().convert("RGB").tobytes() == other._to_pil().convert("RGB").tobytes()
+
 
 @dataclass(frozen=True)
 class ObservationPacket:

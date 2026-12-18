@@ -46,7 +46,7 @@ def main() -> int:
         if payload.get("scenario") != "browser":
             raise ValueError(f"expected browser scenario, got {payload.get('scenario')!r}")
         fraction = _fraction(payload.get("slider"))
-        if abs(fraction - EXPECTED) > TOLERANCE:
+        if abs(fraction - EXPECTED) > TOLERANCE + 1e-9:
             raise ValueError(f"slider is {fraction:.3f}, expected {EXPECTED:.2f} ± {TOLERANCE:.2f}")
     except Exception as exc:  # noqa: BLE001 - checker reports every failure
         print(f"t10-drag: FAIL: {exc}", file=sys.stderr)

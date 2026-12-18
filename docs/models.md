@@ -224,7 +224,12 @@ using a fake UDS llama.cpp HTTP server. Host-lane probes with `systemd-run
 the shared runtime Unix socket remains reachable for all three service units;
 the check also rejects units that lose their isolation declaration.
 
-Real Jedi-3B-1080p GPU inference is not measured in `results/model-smoke.json`
-yet: it requires explicit consent to download roughly 3.27 GB of pinned weights
-and build/run the CUDA `llama.cpp` runtime. No cold/warm TTFT, decode rate, or
-VRAM high-water numbers are claimed until that run happens.
+Real Jedi-3B-1080p GPU smoke was measured on 2026-12-18 through the
+constrained `AgentService` with the verified local artifacts and pinned runtime:
+cold client latency 2630.5 ms, warm client latency 603.6 ms, decode about
+72–73 tok/s, peak sampled GPU memory 4011 MiB on the RTX 3050 6GB, with a valid
+click proposal on a synthetic fixture screen. Details are in
+`results/model-smoke.json`; this is not a 30-minute high-water soak. The
+five-task visual gate and 100-consented-screen grounding gate are recorded
+separately in `results/phase2-task11.json` and `results/phase2-task11-runs.json`
+(the task gate missed: T06/T08 5/5, T07/T09/T10 0/5).

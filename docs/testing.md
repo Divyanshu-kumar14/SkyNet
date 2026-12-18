@@ -630,10 +630,17 @@ documents the pinned default and fallback manifests, explicit fetch flow,
 runtime build/package steps, systemd isolation unit, client contract, and the
 agent `agent.propose` IPC operation.
 
-Real Jedi-3B-1080p GPU inference (cold/warm TTFT, decode rate, and
-weights/projector/KV/CUDA high-water VRAM) is recorded as `not_measured` in
-`results/model-smoke.json`: it requires explicit consent to download ~3.27 GB
-of pinned weights and build/run the pinned CUDA `llama.cpp` runtime.
+Real Jedi-3B-1080p GPU inference was measured on 2026-12-18 with the verified
+local artifacts at `~/skynet-vlm-bench/jedi` and pinned runtime
+`~/skynet-vlm-bench/bin/llama-b13368/llama-server` on the RTX 3050 6GB, using
+a local synthetic `browser.png` fixture (1600x1000) through the constrained
+`AgentService` `agent.propose` socket (not a real desktop capture). The
+proposal was a valid `click` at normalized `(0.8651, 0.0727)` inside the
+labelled Sign-in button: cold client latency 2630.5 ms (server prompt eval
+1916.6 ms, decode 72.3 tok/s), warm client latency 603.6 ms (prompt eval cache
+14.3 ms, decode 73.3 tok/s), baseline/peak sampled GPU memory 3941/4011 MiB.
+The raw record is in `results/model-smoke.json`; KV/CUDA memory is not
+separately exposed by these logs, and no 30-minute soak was run.
 
 ## Observation, verification, and visual task checks (Task 11)
 
@@ -662,7 +669,10 @@ The visual path keeps routine observations in memory:
   `ActionProposal` schema, exact `typed_target`/observation sequence and fresh
   context before daemon dispatch. Model `confidence` is preserved only as
   uncalibrated metadata; model proposals cannot declare trusted `adapter.*`
-  actions; stale targets/frames never reach `action.propose`.
+  actions. A changed screen or target identity is rejected as stale; only when
+  continuous capture advances the sequence for a pixel-identical frame and
+  same target identity may the agent rebind the target sequence after
+  revalidating the fresh frame.
 - `verify.py` exposes `Expect = WindowClass | TitleContains | Workspace |
   FixtureState | FrameStable` and `Verifier.check(receipt, fresh_observation,
   fixture_state) -> Verified|Mismatch|Unknown`. Deterministic state predicates
@@ -674,9 +684,11 @@ The visual path keeps routine observations in memory:
   validate → daemon policy → execute → fresh verify → retry once/ask`. Stop
   during model inference cancels the request before dispatch; confirmation
   pending returns a separate non-success result; retries are limited to one
-  before returning `needs_user`/`ask_user`. `AgentSession` and `AgentService`
-  route `fallback_vision` instructions through this loop; a fresh fixture-state
-  provider reads `state.json` when `SKYNET_FIXTURE_STATE_DIR` is set.
+  before returning `needs_user`/`ask_user`. While a slow model call runs, the
+  loop sends daemon heartbeats so the 2 s agent watchdog is not falsely
+  tripped. `AgentSession` and `AgentService` route `fallback_vision`
+  instructions through this loop; a fresh fixture-state provider reads
+  `state.json` when `SKYNET_FIXTURE_STATE_DIR` is set.
 - `crates/skynetd/src/image.rs` provides bounded in-memory BGRA
   resize/crop/change-fraction helpers; `capture` delegates its fit/downscale
   paths to this module.
@@ -694,10 +706,26 @@ deterministic regions, and scores per-category text/icon/menu/small accuracy at
 manifests, percentile/gate logic, task packages and grounding invariants.
 
 **Measured status:** the unit/self-test lane above runs without a GPU or
-consented screen dataset. Real Phase 2 GPU gates (T06–T10 ≥3/5 unattended,
-100-screen grounding thresholds, click-loop/model latency, and 30-minute VRAM
-high-water) are **not measured** and Phase 2 remains explicitly unverified in
-`results/phase2-task11.json`: running them requires explicit consent for the
-local pinned model plus 100 consented screenshots. `scripts/bench-models` and
-`scripts/label-grounding` refuse to claim results without those inputs
-(`--consent` is required before invoking a local model).
+consented screen dataset. The real GPU smoke is measured in
+`results/model-smoke.json` as recorded above. The five-run T06–T10 fixture
+task check (`scripts/test-session` with nested Hyprland, fixture browser,
+daemon, constrained agent service, and the local Jedi server) was also run on
+2026-12-18: **T06 5/5 and T08 5/5 passed** (required raw-input confirmations
+were approved by the test-only independent actor wrapper, reported separately
+from state checks); **T07 0/5, T09 0/5, and T10 0/5** missed. Raw task results
+are in `results/phase2-task11-runs.json`. T10's earlier 2/5 observation with
+slider 0.73 exposed a float-tolerance bug in `check.py`, now fixed; the fresh
+corrected batch is 0/5. The misses are recorded without relaxing thresholds:
+the baseline model failed to emit a single valid tool call for the multi-step
+typing instruction (T07), clicked visible item-3 instead of scrolling to
+item-7 (T09), and emitted malformed/no tool calls or the wrong slider position
+(T10). Alternative/architecture work is still required.
+
+The 100-screen consented grounding gate remains **not measured**: no 100
+explicitly consented user-app screenshots were available, and synthetic
+fixtures are not a substitute. Click-loop p50/p95 over 200 actions and the
+30-minute VRAM high-water are also not measured (only the short smoke above
+was sampled). Phase 2 is therefore explicitly **unverified** in
+`results/phase2-task11.json`, with the task miss recorded. `scripts/bench-models`
+and `scripts/label-grounding` refuse to claim gate results without those
+inputs (`--consent` is required before invoking a local model).

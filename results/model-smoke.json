@@ -1,7 +1,7 @@
 {
   "task": 10,
   "measured": "2026-12-18",
-  "status": "not_measured",
+  "status": "measured",
   "model": {
     "id": "jedi-3b-1080p",
     "repo": "lmstudio-community/Jedi-3B-1080p-GGUF",
@@ -15,18 +15,83 @@
     "prompt_convention": "jedi-3b-1080p"
   },
   "smoke": {
-    "status": "not_measured",
-    "reason": "Real Jedi-3B-1080p GPU smoke requires explicit developer consent to download ~3.27 GB of pinned weights and build/run the pinned CUDA llama.cpp runtime. No SkyNet GPU inference was run on this unconsented machine.",
-    "image": null,
-    "proposal": null,
-    "cold_ttft_ms": null,
-    "warm_ttft_ms": null,
-    "decode_tokens_per_second": null,
+    "status": "measured",
+    "reason": "Measured through constrained AgentService -> VLMClient -> local pinned Jedi llama-server UDS with verified local artifacts on RTX 3050 6GB; synthetic fixture browser screenshot only, no real desktop capture.",
+    "image": {
+      "path": "/home/rtx/skynet-vlm-bench/fixtures/browser.png",
+      "width": 1600,
+      "height": 1000,
+      "bytes": 40721,
+      "sha256": "ca6d86aaaf5bc3ad49bc9296f43540eb7d9c683017cfb36ddaa09890a41b4291"
+    },
+    "proposal": {
+      "action": "click",
+      "x": 0.8650793650793651,
+      "y": 0.07270408163265306,
+      "button": "left",
+      "count": 1,
+      "effect": "unknown",
+      "timeout_ms": 1500,
+      "target": {
+        "kind": "window",
+        "address": "0xsmoke",
+        "observation_seq": 1
+      }
+    },
+    "cold_latency_ms": 2630.513,
+    "warm_latency_ms": 603.603,
+    "cold_ttft_prompt_eval_ms": 1916.64,
+    "warm_ttft_prompt_eval_ms": 14.33,
+    "cold_decode_tokens_per_second": 72.28,
+    "warm_decode_tokens_per_second": 73.31,
+    "timings_ms": {
+      "cold": {
+        "task": "0",
+        "prompt eval time": {
+          "ms": 1916.64,
+          "tokens": 1668
+        },
+        "eval time": {
+          "ms": 484.2,
+          "tokens": 35
+        },
+        "total time": {
+          "ms": 2400.85,
+          "tokens": 1703
+        },
+        "client_latency_ms": 2630.513,
+        "prompt_tokens_per_second": 870.27,
+        "decode_tokens_per_second": 72.28,
+        "label": "cold"
+      },
+      "warm": {
+        "task": "37",
+        "prompt eval time": {
+          "ms": 14.33,
+          "tokens": 1
+        },
+        "eval time": {
+          "ms": 477.43,
+          "tokens": 35
+        },
+        "total time": {
+          "ms": 491.75,
+          "tokens": 36
+        },
+        "client_latency_ms": 603.603,
+        "prompt_tokens_per_second": 69.78,
+        "decode_tokens_per_second": 73.31,
+        "label": "warm"
+      }
+    },
     "memory_high_water_mb": {
-      "weights": null,
-      "projector": null,
+      "weights": 1840.5,
+      "projector": 1276.4,
       "kv_cache": null,
-      "cuda_runtime": null
+      "cuda_runtime": null,
+      "total_peak_sampled": 4011,
+      "baseline_after_load": 3941,
+      "note": "weights/projector are artifact sizes; total peak is nvidia-smi sampled GPU memory during constrained agent service calls; KV/CUDA breakdown not separately exposed by llama-server logs"
     },
     "errors": []
   },
@@ -81,14 +146,21 @@
         "proxy_configured": true,
         "proxy_tcp": true,
         "unix": true,
-        "interfaces": ["enp3s0", "lo", "tailscale0", "wlp0s20f3"]
+        "interfaces": [
+          "enp3s0",
+          "lo",
+          "tailscale0",
+          "wlp0s20f3"
+        ]
       },
       "sandboxed": {
         "host_tcp": false,
         "proxy_configured": true,
         "proxy_tcp": false,
         "unix": true,
-        "interfaces": ["lo"]
+        "interfaces": [
+          "lo"
+        ]
       },
       "ok": true
     },
@@ -100,14 +172,21 @@
         "proxy_configured": true,
         "proxy_tcp": true,
         "unix": true,
-        "interfaces": ["enp3s0", "lo", "tailscale0", "wlp0s20f3"]
+        "interfaces": [
+          "enp3s0",
+          "lo",
+          "tailscale0",
+          "wlp0s20f3"
+        ]
       },
       "sandboxed": {
         "host_tcp": false,
         "proxy_configured": true,
         "proxy_tcp": false,
         "unix": true,
-        "interfaces": ["lo"]
+        "interfaces": [
+          "lo"
+        ]
       },
       "ok": true
     },
@@ -119,14 +198,24 @@
         "proxy_configured": true,
         "proxy_tcp": true,
         "unix": true,
-        "interfaces": ["enp3s0", "lo", "tailscale0", "wlp0s20f3"]
+        "interfaces": [
+          "enp3s0",
+          "lo",
+          "tailscale0",
+          "wlp0s20f3"
+        ]
       },
       "sandboxed": {
         "host_tcp": false,
         "proxy_configured": true,
         "proxy_tcp": false,
         "unix": true,
-        "interfaces": ["enp3s0", "lo", "tailscale0", "wlp0s20f3"]
+        "interfaces": [
+          "enp3s0",
+          "lo",
+          "tailscale0",
+          "wlp0s20f3"
+        ]
       },
       "ok": true
     }

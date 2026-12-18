@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+import io
 import threading
 import time
 from collections.abc import Callable, Mapping, Sequence
@@ -21,7 +22,7 @@ from skynet_agent.decide import (
     await_model_cancellable,
 )
 from skynet_agent.models.base import ModelCancelledError, ModelError
-from skynet_agent.observe import ObservationPacket
+from skynet_agent.observe import ImageBuffer, ObservationPacket, extract_observation_target
 from skynet_agent.router import Router
 from skynet_agent.verify import (
     ActionReceipt,
@@ -165,6 +166,23 @@ class VisualLoop:
             except Exception:
                 pass
 
+    def _start_heartbeat(self) -> tuple[threading.Event, threading.Thread] | None:
+        heartbeat = getattr(self._daemon, "heartbeat", None)
+        if not callable(heartbeat):
+            return None
+        stop = threading.Event()
+
+        def beat() -> None:
+            while not stop.wait(0.7):
+                try:
+                    heartbeat()
+                except Exception:
+                    return
+
+        thread = threading.Thread(target=beat, name="skynet-agent-heartbeat", daemon=True)
+        thread.start()
+        return stop, thread
+
     def _call_visual_model(
         self,
         packet: ObservationPacket,
@@ -175,6 +193,7 @@ class VisualLoop:
     ) -> ValidatedDecision:
         prepared = self._decider.prepare(packet, instruction=instruction, history=history)
         started = time.monotonic()
+        heartbeat = self._start_heartbeat()
 
         async def run() -> Any:
             output = await await_model_cancellable(
@@ -184,7 +203,12 @@ class VisualLoop:
             )
             return output
 
-        output = _run_awaitable(run())
+        try:
+            output = _run_awaitable(run())
+        finally:
+            if heartbeat is not None:
+                heartbeat[0].set()
+                heartbeat[1].join(timeout=1.0)
         latency_ms = (time.monotonic() - started) * 1000.0
         return self._decider.validate(
             packet,
@@ -192,6 +216,79 @@ class VisualLoop:
             latency_ms=latency_ms,
             retries=attempt,
         )
+
+    @staticmethod
+    def _images_identical(first: Any, second: Any) -> bool:
+        if first is second:
+            return True
+        if isinstance(first, ImageBuffer) and isinstance(second, ImageBuffer):
+            return first.identical(second)
+        if isinstance(first, bytes) and isinstance(second, bytes):
+            return first == second
+        try:
+            from PIL import Image
+
+            with Image.open(io.BytesIO(first if isinstance(first, bytes) else b"")) as a:
+                with Image.open(io.BytesIO(second if isinstance(second, bytes) else b"")) as b:
+                    return a.convert("RGB").tobytes() == b.convert("RGB").tobytes()
+        except Exception:
+            return False
+
+    def _refresh_identical_observation(
+        self,
+        packet: ObservationPacket,
+        probe: Callable[[], dict[str, Any]],
+    ) -> ObservationPacket | None:
+        """Rebind a proposal only when a newer frame is pixel-identical and same target.
+
+        Continuous capture advances observation sequence numbers even while the
+        screen is unchanged. Refreshing the target sequence is only safe after
+        proving the newer frame has the same target identity and exact pixels;
+        any real change returns None and remains a stale rejection.
+        """
+
+        for _ in range(8):
+            try:
+                fresh_observation = self._observer.fresh(packet)
+            except Exception:
+                return None
+            if not isinstance(fresh_observation, ObservationPacket):
+                self._release(fresh_observation)
+                return None
+            if fresh_observation.target.observation_seq <= packet.target.observation_seq:
+                self._release(fresh_observation)
+                return None
+            if (
+                fresh_observation.target.kind != packet.target.kind
+                or fresh_observation.target.address != packet.target.address
+                or fresh_observation.target.connector != packet.target.connector
+            ):
+                self._release(fresh_observation)
+                return None
+            if not self._images_identical(packet.image, fresh_observation.image):
+                self._release(fresh_observation)
+                return None
+            try:
+                latest_context = probe()
+                latest_target = extract_observation_target(latest_context)
+            except Exception:
+                self._release(fresh_observation)
+                return None
+            if latest_target is None:
+                self._release(fresh_observation)
+                return None
+            latest_raw, latest_seq = latest_target
+            if (
+                latest_raw.get("kind") != fresh_observation.target.kind
+                or latest_raw.get("address") != fresh_observation.target.address
+                or latest_raw.get("connector") != fresh_observation.target.connector
+            ):
+                self._release(fresh_observation)
+                return None
+            if latest_seq == fresh_observation.target.observation_seq:
+                return fresh_observation
+            self._release(fresh_observation)
+        return None
 
     def run_instruction(
         self,
@@ -451,6 +548,33 @@ class VisualLoop:
             try:
                 fresh_context = probe()
                 assert_observation_fresh(packet.target, fresh_context=fresh_context)
+            except StaleObservationError as stale:
+                refreshed = self._refresh_identical_observation(packet, probe)
+                if refreshed is None:
+                    self._release(packet)
+                    return LoopResult(
+                        ok=False,
+                        model_calls=model_calls,
+                        executed_actions=executed_actions,
+                        retries=max(0, attempt),
+                        route_kind=route_kind,
+                        error=str(stale),
+                        latency_ms=self._elapsed_ms(started),
+                    )
+                old_packet = packet
+                packet = refreshed
+                self._release(old_packet)
+                refreshed_payload = proposal.model_dump(
+                    by_alias=True,
+                    exclude_none=True,
+                    mode="json",
+                )
+                refreshed_payload["target"] = packet.target.model_dump(
+                    mode="json",
+                    exclude_none=True,
+                )
+                proposal = ActionProposal.model_validate(refreshed_payload)
+                decision_meta["refreshed_observation_seq"] = packet.target.observation_seq
             except Exception as exc:
                 self._release(packet)
                 return LoopResult(

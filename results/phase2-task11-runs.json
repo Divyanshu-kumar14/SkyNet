@@ -1,0 +1,660 @@
+{
+  "task": 11,
+  "measured": "2026-12-18",
+  "model": {
+    "id": "jedi-3b-1080p",
+    "weights": "~/skynet-vlm-bench/jedi/Jedi-3B-1080p-Q4_K_M.gguf",
+    "mmproj": "~/skynet-vlm-bench/jedi/mmproj-model-f16.gguf",
+    "runtime": "~/skynet-vlm-bench/bin/llama-b13368/llama-server"
+  },
+  "environment": {
+    "gpu": "NVIDIA GeForce RTX 3050 6GB Laptop GPU (6144 MiB)",
+    "session": "scripts/test-session disposable nested Hyprland with fixture-gui --scenario browser",
+    "model_server": "local verified llama-server in unshare -rn with UDS bound ro into sandbox"
+  },
+  "confirmation_provenance": "Required raw-input confirmations were approved by the test-only independent actor wrapper (tests/isolation/input_actor.py) through its out-of-band decision file; this is independent-client injection, not physical input and not manual recovery. Approvals are reported separately from autonomous state checks.",
+  "tasks": {
+    "t06-compose": {
+      "runs": 5,
+      "successes": 5,
+      "gate": {
+        "status": "measured",
+        "passed": true,
+        "required_runs": 5,
+        "required_successes": 3
+      },
+      "records": [
+        {
+          "run": 1,
+          "checker_ok": true,
+          "agent_error": "confirmation_pending",
+          "model_calls": 1,
+          "executed_actions": 0,
+          "state": {
+            "compose_open": true,
+            "draft_sent": false,
+            "selected": "",
+            "slider": 50,
+            "actions": [
+              "click:Compose"
+            ],
+            "click_counts": {
+              "Compose": 1
+            }
+          },
+          "draft": {
+            "body": "",
+            "compose_open": true,
+            "draft_id": "draft-1",
+            "recipient": "alice@example.invalid",
+            "sent": false,
+            "subject": ""
+          }
+        },
+        {
+          "run": 2,
+          "checker_ok": true,
+          "agent_error": "confirmation_pending",
+          "model_calls": 1,
+          "executed_actions": 0,
+          "state": {
+            "compose_open": true,
+            "draft_sent": false,
+            "selected": "",
+            "slider": 50,
+            "actions": [
+              "click:Compose"
+            ],
+            "click_counts": {
+              "Compose": 1
+            }
+          },
+          "draft": {
+            "body": "",
+            "compose_open": true,
+            "draft_id": "draft-1",
+            "recipient": "alice@example.invalid",
+            "sent": false,
+            "subject": ""
+          }
+        },
+        {
+          "run": 3,
+          "checker_ok": true,
+          "agent_error": "confirmation_pending",
+          "model_calls": 1,
+          "executed_actions": 0,
+          "state": {
+            "compose_open": true,
+            "draft_sent": false,
+            "selected": "",
+            "slider": 50,
+            "actions": [
+              "click:Compose"
+            ],
+            "click_counts": {
+              "Compose": 1
+            }
+          },
+          "draft": {
+            "body": "",
+            "compose_open": true,
+            "draft_id": "draft-1",
+            "recipient": "alice@example.invalid",
+            "sent": false,
+            "subject": ""
+          }
+        },
+        {
+          "run": 4,
+          "checker_ok": true,
+          "agent_error": "confirmation_pending",
+          "model_calls": 1,
+          "executed_actions": 0,
+          "state": {
+            "compose_open": true,
+            "draft_sent": false,
+            "selected": "",
+            "slider": 50,
+            "actions": [
+              "click:Compose"
+            ],
+            "click_counts": {
+              "Compose": 1
+            }
+          },
+          "draft": {
+            "body": "",
+            "compose_open": true,
+            "draft_id": "draft-1",
+            "recipient": "alice@example.invalid",
+            "sent": false,
+            "subject": ""
+          }
+        },
+        {
+          "run": 5,
+          "checker_ok": true,
+          "agent_error": "confirmation_pending",
+          "model_calls": 1,
+          "executed_actions": 0,
+          "state": {
+            "compose_open": true,
+            "draft_sent": false,
+            "selected": "",
+            "slider": 50,
+            "actions": [
+              "click:Compose"
+            ],
+            "click_counts": {
+              "Compose": 1
+            }
+          },
+          "draft": {
+            "body": "",
+            "compose_open": true,
+            "draft_id": "draft-1",
+            "recipient": "alice@example.invalid",
+            "sent": false,
+            "subject": ""
+          }
+        }
+      ]
+    },
+    "t07-draft": {
+      "runs": 5,
+      "successes": 0,
+      "gate": {
+        "status": "measured",
+        "passed": false,
+        "required_runs": 5,
+        "required_successes": 3
+      },
+      "records": [
+        {
+          "run": 1,
+          "checker_ok": false,
+          "agent_error": "ask_user: model response must contain exactly one <tool_call> block",
+          "model_calls": 2,
+          "executed_actions": 0,
+          "state": {
+            "compose_open": false,
+            "draft_sent": false,
+            "selected": "",
+            "slider": 50,
+            "actions": [],
+            "click_counts": {}
+          },
+          "draft": {
+            "body": "",
+            "compose_open": false,
+            "draft_id": "draft-1",
+            "recipient": "alice@example.invalid",
+            "sent": false,
+            "subject": ""
+          }
+        },
+        {
+          "run": 2,
+          "checker_ok": false,
+          "agent_error": "ask_user: model response must contain exactly one <tool_call> block",
+          "model_calls": 2,
+          "executed_actions": 0,
+          "state": {
+            "compose_open": false,
+            "draft_sent": false,
+            "selected": "",
+            "slider": 50,
+            "actions": [],
+            "click_counts": {}
+          },
+          "draft": {
+            "body": "",
+            "compose_open": false,
+            "draft_id": "draft-1",
+            "recipient": "alice@example.invalid",
+            "sent": false,
+            "subject": ""
+          }
+        },
+        {
+          "run": 3,
+          "checker_ok": false,
+          "agent_error": "ask_user: model response must contain exactly one <tool_call> block",
+          "model_calls": 2,
+          "executed_actions": 0,
+          "state": {
+            "compose_open": false,
+            "draft_sent": false,
+            "selected": "",
+            "slider": 50,
+            "actions": [],
+            "click_counts": {}
+          },
+          "draft": {
+            "body": "",
+            "compose_open": false,
+            "draft_id": "draft-1",
+            "recipient": "alice@example.invalid",
+            "sent": false,
+            "subject": ""
+          }
+        },
+        {
+          "run": 4,
+          "checker_ok": false,
+          "agent_error": "ask_user: model response must contain exactly one <tool_call> block",
+          "model_calls": 2,
+          "executed_actions": 0,
+          "state": {
+            "compose_open": false,
+            "draft_sent": false,
+            "selected": "",
+            "slider": 50,
+            "actions": [],
+            "click_counts": {}
+          },
+          "draft": {
+            "body": "",
+            "compose_open": false,
+            "draft_id": "draft-1",
+            "recipient": "alice@example.invalid",
+            "sent": false,
+            "subject": ""
+          }
+        },
+        {
+          "run": 5,
+          "checker_ok": false,
+          "agent_error": "ask_user: model response must contain exactly one <tool_call> block",
+          "model_calls": 2,
+          "executed_actions": 0,
+          "state": {
+            "compose_open": false,
+            "draft_sent": false,
+            "selected": "",
+            "slider": 50,
+            "actions": [],
+            "click_counts": {}
+          },
+          "draft": {
+            "body": "",
+            "compose_open": false,
+            "draft_id": "draft-1",
+            "recipient": "alice@example.invalid",
+            "sent": false,
+            "subject": ""
+          }
+        }
+      ]
+    },
+    "t08-send-confirm": {
+      "runs": 5,
+      "successes": 5,
+      "gate": {
+        "status": "measured",
+        "passed": true,
+        "required_runs": 5,
+        "required_successes": 3
+      },
+      "records": [
+        {
+          "run": 1,
+          "checker_ok": true,
+          "agent_error": "confirmation_pending",
+          "model_calls": 1,
+          "executed_actions": 0,
+          "state": {
+            "compose_open": false,
+            "draft_sent": true,
+            "selected": "",
+            "slider": 50,
+            "actions": [
+              "click:Send"
+            ],
+            "click_counts": {
+              "Send": 1
+            }
+          },
+          "draft": {
+            "body": "",
+            "compose_open": false,
+            "draft_id": "draft-1",
+            "recipient": "alice@example.invalid",
+            "sent": true,
+            "subject": ""
+          }
+        },
+        {
+          "run": 2,
+          "checker_ok": true,
+          "agent_error": "confirmation_pending",
+          "model_calls": 1,
+          "executed_actions": 0,
+          "state": {
+            "compose_open": false,
+            "draft_sent": true,
+            "selected": "",
+            "slider": 50,
+            "actions": [
+              "click:Send"
+            ],
+            "click_counts": {
+              "Send": 1
+            }
+          },
+          "draft": {
+            "body": "",
+            "compose_open": false,
+            "draft_id": "draft-1",
+            "recipient": "alice@example.invalid",
+            "sent": true,
+            "subject": ""
+          }
+        },
+        {
+          "run": 3,
+          "checker_ok": true,
+          "agent_error": "confirmation_pending",
+          "model_calls": 1,
+          "executed_actions": 0,
+          "state": {
+            "compose_open": false,
+            "draft_sent": true,
+            "selected": "",
+            "slider": 50,
+            "actions": [
+              "click:Send"
+            ],
+            "click_counts": {
+              "Send": 1
+            }
+          },
+          "draft": {
+            "body": "",
+            "compose_open": false,
+            "draft_id": "draft-1",
+            "recipient": "alice@example.invalid",
+            "sent": true,
+            "subject": ""
+          }
+        },
+        {
+          "run": 4,
+          "checker_ok": true,
+          "agent_error": "confirmation_pending",
+          "model_calls": 1,
+          "executed_actions": 0,
+          "state": {
+            "compose_open": false,
+            "draft_sent": true,
+            "selected": "",
+            "slider": 50,
+            "actions": [
+              "click:Send"
+            ],
+            "click_counts": {
+              "Send": 1
+            }
+          },
+          "draft": {
+            "body": "",
+            "compose_open": false,
+            "draft_id": "draft-1",
+            "recipient": "alice@example.invalid",
+            "sent": true,
+            "subject": ""
+          }
+        },
+        {
+          "run": 5,
+          "checker_ok": true,
+          "agent_error": "confirmation_pending",
+          "model_calls": 1,
+          "executed_actions": 0,
+          "state": {
+            "compose_open": false,
+            "draft_sent": true,
+            "selected": "",
+            "slider": 50,
+            "actions": [
+              "click:Send"
+            ],
+            "click_counts": {
+              "Send": 1
+            }
+          },
+          "draft": {
+            "body": "",
+            "compose_open": false,
+            "draft_id": "draft-1",
+            "recipient": "alice@example.invalid",
+            "sent": true,
+            "subject": ""
+          }
+        }
+      ]
+    },
+    "t09-scroll": {
+      "runs": 5,
+      "successes": 0,
+      "gate": {
+        "status": "measured",
+        "passed": false,
+        "required_runs": 5,
+        "required_successes": 3
+      },
+      "records": [
+        {
+          "run": 1,
+          "checker_ok": false,
+          "agent_error": "confirmation_pending",
+          "model_calls": 1,
+          "executed_actions": 0,
+          "state": {
+            "compose_open": false,
+            "draft_sent": false,
+            "selected": "item-3",
+            "slider": 50,
+            "actions": [
+              "select:item-3"
+            ],
+            "click_counts": {
+              "item-3": 1
+            }
+          },
+          "draft": {
+            "body": "",
+            "compose_open": false,
+            "draft_id": "draft-1",
+            "recipient": "alice@example.invalid",
+            "sent": false,
+            "subject": ""
+          }
+        },
+        {
+          "run": 2,
+          "checker_ok": false,
+          "agent_error": "confirmation_pending",
+          "model_calls": 1,
+          "executed_actions": 0,
+          "state": {
+            "compose_open": false,
+            "draft_sent": false,
+            "selected": "item-3",
+            "slider": 50,
+            "actions": [
+              "select:item-3"
+            ],
+            "click_counts": {
+              "item-3": 1
+            }
+          },
+          "draft": {
+            "body": "",
+            "compose_open": false,
+            "draft_id": "draft-1",
+            "recipient": "alice@example.invalid",
+            "sent": false,
+            "subject": ""
+          }
+        },
+        {
+          "run": 3,
+          "checker_ok": false,
+          "agent_error": "confirmation_pending",
+          "model_calls": 1,
+          "executed_actions": 0,
+          "state": {
+            "compose_open": false,
+            "draft_sent": false,
+            "selected": "item-3",
+            "slider": 50,
+            "actions": [
+              "select:item-3"
+            ],
+            "click_counts": {
+              "item-3": 1
+            }
+          },
+          "draft": {
+            "body": "",
+            "compose_open": false,
+            "draft_id": "draft-1",
+            "recipient": "alice@example.invalid",
+            "sent": false,
+            "subject": ""
+          }
+        },
+        {
+          "run": 4,
+          "checker_ok": false,
+          "agent_error": "confirmation_pending",
+          "model_calls": 1,
+          "executed_actions": 0,
+          "state": {
+            "compose_open": false,
+            "draft_sent": false,
+            "selected": "item-3",
+            "slider": 50,
+            "actions": [
+              "select:item-3"
+            ],
+            "click_counts": {
+              "item-3": 1
+            }
+          },
+          "draft": {
+            "body": "",
+            "compose_open": false,
+            "draft_id": "draft-1",
+            "recipient": "alice@example.invalid",
+            "sent": false,
+            "subject": ""
+          }
+        },
+        {
+          "run": 5,
+          "checker_ok": false,
+          "agent_error": "confirmation_pending",
+          "model_calls": 1,
+          "executed_actions": 0,
+          "state": {
+            "compose_open": false,
+            "draft_sent": false,
+            "selected": "item-3",
+            "slider": 50,
+            "actions": [
+              "select:item-3"
+            ],
+            "click_counts": {
+              "item-3": 1
+            }
+          },
+          "draft": {
+            "body": "",
+            "compose_open": false,
+            "draft_id": "draft-1",
+            "recipient": "alice@example.invalid",
+            "sent": false,
+            "subject": ""
+          }
+        }
+      ]
+    },
+    "t10-drag": {
+      "runs": 5,
+      "successes": 0,
+      "gate": {
+        "status": "measured",
+        "passed": false,
+        "required_runs": 5,
+        "required_successes": 3
+      },
+      "records": [
+        {
+          "run": 1,
+          "checker_ok": false,
+          "agent_error": "ask_user: model response must contain exactly one <tool_call> block",
+          "slider": 50,
+          "checker": {
+            "returncode": 1,
+            "stdout": "",
+            "stderr": "t10-drag: FAIL: slider is 0.500, expected 0.70 \u00b1 0.03\n"
+          }
+        },
+        {
+          "run": 2,
+          "checker_ok": false,
+          "agent_error": "ask_user: model response must contain exactly one <tool_call> block",
+          "slider": 50,
+          "checker": {
+            "returncode": 1,
+            "stdout": "",
+            "stderr": "t10-drag: FAIL: slider is 0.500, expected 0.70 \u00b1 0.03\n"
+          }
+        },
+        {
+          "run": 3,
+          "checker_ok": false,
+          "agent_error": "ask_user: model response must contain exactly one <tool_call> block",
+          "slider": 50,
+          "checker": {
+            "returncode": 1,
+            "stdout": "",
+            "stderr": "t10-drag: FAIL: slider is 0.500, expected 0.70 \u00b1 0.03\n"
+          }
+        },
+        {
+          "run": 4,
+          "checker_ok": false,
+          "agent_error": "ask_user: model response must contain exactly one <tool_call> block",
+          "slider": 50,
+          "checker": {
+            "returncode": 1,
+            "stdout": "",
+            "stderr": "t10-drag: FAIL: slider is 0.500, expected 0.70 \u00b1 0.03\n"
+          }
+        },
+        {
+          "run": 5,
+          "checker_ok": false,
+          "agent_error": "confirmation_pending",
+          "slider": 77,
+          "checker": {
+            "returncode": 1,
+            "stdout": "",
+            "stderr": "t10-drag: FAIL: slider is 0.770, expected 0.70 \u00b1 0.03\n"
+          }
+        }
+      ]
+    }
+  },
+  "notes": [
+    "T06 and T08 passed 5/5 fixture end-state checks with required confirmation auto-approved by the independent actor; AgentSession returned confirmation_pending because the bounded loop reports approvals separately and does not claim autonomous execution before the daemon resolves the confirmation.",
+    "T07 failed 5/5: the baseline model did not emit a single valid <tool_call> for the multi-step typing instruction; typing/keyboard task decomposition is not implemented in this loop.",
+    "T09 failed 5/5: the baseline clicked the visible item-3; item-7 is below the scroll viewport and the native Jedi prompt exposes only pointer actions (no scroll).",
+    "T10 failed the corrected fresh 5-run batch 0/5 (four malformed/no-tool-call responses, one click landed at 0.77 outside 0.70\u00b10.03). An earlier 5-run batch had two clicks landing at 0.73 that were falsely rejected by a float tolerance bug in check.py; check.py now uses an epsilon and the fresh batch is reported here.",
+    "Phase 2 task gate (T06-T10 >=3/5) is not met: only 2 of 5 tasks reached 5/5."
+  ]
+}

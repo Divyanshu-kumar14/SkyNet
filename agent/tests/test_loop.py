@@ -521,3 +521,116 @@ def test_agent_session_stop_during_visual_inference_prevents_execution(tmp_path:
     assert "stopped" in (outcomes[0].error or "").lower()
     assert daemon.requests == []
     assert session.state == "paused"
+
+
+class HeartbeatDaemon(FakeDaemon):
+    def __init__(self, *, decision: str = "allow") -> None:
+        super().__init__(decision=decision)
+        self.heartbeats = 0
+
+    def heartbeat(self) -> None:
+        self.heartbeats += 1
+
+
+class SlowModel(FakeModel):
+    def __init__(self, output: ActionProposal, delay: float) -> None:
+        super().__init__([output])
+        self.delay = delay
+
+    async def propose(
+        self,
+        observation: dict[str, Any],
+        instruction: str,
+        history: list[dict[str, Any]],
+        schema: dict[str, Any],
+        *,
+        cancel: asyncio.Event | None = None,
+    ) -> ActionProposal:
+        self.started.set()
+        await asyncio.sleep(self.delay)
+        self.calls.append(
+            {
+                "observation": observation,
+                "instruction": instruction,
+                "history": history,
+                "cancel": cancel,
+            }
+        )
+        return (
+            self._responses[0]
+            if not isinstance(self._responses[0], Exception)
+            else self._responses[0]
+        )
+
+
+def test_loop_rebinds_identical_newer_frame_and_updates_target_seq() -> None:
+    observer = FakeObserver([packet(seq=4), packet(seq=5)])
+    observer.state = {"compose_open": True}
+    daemon = FakeDaemon()
+    daemon.seq = 5
+    model = FakeModel([click(seq=4, expect={"active_window_class": "fixture-gui"})])
+    loop = VisualLoop(
+        observer=observer,
+        model=model,
+        daemon=daemon,
+        max_retries=1,
+        fixture_state_provider=observer.fixture_state,
+    )
+    result = loop.run_instruction(
+        "Click Compose",
+        expects=(FixtureState({"compose_open": True}),),
+    )
+    assert result.ok is True
+    assert daemon.requests[0]["target"]["observation_seq"] == 5
+    assert result.details["model"]["refreshed_observation_seq"] == 5
+
+
+def test_loop_rejects_newer_frame_when_pixels_changed() -> None:
+    observer = FakeObserver(
+        [
+            packet(seq=4),
+            packet(seq=5, image=rgb_image(color=(220, 20, 20))),
+        ]
+    )
+    observer.state = {"compose_open": True}
+    daemon = FakeDaemon()
+    daemon.seq = 5
+    model = FakeModel([click(seq=4, expect={"active_window_class": "fixture-gui"})])
+    loop = VisualLoop(
+        observer=observer,
+        model=model,
+        daemon=daemon,
+        max_retries=1,
+        fixture_state_provider=observer.fixture_state,
+    )
+    result = loop.run_instruction(
+        "Click Compose",
+        expects=(FixtureState({"compose_open": True}),),
+    )
+    assert result.ok is False
+    assert result.executed_actions == 0
+    assert "stale" in (result.error or "").lower()
+    assert daemon.requests == []
+
+
+def test_loop_heartbeats_daemon_during_slow_model_inference() -> None:
+    observer = FakeObserver([packet(seq=4)])
+    observer.state = {"compose_open": True}
+    daemon = HeartbeatDaemon()
+    model = SlowModel(
+        click(seq=4, expect={"active_window_class": "fixture-gui"}),
+        delay=0.85,
+    )
+    loop = VisualLoop(
+        observer=observer,
+        model=model,
+        daemon=daemon,
+        max_retries=1,
+        fixture_state_provider=observer.fixture_state,
+    )
+    result = loop.run_instruction(
+        "Click Compose",
+        expects=(FixtureState({"compose_open": True}),),
+    )
+    assert result.ok is True
+    assert daemon.heartbeats >= 1

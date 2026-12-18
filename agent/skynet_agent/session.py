@@ -166,6 +166,14 @@ class SocketDaemonPeer:
                 if isinstance(val, dict) and "ok" in val:
                     return val
 
+    def heartbeat(self) -> None:
+        """Send a valid daemon request to refresh the agent watchdog clock."""
+
+        with self._lock:
+            if self._conn is None or self._session_id is None:
+                return
+            self._request_locked("session.status", self._session_id, {})
+
     def get_frame(
         self,
         *,
