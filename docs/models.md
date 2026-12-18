@@ -168,13 +168,17 @@ prompt convention, and token bounds:
 - for `jedi-3b-1080p`, decodes and smart-resizes the screenshot (Pillow, factor
   `28`, minimum `3136` pixels, maximum `1280 * 28 * 28` pixels, LANCZOS RGB PNG),
   sends the image first with the upstream `<tools>`/`computer_use` prompt and the
-  resized pixel dimensions, then parses one `<tool_call>` block. Supported
-  actions map to strict proposals: `mouse_move` → `move`; `left_click`,
-  `right_click`, and `double_click` → `click` with matching button/count.
+  resized pixel dimensions (`JEDI_SYSTEM_TEMPLATE` for single-step `propose`,
+  `JEDI_PLAN_SYSTEM_TEMPLATE` for bounded up-to-8 step `propose_plan`, both
+  with `max_tokens <= 120`), then parses `<tool_call>` blocks. `propose` accepts
+  one pointer call (`mouse_move`, `left_click`, `right_click`, `double_click`);
+  `propose_plan` also maps `middle_click`, `type`, `key`, `scroll`/`vscroll`/
+  `hscroll` (negating vertical `pixels` to match Wayland `dy > 0 = down`),
+  `left_click_drag`, `wait`, and trailing `terminate`.
   Pixel coordinates are divided by the resized width/height and combined with
   `observation.typed_target`; missing or invalid typed targets and undecodable
   images fail before the network call. `effect` is always synthesized as
-  `"unknown"` and `timeout_ms` as `1500`; extra arguments, multiple blocks,
+  `"unknown"` and `timeout_ms` as `1500`; extra arguments, exceeding bounds,
   unsupported actions, and out-of-range coordinates are rejected;
 - for the `qwen3-vl` fallback, sends the image as a base64 `image_url` with
   `response_format` `json_schema` (strict, constrained by the action schema) and
@@ -228,8 +232,23 @@ Real Jedi-3B-1080p GPU smoke was measured on 2026-12-18 through the
 constrained `AgentService` with the verified local artifacts and pinned runtime:
 cold client latency 2630.5 ms, warm client latency 603.6 ms, decode about
 72–73 tok/s, peak sampled GPU memory 4011 MiB on the RTX 3050 6GB, with a valid
-click proposal on a synthetic fixture screen. Details are in
-`results/model-smoke.json`; this is not a 30-minute high-water soak. The
-five-task visual gate and 100-consented-screen grounding gate are recorded
-separately in `results/phase2-task11.json` and `results/phase2-task11-runs.json`
-(the task gate missed: T06/T08 5/5, T07/T09/T10 0/5).
+click proposal on a synthetic fixture screen (`results/model-smoke.json`).
+
+Clean live GPU re-verification on commit `7218fab` (2026-12-18) additionally
+measured:
+- 300-call grounding run on 100 local generated Firefox kiosk screens
+  (`results/grounding-jedi-firefox100.json`, peak VRAM `4009 MiB`):
+  `200/200` full-screen (`1.000`), `100/100` crop-only (`1.000`), `75/75` across
+  `text`/`icon`/`menu`/`small`, `p50 = 2298.072 ms` (`> 1500 ms` target),
+  `p95 = 2379.864 ms`; generated local Firefox pages only, not 100 consented
+  personal-app screens;
+- 5-run T06–T10 visual task batch (`results/phase2-task11-runs.json`, peak VRAM
+  `4019 MiB`): T06 `5/5` and T08 `5/5` pass (with `input_actor.py` approvals
+  reported separately), while T07 `0/5`, T09 `0/5`, and T10 `0/5` miss;
+- 200-action click-loop latency and 30-minute VRAM soak remain unmeasured, and
+  `results/phase2-task11.json` records `status: "miss"`;
+- `qwen3-vl-4b-instruct` fallback readiness check (`./scripts/check-model
+  --model qwen3-vl-4b-instruct --models-dir ~/skynet-vlm-bench/models ...`)
+  fails `3/4`: `Qwen3VL-4B-Instruct-Q4_K_M.gguf` is present, but pinned
+  `mmproj-Qwen3VL-4B-Instruct-F16.gguf` is missing (`mmproj-Qwen3VL-4B-Instruct-Q8_0.gguf`
+  is present instead).

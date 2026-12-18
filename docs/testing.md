@@ -661,16 +661,18 @@ The visual path keeps routine observations in memory:
   written. Encoding to PNG/JPEG happens only at the model HTTP boundary.
 - `models/prompts.py` labels metadata, screen content, action history and the
   user instruction with explicit provenance tags. Screen text is untrusted data,
-  kept separate from the user instruction; `VLMClient` uses the same
-  Jedi-native `<tools>`/`<tool_call>` convention (smart-resized pixel
-  coordinates parsed into strict normalized proposals) or Qwen JSON-schema
+  kept separate from the user instruction; `VLMClient` uses Jedi's native
+  `<tools>`/`<tool_call>` convention (`JEDI_SYSTEM_TEMPLATE` for single-step
+  `propose` and system-level `JEDI_PLAN_SYSTEM_TEMPLATE` for bounded up-to-8
+  step `propose_plan`, smart-resized pixel coordinates parsed into strict
+  normalized proposals with `max_tokens <= 120`) or the Qwen JSON-schema
   fallback, and only encodes once at the HTTP boundary.
 - `decide.py` (`ModelDecider`) validates every proposal against the strict
   `ActionProposal` schema, exact `typed_target`/observation sequence and fresh
   context before daemon dispatch. Model `confidence` is preserved only as
   uncalibrated metadata; model proposals cannot declare trusted `adapter.*`
   actions. A changed screen or target identity is rejected as stale; only when
-  continuous capture advances the sequence for a pixel-identical frame and
+  continuous capture advances the sequence for a pixel-identical RGB frame and
   same target identity may the agent rebind the target sequence after
   revalidating the fresh frame.
 - `verify.py` exposes `Expect = WindowClass | TitleContains | Workspace |
@@ -681,14 +683,17 @@ The visual path keeps routine observations in memory:
   verified. Approvals and manual rescue are reported separately from autonomous
   success.
 - `loop.py` (`VisualLoop`/`AgentLoop`) runs `observe → route → propose → agent
-  validate → daemon policy → execute → fresh verify → retry once/ask`. Stop
+  validate → daemon policy → execute → fresh verify → retry once/ask`. Multi-step
+  plans break to re-observe and re-propose after any state-mutating action
+  (`click`, `drag`, `type`, `key`, `scroll`) or any target/pixel change. Stop
   during model inference cancels the request before dispatch; confirmation
-  pending returns a separate non-success result; retries are limited to one
-  before returning `needs_user`/`ask_user`. While a slow model call runs, the
-  loop sends daemon heartbeats so the 2 s agent watchdog is not falsely
-  tripped. `AgentSession` and `AgentService` route `fallback_vision`
-  instructions through this loop; a fresh fixture-state provider reads
-  `state.json` when `SKYNET_FIXTURE_STATE_DIR` is set.
+  pending returns a separate non-success result, and waiting for confirmation
+  resolution sends daemon heartbeats so the 2 s watchdog is not tripped;
+  retries are limited to one before returning `needs_user`/`ask_user`. While a
+  slow model call runs, the loop also sends daemon heartbeats. `AgentSession`
+  and `AgentService` route `fallback_vision` instructions through this loop; a
+  fresh fixture-state provider reads `state.json` when `SKYNET_FIXTURE_STATE_DIR`
+  is set.
 - `crates/skynetd/src/image.rs` provides bounded in-memory BGRA
   resize/crop/change-fraction helpers; `capture` delegates its fit/downscale
   paths to this module.
@@ -707,25 +712,42 @@ manifests, percentile/gate logic, task packages and grounding invariants.
 
 **Measured status:** the unit/self-test lane above runs without a GPU or
 consented screen dataset. The real GPU smoke is measured in
-`results/model-smoke.json` as recorded above. The five-run T06–T10 fixture
-task check (`scripts/test-session` with nested Hyprland, fixture browser,
-daemon, constrained agent service, and the local Jedi server) was also run on
-2026-12-18: **T06 5/5 and T08 5/5 passed** (required raw-input confirmations
-were approved by the test-only independent actor wrapper, reported separately
-from state checks); **T07 0/5, T09 0/5, and T10 0/5** missed. Raw task results
-are in `results/phase2-task11-runs.json`. T10's earlier 2/5 observation with
-slider 0.73 exposed a float-tolerance bug in `check.py`, now fixed; the fresh
-corrected batch is 0/5. The misses are recorded without relaxing thresholds:
-the baseline model failed to emit a single valid tool call for the multi-step
-typing instruction (T07), clicked visible item-3 instead of scrolling to
-item-7 (T09), and emitted malformed/no tool calls or the wrong slider position
-(T10). Alternative/architecture work is still required.
+`results/model-smoke.json` as recorded above. On 2026-12-18 (commit `7218fab`),
+clean live GPU re-verification ran against the isolated Jedi `llama-server`:
 
-The 100-screen consented grounding gate remains **not measured**: no 100
-explicitly consented user-app screenshots were available, and synthetic
-fixtures are not a substitute. Click-loop p50/p95 over 200 actions and the
-30-minute VRAM high-water are also not measured (only the short smoke above
-was sampled). Phase 2 is therefore explicitly **unverified** in
-`results/phase2-task11.json`, with the task miss recorded. `scripts/bench-models`
-and `scripts/label-grounding` refuse to claim gate results without those
-inputs (`--consent` is required before invoking a local model).
+- **Five-run T06–T10 fixture batch** (`scripts/test-session` with pinned
+  `1841x1038` nested Hyprland, `fixture-gui --scenario browser`, real `skynetd`,
+  constrained `AgentService`, and `tests/isolation/input_actor.py` approvals
+  reported separately; peak sampled VRAM `4019 MiB`): **T06 5/5**
+  (`746.5–2557.8 ms`) and **T08 5/5** (`748.5–2461.9 ms`) passed; **T07 0/5**,
+  **T09 0/5**, and **T10 0/5** missed (`results/phase2-task11-runs.json`). Every
+  T07 run failed with `ask_user: model response must contain a <tool_call> block`;
+  T09 failed with `stale_target: observation target/sequence changed before execution`
+  (3 runs), a verification mismatch (`selected == ''` after 3 executed actions),
+  or missing `<tool_call>` (1 run); T10 pushed the slider to `100` instead of
+  `70 ± 3` (3 runs) or stopped at `slider=61` with `stale_target` (2 runs).
+  The misses are recorded honestly without relaxing thresholds; alternative or
+  architecture work is still required.
+- **100-screen grounding benchmark** (`results/grounding-jedi-firefox100.json`,
+  clean single 300-call run via `scripts/bench-models --grounding`, peak sampled
+  VRAM `4009 MiB`): `full_screen = 200/200` (`1.000`; `720p` `100/100`, `1024p`
+  `100/100`, Wilson95 `[0.963005, 1.0]`), `crop_only = 100/100` (`1.000`,
+  Wilson95 `[0.963005, 1.0]`), `75/75` (`1.000`) across `text`, `icon`, `menu`,
+  and `small`, with `0` invalid predictions. However, model decision latency was
+  `p50 = 2298.072 ms` (`p95 = 2379.864 ms`), missing the `< 1500 ms` target in
+  `MODEL.md`, and `~/skynet-grounding-100` contains locally generated Firefox
+  kiosk pages rather than 100 consented personal-app screens, so the Phase 2
+  personal-app grounding gate remains unverified.
+- **Fallback readiness:** `./scripts/check-model --model qwen3-vl-4b-instruct
+  --models-dir ~/skynet-vlm-bench/models --llama-server
+  ~/skynet-vlm-bench/bin/llama-b13368/llama-server` exits `1` (`3/4` checks):
+  `Qwen3VL-4B-Instruct-Q4_K_M.gguf` is present, while the pinned
+  `mmproj-Qwen3VL-4B-Instruct-F16.gguf` is missing (the directory holds
+  `mmproj-Qwen3VL-4B-Instruct-Q8_0.gguf` instead).
+
+Click-loop p50/p95 over 200 actions and the 30-minute VRAM high-water soak are
+also not measured (`4019 MiB` peak sampled during T06–T10). Phase 2 therefore
+remains explicitly recorded as a **miss** in `results/phase2-task11.json`.
+`scripts/bench-models` and `scripts/label-grounding` refuse to claim gate
+results without those inputs (`--consent` is required before invoking a local
+model).

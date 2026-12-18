@@ -9,8 +9,8 @@
   },
   "environment": {
     "gpu": "NVIDIA GeForce RTX 3050 6GB Laptop GPU (6144 MiB)",
-    "session": "scripts/test-session disposable nested Hyprland with fixture-gui --scenario browser",
-    "model_server": "local verified llama-server in unshare -rn with UDS bound ro into sandbox"
+    "session": "scripts/test-session disposable nested Hyprland (1841x1038 pinned) with fixture-gui --scenario browser, real skynetd, AgentService",
+    "model_server": "local verified llama-server in unshare -rn with UDS bound into repo"
   },
   "confirmation_provenance": "Required raw-input confirmations were approved by the test-only independent actor wrapper (tests/isolation/input_actor.py) through its out-of-band decision file; this is independent-client injection, not physical input and not manual recovery. Approvals are reported separately from autonomous state checks.",
   "tasks": {
@@ -27,14 +27,23 @@
         {
           "run": 1,
           "checker_ok": true,
-          "agent_error": "confirmation_pending",
+          "agent_ok": true,
+          "agent_error": null,
           "model_calls": 1,
-          "executed_actions": 0,
+          "executed_actions": 1,
+          "approvals": 1,
+          "manual_rescue": false,
+          "latency_ms": 2557.777,
           "state": {
             "compose_open": true,
             "draft_sent": false,
             "selected": "",
             "slider": 50,
+            "fields": {
+              "Body": "",
+              "Subject": "",
+              "To": "alice@example.invalid"
+            },
             "actions": [
               "click:Compose"
             ],
@@ -54,14 +63,23 @@
         {
           "run": 2,
           "checker_ok": true,
-          "agent_error": "confirmation_pending",
+          "agent_ok": true,
+          "agent_error": null,
           "model_calls": 1,
-          "executed_actions": 0,
+          "executed_actions": 1,
+          "approvals": 1,
+          "manual_rescue": false,
+          "latency_ms": 2369.483,
           "state": {
             "compose_open": true,
             "draft_sent": false,
             "selected": "",
             "slider": 50,
+            "fields": {
+              "Body": "",
+              "Subject": "",
+              "To": "alice@example.invalid"
+            },
             "actions": [
               "click:Compose"
             ],
@@ -81,14 +99,23 @@
         {
           "run": 3,
           "checker_ok": true,
-          "agent_error": "confirmation_pending",
+          "agent_ok": true,
+          "agent_error": null,
           "model_calls": 1,
-          "executed_actions": 0,
+          "executed_actions": 1,
+          "approvals": 1,
+          "manual_rescue": false,
+          "latency_ms": 746.467,
           "state": {
             "compose_open": true,
             "draft_sent": false,
             "selected": "",
             "slider": 50,
+            "fields": {
+              "Body": "",
+              "Subject": "",
+              "To": "alice@example.invalid"
+            },
             "actions": [
               "click:Compose"
             ],
@@ -108,14 +135,23 @@
         {
           "run": 4,
           "checker_ok": true,
-          "agent_error": "confirmation_pending",
+          "agent_ok": true,
+          "agent_error": null,
           "model_calls": 1,
-          "executed_actions": 0,
+          "executed_actions": 1,
+          "approvals": 1,
+          "manual_rescue": false,
+          "latency_ms": 755.695,
           "state": {
             "compose_open": true,
             "draft_sent": false,
             "selected": "",
             "slider": 50,
+            "fields": {
+              "Body": "",
+              "Subject": "",
+              "To": "alice@example.invalid"
+            },
             "actions": [
               "click:Compose"
             ],
@@ -135,14 +171,23 @@
         {
           "run": 5,
           "checker_ok": true,
-          "agent_error": "confirmation_pending",
+          "agent_ok": true,
+          "agent_error": null,
           "model_calls": 1,
-          "executed_actions": 0,
+          "executed_actions": 1,
+          "approvals": 1,
+          "manual_rescue": false,
+          "latency_ms": 756.684,
           "state": {
             "compose_open": true,
             "draft_sent": false,
             "selected": "",
             "slider": 50,
+            "fields": {
+              "Body": "",
+              "Subject": "",
+              "To": "alice@example.invalid"
+            },
             "actions": [
               "click:Compose"
             ],
@@ -174,14 +219,23 @@
         {
           "run": 1,
           "checker_ok": false,
-          "agent_error": "ask_user: model response must contain exactly one <tool_call> block",
+          "agent_ok": false,
+          "agent_error": "ask_user: model response must contain a <tool_call> block",
           "model_calls": 2,
           "executed_actions": 0,
+          "approvals": 0,
+          "manual_rescue": false,
+          "latency_ms": 3664.243,
           "state": {
             "compose_open": false,
             "draft_sent": false,
             "selected": "",
             "slider": 50,
+            "fields": {
+              "Body": "",
+              "Subject": "",
+              "To": "alice@example.invalid"
+            },
             "actions": [],
             "click_counts": {}
           },
@@ -192,19 +246,33 @@
             "recipient": "alice@example.invalid",
             "sent": false,
             "subject": ""
+          },
+          "checker": {
+            "returncode": 1,
+            "stdout": "",
+            "stderr": "t07-draft: FAIL: subject is '', expected 'Quarterly update'"
           }
         },
         {
           "run": 2,
           "checker_ok": false,
-          "agent_error": "ask_user: model response must contain exactly one <tool_call> block",
+          "agent_ok": false,
+          "agent_error": "ask_user: model response must contain a <tool_call> block",
           "model_calls": 2,
           "executed_actions": 0,
+          "approvals": 0,
+          "manual_rescue": false,
+          "latency_ms": 3708.567,
           "state": {
             "compose_open": false,
             "draft_sent": false,
             "selected": "",
             "slider": 50,
+            "fields": {
+              "Body": "",
+              "Subject": "",
+              "To": "alice@example.invalid"
+            },
             "actions": [],
             "click_counts": {}
           },
@@ -215,19 +283,33 @@
             "recipient": "alice@example.invalid",
             "sent": false,
             "subject": ""
+          },
+          "checker": {
+            "returncode": 1,
+            "stdout": "",
+            "stderr": "t07-draft: FAIL: subject is '', expected 'Quarterly update'"
           }
         },
         {
           "run": 3,
           "checker_ok": false,
-          "agent_error": "ask_user: model response must contain exactly one <tool_call> block",
+          "agent_ok": false,
+          "agent_error": "ask_user: model response must contain a <tool_call> block",
           "model_calls": 2,
           "executed_actions": 0,
+          "approvals": 0,
+          "manual_rescue": false,
+          "latency_ms": 3683.959,
           "state": {
             "compose_open": false,
             "draft_sent": false,
             "selected": "",
             "slider": 50,
+            "fields": {
+              "Body": "",
+              "Subject": "",
+              "To": "alice@example.invalid"
+            },
             "actions": [],
             "click_counts": {}
           },
@@ -238,19 +320,33 @@
             "recipient": "alice@example.invalid",
             "sent": false,
             "subject": ""
+          },
+          "checker": {
+            "returncode": 1,
+            "stdout": "",
+            "stderr": "t07-draft: FAIL: subject is '', expected 'Quarterly update'"
           }
         },
         {
           "run": 4,
           "checker_ok": false,
-          "agent_error": "ask_user: model response must contain exactly one <tool_call> block",
+          "agent_ok": false,
+          "agent_error": "ask_user: model response must contain a <tool_call> block",
           "model_calls": 2,
           "executed_actions": 0,
+          "approvals": 0,
+          "manual_rescue": false,
+          "latency_ms": 3687.969,
           "state": {
             "compose_open": false,
             "draft_sent": false,
             "selected": "",
             "slider": 50,
+            "fields": {
+              "Body": "",
+              "Subject": "",
+              "To": "alice@example.invalid"
+            },
             "actions": [],
             "click_counts": {}
           },
@@ -261,19 +357,33 @@
             "recipient": "alice@example.invalid",
             "sent": false,
             "subject": ""
+          },
+          "checker": {
+            "returncode": 1,
+            "stdout": "",
+            "stderr": "t07-draft: FAIL: subject is '', expected 'Quarterly update'"
           }
         },
         {
           "run": 5,
           "checker_ok": false,
-          "agent_error": "ask_user: model response must contain exactly one <tool_call> block",
+          "agent_ok": false,
+          "agent_error": "ask_user: model response must contain a <tool_call> block",
           "model_calls": 2,
           "executed_actions": 0,
+          "approvals": 0,
+          "manual_rescue": false,
+          "latency_ms": 3685.25,
           "state": {
             "compose_open": false,
             "draft_sent": false,
             "selected": "",
             "slider": 50,
+            "fields": {
+              "Body": "",
+              "Subject": "",
+              "To": "alice@example.invalid"
+            },
             "actions": [],
             "click_counts": {}
           },
@@ -284,6 +394,11 @@
             "recipient": "alice@example.invalid",
             "sent": false,
             "subject": ""
+          },
+          "checker": {
+            "returncode": 1,
+            "stdout": "",
+            "stderr": "t07-draft: FAIL: subject is '', expected 'Quarterly update'"
           }
         }
       ]
@@ -301,14 +416,23 @@
         {
           "run": 1,
           "checker_ok": true,
-          "agent_error": "confirmation_pending",
+          "agent_ok": true,
+          "agent_error": null,
           "model_calls": 1,
-          "executed_actions": 0,
+          "executed_actions": 1,
+          "approvals": 1,
+          "manual_rescue": false,
+          "latency_ms": 787.197,
           "state": {
             "compose_open": false,
             "draft_sent": true,
             "selected": "",
             "slider": 50,
+            "fields": {
+              "Body": "",
+              "Subject": "",
+              "To": "alice@example.invalid"
+            },
             "actions": [
               "click:Send"
             ],
@@ -328,14 +452,23 @@
         {
           "run": 2,
           "checker_ok": true,
-          "agent_error": "confirmation_pending",
+          "agent_ok": true,
+          "agent_error": null,
           "model_calls": 1,
-          "executed_actions": 0,
+          "executed_actions": 1,
+          "approvals": 1,
+          "manual_rescue": false,
+          "latency_ms": 2461.917,
           "state": {
             "compose_open": false,
             "draft_sent": true,
             "selected": "",
             "slider": 50,
+            "fields": {
+              "Body": "",
+              "Subject": "",
+              "To": "alice@example.invalid"
+            },
             "actions": [
               "click:Send"
             ],
@@ -355,14 +488,23 @@
         {
           "run": 3,
           "checker_ok": true,
-          "agent_error": "confirmation_pending",
+          "agent_ok": true,
+          "agent_error": null,
           "model_calls": 1,
-          "executed_actions": 0,
+          "executed_actions": 1,
+          "approvals": 1,
+          "manual_rescue": false,
+          "latency_ms": 748.539,
           "state": {
             "compose_open": false,
             "draft_sent": true,
             "selected": "",
             "slider": 50,
+            "fields": {
+              "Body": "",
+              "Subject": "",
+              "To": "alice@example.invalid"
+            },
             "actions": [
               "click:Send"
             ],
@@ -382,14 +524,23 @@
         {
           "run": 4,
           "checker_ok": true,
-          "agent_error": "confirmation_pending",
+          "agent_ok": true,
+          "agent_error": null,
           "model_calls": 1,
-          "executed_actions": 0,
+          "executed_actions": 1,
+          "approvals": 1,
+          "manual_rescue": false,
+          "latency_ms": 752.506,
           "state": {
             "compose_open": false,
             "draft_sent": true,
             "selected": "",
             "slider": 50,
+            "fields": {
+              "Body": "",
+              "Subject": "",
+              "To": "alice@example.invalid"
+            },
             "actions": [
               "click:Send"
             ],
@@ -409,14 +560,23 @@
         {
           "run": 5,
           "checker_ok": true,
-          "agent_error": "confirmation_pending",
+          "agent_ok": true,
+          "agent_error": null,
           "model_calls": 1,
-          "executed_actions": 0,
+          "executed_actions": 1,
+          "approvals": 1,
+          "manual_rescue": false,
+          "latency_ms": 753.307,
           "state": {
             "compose_open": false,
             "draft_sent": true,
             "selected": "",
             "slider": 50,
+            "fields": {
+              "Body": "",
+              "Subject": "",
+              "To": "alice@example.invalid"
+            },
             "actions": [
               "click:Send"
             ],
@@ -448,20 +608,25 @@
         {
           "run": 1,
           "checker_ok": false,
-          "agent_error": "confirmation_pending",
+          "agent_ok": false,
+          "agent_error": "stale_target: observation target/sequence changed before execution",
           "model_calls": 1,
-          "executed_actions": 0,
+          "executed_actions": 1,
+          "approvals": 1,
+          "manual_rescue": false,
+          "latency_ms": 1719.596,
           "state": {
             "compose_open": false,
             "draft_sent": false,
-            "selected": "item-3",
+            "selected": "",
             "slider": 50,
-            "actions": [
-              "select:item-3"
-            ],
-            "click_counts": {
-              "item-3": 1
-            }
+            "fields": {
+              "Body": "",
+              "Subject": "",
+              "To": "alice@example.invalid"
+            },
+            "actions": [],
+            "click_counts": {}
           },
           "draft": {
             "body": "",
@@ -470,25 +635,35 @@
             "recipient": "alice@example.invalid",
             "sent": false,
             "subject": ""
+          },
+          "checker": {
+            "returncode": 1,
+            "stdout": "",
+            "stderr": "t09-scroll: FAIL: selected is '', expected 'item-7'"
           }
         },
         {
           "run": 2,
           "checker_ok": false,
-          "agent_error": "confirmation_pending",
+          "agent_ok": false,
+          "agent_error": "stale_target: observation target/sequence changed before execution",
           "model_calls": 1,
           "executed_actions": 0,
+          "approvals": 0,
+          "manual_rescue": false,
+          "latency_ms": 3283.809,
           "state": {
             "compose_open": false,
             "draft_sent": false,
-            "selected": "item-3",
+            "selected": "",
             "slider": 50,
-            "actions": [
-              "select:item-3"
-            ],
-            "click_counts": {
-              "item-3": 1
-            }
+            "fields": {
+              "Body": "",
+              "Subject": "",
+              "To": "alice@example.invalid"
+            },
+            "actions": [],
+            "click_counts": {}
           },
           "draft": {
             "body": "",
@@ -497,25 +672,35 @@
             "recipient": "alice@example.invalid",
             "sent": false,
             "subject": ""
+          },
+          "checker": {
+            "returncode": 1,
+            "stdout": "",
+            "stderr": "t09-scroll: FAIL: selected is '', expected 'item-7'"
           }
         },
         {
           "run": 3,
           "checker_ok": false,
-          "agent_error": "confirmation_pending",
-          "model_calls": 1,
-          "executed_actions": 0,
+          "agent_ok": false,
+          "agent_error": "ask_user: verification mismatch: fixture_state: fixture state 'selected'='', expected 'item-7'",
+          "model_calls": 2,
+          "executed_actions": 3,
+          "approvals": 3,
+          "manual_rescue": false,
+          "latency_ms": 3486.204,
           "state": {
             "compose_open": false,
             "draft_sent": false,
-            "selected": "item-3",
+            "selected": "",
             "slider": 50,
-            "actions": [
-              "select:item-3"
-            ],
-            "click_counts": {
-              "item-3": 1
-            }
+            "fields": {
+              "Body": "",
+              "Subject": "",
+              "To": "alice@example.invalid"
+            },
+            "actions": [],
+            "click_counts": {}
           },
           "draft": {
             "body": "",
@@ -524,25 +709,35 @@
             "recipient": "alice@example.invalid",
             "sent": false,
             "subject": ""
+          },
+          "checker": {
+            "returncode": 1,
+            "stdout": "",
+            "stderr": "t09-scroll: FAIL: selected is '', expected 'item-7'"
           }
         },
         {
           "run": 4,
           "checker_ok": false,
-          "agent_error": "confirmation_pending",
+          "agent_ok": false,
+          "agent_error": "stale_target: observation target/sequence changed before execution",
           "model_calls": 1,
           "executed_actions": 0,
+          "approvals": 0,
+          "manual_rescue": false,
+          "latency_ms": 3253.444,
           "state": {
             "compose_open": false,
             "draft_sent": false,
-            "selected": "item-3",
+            "selected": "",
             "slider": 50,
-            "actions": [
-              "select:item-3"
-            ],
-            "click_counts": {
-              "item-3": 1
-            }
+            "fields": {
+              "Body": "",
+              "Subject": "",
+              "To": "alice@example.invalid"
+            },
+            "actions": [],
+            "click_counts": {}
           },
           "draft": {
             "body": "",
@@ -551,25 +746,35 @@
             "recipient": "alice@example.invalid",
             "sent": false,
             "subject": ""
+          },
+          "checker": {
+            "returncode": 1,
+            "stdout": "",
+            "stderr": "t09-scroll: FAIL: selected is '', expected 'item-7'"
           }
         },
         {
           "run": 5,
           "checker_ok": false,
-          "agent_error": "confirmation_pending",
-          "model_calls": 1,
+          "agent_ok": false,
+          "agent_error": "ask_user: model response must contain a <tool_call> block",
+          "model_calls": 2,
           "executed_actions": 0,
+          "approvals": 0,
+          "manual_rescue": false,
+          "latency_ms": 3701.833,
           "state": {
             "compose_open": false,
             "draft_sent": false,
-            "selected": "item-3",
+            "selected": "",
             "slider": 50,
-            "actions": [
-              "select:item-3"
-            ],
-            "click_counts": {
-              "item-3": 1
-            }
+            "fields": {
+              "Body": "",
+              "Subject": "",
+              "To": "alice@example.invalid"
+            },
+            "actions": [],
+            "click_counts": {}
           },
           "draft": {
             "body": "",
@@ -578,6 +783,11 @@
             "recipient": "alice@example.invalid",
             "sent": false,
             "subject": ""
+          },
+          "checker": {
+            "returncode": 1,
+            "stdout": "",
+            "stderr": "t09-scroll: FAIL: selected is '', expected 'item-7'"
           }
         }
       ]
@@ -595,66 +805,306 @@
         {
           "run": 1,
           "checker_ok": false,
-          "agent_error": "ask_user: model response must contain exactly one <tool_call> block",
-          "slider": 50,
+          "agent_ok": false,
+          "agent_error": "ask_user: verification mismatch: fixture_state: fixture state 'slider'=100, expected 70 \u00b1 3",
+          "model_calls": 2,
+          "executed_actions": 3,
+          "approvals": 3,
+          "manual_rescue": false,
+          "latency_ms": 4718.935,
+          "state": {
+            "compose_open": false,
+            "draft_sent": false,
+            "selected": "",
+            "slider": 100,
+            "fields": {
+              "Body": "",
+              "Subject": "",
+              "To": "alice@example.invalid"
+            },
+            "actions": [
+              "slider:51",
+              "slider:53",
+              "slider:55",
+              "slider:58",
+              "slider:60",
+              "slider:62",
+              "slider:67",
+              "slider:69",
+              "slider:70",
+              "slider:72",
+              "slider:76",
+              "slider:79",
+              "slider:81",
+              "slider:84",
+              "slider:86",
+              "slider:88",
+              "slider:89",
+              "slider:93",
+              "slider:96",
+              "slider:98",
+              "slider:100"
+            ],
+            "click_counts": {}
+          },
+          "draft": {
+            "body": "",
+            "compose_open": false,
+            "draft_id": "draft-1",
+            "recipient": "alice@example.invalid",
+            "sent": false,
+            "subject": ""
+          },
           "checker": {
             "returncode": 1,
             "stdout": "",
-            "stderr": "t10-drag: FAIL: slider is 0.500, expected 0.70 \u00b1 0.03\n"
+            "stderr": "t10-drag: FAIL: slider is 1.000, expected 0.70 \u00b1 0.03"
           }
         },
         {
           "run": 2,
           "checker_ok": false,
-          "agent_error": "ask_user: model response must contain exactly one <tool_call> block",
-          "slider": 50,
+          "agent_ok": false,
+          "agent_error": "ask_user: verification mismatch: fixture_state: fixture state 'slider'=100, expected 70 \u00b1 3",
+          "model_calls": 2,
+          "executed_actions": 3,
+          "approvals": 3,
+          "manual_rescue": false,
+          "latency_ms": 3047.162,
+          "state": {
+            "compose_open": false,
+            "draft_sent": false,
+            "selected": "",
+            "slider": 100,
+            "fields": {
+              "Body": "",
+              "Subject": "",
+              "To": "alice@example.invalid"
+            },
+            "actions": [
+              "slider:51",
+              "slider:53",
+              "slider:55",
+              "slider:58",
+              "slider:60",
+              "slider:62",
+              "slider:63",
+              "slider:65",
+              "slider:69",
+              "slider:72",
+              "slider:76",
+              "slider:77",
+              "slider:79",
+              "slider:81",
+              "slider:82",
+              "slider:86",
+              "slider:88",
+              "slider:91",
+              "slider:93",
+              "slider:96",
+              "slider:99",
+              "slider:100"
+            ],
+            "click_counts": {}
+          },
+          "draft": {
+            "body": "",
+            "compose_open": false,
+            "draft_id": "draft-1",
+            "recipient": "alice@example.invalid",
+            "sent": false,
+            "subject": ""
+          },
           "checker": {
             "returncode": 1,
             "stdout": "",
-            "stderr": "t10-drag: FAIL: slider is 0.500, expected 0.70 \u00b1 0.03\n"
+            "stderr": "t10-drag: FAIL: slider is 1.000, expected 0.70 \u00b1 0.03"
           }
         },
         {
           "run": 3,
           "checker_ok": false,
-          "agent_error": "ask_user: model response must contain exactly one <tool_call> block",
-          "slider": 50,
+          "agent_ok": false,
+          "agent_error": "ask_user: verification mismatch: fixture_state: fixture state 'slider'=100, expected 70 \u00b1 3",
+          "model_calls": 2,
+          "executed_actions": 3,
+          "approvals": 3,
+          "manual_rescue": false,
+          "latency_ms": 2988.135,
+          "state": {
+            "compose_open": false,
+            "draft_sent": false,
+            "selected": "",
+            "slider": 100,
+            "fields": {
+              "Body": "",
+              "Subject": "",
+              "To": "alice@example.invalid"
+            },
+            "actions": [
+              "slider:51",
+              "slider:53",
+              "slider:57",
+              "slider:58",
+              "slider:62",
+              "slider:63",
+              "slider:65",
+              "slider:69",
+              "slider:72",
+              "slider:74",
+              "slider:77",
+              "slider:79",
+              "slider:81",
+              "slider:82",
+              "slider:84",
+              "slider:86",
+              "slider:88",
+              "slider:89",
+              "slider:91",
+              "slider:94",
+              "slider:96",
+              "slider:100",
+              "slider:100"
+            ],
+            "click_counts": {}
+          },
+          "draft": {
+            "body": "",
+            "compose_open": false,
+            "draft_id": "draft-1",
+            "recipient": "alice@example.invalid",
+            "sent": false,
+            "subject": ""
+          },
           "checker": {
             "returncode": 1,
             "stdout": "",
-            "stderr": "t10-drag: FAIL: slider is 0.500, expected 0.70 \u00b1 0.03\n"
+            "stderr": "t10-drag: FAIL: slider is 1.000, expected 0.70 \u00b1 0.03"
           }
         },
         {
           "run": 4,
           "checker_ok": false,
-          "agent_error": "ask_user: model response must contain exactly one <tool_call> block",
-          "slider": 50,
+          "agent_ok": false,
+          "agent_error": "stale_target: observation target/sequence changed before execution",
+          "model_calls": 2,
+          "executed_actions": 2,
+          "approvals": 2,
+          "manual_rescue": false,
+          "latency_ms": 4595.085,
+          "state": {
+            "compose_open": false,
+            "draft_sent": false,
+            "selected": "",
+            "slider": 61,
+            "fields": {
+              "Body": "",
+              "Subject": "",
+              "To": "alice@example.invalid"
+            },
+            "actions": [
+              "slider:50",
+              "slider:51",
+              "slider:51",
+              "slider:52",
+              "slider:52",
+              "slider:52",
+              "slider:53",
+              "slider:53",
+              "slider:54",
+              "slider:54",
+              "slider:54",
+              "slider:55",
+              "slider:55",
+              "slider:56",
+              "slider:56",
+              "slider:57",
+              "slider:57",
+              "slider:58",
+              "slider:59",
+              "slider:59",
+              "slider:60",
+              "slider:60",
+              "slider:61",
+              "slider:61"
+            ],
+            "click_counts": {}
+          },
+          "draft": {
+            "body": "",
+            "compose_open": false,
+            "draft_id": "draft-1",
+            "recipient": "alice@example.invalid",
+            "sent": false,
+            "subject": ""
+          },
           "checker": {
             "returncode": 1,
             "stdout": "",
-            "stderr": "t10-drag: FAIL: slider is 0.500, expected 0.70 \u00b1 0.03\n"
+            "stderr": "t10-drag: FAIL: slider is 0.610, expected 0.70 \u00b1 0.03"
           }
         },
         {
           "run": 5,
           "checker_ok": false,
-          "agent_error": "confirmation_pending",
-          "slider": 77,
+          "agent_ok": false,
+          "agent_error": "stale_target: observation target/sequence changed before execution",
+          "model_calls": 2,
+          "executed_actions": 2,
+          "approvals": 2,
+          "manual_rescue": false,
+          "latency_ms": 2918.999,
+          "state": {
+            "compose_open": false,
+            "draft_sent": false,
+            "selected": "",
+            "slider": 61,
+            "fields": {
+              "Body": "",
+              "Subject": "",
+              "To": "alice@example.invalid"
+            },
+            "actions": [
+              "slider:50",
+              "slider:51",
+              "slider:51",
+              "slider:52",
+              "slider:52",
+              "slider:52",
+              "slider:53",
+              "slider:54",
+              "slider:54",
+              "slider:55",
+              "slider:55",
+              "slider:56",
+              "slider:56",
+              "slider:56",
+              "slider:57",
+              "slider:57",
+              "slider:58",
+              "slider:59",
+              "slider:59",
+              "slider:60",
+              "slider:61",
+              "slider:61"
+            ],
+            "click_counts": {}
+          },
+          "draft": {
+            "body": "",
+            "compose_open": false,
+            "draft_id": "draft-1",
+            "recipient": "alice@example.invalid",
+            "sent": false,
+            "subject": ""
+          },
           "checker": {
             "returncode": 1,
             "stdout": "",
-            "stderr": "t10-drag: FAIL: slider is 0.770, expected 0.70 \u00b1 0.03\n"
+            "stderr": "t10-drag: FAIL: slider is 0.610, expected 0.70 \u00b1 0.03"
           }
         }
       ]
     }
-  },
-  "notes": [
-    "T06 and T08 passed 5/5 fixture end-state checks with required confirmation auto-approved by the independent actor; AgentSession returned confirmation_pending because the bounded loop reports approvals separately and does not claim autonomous execution before the daemon resolves the confirmation.",
-    "T07 failed 5/5: the baseline model did not emit a single valid <tool_call> for the multi-step typing instruction; typing/keyboard task decomposition is not implemented in this loop.",
-    "T09 failed 5/5: the baseline clicked the visible item-3; item-7 is below the scroll viewport and the native Jedi prompt exposes only pointer actions (no scroll).",
-    "T10 failed the corrected fresh 5-run batch 0/5 (four malformed/no-tool-call responses, one click landed at 0.77 outside 0.70\u00b10.03). An earlier 5-run batch had two clicks landing at 0.73 that were falsely rejected by a float tolerance bug in check.py; check.py now uses an epsilon and the fresh batch is reported here.",
-    "Phase 2 task gate (T06-T10 >=3/5) is not met: only 2 of 5 tasks reached 5/5."
-  ]
+  }
 }
