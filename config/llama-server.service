@@ -1,0 +1,55 @@
+[Unit]
+Description=SkyNet local Jedi-3B-1080p llama.cpp server (Unix socket only)
+After=graphical-session.target
+PartOf=graphical-session.target
+
+[Service]
+Type=simple
+Environment=SKYNET_MODELS_DIR=%h/.local/share/skynet/models
+# Verify pinned artifacts hashes, model manifest, GPU visibility, and runtime commit.
+ExecStartPre=%h/.local/bin/skynet-model-check
+ExecStart=%h/.local/bin/llama-server \
+  -m %h/.local/share/skynet/models/Jedi-3B-1080p-Q4_K_M.gguf \
+  --mmproj %h/.local/share/skynet/models/mmproj-model-f16.gguf \
+  -ngl 99 \
+  -c 8192 \
+  --image-max-tokens 1280 \
+  --image-min-tokens 4 \
+  -np 1 \
+  --no-webui \
+  --no-webui-mcp-proxy \
+  --host %t/skynet/llama.sock
+Restart=on-failure
+RestartSec=2
+UMask=0077
+
+# Network isolation: only the shared runtime Unix socket is reachable.
+PrivateNetwork=yes
+IPAddressDeny=any
+RestrictAddressFamilies=AF_UNIX
+
+# Privilege and filesystem confinement.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+CapabilityBoundingSet=
+SystemCallArchitectures=native
+
+# Shared runtime directory holding llama.sock (same filesystem across namespaces).
+RuntimeDirectory=skynet
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
+
+[Install]
+WantedBy=graphical-session.target

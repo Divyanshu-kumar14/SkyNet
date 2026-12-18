@@ -12,7 +12,7 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-SCENARIOS = ("basic", "unicode", "menus", "canvas", "mail", "shop", "dialog")
+SCENARIOS = ("basic", "unicode", "menus", "canvas", "mail", "shop", "dialog", "browser")
 REQUIRED_STATE_KEYS = {
     "scenario",
     "window_title",
@@ -24,6 +24,11 @@ REQUIRED_STATE_KEYS = {
     "slider",
     "canvas",
     "dialog",
+    "compose_open",
+    "draft_sent",
+    "selected",
+    "scroll_offset",
+    "list_items",
     "actions",
     "bounds",
 }
@@ -152,6 +157,15 @@ def _validate_state(scenario: str, payload: dict[str, object]) -> None:
         raise SystemExit("test-native: dialog scenario did not open a modal dialog")
     if scenario == "menus" and "File" not in menu["items"]:
         raise SystemExit("test-native: menus scenario items are missing")
+    if scenario == "browser":
+        if set(fields) != {"To", "Subject", "Body"}:
+            raise SystemExit("test-native: browser fields do not match scenario")
+        if "Compose" not in buttons or "item-7" not in payload["list_items"]:
+            raise SystemExit("test-native: browser controls are missing")
+        if payload["compose_open"] is not False or payload["draft_sent"] is not False:
+            raise SystemExit("test-native: browser initial state is not clean")
+        if not isinstance(payload["scroll_offset"], (int, float)):
+            raise SystemExit("test-native: browser scroll state is invalid")
 
 
 def _run_scenario(binary: Path, base_state: Path, scenario: str) -> None:

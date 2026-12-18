@@ -86,7 +86,7 @@ Exit criteria:
 ## 5. Phase 2 — Local models, closed loop (1.5 weeks)
 
 Deliverables:
-- One `llama-server` running Qwen3-VL-4B-Instruct with pinned GGUF/mmproj hashes and GBNF grammar generated from the action schema.
+- One `llama-server` running Jedi-3B-1080p (Qwen3-VL-4B-Instruct retained as a pinned fallback) with pinned GGUF/mmproj hashes and strict action-schema validation of its native tool-call output.
 - A reproducible comparison against a split UI-TARS-2B/ShowUI-2B grounder + planner only if the baseline misses the target; preserve native model prompt/coordinate conventions.
 - Frame preprocessing: focused-window/monitor crop, downscale in memory, OCR only if a labelled benchmark proves it necessary.
 - Control loop: observe → route → propose → validate → daemon policy → execute → verify.

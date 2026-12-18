@@ -6,7 +6,7 @@
 
 **Architecture:** a user-session Rust daemon (`skynetd`) owns capture, target mapping, native input, final policy, execution, and stop handling. A Python agent owns sessions, routing, model requests, and verification. A Rust GTK4 overlay is separate from the interactive confirmation UI. Normal frames use sealed `memfd` descriptors, never routine PNG files. The local agent has no external network route; any cloud traffic goes through a separate opt-in broker that receives only user-approved crops.
 
-**Tech Stack:** Rust stable + Cargo workspace, Smithay `wayland-rs`, Tokio, `rustix`, `serde`, `zbus`, GTK4 + `gtk4-layer-shell`; Python 3.14 + `uv`, Pydantic, `httpx`, `pytest`, Ruff, mypy; Qwen3-VL-4B-Instruct through `llama-server`; `faster-whisper` CPU `int8` for optional voice; JSON Schema as the protocol source of truth.
+**Tech Stack:** Rust stable + Cargo workspace, Smithay `wayland-rs`, Tokio, `rustix`, `serde`, `zbus`, GTK4 + `gtk4-layer-shell`; Python 3.14 + `uv`, Pydantic, `httpx`, `pytest`, Ruff, mypy; Jedi-3B-1080p as the default local VLM (Qwen3-VL-4B-Instruct retained as fallback) through `llama-server`; `faster-whisper` CPU `int8` for optional voice; JSON Schema as the protocol source of truth.
 
 **Spec:** read [DESIGN.md](DESIGN.md), [PROBLEMS.md](PROBLEMS.md), [SAFETY.md](SAFETY.md), [MODEL.md](MODEL.md), [ROADMAP.md](ROADMAP.md), [EVALUATION.md](EVALUATION.md), and [ADR-0001.md](ADR-0001.md). This file supplies the execution details; it does not replace those decisions.
 
@@ -304,12 +304,12 @@ SkyNet/
 **Interfaces:**
 - `VLMClient.propose(observation, instruction, history, schema) -> ActionProposal`.
 - `ModelManifest {repo,revision,weights_file,weights_sha256,mmproj_file,mmproj_sha256,license,runtime_version}`.
-- `GET http://localhost/health`; `POST http://localhost/v1/chat/completions` with image input and `response_format` JSON Schema, transported through `httpx`'s UDS transport to `$XDG_RUNTIME_DIR/skynet/llama.sock`.
+- `GET http://localhost/health`; `POST http://localhost/v1/chat/completions` with image input, transported through `httpx`'s UDS transport to `$XDG_RUNTIME_DIR/skynet/llama.sock`. The default `jedi-3b-1080p` convention uses Jedi's native `<tools>`/`<tool_call>` pixel-coordinate format (smart-resized to the `--image-max-tokens` budget) parsed into strict `ActionProposal`; the retained `qwen3-vl-4b-instruct` fallback uses `response_format` JSON Schema.
 
 - [ ] **RED:** wrong hash/revision, missing mmproj, unavailable GPU, oversize context, server timeout, invalid structured response and server unexpected egress must fail clearly. Run `uv run pytest agent/tests/test_llama_client.py -q` and `./scripts/check-model --self-test`; expect manifest/client assertions to fail before the integration exists. No `trust_remote_code`.
-- [ ] Implement `fetch-model` for official `Qwen/Qwen3-VL-4B-Instruct-GGUF`: pin immutable revision, `Qwen3VL-4B-Instruct-Q4_K_M.gguf`, `mmproj-Qwen3VL-4B-Instruct-F16.gguf`, SHA-256 and Apache-2.0 metadata. Downloads are an explicit developer action, not application startup.
+- [ ] Implement `fetch-model` for pinned `lmstudio-community/Jedi-3B-1080p-GGUF`: pin immutable revision, `Jedi-3B-1080p-Q4_K_M.gguf`, `mmproj-model-f16.gguf`, SHA-256 and Apache-2.0 metadata; retain the pinned `Qwen/Qwen3-VL-4B-Instruct-GGUF` fallback entry in the lockfile. Downloads are an explicit developer action, not application startup.
 - [ ] Build/package pinned `llama.cpp`; start one server with `-m`, `--mmproj`, `-ngl`, bounded `-c` (start 8192), bounded image tokens/context, and a Unix-domain HTTP listener at `$XDG_RUNTIME_DIR/skynet/llama.sock` (the server supports hosts ending in `.sock`). Run only the **model server** in a verified network-isolated service (`PrivateNetwork=yes` or an equivalent namespace) with no external route; the daemon and agent remain in the user session for Wayland/D-Bus and use the shared runtime Unix socket, not cross-namespace loopback TCP. Reserve TCP `127.0.0.1:8081` for same-namespace development tests. Test direct external-connect and proxy-environment bypass attempts from all three processes. Do not put the GUI daemon/agent into an incompatible network namespace.
-- [ ] Implement `httpx.AsyncHTTPTransport(uds="$XDG_RUNTIME_DIR/skynet/llama.sock", trust_env=False)` with deadline, cancellation, no streaming into injector, and `response_format` JSON Schema (the server converts it to constrained output; no separate GBNF generator required). Use `http://localhost/...` as the request origin only; disable proxy environment handling. Validate again in Python and Rust.
+- [ ] Implement `httpx.AsyncHTTPTransport(uds="$XDG_RUNTIME_DIR/skynet/llama.sock", trust_env=False)` with deadline, cancellation, no streaming into injector, and model-native constrained output (Jedi `<tool_call>` pixel coordinates parsed into strict `ActionProposal`; Qwen fallback `response_format` JSON Schema constrained to the action schema). Use `http://localhost/...` as the request origin only; disable proxy environment handling. Validate again in Python and Rust.
 - [ ] **GREEN:** model smoke image produces valid proposal **through the constrained agent service**; hash/runtime checks pass; direct agent external-connect/proxy bypass attempts fail; record cold/warm TTFT, decode, projector/weights/KV/CUDA high-water and any errors. GPU tests never run on an unconsented machine.
 
 ### Task 11: Observation preprocessing, model proposal, verification, and five visual tasks
@@ -323,7 +323,7 @@ SkyNet/
 - `ObservationPacket {image,typed_target,context,user_instruction,untrusted_screen,action_history}`.
 - `Expect::{WindowClass,TitleContains,Workspace,FixtureState,FrameStable}`.
 - `Verifier::check(receipt, fresh_observation, fixture_state) -> Verified|Mismatch|Unknown`.
-- Baseline one Qwen3-VL-4B; separate grounder/planner only if baseline misses targets.
+- Baseline one Jedi-3B-1080p (with Qwen3-VL-4B-Instruct retained as fallback); separate grounder/planner only if baseline misses targets.
 
 - [ ] **RED:** fake-model tests require correct normalized target/observation propagation, schema rejection, no execution of stale frames, screenshot instruction treated as untrusted, retry limit, unknown verification, and stop during inference. Run `uv run pytest agent/tests/test_decide.py agent/tests/test_verify.py agent/tests/test_loop.py -q`; expect observation/loop assertions to fail before the implementation exists. Add target cases for text/icon/small/menu elements.
 - [ ] Implement memory resize/crop (no routine PNG), HTTP-boundary encoding only when required, bounded prompt/history, and native model prompt/coordinate convention. No dedicated OCR dependency until a labelled benchmark proves it necessary.
@@ -566,7 +566,7 @@ input:
 model:
   provider: llama.cpp
   socket: ${XDG_RUNTIME_DIR}/skynet/llama.sock
-  name: Qwen3-VL-4B-Instruct
+  name: Jedi-3B-1080p
   context: 8192
 policy:
   mode: balanced

@@ -1,0 +1,134 @@
+{
+  "task": 10,
+  "measured": "2026-12-18",
+  "status": "not_measured",
+  "model": {
+    "id": "jedi-3b-1080p",
+    "repo": "lmstudio-community/Jedi-3B-1080p-GGUF",
+    "revision": "f352f5f70feb6948a9be8830a24fa0d80912627f",
+    "weights_file": "Jedi-3B-1080p-Q4_K_M.gguf",
+    "weights_sha256": "22364c78ef8c7c943ff29cdaf43e1137c6d094a98d732cc0fb1c696237a332cc",
+    "mmproj_file": "mmproj-model-f16.gguf",
+    "mmproj_sha256": "01484a01bca88c73a5a4244c31dcbae682dab6bd4c035422d45262874d49ae15",
+    "license": "Apache-2.0",
+    "runtime_version": "v1.2.0@7b923e60af99239b876f33c192b736623ab573cf",
+    "prompt_convention": "jedi-3b-1080p"
+  },
+  "smoke": {
+    "status": "not_measured",
+    "reason": "Real Jedi-3B-1080p GPU smoke requires explicit developer consent to download ~3.27 GB of pinned weights and build/run the pinned CUDA llama.cpp runtime. No SkyNet GPU inference was run on this unconsented machine.",
+    "image": null,
+    "proposal": null,
+    "cold_ttft_ms": null,
+    "warm_ttft_ms": null,
+    "decode_tokens_per_second": null,
+    "memory_high_water_mb": {
+      "weights": null,
+      "projector": null,
+      "kv_cache": null,
+      "cuda_runtime": null
+    },
+    "errors": []
+  },
+  "checks": {
+    "pytest_llama_client": {
+      "command": "uv run --frozen pytest agent/tests/test_llama_client.py -q",
+      "passed": 84,
+      "failed": 0,
+      "covers": [
+        "pinned Jedi default and Qwen fallback manifests, runtime commit, and revision validation",
+        "weights and mmproj SHA-256, size, and symlink rejection",
+        "symlinked models directory rejection",
+        "unavailable GPU parsing",
+        "oversize context rejection",
+        "bounded health and proposal response reads",
+        "timeout and cancellation races",
+        "invalid structured response rejection",
+        "Jedi tool-call prompt, smart-resize, typed-target validation, and strict parser",
+        "Qwen fallback with response_format JSON Schema",
+        "UDS transport and proxy environment bypass",
+        "images larger than the daemon frame limit through AgentService IPC",
+        "stop and service shutdown cancellation during in-flight proposals",
+        "ActionProposal validation through constrained AgentService IPC",
+        "unit network check rejects lost isolation declaration"
+      ]
+    },
+    "check_model_self_test": {
+      "command": "./scripts/check-model --self-test",
+      "passed": 6,
+      "failed": 0
+    },
+    "fetch_model_dry_run": {
+      "command": "./scripts/fetch-model --dry-run",
+      "status": "pass"
+    },
+    "fetch_voice_model_dry_run": {
+      "command": "./scripts/fetch-voice-model --dry-run",
+      "status": "pass"
+    }
+  },
+  "isolation": {
+    "environment": {
+      "manager": "user (unprivileged)",
+      "systemd": "262 (262.2-1-arch)"
+    },
+    "command": "./scripts/test-agent-unit-network --unit <unit>",
+    "agent_unit": {
+      "unit": "config/skynet-agent-local.service",
+      "isolation_mode": "private-network",
+      "control": {
+        "host_tcp": true,
+        "proxy_configured": true,
+        "proxy_tcp": true,
+        "unix": true,
+        "interfaces": ["enp3s0", "lo", "tailscale0", "wlp0s20f3"]
+      },
+      "sandboxed": {
+        "host_tcp": false,
+        "proxy_configured": true,
+        "proxy_tcp": false,
+        "unix": true,
+        "interfaces": ["lo"]
+      },
+      "ok": true
+    },
+    "llama_server_unit": {
+      "unit": "config/llama-server.service",
+      "isolation_mode": "private-network",
+      "control": {
+        "host_tcp": true,
+        "proxy_configured": true,
+        "proxy_tcp": true,
+        "unix": true,
+        "interfaces": ["enp3s0", "lo", "tailscale0", "wlp0s20f3"]
+      },
+      "sandboxed": {
+        "host_tcp": false,
+        "proxy_configured": true,
+        "proxy_tcp": false,
+        "unix": true,
+        "interfaces": ["lo"]
+      },
+      "ok": true
+    },
+    "daemon_unit": {
+      "unit": "config/skynetd.service",
+      "isolation_mode": "af-unix-only",
+      "control": {
+        "host_tcp": true,
+        "proxy_configured": true,
+        "proxy_tcp": true,
+        "unix": true,
+        "interfaces": ["enp3s0", "lo", "tailscale0", "wlp0s20f3"]
+      },
+      "sandboxed": {
+        "host_tcp": false,
+        "proxy_configured": true,
+        "proxy_tcp": false,
+        "unix": true,
+        "interfaces": ["enp3s0", "lo", "tailscale0", "wlp0s20f3"]
+      },
+      "ok": true
+    }
+  }
+}

@@ -65,8 +65,8 @@ Assumption: Hyprland remains the compositor. Other wlroots compositors are a lat
                 ▼                              ▼
 ┌──────────────────── skynetd (Rust) ──────────┐   ┌─────────────────────┐
 │  Capture: focused-window export or screencopy │   │ llama-server        │
-│  Context: hyprctl + observation metadata      │   │ Qwen3-VL-4B baseline│
-│  Input: virtual-pointer + virtual-keyboard    │   │ (GGUF, GBNF)        │
+│  Context: hyprctl + observation metadata      │   │ Jedi-3B-1080p default│
+│  Input: virtual-pointer + virtual-keyboard    │   │ (GGUF, tool-call)   │
 │  Future helper: separate uinput injector     │   └─────────────────────┘
 │  Final policy gate · sealed memfd frames      │
 │  Damage-driven capture · release/watchdog     │
@@ -258,7 +258,7 @@ idle → listening → observing → acting → verifying
 ## 13. Model strategy (summary)
 
 - **Router** (no model): intent + app context + known commands. Coverage is measured, not assumed.
-- **Baseline VLM** (Qwen3-VL-4B-Instruct): grounding, OCR and next action in one server. Benchmark its full latency before splitting.
+- **Baseline VLM** (Jedi-3B-1080p; Qwen3-VL-4B-Instruct fallback): grounding, OCR and next action in one server. Benchmark its full latency before splitting.
 - **Alternative** (2B grounder + planner): adopt only if end-to-end accuracy/latency improves and the complete VRAM budget fits.
 - **Verifier** (no model by default): executable state predicates + optional screenshot diff. Model only on mismatch.
 
@@ -312,7 +312,7 @@ input:
   restore_focus: true
 
 model:
-  local:    {provider: llama.cpp, url: "http://127.0.0.1:8081", model: "Qwen3-VL-4B-Instruct"}
+  local:    {provider: llama.cpp, socket: "${XDG_RUNTIME_DIR}/skynet/llama.sock", model: "Jedi-3B-1080p"}
   cloud:    {enabled: false, model: "gpt-6.1-terra", confirm_per_session: true}
 
 policy:
@@ -370,5 +370,5 @@ SkyNet/
 4. Can damage-driven capture plus explicit fresh-frame requests avoid both stale frames and unchanged-screen stalls?
 5. What reliable mechanism observes physical activity without capturing sensitive input content?
 6. How reliable is AT-SPI on the user's actual apps (Firefox, Electron, GTK4)?
-7. Is one Qwen3-VL-4B faster and more accurate overall than a split grounder/planner at the chosen resolution?
+7. Is one Jedi-3B-1080p (or pinned Qwen3-VL-4B fallback) faster and more accurate overall than a split grounder/planner at the chosen resolution?
 8. What is total VRAM, including weights, projector, KV cache and CUDA runtime, under the real workload?

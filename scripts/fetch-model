@@ -1,0 +1,158 @@
+#!/usr/bin/env python3
+"""Fetch the pinned local VLM artifacts as an explicit developer action."""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import os
+import sys
+import urllib.request
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "agent"))
+
+from skynet_agent.models.base import (  # noqa: E402
+    ModelError,
+    ModelManifest,
+    default_model_id,
+    default_models_dir,
+    load_model_manifest,
+    sha256_file,
+    verify_model_files,
+)
+
+
+def _hf_url(repo: str, revision: str, filename: str) -> str:
+    return f"https://huggingface.co/{repo}/resolve/{revision}/{filename}"
+
+
+def _matches(path: Path, sha256: str, size: int | None) -> bool:
+    if path.is_symlink() or not path.is_file():
+        return False
+    if size is not None and path.stat().st_size != size:
+        return False
+    return sha256_file(path) == sha256
+
+
+def _ensure_models_dir(directory: Path) -> None:
+    if directory.is_symlink():
+        raise ModelError(f"refusing symlink models directory: {directory}")
+    directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+    info = directory.lstat()
+    if not directory.is_dir():
+        raise ModelError(f"models path is not a directory: {directory}")
+    if info.st_uid != os.getuid():
+        raise ModelError(f"models directory owned by another uid: {directory}")
+    os.chmod(directory, 0o700)
+
+
+def _download(url: str, target: Path, sha256: str, size: int | None) -> None:
+    temp = target.with_name(f".{target.name}.part-{os.getpid()}")
+    if temp.exists() or temp.is_symlink():
+        temp.unlink(missing_ok=True)
+    digest = hashlib.sha256()
+    written = 0
+    try:
+        request = urllib.request.Request(url, headers={"User-Agent": "skynet-fetch-model/0.1"})
+        with urllib.request.urlopen(request, timeout=120) as response, temp.open("xb") as sink:
+            os.chmod(temp, 0o600)
+            while True:
+                chunk = response.read(1024 * 1024)
+                if not chunk:
+                    break
+                written += len(chunk)
+                if size is not None and written > size:
+                    raise ModelError(f"download exceeds locked size for {target.name}")
+                sink.write(chunk)
+                digest.update(chunk)
+            sink.flush()
+            os.fsync(sink.fileno())
+        if size is not None and written != size:
+            raise ModelError(
+                f"downloaded size mismatch for {target.name}: expected {size}, got {written}"
+            )
+        actual = digest.hexdigest()
+        if actual != sha256:
+            raise ModelError(
+                f"downloaded sha256 mismatch for {target.name}: expected {sha256}, got {actual}"
+            )
+        os.replace(temp, target)
+        os.chmod(target, 0o600)
+    finally:
+        if temp.exists() or temp.is_symlink():
+            temp.unlink(missing_ok=True)
+
+
+def print_plan(manifest: ModelManifest, models_dir: Path) -> None:
+    print(f"model repo: {manifest.repo}")
+    print(f"model revision: {manifest.revision}")
+    print(f"model license: {manifest.license}")
+    print(f"runtime: {manifest.runtime} {manifest.runtime_version}")
+    print(f"models directory: {models_dir}")
+    for label, filename, sha256, size in (
+        ("weights", manifest.weights_file, manifest.weights_sha256, manifest.weights_size),
+        ("mmproj", manifest.mmproj_file, manifest.mmproj_sha256, manifest.mmproj_size),
+    ):
+        print(f"{label} file: {filename}")
+        print(f"{label} sha256: {sha256}")
+        if size is not None:
+            print(f"{label} size: {size}")
+        print(f"{label} url: {_hf_url(manifest.repo, manifest.revision, filename)}")
+        print(f"{label} target: {models_dir / filename}")
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--manifest", default=str(ROOT / "config" / "models.lock"))
+    parser.add_argument("--model", default=None)
+    parser.add_argument("--models-dir", default=None)
+    parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument("--yes", action="store_true", help="explicitly download pinned artifacts")
+    args = parser.parse_args()
+    try:
+        manifest_path = Path(args.manifest)
+        model_id = args.model or default_model_id(manifest_path)
+        manifest = load_model_manifest(manifest_path, model_id)
+        models_dir = Path(args.models_dir) if args.models_dir else default_models_dir()
+        if args.dry_run:
+            print_plan(manifest, models_dir)
+            return 0
+        if not args.yes:
+            print(
+                "refusing to download without --yes (use --dry-run to inspect the pinned plan)",
+                file=sys.stderr,
+            )
+            return 2
+        if manifest.weights_size is None or manifest.mmproj_size is None:
+            raise ModelError(
+                "lockfile must pin positive weights_size and mmproj_size for bounded downloads"
+            )
+        _ensure_models_dir(models_dir)
+        for filename, sha256, size in (
+            (manifest.weights_file, manifest.weights_sha256, manifest.weights_size),
+            (manifest.mmproj_file, manifest.mmproj_sha256, manifest.mmproj_size),
+        ):
+            target = models_dir / filename
+            if target.is_symlink():
+                raise ModelError(f"refusing symlink artifact target: {target}")
+            if _matches(target, sha256, size):
+                print(f"already present and verified: {target}")
+                continue
+            if target.exists():
+                raise ModelError(f"existing artifact does not match lockfile: {target}")
+            url = _hf_url(manifest.repo, manifest.revision, filename)
+            print(f"downloading {url} -> {target}")
+            _download(url, target, sha256, size)
+        paths = verify_model_files(manifest, models_dir)
+        print(f"verified weights: {paths.weights}")
+        print(f"verified mmproj: {paths.mmproj}")
+        return 0
+    except (ModelError, OSError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

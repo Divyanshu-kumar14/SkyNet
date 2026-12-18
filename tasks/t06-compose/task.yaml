@@ -1,0 +1,17 @@
+id: t06-compose
+name: Compose in fixture browser
+fixture:
+  app: fixture-gui
+  scenario: browser
+instruction: "In the fixture browser, click Compose."
+allowed_apps:
+  - fixture-gui
+max_steps: 4
+max_seconds: 60
+expect:
+  active_window_class: fixture-gui
+  title_contains: browser
+  fixture_state:
+    scenario: browser
+    compose_open: true
+required_confirmations: []

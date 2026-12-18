@@ -114,10 +114,11 @@ be treated as harness or product failures:
 ## GTK4 fixture
 
 `crates/fixture-gui` is a non-installed GTK4 fixture application. It accepts
-`--scenario basic|unicode|menus|canvas|mail|shop|dialog`, refuses to start
-unless the session guard and preflight invariants hold, and writes only
-`state.json` inside `$SKYNET_FIXTURE_STATE_DIR`. The fixture exposes labelled
-buttons, text fields, a menu button/popover, a slider, a drawing-area canvas
+`--scenario basic|unicode|menus|canvas|mail|shop|dialog|browser`, refuses to
+start unless the session guard and preflight invariants hold, and writes only
+`state.json` (plus `draft.json` for the browser scenario) inside
+`$SKYNET_FIXTURE_STATE_DIR`. The fixture exposes labelled buttons, text fields,
+a menu button/popover, a slider, a scrollable item list, a drawing-area canvas
 target and a modal dialog, with deterministic JSON end state:
 
 ```json
@@ -132,14 +133,28 @@ target and a modal dialog, with deterministic JSON end state:
   "slider": 50,
   "canvas": {"width": 320, "height": 180, "target": "center-circle", "click_count": 0, "last_click": null},
   "dialog": {"visible": false, "confirmed": false, "message": "Fixture confirmation"},
+  "compose_open": false,
+  "draft_sent": false,
+  "selected": "",
+  "scroll_offset": 0.0,
+  "list_items": [],
   "actions": [],
   "bounds": {"button:Primary": [12, 37, 85, 34], "field:Notes": [130, 121, 1394, 34], "canvas": [12, 272, 1512, 180]}
 }
 ```
 
+The `browser` scenario serves T06–T10: clicking **Compose** sets
+`compose_open=true`, the To/Subject/Body fields are mirrored to `draft.json`
+(`draft_id`, `recipient`, `subject`, `body`, `sent`, `compose_open`), clicking
+**Send** sets `draft_sent=true`, clicking a scrollable `item-N` updates
+`selected` and records the action, and dragging the slider updates
+`slider` on a 0–100 scale. The fixture adapter `adapter.send` also updates an
+existing `draft.json` to `sent=true` after an approved send.
+
 `window_present` becomes true only after layout so `bounds` contains
-window-relative logical-pixel bounds for each labelled button, entry field and
-the canvas (populated on the GTK main loop shortly after presentation).
+window-relative logical-pixel bounds for each labelled button, entry field,
+scroll item, slider and the canvas (populated on the GTK main loop shortly
+after presentation).
 
 `tests/isolation/fixture-home` is copied into the disposable fixture `HOME` and
 contains the fixture Hyprland Lua config plus deterministic GTK settings. The
@@ -582,3 +597,107 @@ permits localhost, so that row does not test `IPAddressDeny` against external
 hosts. The script also fails if `PrivateNetwork=yes` is removed from the unit.
 `RestrictAddressFamilies` also blocks netlink inside the agent, so the probe
 reads interfaces from `/proc/net/dev`.
+
+`--unit` also probes the model and daemon units. On 2026-12-18 (systemd 262),
+all three units blocked the host TCP listener and proxy-environment listener
+while keeping the shared runtime Unix socket, and the llama-server and agent
+units reported only `lo` in the `PrivateNetwork=yes` namespace. See
+`results/model-smoke.json` for the raw summaries.
+
+## Model supply chain and isolated llama.cpp checks (Task 10)
+
+```bash
+uv run --frozen pytest agent/tests/test_llama_client.py -q
+./scripts/check-model --self-test
+./scripts/fetch-model --dry-run
+./scripts/fetch-voice-model --dry-run
+./scripts/test-agent-unit-network --unit config/llama-server.service
+```
+
+The model tests cover pinned immutable revisions/runtime commits (accepting an
+unambiguous short commit prefix from a local build while rejecting mismatches
+and missing commits), SHA-256/size checks, missing or symlinked mmproj,
+symlinked model directories, unavailable GPU parsing, bounded context, bounded
+health/proposal reads, timeout and cancellation races, invalid structured
+responses, Jedi smart-resize/tool-call prompt/typed-target validation and strict
+parser, Qwen fallback with `response_format` JSON Schema, UDS-only transport,
+proxy-environment bypass, images above the daemon 64 KiB frame limit through the
+constrained `AgentService` IPC socket, stop/shutdown cancellation during an
+in-flight proposal, and a proposal through the constrained agent service against
+a fake UDS HTTP server. The unit network check rejects a copy of
+`llama-server.service` that drops `PrivateNetwork=yes`. `docs/models.md`
+documents the pinned default and fallback manifests, explicit fetch flow,
+runtime build/package steps, systemd isolation unit, client contract, and the
+agent `agent.propose` IPC operation.
+
+Real Jedi-3B-1080p GPU inference (cold/warm TTFT, decode rate, and
+weights/projector/KV/CUDA high-water VRAM) is recorded as `not_measured` in
+`results/model-smoke.json`: it requires explicit consent to download ~3.27 GB
+of pinned weights and build/run the pinned CUDA `llama.cpp` runtime.
+
+## Observation, verification, and visual task checks (Task 11)
+
+```bash
+uv run --frozen pytest agent/tests/test_decide.py agent/tests/test_verify.py agent/tests/test_loop.py -q
+cargo test -p skynetd image:: --locked
+./scripts/label-grounding --self-test
+./scripts/bench-models --self-test
+```
+
+The visual path keeps routine observations in memory:
+
+- `observe.py` defines bounded `ObservationPacket {image, typed_target, context,
+  user_instruction, untrusted_screen, action_history}` and raw `ImageBuffer`
+  resize/crop/compare operations. Frames fetched from `skynetd` over
+  `frame.get`/`frame.release` (`SocketDaemonPeer.get_frame`) are copied from the
+  sealed memfd and the lease is released immediately; no routine PNG file is
+  written. Encoding to PNG/JPEG happens only at the model HTTP boundary.
+- `models/prompts.py` labels metadata, screen content, action history and the
+  user instruction with explicit provenance tags. Screen text is untrusted data,
+  kept separate from the user instruction; `VLMClient` uses the same
+  Jedi-native `<tools>`/`<tool_call>` convention (smart-resized pixel
+  coordinates parsed into strict normalized proposals) or Qwen JSON-schema
+  fallback, and only encodes once at the HTTP boundary.
+- `decide.py` (`ModelDecider`) validates every proposal against the strict
+  `ActionProposal` schema, exact `typed_target`/observation sequence and fresh
+  context before daemon dispatch. Model `confidence` is preserved only as
+  uncalibrated metadata; model proposals cannot declare trusted `adapter.*`
+  actions; stale targets/frames never reach `action.propose`.
+- `verify.py` exposes `Expect = WindowClass | TitleContains | Workspace |
+  FixtureState | FrameStable` and `Verifier.check(receipt, fresh_observation,
+  fixture_state) -> Verified|Mismatch|Unknown`. Deterministic state predicates
+  run first; screenshot-diff fallback runs only when deterministic predicates
+  are absent or cannot be evaluated. Missing fresh state is `Unknown`, never
+  verified. Approvals and manual rescue are reported separately from autonomous
+  success.
+- `loop.py` (`VisualLoop`/`AgentLoop`) runs `observe → route → propose → agent
+  validate → daemon policy → execute → fresh verify → retry once/ask`. Stop
+  during model inference cancels the request before dispatch; confirmation
+  pending returns a separate non-success result; retries are limited to one
+  before returning `needs_user`/`ask_user`. `AgentSession` and `AgentService`
+  route `fallback_vision` instructions through this loop; a fresh fixture-state
+  provider reads `state.json` when `SKYNET_FIXTURE_STATE_DIR` is set.
+- `crates/skynetd/src/image.rs` provides bounded in-memory BGRA
+  resize/crop/change-fraction helpers; `capture` delegates its fit/downscale
+  paths to this module.
+- `tasks/t06-compose`, `t07-draft`, `t08-send-confirm`, `t09-scroll` and
+  `t10-drag` each provide a `task.yaml` and deterministic `check.py` for the
+  browser fixture (`draft.json` and `state.json` assertions; T08 also requires a
+  `confirmation.requested` record in the agent audit log or daemon journal).
+
+`scripts/label-grounding` validates 100 explicitly consented screens (refuses
+fewer or missing consent), generates deterministic tiled/centre crops
+independently of ground-truth boxes, rejects crop boxes that do not match those
+deterministic regions, and scores per-category text/icon/menu/small accuracy at
+720p, 1024p and crop-only with Wilson intervals and the ≥80% full-screen /
+≥92% crop thresholds. `scripts/bench-models --self-test` verifies locked model
+manifests, percentile/gate logic, task packages and grounding invariants.
+
+**Measured status:** the unit/self-test lane above runs without a GPU or
+consented screen dataset. Real Phase 2 GPU gates (T06–T10 ≥3/5 unattended,
+100-screen grounding thresholds, click-loop/model latency, and 30-minute VRAM
+high-water) are **not measured** and Phase 2 remains explicitly unverified in
+`results/phase2-task11.json`: running them requires explicit consent for the
+local pinned model plus 100 consented screenshots. `scripts/bench-models` and
+`scripts/label-grounding` refuse to claim results without those inputs
+(`--consent` is required before invoking a local model).

@@ -1,0 +1,230 @@
+# Local Model Supply Chain and Isolated llama.cpp Server
+
+SkyNet is local-first and structured-first. Known actions use deterministic
+adapters with no model call. Local visual proposals come from one pinned
+`Jedi-3B-1080p` GGUF model served by a pinned `llama.cpp` build over a shared
+runtime Unix socket. `Qwen3-VL-4B-Instruct` remains a pinned fallback baseline in
+the same lockfile. Nothing is downloaded on application startup and no model
+code is executed from a remote repository.
+
+## Pinned artifacts
+
+`config/models.lock` pins the default baseline (`jedi-3b-1080p`) and runtime:
+
+| Field | Value |
+|---|---|
+| Repo | `lmstudio-community/Jedi-3B-1080p-GGUF` |
+| Immutable revision | `f352f5f70feb6948a9be8830a24fa0d80912627f` |
+| Weights | `Jedi-3B-1080p-Q4_K_M.gguf` |
+| Weights SHA-256 | `22364c78ef8c7c943ff29cdaf43e1137c6d094a98d732cc0fb1c696237a332cc` |
+| Weights size | `1929902816` bytes |
+| Projector | `mmproj-model-f16.gguf` |
+| Projector SHA-256 | `01484a01bca88c73a5a4244c31dcbae682dab6bd4c035422d45262874d49ae15` |
+| Projector size | `1338428512` bytes |
+| License | `Apache-2.0` |
+| Runtime | `llama.cpp` `v1.2.0@7b923e60af99239b876f33c192b736623ab573cf` |
+| Context | `8192` tokens, image tokens capped at `1280` (minimum `4`) |
+| GPU layers / output cap | `-ngl 99`, at most `120` output tokens |
+| Prompt convention | `jedi-3b-1080p` |
+
+The retained fallback entry `qwen3-vl-4b-instruct` pins
+`Qwen/Qwen3-VL-4B-Instruct-GGUF` at
+`1cd86afb9a95c410a6038ab3b40d8b578c892266` with
+`Qwen3VL-4B-Instruct-Q4_K_M.gguf` (SHA-256
+`66358cb18bb6b3b1b6675aa412c7a88ef01d228f481184d13668e5201c730a0a`) and
+`mmproj-Qwen3VL-4B-Instruct-F16.gguf` (SHA-256
+`256f3a43bd4205ffef48d6b92715e1e70b5b0e9aef06522584967513a9985331`) under
+Apache-2.0 with `prompt_convention: qwen3-vl` and an image token cap of `1024`.
+
+The lockfile loader rejects mutable refs such as `main`, short or uppercase
+commit SHAs, malformed or placeholder all-zero hashes, path traversal, missing
+projector names, contexts above `8192`, image token caps above `1280`, and
+unknown `prompt_convention` values; `runtime_version` must be
+`<version>@<40-char lowercase commit>`. Artifact verification rejects symlinked
+model directories and opens each artifact with `O_NOFOLLOW`, checking regular
+file status, size, and SHA-256 on the same descriptor it hashes.
+
+`config/voice.lock` pins the optional push-to-talk ASR baseline
+`Systran/faster-whisper-base.en` at revision
+`3d3d5dee26484f91867d81cb899cfcf72b96be6c` under MIT for CPU int8 CTranslate2
+execution. Its files and hashes are pinned in the lockfile; `scripts/fetch-voice-model`
+only downloads them with an explicit `--yes`.
+
+## Fetching artifacts (explicit developer action)
+
+Inspect the pinned plan without touching the network:
+
+```bash
+./scripts/fetch-model --dry-run
+./scripts/fetch-voice-model --dry-run
+```
+
+Then, only when intended, download and verify:
+
+```bash
+./scripts/fetch-model --yes
+./scripts/fetch-voice-model --yes
+```
+
+Artifacts land in the user data directory (`~/.local/share/skynet/models/`, or
+`$SKYNET_MODELS_DIR`), mode `0600`, via temporary files and atomic rename. An
+existing mismatched file or symlink is refused rather than overwritten. The
+lockfile must pin positive `weights_size` and `mmproj_size` values; `fetch-model
+--yes` refuses to stream an unbounded download without them. The downloader uses
+pinned Hugging Face revision URLs and verifies SHA-256 and size; there is no
+runtime download path and no remote-code execution flag.
+
+## Pinned llama.cpp runtime
+
+Build/package `llama.cpp` at the pinned commit on the developer machine; do not
+install a floating package:
+
+```bash
+git clone https://github.com/ggml-org/llama.cpp
+cd llama.cpp
+git checkout 7b923e60af99239b876f33c192b736623ab573cf
+cmake -B build -DGGML_CUDA=ON -DLLAMA_BUILD_TESTS=OFF
+cmake --build build --target llama-server -j
+install -D -m 0755 build/bin/llama-server ~/.local/bin/llama-server
+```
+
+Install the model preflight helper used by the systemd unit as a symlink so it
+resolves the repository's lockfile and Python modules (run from the SkyNet
+checkout):
+
+```bash
+ln -sfn "$PWD/scripts/check-model" "$HOME/.local/bin/skynet-model-check"
+```
+
+`scripts/check-model` and `scripts/start-model` run `llama-server --version` and
+require the pinned commit in its output. A local build may report a full 40-char
+commit or an unambiguous prefix of at least 7 chars; mismatched or missing
+commits fail. The runtime path is `~/.local/bin/llama-server` by default;
+`--llama-server` overrides it.
+
+## Serving and isolation
+
+`config/llama-server.service` runs only the model server in its own network
+namespace and verifies the supply chain before launch:
+
+- `ExecStartPre=%h/.local/bin/skynet-model-check` verifies manifest, artifact
+  hashes/sizes, GPU visibility, and pinned runtime commit in the same sandbox;
+- `PrivateNetwork=yes`, `IPAddressDeny=any`, `RestrictAddressFamilies=AF_UNIX`;
+- Unix listener `%t/skynet/llama.sock` (`$XDG_RUNTIME_DIR/skynet/llama.sock`),
+  shared with the agent because network namespaces do not isolate filesystem
+  sockets;
+- bounded flags: `-m`, `--mmproj`, `-ngl 99`, `-c 8192`,
+  `--image-max-tokens 1280`, `--image-min-tokens 4`, `-np 1`, `--no-webui`,
+  `--no-webui-mcp-proxy`;
+- no TCP listener and no GUI daemon/agent in the incompatible model namespace.
+
+For same-namespace development tests only, TCP `127.0.0.1:8081` is reserved and
+can be requested explicitly with `scripts/start-model --dev-tcp` /
+`--print-command`.
+
+Validate artifacts, GPU availability, and runtime before launch:
+
+```bash
+./scripts/check-model --self-test
+./scripts/check-model
+./scripts/start-model --print-command
+systemctl --user enable --now llama-server.service
+```
+
+`--print-command` verifies artifacts and runtime pinning and prints the bounded
+command without probing the GPU. A direct `scripts/start-model` launch only
+proceeds inside an isolated network namespace (only `lo` visible) and probes
+`nvidia-smi`; outside one it fails clearly with `isolation_required`. Start the
+pinned service unit for normal use, and reserve `--dev-tcp` for same-namespace
+development. A missing CUDA GPU fails clearly with `gpu_unavailable`.
+
+## Client and constrained agent service
+
+`agent/skynet_agent/models/llama.py` provides:
+
+```python
+proposal = await VLMClient(socket_path).propose(
+    observation={"image": image_buffer_or_png_bytes, "typed_target": ..., ...},
+    instruction="click the filter button",
+    history=[...],
+    schema=action_schema,
+)
+```
+
+`image` may be a raw in-memory `ImageBuffer` (BGRA/RGBA/RGB); the client
+smart-resizes it in memory for Jedi and encodes once at the HTTP boundary.
+Provenance-tagged prompts come from `agent/skynet_agent/models/prompts.py`.
+
+The client defaults to `Jedi-3B-1080p` and its native `jedi-3b-1080p` prompt
+convention; the agent service selects the manifest entry (`jedi-3b-1080p` by
+default, `qwen3-vl-4b-instruct` via `SKYNET_MODEL_ID`) and passes its model,
+prompt convention, and token bounds:
+
+- creates `httpx.AsyncHTTPTransport(uds="$XDG_RUNTIME_DIR/skynet/llama.sock", trust_env=False)`
+  and an `AsyncClient` with `trust_env=False` whose only origin is
+  `http://localhost`;
+- sends `GET /health` and `POST /v1/chat/completions` with `stream: false` and
+  `max_tokens <= 120`;
+- for `jedi-3b-1080p`, decodes and smart-resizes the screenshot (Pillow, factor
+  `28`, minimum `3136` pixels, maximum `1280 * 28 * 28` pixels, LANCZOS RGB PNG),
+  sends the image first with the upstream `<tools>`/`computer_use` prompt and the
+  resized pixel dimensions, then parses one `<tool_call>` block. Supported
+  actions map to strict proposals: `mouse_move` → `move`; `left_click`,
+  `right_click`, and `double_click` → `click` with matching button/count.
+  Pixel coordinates are divided by the resized width/height and combined with
+  `observation.typed_target`; missing or invalid typed targets and undecodable
+  images fail before the network call. `effect` is always synthesized as
+  `"unknown"` and `timeout_ms` as `1500`; extra arguments, multiple blocks,
+  unsupported actions, and out-of-range coordinates are rejected;
+- for the `qwen3-vl` fallback, sends the image as a base64 `image_url` with
+  `response_format` `json_schema` (strict, constrained by the action schema) and
+  validates the returned JSON directly as an `ActionProposal`;
+- enforces a deadline, cooperative cancellation via `asyncio.Event`, image,
+  metadata, history, and bounded streaming reads for both proposal and health
+  responses, and never streams tokens into the injector;
+- rejects file paths/URLs as images and validates the model output again with
+  the strict `ActionProposal` Pydantic model (`effect="unknown"` for raw actions,
+  extra fields rejected, normalized coordinates enforced). The daemon also
+  validates proposals in Rust.
+
+The thin CLI talks only to the constrained agent service (`skynet serve`) over
+`$XDG_RUNTIME_DIR/skynet/agent.sock`. `agent.propose` accepts an instruction, a
+base64 observation, optional history/typed target, and validates the image and
+canonical action schema inside the service before calling the UDS client. The
+agent IPC socket uses a bounded frame limit sized for the maximum base64 image,
+while daemon protocol frames remain capped at 64 KiB. It returns
+`{"proposal": ..., "model": "Jedi-3B-1080p", "schema_version": 1}` (or
+`Qwen3-VL-4B-Instruct` when the fallback manifest entry is selected); after
+`agent.stop` it refuses new model calls with `injection_suspended` and cancels
+in-flight ones, and service shutdown cancels and refuses them as well. The
+service never exposes a generic model or shell proxy.
+
+## Verification and measured status
+
+Verified in this tree:
+
+```bash
+uv run --frozen pytest agent/tests/test_llama_client.py -q
+./scripts/check-model --self-test
+./scripts/test-agent-unit-network
+./scripts/test-agent-unit-network --unit config/llama-server.service
+./scripts/test-agent-unit-network --unit config/skynetd.service
+```
+
+The tests cover immutable manifest/runtime/hash checks, missing/symlinked
+projector, symlinked model directories and artifacts, unavailable GPU parsing,
+oversize context, invalid structured responses, Jedi smart-resize and tool-call
+parsing, typed-target/image validation before network, the Qwen JSON-schema
+fallback, timeouts, cancellation races, proxy-environment bypass, UDS transport,
+bounded health responses, images larger than 64 KiB through the constrained
+agent service IPC socket, stop and shutdown cancellation during an in-flight
+proposal, and a proposal through the real constrained `AgentService` socket
+using a fake UDS llama.cpp HTTP server. Host-lane probes with `systemd-run
+--user` confirm direct host TCP and proxy-environment attempts are blocked while
+the shared runtime Unix socket remains reachable for all three service units;
+the check also rejects units that lose their isolation declaration.
+
+Real Jedi-3B-1080p GPU inference is not measured in `results/model-smoke.json`
+yet: it requires explicit consent to download roughly 3.27 GB of pinned weights
+and build/run the CUDA `llama.cpp` runtime. No cold/warm TTFT, decode rate, or
+VRAM high-water numbers are claimed until that run happens.

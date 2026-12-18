@@ -1,0 +1,17 @@
+id: t08-send-confirm
+name: Send fixture draft after confirmation
+fixture:
+  app: fixture-gui
+  scenario: browser
+instruction: "Send the prepared fixture draft in the browser; confirmation is required."
+allowed_apps:
+  - fixture-gui
+max_steps: 6
+max_seconds: 90
+expect:
+  active_window_class: fixture-gui
+  fixture_state:
+    scenario: browser
+    draft_sent: true
+  confirmation_event: confirmation.requested
+required_confirmations: 1

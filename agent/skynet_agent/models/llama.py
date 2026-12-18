@@ -1,0 +1,659 @@
+"""Async UDS client for the isolated local llama.cpp VLM server."""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import contextlib
+import io
+import json
+import math
+import re
+import stat
+import uuid
+from collections.abc import Awaitable, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+import httpx
+from PIL import Image, UnidentifiedImageError
+from pydantic import ValidationError
+
+from skynet_agent.action import MAX_TEXT_CHARS, ActionProposal, Target
+from skynet_agent.models.base import (
+    MAX_IMAGE_BYTES,
+    MAX_IMAGE_TOKENS,
+    MAX_OUTPUT_TOKENS,
+    MAX_RESPONSE_BYTES,
+    PROMPT_CONVENTIONS,
+    ModelCancelledError,
+    ModelError,
+    ModelRequestError,
+    ModelResponseError,
+    ModelTimeoutError,
+    ModelUnavailableError,
+)
+from skynet_agent.models.prompts import (
+    JEDI_SYSTEM_TEMPLATE,
+    QWEN_SYSTEM_PROMPT,
+    PromptError,
+    jedi_system_prompt,
+    jedi_tool_descriptions,
+    provenance_user_prompt,
+)
+from skynet_agent.observe import ImageBuffer, ObservationError
+
+DEFAULT_MODEL_NAME = "Jedi-3B-1080p"
+DEFAULT_PROMPT_CONVENTION = "jedi-3b-1080p"
+QWEN_PROMPT_CONVENTION = "qwen3-vl"
+JEDI_PROMPT_CONVENTION = "jedi-3b-1080p"
+MAX_HISTORY_ITEMS = 32
+MAX_METADATA_BYTES = 32 * 1024
+MAX_SCHEMA_BYTES = 512 * 1024
+_MAX_JEDI_PIXELS = 64_000_000
+_JEDI_IMAGE_FACTOR = 28
+_JEDI_MIN_PIXELS = 3136
+_JEDI_TIMEOUT_MS = 1500
+_ALLOWED_MIME_TYPES = frozenset({"image/png", "image/jpeg", "image/webp"})
+_MODEL_DISPLAY_NAMES = {
+    "jedi-3b-1080p": "Jedi-3B-1080p",
+    "qwen3-vl-4b-instruct": "Qwen3-VL-4B-Instruct",
+}
+_JEDI_TOOL_CALL_RE = re.compile(r"<tool_call>(.*?)</tool_call>", re.DOTALL)
+
+_SYSTEM_PROMPT = QWEN_SYSTEM_PROMPT
+_JEDI_SYSTEM_TEMPLATE = JEDI_SYSTEM_TEMPLATE
+
+
+def model_display_name(model_id: str) -> str:
+    """Map a lockfile model id to its API-facing display name."""
+
+    return _MODEL_DISPLAY_NAMES.get(model_id, model_id)
+
+
+def _jedi_tool_descs(width: int, height: int) -> str:
+    return jedi_tool_descriptions(width, height)
+
+
+def _smart_resize(
+    height: int,
+    width: int,
+    *,
+    factor: int,
+    min_pixels: int,
+    max_pixels: int,
+) -> tuple[int, int]:
+    """Mirror Qwen2.5-VL / Jedi smart-resize and return (height, width)."""
+
+    h_bar = max(factor, round(height / factor) * factor)
+    w_bar = max(factor, round(width / factor) * factor)
+    if h_bar * w_bar > max_pixels:
+        beta = math.sqrt((height * width) / max_pixels)
+        h_bar = max(factor, math.floor(height / beta / factor) * factor)
+        w_bar = max(factor, math.floor(width / beta / factor) * factor)
+    elif h_bar * w_bar < min_pixels:
+        beta = math.sqrt(min_pixels / (height * width))
+        h_bar = math.ceil(height * beta / factor) * factor
+        w_bar = math.ceil(width * beta / factor) * factor
+    return h_bar, w_bar
+
+
+def _prepare_jedi_image(
+    image: bytes | ImageBuffer,
+    *,
+    image_max_tokens: int,
+) -> tuple[bytes, int, int]:
+    """Smart-resize in memory, then encode once as PNG at the HTTP boundary."""
+
+    max_pixels = image_max_tokens * _JEDI_IMAGE_FACTOR * _JEDI_IMAGE_FACTOR
+    if max_pixels <= 0:
+        raise ModelRequestError("image token budget must be positive")
+    min_pixels = min(_JEDI_MIN_PIXELS, max_pixels)
+    if isinstance(image, ImageBuffer):
+        width, height = image.width, image.height
+        if width * height > _MAX_JEDI_PIXELS:
+            raise ModelRequestError(
+                f"observation.image dimensions are out of bounds: {width}x{height}"
+            )
+        try:
+            rgb = image.to_pil().convert("RGB")
+        except (OSError, ValueError) as exc:
+            raise ModelRequestError(f"observation.image could not be decoded: {exc}") from exc
+    else:
+        try:
+            with Image.open(io.BytesIO(image)) as opened:
+                width, height = opened.size
+                if width <= 0 or height <= 0 or width * height > _MAX_JEDI_PIXELS:
+                    raise ModelRequestError(
+                        f"observation.image dimensions are out of bounds: {width}x{height}"
+                    )
+                rgb = opened.convert("RGB")
+        except ModelRequestError:
+            raise
+        except (UnidentifiedImageError, OSError, ValueError, Image.DecompressionBombError) as exc:
+            raise ModelRequestError(f"observation.image could not be decoded: {exc}") from exc
+    new_height, new_width = _smart_resize(
+        height,
+        width,
+        factor=_JEDI_IMAGE_FACTOR,
+        min_pixels=min_pixels,
+        max_pixels=max_pixels,
+    )
+    if (new_width, new_height) != (width, height):
+        rgb = rgb.resize((new_width, new_height), Image.Resampling.LANCZOS)
+    buffer = io.BytesIO()
+    try:
+        rgb.save(buffer, format="PNG")
+    except OSError as exc:
+        raise ModelRequestError(f"observation.image could not be encoded: {exc}") from exc
+    return buffer.getvalue(), new_width, new_height
+
+
+def _parse_jedi_tool_call(
+    content: str,
+    *,
+    target: Target,
+    width: int,
+    height: int,
+) -> ActionProposal:
+    """Convert one Jedi <tool_call> pixel coordinate into a strict ActionProposal."""
+
+    matches = _JEDI_TOOL_CALL_RE.findall(content)
+    if len(matches) != 1 or content.count("<tool_call>") != 1 or content.count("</tool_call>") != 1:
+        raise ModelResponseError("model response must contain exactly one <tool_call> block")
+    try:
+        payload = json.loads(matches[0].strip())
+    except ValueError as exc:
+        raise ModelResponseError(f"model tool call is not valid JSON: {exc}") from exc
+    if not isinstance(payload, dict) or set(payload) != {"name", "arguments"}:
+        raise ModelResponseError("model tool call must contain only name and arguments")
+    if payload.get("name") != "computer_use":
+        raise ModelResponseError("model tool call must invoke computer_use")
+    arguments = payload.get("arguments")
+    if not isinstance(arguments, dict) or set(arguments) != {"action", "coordinate"}:
+        raise ModelResponseError("computer_use arguments must contain only action and coordinate")
+    action = arguments.get("action")
+    coordinate = arguments.get("coordinate")
+    if action not in ("mouse_move", "left_click", "right_click", "double_click"):
+        raise ModelResponseError(f"unsupported computer_use action: {action!r}")
+    if not isinstance(coordinate, list) or len(coordinate) != 2:
+        raise ModelResponseError("computer_use coordinate must be a two-element list")
+    x_px, y_px = coordinate
+    if any(
+        isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value)
+        for value in (x_px, y_px)
+    ):
+        raise ModelResponseError("computer_use coordinate values must be finite numbers")
+    if not (0 <= x_px <= width and 0 <= y_px <= height):
+        raise ModelResponseError(f"computer_use coordinate out of bounds for {width}x{height}")
+    fields: dict[str, Any] = {
+        "x": float(x_px) / width,
+        "y": float(y_px) / height,
+    }
+    if action == "mouse_move":
+        fields["action"] = "move"
+    else:
+        fields["action"] = "click"
+        if action == "left_click":
+            fields["button"] = "left"
+            fields["count"] = 1
+        elif action == "right_click":
+            fields["button"] = "right"
+            fields["count"] = 1
+        else:
+            fields["button"] = "left"
+            fields["count"] = 2
+    try:
+        return ActionProposal.model_validate(
+            {
+                "v": 1,
+                "id": f"jedi-{uuid.uuid4().hex}",
+                "target": target.model_dump(),
+                "effect": "unknown",
+                "timeout_ms": _JEDI_TIMEOUT_MS,
+                **fields,
+            }
+        )
+    except (ValidationError, ValueError) as exc:
+        raise ModelResponseError(f"model response is not a valid ActionProposal: {exc}") from exc
+
+
+@dataclass(frozen=True)
+class _BuiltRequest:
+    payload: dict[str, Any]
+    jedi_target: Target | None = None
+    jedi_width: int = 0
+    jedi_height: int = 0
+
+
+def _extract_error_message(body: bytes) -> str:
+    try:
+        parsed = json.loads(body)
+    except ValueError, UnicodeDecodeError:
+        return ""
+    if isinstance(parsed, dict):
+        error = parsed.get("error")
+        if isinstance(error, dict):
+            message = error.get("message")
+            if isinstance(message, str) and message.strip():
+                return message.strip()
+        message = parsed.get("message")
+        if isinstance(message, str) and message.strip():
+            return message.strip()
+    return ""
+
+
+def _serialize_bounded(value: Any, *, label: str, max_bytes: int) -> str:
+    try:
+        encoded = json.dumps(
+            value,
+            ensure_ascii=False,
+            allow_nan=False,
+            separators=(",", ":"),
+            sort_keys=True,
+        )
+    except (TypeError, ValueError) as exc:
+        raise ModelRequestError(f"{label} is not valid JSON data: {exc}") from exc
+    if len(encoded.encode("utf-8")) > max_bytes:
+        raise ModelRequestError(f"{label} exceeds {max_bytes} bytes")
+    return encoded
+
+
+async def _drain_task[T](task: asyncio.Task[T]) -> None:
+    if not task.done():
+        task.cancel()
+    try:
+        await task
+    except asyncio.CancelledError:
+        pass
+    except Exception:
+        pass
+
+
+async def _await_cancellable[T](
+    awaitable: Awaitable[T],
+    cancel: asyncio.Event | None,
+) -> T:
+    task: asyncio.Task[T] = asyncio.ensure_future(awaitable)
+    if cancel is None:
+        return await task
+    if cancel.is_set():
+        await _drain_task(task)
+        raise ModelCancelledError("model request cancelled")
+
+    cancel_task = asyncio.create_task(cancel.wait())
+    try:
+        await asyncio.wait(
+            {task, cancel_task},
+            return_when=asyncio.FIRST_COMPLETED,
+        )
+        if cancel.is_set() or not task.done():
+            await _drain_task(task)
+            raise ModelCancelledError("model request cancelled")
+        result = await task
+        if cancel.is_set():
+            raise ModelCancelledError("model request cancelled")
+        return result
+    finally:
+        if not task.done():
+            await _drain_task(task)
+        if not cancel_task.done():
+            cancel_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await cancel_task
+
+
+class VLMClient:
+    """Bounded client for the local llama.cpp server over an AF_UNIX socket."""
+
+    def __init__(
+        self,
+        socket_path: Path | str,
+        *,
+        model: str = DEFAULT_MODEL_NAME,
+        prompt_convention: str = DEFAULT_PROMPT_CONVENTION,
+        timeout: float = 30.0,
+        max_image_bytes: int = MAX_IMAGE_BYTES,
+        max_response_bytes: int = MAX_RESPONSE_BYTES,
+        max_output_tokens: int = MAX_OUTPUT_TOKENS,
+        image_max_tokens: int = MAX_IMAGE_TOKENS,
+    ) -> None:
+        self._socket_path = Path(socket_path)
+        self._model = model
+        self._prompt_convention = prompt_convention
+        self._timeout = float(timeout)
+        self._max_image_bytes = int(max_image_bytes)
+        self._max_response_bytes = int(max_response_bytes)
+        self._max_output_tokens = int(max_output_tokens)
+        self._image_max_tokens = int(image_max_tokens)
+        if prompt_convention not in PROMPT_CONVENTIONS:
+            allowed = ", ".join(sorted(PROMPT_CONVENTIONS))
+            raise ValueError(f"prompt_convention must be one of: {allowed}")
+        if not self._model.strip():
+            raise ValueError("model name must be non-empty")
+        if self._timeout <= 0:
+            raise ValueError("timeout must be positive")
+        if self._max_image_bytes <= 0:
+            raise ValueError("max_image_bytes must be positive")
+        if self._max_response_bytes <= 0:
+            raise ValueError("max_response_bytes must be positive")
+        if not 1 <= self._max_output_tokens <= MAX_OUTPUT_TOKENS:
+            raise ValueError(f"max_output_tokens must be between 1 and {MAX_OUTPUT_TOKENS}")
+        if not 1 <= self._image_max_tokens <= MAX_IMAGE_TOKENS:
+            raise ValueError(f"image_max_tokens must be between 1 and {MAX_IMAGE_TOKENS}")
+        try:
+            info = self._socket_path.lstat()
+        except FileNotFoundError:
+            info = None
+        except OSError as exc:
+            raise ValueError(f"cannot inspect model socket {self._socket_path}: {exc}") from exc
+        if info is not None:
+            if stat.S_ISLNK(info.st_mode):
+                raise ValueError(f"refusing symlink model socket: {self._socket_path}")
+            if not stat.S_ISSOCK(info.st_mode):
+                raise ValueError(f"model socket path is not a Unix socket: {self._socket_path}")
+
+    @property
+    def model_name(self) -> str:
+        return self._model
+
+    @property
+    def prompt_convention(self) -> str:
+        return self._prompt_convention
+
+    @property
+    def socket_path(self) -> Path:
+        return self._socket_path
+
+    def _make_client(self) -> httpx.AsyncClient:
+        transport = httpx.AsyncHTTPTransport(
+            uds=str(self._socket_path),
+            trust_env=False,
+        )
+        return httpx.AsyncClient(
+            base_url="http://localhost",
+            transport=transport,
+            trust_env=False,
+            follow_redirects=False,
+            headers={"Accept": "application/json"},
+            timeout=httpx.Timeout(self._timeout),
+        )
+
+    async def _read_bounded(self, response: httpx.Response) -> bytes:
+        body = bytearray()
+        async for chunk in response.aiter_bytes():
+            body.extend(chunk)
+            if len(body) > self._max_response_bytes:
+                raise ModelResponseError(f"model response exceeds {self._max_response_bytes} bytes")
+        return bytes(body)
+
+    async def health(self) -> dict[str, Any]:
+        """Check GET /health over the UDS transport."""
+
+        try:
+            async with self._make_client() as client:
+                async with asyncio.timeout(self._timeout):
+                    async with client.stream("GET", "/health") as response:
+                        status = response.status_code
+                        body = await self._read_bounded(response)
+        except ModelError:
+            raise
+        except (TimeoutError, httpx.TimeoutException) as exc:
+            raise ModelTimeoutError("model server health check timed out") from exc
+        except (httpx.HTTPError, OSError) as exc:
+            raise ModelUnavailableError(f"model server unavailable: {exc}") from exc
+        if status == 200:
+            try:
+                payload = json.loads(body.decode("utf-8"))
+            except (UnicodeDecodeError, ValueError) as exc:
+                raise ModelResponseError("model health response is not valid JSON") from exc
+            if not isinstance(payload, dict) or payload.get("status") != "ok":
+                raise ModelUnavailableError("model server is not ready")
+            return payload
+        if status == 503:
+            message = _extract_error_message(body) or "Loading model"
+            raise ModelUnavailableError(message)
+        detail = _extract_error_message(body)
+        suffix = f": {detail}" if detail else ""
+        raise ModelUnavailableError(f"model server health check failed with HTTP {status}{suffix}")
+
+    async def _request_bounded(self, payload: dict[str, Any]) -> tuple[int, bytes]:
+        async with self._make_client() as client:
+            async with asyncio.timeout(self._timeout):
+                async with client.stream("POST", "/v1/chat/completions", json=payload) as response:
+                    return response.status_code, await self._read_bounded(response)
+
+    def _build_request(
+        self,
+        observation: dict[str, Any],
+        instruction: str,
+        history: Sequence[dict[str, Any]],
+        schema: dict[str, Any],
+    ) -> _BuiltRequest:
+        if not isinstance(observation, dict):
+            raise ModelRequestError("observation must be an object")
+        image = observation.get("image")
+        image_bytes: bytes | None = None
+        mime_type = observation.get("mime_type", "image/png")
+        if isinstance(image, ImageBuffer):
+            if len(image.data) > _MAX_JEDI_PIXELS * 4:
+                raise ModelRequestError("observation.image is too large")
+            prepared_image: bytes | ImageBuffer = image
+            mime_type = "image/png"
+        elif isinstance(image, (bytes, bytearray)):
+            image_bytes = bytes(image)
+            if not image_bytes:
+                raise ModelRequestError("observation.image must not be empty")
+            if len(image_bytes) > self._max_image_bytes:
+                raise ModelRequestError(f"observation.image exceeds {self._max_image_bytes} bytes")
+            if not isinstance(mime_type, str) or mime_type not in _ALLOWED_MIME_TYPES:
+                raise ModelRequestError(f"unsupported image mime_type: {mime_type!r}")
+            prepared_image = image_bytes
+        else:
+            raise ModelRequestError(
+                "observation.image must be in-memory bytes or ImageBuffer, not a path or URL"
+            )
+        if not isinstance(instruction, str) or not instruction.strip():
+            raise ModelRequestError("instruction must be a non-empty string")
+        if len(instruction) > MAX_TEXT_CHARS:
+            raise ModelRequestError(f"instruction exceeds {MAX_TEXT_CHARS} characters")
+        if not isinstance(history, Sequence) or isinstance(history, (str, bytes, bytearray)):
+            raise ModelRequestError("history must be a sequence of objects")
+        if len(history) > MAX_HISTORY_ITEMS:
+            raise ModelRequestError(f"history exceeds {MAX_HISTORY_ITEMS} entries")
+        for entry in history:
+            if not isinstance(entry, dict):
+                raise ModelRequestError("history entries must be objects")
+        if not isinstance(schema, dict) or not schema:
+            raise ModelRequestError("schema must be a non-empty JSON Schema object")
+
+        metadata = {
+            key: value
+            for key, value in observation.items()
+            if key not in {"image", "image_base64", "untrusted_screen", "action_history"}
+        }
+        metadata_json = _serialize_bounded(
+            metadata,
+            label="observation metadata",
+            max_bytes=MAX_METADATA_BYTES,
+        )
+        history_json = _serialize_bounded(
+            list(history),
+            label="history",
+            max_bytes=MAX_METADATA_BYTES,
+        )
+        _serialize_bounded(schema, label="schema", max_bytes=MAX_SCHEMA_BYTES)
+        untrusted_screen = observation.get("untrusted_screen")
+
+        if self._prompt_convention == JEDI_PROMPT_CONVENTION:
+            typed_target = observation.get("typed_target")
+            if not isinstance(typed_target, dict):
+                raise ModelRequestError(
+                    "observation.typed_target is required for the jedi-3b-1080p convention"
+                )
+            try:
+                target = Target.model_validate(typed_target)
+            except (ValidationError, ValueError) as exc:
+                raise ModelRequestError(f"observation.typed_target is invalid: {exc}") from exc
+            resized_bytes, width, height = _prepare_jedi_image(
+                prepared_image,
+                image_max_tokens=self._image_max_tokens,
+            )
+            encoded_image = base64.b64encode(resized_bytes).decode("ascii")
+            system_text = jedi_system_prompt(width, height)
+            try:
+                user_text = provenance_user_prompt(
+                    metadata=metadata_json,
+                    history=history_json,
+                    instruction=instruction,
+                    untrusted_screen=untrusted_screen,
+                )
+            except PromptError as exc:
+                raise ModelRequestError(str(exc)) from exc
+            return _BuiltRequest(
+                payload={
+                    "model": self._model,
+                    "messages": [
+                        {"role": "system", "content": system_text},
+                        {
+                            "role": "user",
+                            "content": [
+                                {
+                                    "type": "image_url",
+                                    "image_url": {"url": f"data:image/png;base64,{encoded_image}"},
+                                },
+                                {"type": "text", "text": user_text},
+                            ],
+                        },
+                    ],
+                    "temperature": 0,
+                    "max_tokens": self._max_output_tokens,
+                    "stream": False,
+                },
+                jedi_target=target,
+                jedi_width=width,
+                jedi_height=height,
+            )
+
+        if isinstance(image, ImageBuffer):
+            try:
+                encoded_bytes = image.encode_for_http("PNG")
+            except ObservationError as exc:
+                raise ModelRequestError(f"observation.image could not be encoded: {exc}") from exc
+            mime_type = "image/png"
+        else:
+            if image_bytes is None:
+                raise ModelRequestError("observation.image is missing")
+            encoded_bytes = image_bytes
+        encoded_image = base64.b64encode(encoded_bytes).decode("ascii")
+        try:
+            user_text = provenance_user_prompt(
+                metadata=metadata_json,
+                history=history_json,
+                instruction=instruction,
+                untrusted_screen=untrusted_screen,
+            )
+        except PromptError as exc:
+            raise ModelRequestError(str(exc)) from exc
+        return _BuiltRequest(
+            payload={
+                "model": self._model,
+                "messages": [
+                    {"role": "system", "content": _SYSTEM_PROMPT},
+                    {
+                        "role": "user",
+                        "content": [
+                            {"type": "text", "text": user_text},
+                            {
+                                "type": "image_url",
+                                "image_url": {"url": f"data:{mime_type};base64,{encoded_image}"},
+                            },
+                        ],
+                    },
+                ],
+                "temperature": 0,
+                "max_tokens": self._max_output_tokens,
+                "stream": False,
+                "response_format": {
+                    "type": "json_schema",
+                    "json_schema": {
+                        "name": "skynet_action_proposal",
+                        "strict": True,
+                        "schema": schema,
+                    },
+                },
+            },
+        )
+
+    async def propose(
+        self,
+        observation: dict[str, Any],
+        instruction: str,
+        history: Sequence[dict[str, Any]],
+        schema: dict[str, Any],
+        *,
+        cancel: asyncio.Event | None = None,
+    ) -> ActionProposal:
+        """Request one schema-constrained action proposal over the UDS transport."""
+
+        built = self._build_request(observation, instruction, history, schema)
+        try:
+            status, body = await _await_cancellable(
+                self._request_bounded(built.payload),
+                cancel,
+            )
+        except ModelError:
+            raise
+        except (TimeoutError, httpx.TimeoutException) as exc:
+            raise ModelTimeoutError("model request timed out") from exc
+        except (httpx.HTTPError, OSError) as exc:
+            raise ModelUnavailableError(f"model server unavailable: {exc}") from exc
+        if cancel is not None and cancel.is_set():
+            raise ModelCancelledError("model request cancelled")
+
+        if status == 503:
+            message = _extract_error_message(body) or "Loading model"
+            raise ModelUnavailableError(message)
+        if 400 <= status < 500:
+            detail = _extract_error_message(body)
+            suffix = f": {detail}" if detail else ""
+            raise ModelRequestError(f"model server rejected request with HTTP {status}{suffix}")
+        if status != 200:
+            detail = _extract_error_message(body)
+            suffix = f": {detail}" if detail else ""
+            raise ModelUnavailableError(f"model server failed with HTTP {status}{suffix}")
+
+        try:
+            parsed = json.loads(body.decode("utf-8"))
+        except (UnicodeDecodeError, ValueError) as exc:
+            raise ModelResponseError("model response is not valid JSON") from exc
+        if not isinstance(parsed, dict):
+            raise ModelResponseError("model response must be an object")
+        choices = parsed.get("choices")
+        if not isinstance(choices, list) or not choices:
+            raise ModelResponseError("model response is missing choices")
+        first = choices[0]
+        if not isinstance(first, dict):
+            raise ModelResponseError("model response choice is malformed")
+        choice_message = first.get("message")
+        if not isinstance(choice_message, dict):
+            raise ModelResponseError("model response choice is missing message")
+        content = choice_message.get("content")
+        if not isinstance(content, str) or not content.strip():
+            raise ModelResponseError("model response content is empty")
+        if self._prompt_convention == JEDI_PROMPT_CONVENTION:
+            if built.jedi_target is None:
+                raise ModelResponseError("model request missing typed target context")
+            return _parse_jedi_tool_call(
+                content,
+                target=built.jedi_target,
+                width=built.jedi_width,
+                height=built.jedi_height,
+            )
+        try:
+            return ActionProposal.model_validate_json(content)
+        except (ValidationError, ValueError) as exc:
+            raise ModelResponseError(
+                f"model response is not a valid ActionProposal: {exc}"
+            ) from exc

@@ -1,0 +1,178 @@
+#!/usr/bin/env python3
+"""Validate pinned model artifacts/runtime and launch the bounded llama-server."""
+
+from __future__ import annotations
+
+import argparse
+import os
+import shlex
+import shutil
+import stat
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "agent"))
+
+from skynet_agent.models.base import (  # noqa: E402
+    ModelError,
+    ModelRuntimeError,
+    default_model_id,
+    default_models_dir,
+    default_socket_path,
+    load_model_manifest,
+    verify_model_files,
+)
+from skynet_agent.models.runtime import (  # noqa: E402
+    build_server_command,
+    network_namespace_isolated,
+    probe_gpu,
+    verify_runtime_version,
+)
+
+
+def _find_llama_server(explicit: str | None) -> Path:
+    if explicit:
+        return Path(explicit)
+    found = shutil.which("llama-server")
+    if found:
+        return Path(found)
+    candidate = Path.home() / ".local" / "bin" / "llama-server"
+    if candidate.is_file():
+        return candidate
+    raise ModelRuntimeError(
+        "llama-server runtime not found; build/package the pinned llama.cpp version",
+        code="runtime_unavailable",
+    )
+
+
+def _prepare_socket(socket_path: Path) -> None:
+    if not str(socket_path).endswith(".sock"):
+        raise ModelRuntimeError(
+            f"model socket path must end in .sock: {socket_path}",
+            code="socket_invalid",
+        )
+    parent = socket_path.parent
+    if parent.is_symlink():
+        raise ModelRuntimeError(
+            f"refusing symlink model socket directory: {parent}",
+            code="socket_invalid",
+        )
+    try:
+        existed = parent.exists()
+        if not existed:
+            parent.mkdir(parents=True, mode=0o700)
+        info = parent.lstat()
+    except OSError as exc:
+        raise ModelRuntimeError(
+            f"cannot prepare model socket directory {parent}: {exc}",
+            code="socket_invalid",
+        ) from exc
+    if stat.S_ISLNK(info.st_mode) or not stat.S_ISDIR(info.st_mode):
+        raise ModelRuntimeError(
+            f"model socket parent is not a directory: {parent}",
+            code="socket_invalid",
+        )
+    if info.st_uid != os.getuid():
+        raise ModelRuntimeError(
+            f"model socket directory owned by another uid: {parent}",
+            code="socket_invalid",
+        )
+    if not existed:
+        os.chmod(parent, 0o700)
+    elif stat.S_IMODE(info.st_mode) & 0o077:
+        raise ModelRuntimeError(
+            f"model socket directory must not be accessible by other users: {parent}",
+            code="socket_invalid",
+        )
+    try:
+        socket_info = socket_path.lstat()
+    except FileNotFoundError:
+        socket_info = None
+    except OSError as exc:
+        raise ModelRuntimeError(
+            f"cannot inspect model socket {socket_path}: {exc}",
+            code="socket_invalid",
+        ) from exc
+    if socket_info is not None:
+        if stat.S_ISLNK(socket_info.st_mode):
+            raise ModelRuntimeError(
+                f"refusing symlink at model socket path: {socket_path}",
+                code="socket_invalid",
+            )
+        if not stat.S_ISSOCK(socket_info.st_mode):
+            raise ModelRuntimeError(
+                f"model socket path exists and is not a socket: {socket_path}",
+                code="socket_invalid",
+            )
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--manifest", default=str(ROOT / "config" / "models.lock"))
+    parser.add_argument("--model", default=None)
+    parser.add_argument("--models-dir", default=None)
+    parser.add_argument("--llama-server", default=None)
+    parser.add_argument("--socket", default=None)
+    parser.add_argument("--context", type=int, default=None)
+    parser.add_argument("--dev-tcp", action="store_true", help="dev only: 127.0.0.1:8081")
+    parser.add_argument("--print-command", action="store_true")
+    args = parser.parse_args()
+    try:
+        manifest_path = Path(args.manifest)
+        model_id = args.model or default_model_id(manifest_path)
+        manifest = load_model_manifest(manifest_path, model_id)
+        models_dir = Path(args.models_dir) if args.models_dir else default_models_dir()
+        paths = verify_model_files(manifest, models_dir)
+        binary = _find_llama_server(args.llama_server)
+        verify_runtime_version(binary, manifest.runtime_version)
+        socket_path: Path | None
+        if args.socket:
+            socket_path = Path(args.socket)
+        elif args.dev_tcp:
+            socket_path = None
+        else:
+            socket_path = default_socket_path()
+        argv = build_server_command(
+            manifest=manifest,
+            weights=paths.weights,
+            mmproj=paths.mmproj,
+            llama_server=binary,
+            socket_path=socket_path,
+            context=args.context,
+            dev_tcp=args.dev_tcp,
+        )
+        if args.print_command:
+            print(shlex.join(argv))
+            return 0
+        if args.dev_tcp:
+            print(
+                "warning: --dev-tcp uses 127.0.0.1:8081 for same-namespace development only",
+                file=sys.stderr,
+            )
+        else:
+            if not network_namespace_isolated():
+                raise ModelRuntimeError(
+                    "refusing to launch llama-server outside an isolated network namespace; "
+                    "run the pinned config/llama-server.service (PrivateNetwork=yes) or use "
+                    "--dev-tcp only for same-namespace development",
+                    code="isolation_required",
+                )
+            gpu = probe_gpu()
+            print(
+                f"launching {model_id} on {gpu.name} "
+                f"({gpu.free_mb}/{gpu.total_mb} MiB free)",
+                file=sys.stderr,
+            )
+            assert socket_path is not None
+            _prepare_socket(socket_path)
+        completed = subprocess.run(argv, check=False)
+        return completed.returncode
+    except (ModelError, OSError, RuntimeError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

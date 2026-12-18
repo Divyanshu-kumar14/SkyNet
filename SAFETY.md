@@ -310,7 +310,7 @@ The agent durably appends its audit log before proposing the next action, detect
  "op":"click","target":{"kind":"window","address":"0xabc","class":"firefox","title":"Inbox — mail"},
  "coords":[0.42,0.71],"observation_seq":8123,"decision":"allow",
  "policy":"P16.confirm.destructive","expect":{"active_window_class":"firefox"},
- "result":{"ok":true,"ms":6},"model":"qwen3-vl-4b@local","cloud":false}
+ "result":{"ok":true,"ms":6},"model":"jedi-3b-1080p@local","cloud":false}
 ```
 
 Logged: every proposed action, every policy decision (including denies and confirms), every confirmation outcome, every cloud call, every preemption, every error, session start/stop. Not logged: typed secrets, raw frames, audio.

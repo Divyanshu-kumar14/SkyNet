@@ -1,13 +1,16 @@
 """Local constrained agent socket service (`skynet serve`).
 
 Hosts `$XDG_RUNTIME_DIR/skynet/agent.sock` with `0700`/`0600` same-UID
-enforcement, arbitrates thin-CLI requests (`agent.do`, `agent.stop`,
-`agent.resume`, `agent.status`), and immediately forwards stop interrupts to
-`skynetd` without blocking behind an active action turn.
+enforcement, arbitrates thin-CLI requests (`agent.do`, `agent.propose`,
+`agent.stop`, `agent.resume`, `agent.status`), and immediately forwards stop
+interrupts to `skynetd` without blocking behind an active action turn.
 """
 
 from __future__ import annotations
 
+import asyncio
+import base64
+import binascii
 import json
 import os
 import socket
@@ -19,7 +22,19 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
+from skynet_agent.action import ActionProposal
 from skynet_agent.audit import AgentAudit
+from skynet_agent.models.base import (
+    MAX_IMAGE_BYTES,
+    ModelCancelledError,
+    ModelError,
+    default_model_id,
+    default_socket_path,
+    load_action_schema,
+    load_model_manifest,
+    repo_root,
+)
+from skynet_agent.models.llama import VLMClient, model_display_name
 from skynet_agent.router import Router
 from skynet_agent.session import (
     AgentSession,
@@ -36,6 +51,7 @@ CONTROL_SOCKET_FILE = "control.sock"
 STOP_SOCKET_FILE = "skynet-stop.sock"
 MAX_INSTRUCTION_CHARS = 2000
 MAX_CONCURRENT_CLIENTS = 32
+AGENT_MAX_FRAME_BYTES = 4 * ((MAX_IMAGE_BYTES + 2) // 3) + 1024 * 1024
 
 
 def default_agent_socket_path() -> Path:
@@ -206,7 +222,7 @@ def send_agent_request(
     try:
         sock.connect(str(socket_path))
         verify_same_uid(sock)
-        conn = JsonlConnection(sock)
+        conn = JsonlConnection(sock, max_frame_bytes=AGENT_MAX_FRAME_BYTES)
         req_id = f"cli-{time.monotonic_ns()}"
         conn.send_frame({"id": req_id, "op": op, "payload": payload or {}})
         with conn.recv_frame() as frame:
@@ -237,6 +253,7 @@ class AgentService:
         daemon_socket: Path | None = None,
         control_socket: Path | None = None,
         stop_socket: Path | None = None,
+        model_socket: Path | None = None,
         daemon_factory: Callable[[], tuple[DaemonPeer, str]] | None = None,
         router: Router | None = None,
         audit: AgentAudit | None = None,
@@ -262,10 +279,13 @@ class AgentService:
         self._daemon_factory = daemon_factory
         self._router = router if router is not None else Router()
         self._audit = audit if audit is not None else AgentAudit()
+        self._model_socket = model_socket
         self._ready_file = ready_file
         self._request_timeout = request_timeout
 
         self._do_lock = threading.Lock()
+        self._model_lock = threading.Lock()
+        self._active_model_cancels: set[tuple[asyncio.AbstractEventLoop, asyncio.Event]] = set()
         self._control_lock = threading.Lock()
         self._client_slots = threading.BoundedSemaphore(MAX_CONCURRENT_CLIENTS)
         self._stopped_flag = threading.Event()
@@ -296,6 +316,31 @@ class AgentService:
         if isinstance(daemon, SocketDaemonPeer):
             daemon.close(end_session=end_session)
 
+    def _make_vlm_client(self) -> VLMClient:
+        socket_path = (
+            self._model_socket if self._model_socket is not None else default_socket_path()
+        )
+        lock_path = repo_root() / "config" / "models.lock"
+        model_id = os.environ.get("SKYNET_MODEL_ID", "").strip() or default_model_id(lock_path)
+        manifest = load_model_manifest(lock_path, model_id)
+        return VLMClient(
+            socket_path,
+            model=model_display_name(manifest.model_id),
+            prompt_convention=manifest.prompt_convention,
+            image_max_tokens=manifest.image_max_tokens,
+            max_output_tokens=manifest.max_output_tokens,
+        )
+
+    def _read_fixture_state(self) -> Any | None:
+        raw = os.environ.get("SKYNET_FIXTURE_STATE_DIR", "").strip()
+        if not raw:
+            return None
+        path = Path(raw) / "state.json"
+        try:
+            return json.loads(path.read_text(encoding="utf-8"))
+        except OSError, ValueError:
+            return None
+
     def _ensure_session_locked(self) -> AgentSession:
         with self._control_lock:
             if self._session is not None and self._daemon is not None:
@@ -311,6 +356,8 @@ class AgentService:
                 router=self._router,
                 audit=self._audit,
                 session_id=session_id,
+                model_factory=self._make_vlm_client,
+                fixture_state_provider=self._read_fixture_state,
             )
             if self._stopped_flag.is_set():
                 session.request_stop("cli")
@@ -353,6 +400,7 @@ class AgentService:
             return
         self._shutdown_event.set()
         _notify_systemd("STOPPING=1\n")
+        self._cancel_active_models()
         if self._listener is not None:
             try:
                 self._listener.close()
@@ -411,7 +459,7 @@ class AgentService:
             except Exception as exc:
                 self._send_error(client, "cli", "unauthorized", str(exc))
                 return
-            conn = JsonlConnection(client)
+            conn = JsonlConnection(client, max_frame_bytes=AGENT_MAX_FRAME_BYTES)
             try:
                 try:
                     with conn.recv_frame() as frame:
@@ -461,6 +509,8 @@ class AgentService:
             return self._handle_resume(req_id)
         if op == "agent.do":
             return self._handle_do(req_id, payload)
+        if op == "agent.propose":
+            return self._handle_propose(req_id, payload)
         return {
             "id": req_id,
             "ok": False,
@@ -473,6 +523,7 @@ class AgentService:
         with self._control_lock:
             self._stopped_flag.set()
             session = self._session
+        self._cancel_active_models()
         if session is not None:
             session.request_stop(source=source)
             state = session.state
@@ -532,6 +583,166 @@ class AgentService:
                 else:
                     state = "idle"
             return {"id": req_id, "ok": True, "result": {"resumed": True, "state": state}}
+
+    def _cancel_active_models(self) -> None:
+        with self._model_lock:
+            entries = list(self._active_model_cancels)
+        for loop, cancel in entries:
+            try:
+                loop.call_soon_threadsafe(cancel.set)
+            except RuntimeError:
+                pass
+
+    @staticmethod
+    def _model_error(req_id: str, code: str, message: str) -> dict[str, Any]:
+        return {"id": req_id, "ok": False, "error": {"code": code, "message": message}}
+
+    def _handle_propose(self, req_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        if self._stopped_flag.is_set():
+            return self._model_error(
+                req_id,
+                "injection_suspended",
+                "session is stopped; model proposals are disabled",
+            )
+        if self._shutdown_event.is_set():
+            return self._model_error(
+                req_id,
+                "model_cancelled",
+                "agent service is shutting down",
+            )
+        raw_instruction = payload.get("instruction")
+        if not isinstance(raw_instruction, str) or not raw_instruction.strip():
+            return self._model_error(
+                req_id,
+                "invalid_request",
+                "instruction must be a non-empty string",
+            )
+        instruction = raw_instruction.strip()
+        if len(instruction) > MAX_INSTRUCTION_CHARS:
+            return self._model_error(
+                req_id,
+                "invalid_request",
+                f"instruction exceeds {MAX_INSTRUCTION_CHARS} characters",
+            )
+        raw_observation = payload.get("observation")
+        if not isinstance(raw_observation, dict):
+            return self._model_error(req_id, "invalid_request", "observation must be an object")
+        raw_image = raw_observation.get("image_base64")
+        if not isinstance(raw_image, str) or not raw_image.strip():
+            return self._model_error(
+                req_id,
+                "invalid_request",
+                "observation.image_base64 must be a base64 string",
+            )
+        max_base64_chars = 4 * ((MAX_IMAGE_BYTES + 2) // 3)
+        if len(raw_image) > max_base64_chars:
+            return self._model_error(
+                req_id,
+                "model_request_error",
+                f"observation.image exceeds {MAX_IMAGE_BYTES} bytes",
+            )
+        try:
+            image_bytes = base64.b64decode(raw_image, validate=True)
+        except (binascii.Error, ValueError) as exc:
+            return self._model_error(
+                req_id,
+                "invalid_request",
+                f"invalid observation.image_base64: {exc}",
+            )
+        mime_type = raw_observation.get("mime_type", "image/png")
+        typed_target = raw_observation.get("typed_target")
+        context = raw_observation.get("context")
+        if typed_target is not None and not isinstance(typed_target, dict):
+            return self._model_error(req_id, "invalid_request", "typed_target must be an object")
+        if context is not None and not isinstance(context, dict):
+            return self._model_error(req_id, "invalid_request", "context must be an object")
+        observation: dict[str, Any] = {"image": image_bytes, "mime_type": mime_type}
+        if typed_target is not None:
+            observation["typed_target"] = typed_target
+        if context is not None:
+            observation["context"] = context
+        raw_history = payload.get("history", [])
+        if raw_history is None:
+            raw_history = []
+        if not isinstance(raw_history, list) or any(
+            not isinstance(item, dict) for item in raw_history
+        ):
+            return self._model_error(
+                req_id,
+                "invalid_request",
+                "history must be a list of objects",
+            )
+        history: list[dict[str, Any]] = list(raw_history)
+        raw_schema = payload.get("schema")
+        if raw_schema is not None and not isinstance(raw_schema, dict):
+            return self._model_error(req_id, "invalid_request", "schema must be an object")
+        try:
+            schema = load_action_schema()
+        except (OSError, ValueError, ModelError) as exc:
+            return self._model_error(req_id, "model_unavailable", str(exc))
+        try:
+            client = self._make_vlm_client()
+        except (ModelError, ValueError, RuntimeError, OSError) as exc:
+            return self._model_error(req_id, "model_unavailable", str(exc))
+
+        async def run_propose() -> ActionProposal:
+            loop = asyncio.get_running_loop()
+            cancel = asyncio.Event()
+            entry = (loop, cancel)
+            with self._model_lock:
+                if self._stopped_flag.is_set():
+                    raise ModelCancelledError(
+                        "session is stopped; model proposals are disabled",
+                        code="injection_suspended",
+                    )
+                if self._shutdown_event.is_set():
+                    raise ModelCancelledError(
+                        "agent service is shutting down",
+                        code="model_cancelled",
+                    )
+                self._active_model_cancels.add(entry)
+            try:
+                proposal = await client.propose(
+                    observation=observation,
+                    instruction=instruction,
+                    history=history,
+                    schema=schema,
+                    cancel=cancel,
+                )
+                with self._model_lock:
+                    if self._stopped_flag.is_set():
+                        raise ModelCancelledError(
+                            "session is stopped; model proposals are disabled",
+                            code="injection_suspended",
+                        )
+                    if self._shutdown_event.is_set():
+                        raise ModelCancelledError(
+                            "agent service is shutting down",
+                            code="model_cancelled",
+                        )
+                return proposal
+            finally:
+                with self._model_lock:
+                    self._active_model_cancels.discard(entry)
+
+        try:
+            proposal = asyncio.run(run_propose())
+        except ModelCancelledError as exc:
+            code = "injection_suspended" if self._stopped_flag.is_set() else exc.code
+            return self._model_error(req_id, code, str(exc))
+        except ModelError as exc:
+            return self._model_error(req_id, exc.code, str(exc))
+        except Exception as exc:
+            return self._model_error(req_id, "model_error", str(exc))
+        return {
+            "id": req_id,
+            "ok": True,
+            "result": {
+                "proposal": proposal.model_dump(by_alias=True, exclude_none=True),
+                "model": client.model_name,
+                "schema_version": proposal.v,
+            },
+        }
 
     def _handle_do(self, req_id: str, payload: dict[str, Any]) -> dict[str, Any]:
         raw_instruction = payload.get("instruction")

@@ -10,13 +10,13 @@ use std::rc::Rc;
 use gtk::prelude::*;
 use gtk::{
     Application, ApplicationWindow, Box as GtkBox, Button, DrawingArea, Entry, GestureClick, Label,
-    MenuButton, Orientation, Popover, Scale, Window,
+    MenuButton, Orientation, Popover, Scale, ScrolledWindow, Window,
 };
 use gtk4 as gtk;
 use serde::{Deserialize, Serialize};
 
-const SCENARIOS: [&str; 7] = [
-    "basic", "unicode", "menus", "canvas", "mail", "shop", "dialog",
+const SCENARIOS: [&str; 8] = [
+    "basic", "unicode", "menus", "canvas", "mail", "shop", "dialog", "browser",
 ];
 
 const SENSITIVE_EXACT: [&str; 20] = [
@@ -435,6 +435,11 @@ struct FixtureState {
     slider: i32,
     canvas: CanvasState,
     dialog: DialogState,
+    compose_open: bool,
+    draft_sent: bool,
+    selected: String,
+    scroll_offset: f64,
+    list_items: Vec<String>,
     actions: Vec<String>,
     /// Window-relative widget bounds in logical pixels, populated after layout.
     bounds: BTreeMap<String, [f32; 4]>,
@@ -468,6 +473,11 @@ fn scenario_state(scenario: &str) -> FixtureState {
         confirmed: false,
         message: "Fixture confirmation".to_string(),
     };
+    let compose_open = false;
+    let draft_sent = false;
+    let selected_item = String::new();
+    let scroll_offset = 0.0_f64;
+    let mut list_items = Vec::new();
     let mut title = format!("SkyNet Fixture — {scenario}");
 
     match scenario {
@@ -545,6 +555,24 @@ fn scenario_state(scenario: &str) -> FixtureState {
             dialog.visible = true;
             dialog.message = "Fixture modal interruption — continue?".to_string();
         }
+        "browser" => {
+            title = "SkyNet Fixture — browser".to_string();
+            buttons = vec![
+                "Compose".to_string(),
+                "Send".to_string(),
+                "Save Draft".to_string(),
+                "Discard".to_string(),
+            ];
+            fields.clear();
+            fields.insert("To".to_string(), "alice@example.invalid".to_string());
+            fields.insert("Subject".to_string(), String::new());
+            fields.insert("Body".to_string(), String::new());
+            menu_items = vec!["Normal".to_string(), "High Priority".to_string()];
+            selected = "Normal".to_string();
+            slider = 50;
+            list_items = (1..=12).map(|index| format!("item-{index}")).collect();
+            dialog.message = "Send this fixture draft?".to_string();
+        }
         _ => {}
     }
 
@@ -562,9 +590,31 @@ fn scenario_state(scenario: &str) -> FixtureState {
         slider,
         canvas,
         dialog,
+        compose_open,
+        draft_sent,
+        selected: selected_item,
+        scroll_offset,
+        list_items,
         actions: Vec::new(),
         bounds: BTreeMap::new(),
     }
+}
+
+fn write_private_json(
+    state_dir: &Path,
+    filename: &str,
+    value: &serde_json::Value,
+) -> Result<(), String> {
+    let mut bytes = serde_json::to_vec_pretty(value)
+        .map_err(|err| format!("cannot serialize {filename}: {err}"))?;
+    bytes.push(b'\n');
+    let temp = state_dir.join(format!(".{filename}.tmp"));
+    let final_path = state_dir.join(filename);
+    fs::write(&temp, &bytes).map_err(|err| format!("cannot write {filename}: {err}"))?;
+    fs::set_permissions(&temp, fs::Permissions::from_mode(0o600))
+        .map_err(|err| format!("cannot secure {filename}: {err}"))?;
+    fs::rename(&temp, &final_path).map_err(|err| format!("cannot commit {filename}: {err}"))?;
+    Ok(())
 }
 
 fn write_state(state_dir: &Path, state: &FixtureState) -> Result<(), String> {
@@ -577,6 +627,17 @@ fn write_state(state_dir: &Path, state: &FixtureState) -> Result<(), String> {
     fs::set_permissions(&temp, fs::Permissions::from_mode(0o600))
         .map_err(|err| format!("cannot set fixture state permissions: {err}"))?;
     fs::rename(&temp, &final_path).map_err(|err| format!("cannot commit fixture state: {err}"))?;
+    if state.scenario == "browser" {
+        let draft = serde_json::json!({
+            "draft_id": "draft-1",
+            "recipient": state.fields.get("To").cloned().unwrap_or_default(),
+            "subject": state.fields.get("Subject").cloned().unwrap_or_default(),
+            "body": state.fields.get("Body").cloned().unwrap_or_default(),
+            "sent": state.draft_sent,
+            "compose_open": state.compose_open,
+        });
+        write_private_json(state_dir, "draft.json", &draft)?;
+    }
     Ok(())
 }
 
@@ -698,12 +759,64 @@ fn build_ui(app: &Application, state_dir: &Path, state: Rc<RefCell<FixtureState>
                     .or_insert(0);
                 *count += 1;
                 current.actions.push(format!("click:{label_for_click}"));
+                if current.scenario == "browser" {
+                    match label_for_click.as_str() {
+                        "Compose" => current.compose_open = true,
+                        "Send" => current.draft_sent = true,
+                        "Discard" => {
+                            current.fields.insert("Subject".to_string(), String::new());
+                            current.fields.insert("Body".to_string(), String::new());
+                        }
+                        _ => {}
+                    }
+                }
             }
             save(&state_dir_for_click, &state_for_click);
         });
         button_row.append(&button);
     }
     root.append(&button_row);
+
+    let list_items = state.borrow().list_items.clone();
+    if !list_items.is_empty() {
+        root.append(&Label::new(Some("Scrollable items:")));
+        let scrolled = ScrolledWindow::builder()
+            .min_content_height(96)
+            .max_content_height(120)
+            .hexpand(true)
+            .build();
+        let list_box = GtkBox::new(Orientation::Vertical, 4);
+        for item in list_items {
+            let item_button = Button::with_label(&item);
+            bound_widgets.push((format!("list_item:{item}"), item_button.clone().upcast()));
+            let state_for_item = state.clone();
+            let state_dir_for_item = state_dir.to_path_buf();
+            let item_name = item.clone();
+            item_button.connect_clicked(move |_| {
+                {
+                    let mut current = state_for_item.borrow_mut();
+                    let count = current.click_counts.entry(item_name.clone()).or_insert(0);
+                    *count += 1;
+                    current.selected = item_name.clone();
+                    current.actions.push(format!("select:{item_name}"));
+                }
+                save(&state_dir_for_item, &state_for_item);
+            });
+            list_box.append(&item_button);
+        }
+        scrolled.set_child(Some(&list_box));
+        let state_for_scroll = state.clone();
+        let state_dir_for_scroll = state_dir.to_path_buf();
+        let adjustment = scrolled.vadjustment();
+        adjustment.connect_value_changed(move |adjustment| {
+            {
+                let mut current = state_for_scroll.borrow_mut();
+                current.scroll_offset = adjustment.value();
+            }
+            save(&state_dir_for_scroll, &state_for_scroll);
+        });
+        root.append(&scrolled);
+    }
 
     let fields = state.borrow().fields.clone();
     for (name, initial) in fields {
@@ -769,6 +882,7 @@ fn build_ui(app: &Application, state_dir: &Path, state: Rc<RefCell<FixtureState>
     let slider = Scale::with_range(Orientation::Horizontal, 0.0, 100.0, 1.0);
     slider.set_hexpand(true);
     slider.set_value(state.borrow().slider as f64);
+    bound_widgets.push(("slider".to_string(), slider.clone().upcast()));
     let state_for_slider = state.clone();
     let state_dir_for_slider = state_dir.to_path_buf();
     slider.connect_value_changed(move |scale| {

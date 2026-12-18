@@ -1,0 +1,497 @@
+#!/usr/bin/env python3
+"""Benchmark locked local models on grounding and full-loop fixture tasks.
+
+This script never downloads weights, starts a GPU runtime, or fabricates a
+measurement. Real runs require an explicit --consent flag and already-running
+local services. Missing prerequisites produce an explicit not_measured report.
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import importlib.util
+import json
+import math
+import os
+import subprocess
+import sys
+import time
+from pathlib import Path
+from typing import Any
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "agent"))
+
+
+def _load_module(path: Path, name: str) -> Any:
+    from importlib.machinery import SourceFileLoader
+
+    loader = SourceFileLoader(name, str(path))
+    spec = importlib.util.spec_from_loader(name, loader)
+    if spec is None:
+        raise RuntimeError(f"cannot load {path}")
+    module = importlib.util.module_from_spec(spec)
+    loader.exec_module(module)
+    return module
+
+
+GROUNDING = _load_module(ROOT / "scripts" / "label-grounding", "skynet_label_grounding")
+
+
+def percentile(values: list[float], fraction: float) -> float | None:
+    if not values:
+        return None
+    ordered = sorted(values)
+    index = min(len(ordered) - 1, max(0, math.ceil(fraction * len(ordered)) - 1))
+    return round(ordered[index], 3)
+
+
+def evaluate_task_gate(
+    *,
+    runs: int,
+    successes: int,
+    required_runs: int = 5,
+    required_successes: int = 3,
+) -> dict[str, Any]:
+    if runs < required_runs:
+        return {
+            "status": "not_measured",
+            "passed": False,
+            "reason": f"{runs} runs < required {required_runs}",
+        }
+    return {
+        "status": "measured",
+        "passed": successes >= required_successes,
+        "successes": successes,
+        "runs": runs,
+        "required_successes": required_successes,
+    }
+
+
+def evaluate_primary_gates(report: dict[str, Any]) -> dict[str, Any]:
+    thresholds = report.get("grounding", {}).get("aggregate", {})
+    return {
+        "grounding_full_screen_≥0.80": bool(
+            thresholds.get("full_screen", {}).get("accuracy", 0) >= 0.80
+        ),
+        "grounding_crop_only_≥0.92": bool(
+            thresholds.get("crop_only", {}).get("accuracy", 0) >= 0.92
+        ),
+    }
+
+
+def _prepare_in_memory(image: Any, *, mode: str, target: dict[str, Any]) -> tuple[Any, dict[str, Any]]:
+    """Return an ImageBuffer for one benchmark mode and crop mapping metadata."""
+
+    from PIL import Image
+
+    from skynet_agent.observe import ImageBuffer
+
+    rgb = image.convert("RGB")
+    if mode == "crop_only":
+        width, height = rgb.size
+        centre_x = target["box"][0] + target["box"][2] / 2.0
+        centre_y = target["box"][1] + target["box"][3] / 2.0
+        regions = GROUNDING.tiled_crop_regions(width, height)
+        selected = next(
+            (
+                region
+                for region in regions
+                if region["box"][0] <= centre_x <= region["box"][0] + region["box"][2]
+                and region["box"][1] <= centre_y <= region["box"][1] + region["box"][3]
+            ),
+            regions[-1],
+        )
+        x, y, w, h = selected["box"]
+        cropped = rgb.crop((x, y, x + w, y + h))
+        buffer = ImageBuffer(
+            data=cropped.tobytes(),
+            width=cropped.width,
+            height=cropped.height,
+            stride=cropped.width * 3,
+            format="RGB",
+        )
+        return buffer, {
+            "crop_id": selected["id"],
+            "crop_box": selected["box"],
+            "coordinate_space": "crop",
+            "source_width": width,
+            "source_height": height,
+        }
+    target_height = 720 if mode == "720p" else 1024
+    scale = target_height / rgb.height
+    target_width = max(1, round(rgb.width * scale))
+    resized = rgb.resize((target_width, target_height), Image.Resampling.LANCZOS)
+    buffer = ImageBuffer(
+        data=resized.tobytes(),
+        width=resized.width,
+        height=resized.height,
+        stride=resized.width * 3,
+        format="RGB",
+    )
+    return buffer, {
+        "source_width": rgb.width,
+        "source_height": rgb.height,
+    }
+
+
+async def _run_grounding_async(
+    *,
+    labels: dict[str, Any],
+    labels_dir: Path,
+    model_socket: Path,
+    model_id: str | None,
+) -> dict[str, Any]:
+    from PIL import Image
+
+    from skynet_agent.action import Target
+    from skynet_agent.models.base import default_model_id, load_action_schema, load_model_manifest
+    from skynet_agent.models.llama import VLMClient, model_display_name
+    from skynet_agent.observe import make_observation_packet
+
+    lock_path = ROOT / "config" / "models.lock"
+    selected_id = model_id or default_model_id(lock_path)
+    manifest = load_model_manifest(lock_path, selected_id)
+    client = VLMClient(
+        model_socket,
+        model=model_display_name(manifest.model_id),
+        prompt_convention=manifest.prompt_convention,
+        image_max_tokens=manifest.image_max_tokens,
+        max_output_tokens=manifest.max_output_tokens,
+    )
+    schema = load_action_schema()
+    predictions: list[dict[str, Any]] = []
+    for screen in labels["screens"]:
+        image_path = labels_dir / screen["image"]
+        with Image.open(image_path) as opened:
+            source = opened.convert("RGB")
+        for target in screen["targets"]:
+            for mode in GROUNDING.MODES:
+                buffer, mapping = _prepare_in_memory(source, mode=mode, target=target)
+                observation = make_observation_packet(
+                    image=buffer,
+                    typed_target={
+                        "kind": "window",
+                        "address": "0xgrounding",
+                        "observation_seq": 1,
+                    },
+                    context={"screen_id": screen["id"], "mode": mode},
+                    user_instruction=f"Click {target['label']}",
+                    untrusted_screen=f"Grounding screen {screen['id']}",
+                )
+                started = time.monotonic()
+                entry: dict[str, Any] = {
+                    "screen_id": screen["id"],
+                    "target_id": target["id"],
+                    "mode": mode,
+                    "valid": False,
+                    "latency_ms": None,
+                }
+                try:
+                    proposal = await client.propose(
+                        observation=observation.to_model_observation(),
+                        instruction=observation.user_instruction,
+                        history=[],
+                        schema=schema,
+                    )
+                    latency_ms = round((time.monotonic() - started) * 1000.0, 3)
+                    entry["latency_ms"] = latency_ms
+                    if proposal.x is None or proposal.y is None:
+                        entry["error"] = "proposal has no click coordinates"
+                    else:
+                        if mode == "crop_only":
+                            entry["crop_id"] = mapping["crop_id"]
+                            entry["crop_box"] = mapping["crop_box"]
+                            entry["coordinate_space"] = "crop"
+                            crop_x, crop_y, crop_w, crop_h = mapping["crop_box"]
+                            entry["x"] = round(crop_x + proposal.x * crop_w, 3)
+                            entry["y"] = round(crop_y + proposal.y * crop_h, 3)
+                        else:
+                            entry["x"] = round(proposal.x * mapping["source_width"], 3)
+                            entry["y"] = round(proposal.y * mapping["source_height"], 3)
+                        entry["valid"] = True
+                except Exception as exc:  # noqa: BLE001 - each failed sample is recorded
+                    entry["error"] = f"{type(exc).__name__}: {exc}"
+                    entry["latency_ms"] = round((time.monotonic() - started) * 1000.0, 3)
+                predictions.append(entry)
+    return {
+        "version": 1,
+        "model": manifest.model_id,
+        "model_display_name": model_display_name(manifest.model_id),
+        "scope": "model_decision_only_not_full_loop",
+        "predictions": predictions,
+    }
+
+
+def run_grounding(args: argparse.Namespace) -> dict[str, Any]:
+    if not args.labels:
+        raise SystemExit("bench-models: --labels is required for grounding")
+    labels_path = Path(args.labels)
+    labels = GROUNDING._load_json(labels_path)
+    GROUNDING.validate_labels(labels, require_count=True)
+    if args.predictions:
+        raw_predictions = GROUNDING._load_json(Path(args.predictions))
+        report = GROUNDING.score_predictions(labels, raw_predictions)
+        report["scope"] = "scoring_existing_predictions"
+        return report
+    if not args.consent:
+        return {
+            "status": "not_measured",
+            "reason": "explicit --consent is required before invoking a local model",
+        }
+    if not args.model_socket:
+        return {
+            "status": "not_measured",
+            "reason": "--model-socket is required for a real grounding run",
+        }
+    socket_path = Path(args.model_socket)
+    if not socket_path.exists():
+        return {
+            "status": "not_measured",
+            "reason": f"model socket does not exist: {socket_path}",
+        }
+    images_dir = Path(args.images_dir) if args.images_dir else labels_path.parent
+    predictions = asyncio.run(
+        _run_grounding_async(
+            labels=labels,
+            labels_dir=images_dir,
+            model_socket=socket_path,
+            model_id=args.model,
+        )
+    )
+    report = GROUNDING.score_predictions(labels, predictions)
+    report["model"] = predictions["model"]
+    report["model_display_name"] = predictions["model_display_name"]
+    report["scope"] = predictions["scope"]
+    return report
+
+
+def _load_task_dirs(path: Path) -> list[Path]:
+    if not path.exists():
+        raise SystemExit(f"bench-models: suite path does not exist: {path}")
+    if (path / "task.yaml").is_file():
+        return [path]
+    tasks = sorted(
+        child for child in path.iterdir() if child.is_dir() and (child / "task.yaml").is_file()
+    )
+    if not tasks:
+        raise SystemExit(f"bench-models: no task.yaml directories under {path}")
+    return tasks
+
+
+def run_suite(args: argparse.Namespace) -> dict[str, Any]:
+    import yaml
+
+    if not args.consent:
+        return {
+            "status": "not_measured",
+            "reason": "explicit --consent is required before running model-driven tasks",
+        }
+    if not args.agent_socket:
+        return {
+            "status": "not_measured",
+            "reason": "--agent-socket is required for a full-loop task run",
+        }
+    if not args.state_dir:
+        return {
+            "status": "not_measured",
+            "reason": "--state-dir is required for fixture end-state checks",
+        }
+    from skynet_agent.service import send_agent_request
+
+    runs = max(1, int(args.runs))
+    if args.locked and not (ROOT / "config" / "models.lock").is_file():
+        raise SystemExit("bench-models: locked model manifest is missing")
+    task_dirs = _load_task_dirs(Path(args.suite))
+    report_tasks: dict[str, Any] = {}
+    all_latencies: list[float] = []
+    for task_dir in task_dirs:
+        task = yaml.safe_load((task_dir / "task.yaml").read_text(encoding="utf-8"))
+        if not isinstance(task, dict) or not isinstance(task.get("instruction"), str):
+            raise SystemExit(f"bench-models: invalid task.yaml in {task_dir}")
+        successes = 0
+        executions: list[dict[str, Any]] = []
+        for run_index in range(runs):
+            started = time.monotonic()
+            response = send_agent_request(
+                Path(args.agent_socket),
+                "agent.do",
+                {"instruction": task["instruction"]},
+                timeout=float(args.timeout),
+            )
+            latency_ms = round((time.monotonic() - started) * 1000.0, 3)
+            all_latencies.append(latency_ms)
+            result = response.get("result") if response.get("ok") else None
+            result = result if isinstance(result, dict) else {}
+            checker = task_dir / "check.py"
+            check_cmd = [sys.executable, str(checker), "--state-dir", str(args.state_dir)]
+            if args.audit:
+                check_cmd.extend(["--audit", str(args.audit)])
+            check = subprocess.run(check_cmd, capture_output=True, text=True, timeout=30, check=False)
+            manual_rescue = bool(result.get("manual_rescue", False))
+            details = result.get("details")
+            details_map = details if isinstance(details, dict) else {}
+            approvals = int(details_map.get("approvals", 0))
+            success = check.returncode == 0 and not manual_rescue
+            if success:
+                successes += 1
+            executions.append(
+                {
+                    "run": run_index + 1,
+                    "response_ok": bool(response.get("ok")),
+                    "result_ok": bool(result.get("ok")),
+                    "checker_ok": check.returncode == 0,
+                    "manual_rescue": manual_rescue,
+                    "approvals": approvals,
+                    "latency_ms": result.get("latency_ms", latency_ms),
+                    "error": result.get("error") or check.stderr.strip() or None,
+                }
+            )
+        gate = evaluate_task_gate(runs=runs, successes=successes)
+        report_tasks[task_dir.name] = {
+            "task": task.get("id", task_dir.name),
+            "successes": successes,
+            "runs": runs,
+            "gate": gate,
+            "executions": executions,
+        }
+    return {
+        "status": "measured",
+        "scope": "full_loop_fixture_tasks",
+        "runs_per_task": runs,
+        "tasks": report_tasks,
+        "latency_ms": {
+            "p50": percentile(all_latencies, 0.50),
+            "p95": percentile(all_latencies, 0.95),
+            "n": len(all_latencies),
+        },
+        "vram_high_water_gb": None,
+    }
+
+
+def run_self_test() -> dict[str, Any]:
+    from skynet_agent.models.base import default_model_id, load_model_manifest
+
+    checks: list[dict[str, Any]] = []
+    failed = 0
+
+    def check(name: str, fn: Any) -> None:
+        nonlocal failed
+        try:
+            fn()
+        except Exception as exc:  # noqa: BLE001
+            failed += 1
+            checks.append({"name": name, "ok": False, "error": str(exc)})
+        else:
+            checks.append({"name": name, "ok": True})
+
+    def checks_locked_models() -> None:
+        lock = ROOT / "config" / "models.lock"
+        assert default_model_id(lock) == "jedi-3b-1080p"
+        jedi = load_model_manifest(lock, "jedi-3b-1080p")
+        qwen = load_model_manifest(lock, "qwen3-vl-4b-instruct")
+        assert jedi.prompt_convention == "jedi-3b-1080p"
+        assert qwen.prompt_convention == "qwen3-vl"
+        assert len(jedi.revision) == 40 and len(jedi.weights_sha256) == 64
+
+    def checks_percentiles() -> None:
+        assert percentile([], 0.5) is None
+        assert percentile([1.0, 2.0, 3.0, 4.0, 100.0], 0.5) == 3.0
+        assert percentile([1.0, 2.0, 3.0, 4.0, 100.0], 0.95) == 100.0
+
+    def checks_gates() -> None:
+        assert evaluate_task_gate(runs=4, successes=4)["status"] == "not_measured"
+        assert evaluate_task_gate(runs=5, successes=3)["passed"] is True
+        assert evaluate_task_gate(runs=5, successes=2)["passed"] is False
+        assert evaluate_primary_gates(
+            {
+                "grounding": {
+                    "aggregate": {
+                        "full_screen": {"accuracy": 0.80},
+                        "crop_only": {"accuracy": 0.92},
+                    }
+                }
+            }
+        ) == {
+            "grounding_full_screen_≥0.80": True,
+            "grounding_crop_only_≥0.92": True,
+        }
+
+    def checks_task_packages() -> None:
+        for name in (
+            "t06-compose",
+            "t07-draft",
+            "t08-send-confirm",
+            "t09-scroll",
+            "t10-drag",
+        ):
+            task_dir = ROOT / "tasks" / name
+            assert (task_dir / "task.yaml").is_file()
+            assert (task_dir / "check.py").is_file()
+
+    def checks_grounding_self_test() -> None:
+        report = GROUNDING.run_self_test()
+        assert report["failed"] == 0
+
+    check("locked_baseline_and_fallback", checks_locked_models)
+    check("percentiles_without_silent_trimming", checks_percentiles)
+    check("task_and_grounding_gate_logic", checks_gates)
+    check("task_packages_exist", checks_task_packages)
+    check("grounding_labeling_invariants", checks_grounding_self_test)
+    return {"self-test": True, "passed": len(checks) - failed, "failed": failed, "checks": checks}
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--self-test", action="store_true")
+    parser.add_argument("--locked", action="store_true")
+    parser.add_argument("--suite", help="task directory or directory containing task dirs")
+    parser.add_argument("--grounding", action="store_true", help="run grounding benchmark mode")
+    parser.add_argument("--labels")
+    parser.add_argument("--images-dir")
+    parser.add_argument("--predictions")
+    parser.add_argument("--model")
+    parser.add_argument("--model-socket")
+    parser.add_argument("--agent-socket")
+    parser.add_argument("--state-dir")
+    parser.add_argument("--audit")
+    parser.add_argument("--runs", type=int, default=5)
+    parser.add_argument("--timeout", type=float, default=120.0)
+    parser.add_argument("--consent", action="store_true", help="explicit consent to invoke local models/tasks")
+    parser.add_argument("--out")
+    args = parser.parse_args()
+    try:
+        if args.self_test:
+            report = run_self_test()
+            print(json.dumps(report, indent=2, sort_keys=True))
+            return 0 if report["failed"] == 0 else 1
+        if args.suite:
+            report = run_suite(args)
+        elif args.grounding or args.labels:
+            report = run_grounding(args)
+        else:
+            parser.error("select --self-test, --suite, or --grounding/--labels")
+        if report.get("status") == "not_measured":
+            print(json.dumps(report, indent=2, sort_keys=True))
+            return 2
+        if args.grounding or args.labels:
+            gates = evaluate_primary_gates({"grounding": report})
+            report["primary_gates"] = gates
+        if args.out:
+            Path(args.out).parent.mkdir(parents=True, exist_ok=True)
+            Path(args.out).write_text(
+                json.dumps(report, indent=2, sort_keys=True) + "\n",
+                encoding="utf-8",
+            )
+        print(json.dumps(report, indent=2, sort_keys=True))
+        if args.grounding or args.labels:
+            return 0 if all(report.get("primary_gates", {}).values()) else 1
+        return 0
+    except Exception as exc:  # noqa: BLE001 - report invalid benchmark invocation clearly
+        print(json.dumps({"status": "error", "error": str(exc)}), file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

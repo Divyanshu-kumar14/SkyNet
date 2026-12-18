@@ -378,7 +378,11 @@ def parse_json_bounded(line: str) -> Any:
     return value
 
 
-def encode_frame(value: BaseModel | dict[str, Any] | list[Any]) -> str:
+def encode_frame(
+    value: BaseModel | dict[str, Any] | list[Any],
+    *,
+    max_frame_bytes: int = MAX_FRAME_BYTES,
+) -> str:
     """Encode a value as one compact JSON frame without the trailing newline."""
 
     if isinstance(value, BaseModel):
@@ -394,7 +398,7 @@ def encode_frame(value: BaseModel | dict[str, Any] | list[Any]) -> str:
         )
     except (TypeError, ValueError) as exc:
         raise ProtocolError("schema_invalid", str(exc)) from exc
-    if len(encoded.encode("utf-8")) > MAX_FRAME_BYTES:
+    if len(encoded.encode("utf-8")) > max_frame_bytes:
         raise ProtocolError("frame_too_large", "encoded frame exceeds maximum size")
     if "\n" in encoded:
         raise ProtocolError("internal", "encoded JSON unexpectedly contains a newline")

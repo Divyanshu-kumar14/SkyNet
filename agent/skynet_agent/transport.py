@@ -146,8 +146,16 @@ def _parse_ancillary(
 class JsonlConnection:
     """Buffered newline-delimited JSON frames over a connected Unix socket."""
 
-    def __init__(self, sock: socket.socket) -> None:
+    def __init__(
+        self,
+        sock: socket.socket,
+        *,
+        max_frame_bytes: int = MAX_FRAME_BYTES,
+    ) -> None:
+        if type(max_frame_bytes) is not int or max_frame_bytes <= 0:
+            raise ValueError("max_frame_bytes must be a positive integer")
         self.sock = sock
+        self._max_frame_bytes = max_frame_bytes
         self._buffer = bytearray()
         self._pending_fds: list[int] = []
 
@@ -170,8 +178,8 @@ class JsonlConnection:
                 "unsupported_descriptor",
                 f"more than {MAX_FDS_PER_FRAME} descriptors cannot be attached",
             )
-        encoded = encode_frame(value).encode("utf-8") + b"\n"
-        if len(encoded) - 1 > MAX_FRAME_BYTES:
+        encoded = encode_frame(value, max_frame_bytes=self._max_frame_bytes).encode("utf-8") + b"\n"
+        if len(encoded) - 1 > self._max_frame_bytes:
             raise ProtocolError("frame_too_large", "frame exceeds the maximum size")
         if not fds:
             self.sock.sendall(encoded)
@@ -197,11 +205,11 @@ class JsonlConnection:
             if newline >= 0:
                 raw = bytes(self._buffer[:newline])
                 del self._buffer[: newline + 1]
-                if len(raw) > MAX_FRAME_BYTES:
+                if len(raw) > self._max_frame_bytes:
                     self.close_pending()
                     raise ProtocolError(
                         "frame_too_large",
-                        f"frame is {len(raw)} bytes (max {MAX_FRAME_BYTES})",
+                        f"frame is {len(raw)} bytes (max {self._max_frame_bytes})",
                         fatal=True,
                     )
                 fds = self._pending_fds
@@ -226,14 +234,14 @@ class JsonlConnection:
                     raise ProtocolError("invalid_json", str(exc), fatal=True) from exc
                 return ReceivedFrame(value=value, fds=fds)
 
-            if len(self._buffer) > MAX_FRAME_BYTES:
+            if len(self._buffer) > self._max_frame_bytes:
                 self.close_pending()
                 raise ProtocolError(
                     "frame_too_large",
                     "frame exceeds the maximum size before newline",
                     fatal=True,
                 )
-            maximum_read = MAX_FRAME_BYTES + 1 - len(self._buffer)
+            maximum_read = self._max_frame_bytes + 1 - len(self._buffer)
             try:
                 data, ancdata, flags, _address = self.sock.recvmsg(
                     maximum_read,

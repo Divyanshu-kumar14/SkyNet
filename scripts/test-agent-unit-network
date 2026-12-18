@@ -1,14 +1,16 @@
 #!/usr/bin/env python3
-"""Host lane: prove config/skynet-agent-local.service has no network route under user systemd.
+"""Host lane: prove SkyNet service units have no network route under user systemd.
 
 Runs a probe twice with `systemd-run --user`: once with no sandbox (control, must
-reach a host TCP listener) and once with every sandbox setting from the unit's
-[Service] section (must reach only loopback-in-its-own-namespace and Unix sockets).
-Needs the real user systemd manager, so it does not run inside scripts/test-session.
+reach a host TCP/proxy listener and Unix socket) and once with every sandbox
+setting from the unit's `[Service]` section (must not reach the host network or
+proxy, while keeping Unix sockets). Needs the real user systemd manager, so it
+does not run inside scripts/test-session.
 """
 
 from __future__ import annotations
 
+import argparse
 import json
 import os
 import socket
@@ -18,50 +20,138 @@ import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-UNIT = ROOT / "config" / "skynet-agent-local.service"
+DEFAULT_UNIT = ROOT / "config" / "skynet-agent-local.service"
 # Lifecycle/state keys that would start or touch real SkyNet state; not part of the sandbox.
 SKIP = {
-    "Type", "ExecStart", "Restart", "RestartSec", "TimeoutStopSec", "Environment",
-    "RuntimeDirectory", "RuntimeDirectoryMode", "StateDirectory", "StateDirectoryMode",
+    "Type",
+    "ExecStart",
+    "ExecStartPre",
+    "Restart",
+    "RestartSec",
+    "TimeoutStopSec",
+    "Environment",
+    "NotifyAccess",
+    "UMask",
+    "RuntimeDirectory",
+    "RuntimeDirectoryMode",
+    "RuntimeDirectoryPreserve",
+    "StateDirectory",
+    "StateDirectoryMode",
     "ReadWritePaths",
 }
 PROBE = r"""
-import json, socket, sys
+import json, os, socket, sys
+from urllib.parse import urlsplit
 port, unix_path = int(sys.argv[1]), sys.argv[2]
-def tcp(host):
-    s = socket.socket(); s.settimeout(1)
+def tcp(host, target_port):
     try:
-        s.connect((host, port)); return True
+        s = socket.socket()
     except OSError:
         return False
-u = socket.socket(socket.AF_UNIX)
+    s.settimeout(1)
+    try:
+        s.connect((host, target_port)); return True
+    except OSError:
+        return False
+    finally:
+        s.close()
+def proxy_target():
+    for key in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY",
+                "http_proxy", "https_proxy", "all_proxy"):
+        raw = os.environ.get(key, "")
+        if not raw:
+            continue
+        parsed = urlsplit(raw if "://" in raw else "http://" + raw)
+        if parsed.hostname and parsed.port:
+            return parsed.hostname, parsed.port
+    return None
+host_tcp = tcp("127.0.0.1", port)
+proxy = proxy_target()
+proxy_tcp = tcp(*proxy) if proxy else False
 try:
-    u.connect(unix_path); unix_ok = True
+    u = socket.socket(socket.AF_UNIX)
+    u.settimeout(1)
+    try:
+        u.connect(unix_path); unix_ok = True
+    except OSError:
+        unix_ok = False
+    finally:
+        u.close()
 except OSError:
     unix_ok = False
 ifaces = sorted(l.split(":")[0].strip() for l in open("/proc/net/dev").readlines()[2:])
-print(json.dumps({"interfaces": ifaces,
-                  "host_tcp": tcp("127.0.0.1"), "unix": unix_ok}))
+print(json.dumps({"interfaces": ifaces, "host_tcp": host_tcp,
+                  "proxy_tcp": proxy_tcp, "proxy_configured": proxy is not None,
+                  "unix": unix_ok}))
 """
 
 
-def sandbox_properties() -> list[str]:
+def sandbox_properties(unit: Path) -> list[str]:
     props, section = [], ""
-    for raw in UNIT.read_text(encoding="utf-8").splitlines():
+    for raw in unit.read_text(encoding="utf-8").splitlines():
         line = raw.strip()
         if line.startswith("["):
             section = line
         elif section == "[Service]" and "=" in line and not line.startswith("#"):
-            if line.split("=", 1)[0] not in SKIP:
+            key = line.split("=", 1)[0]
+            if key not in SKIP:
                 props += ["-p", line]
     return props
 
 
+def require_isolation_declared(prop_map: dict[str, str]) -> str:
+    """Require an explicit no-network declaration on the unit being probed."""
+
+    private = prop_map.get("PrivateNetwork")
+    if private is not None and private != "yes":
+        raise SystemExit("unit disables PrivateNetwork; network confinement is not configured")
+    has_ip_rules = "IPAddressDeny" in prop_map or "IPAddressAllow" in prop_map
+    if private == "yes":
+        return "private-network"
+    if has_ip_rules:
+        raise SystemExit("unit requires PrivateNetwork=yes alongside IPAddress rules")
+    families = {
+        family.strip()
+        for family in prop_map.get("RestrictAddressFamilies", "").split()
+        if family.strip()
+    }
+    if families == {"AF_UNIX"}:
+        return "af-unix-only"
+    raise SystemExit("unit has no recognized network confinement settings")
+
+
 def run_probe(props: list[str], port: int, unix_path: str) -> dict[str, object]:
+    proxy = f"http://127.0.0.1:{port}"
+    env_props = [
+        f"--setenv={key}={proxy}"
+        for key in (
+            "HTTP_PROXY",
+            "HTTPS_PROXY",
+            "ALL_PROXY",
+            "http_proxy",
+            "https_proxy",
+            "all_proxy",
+        )
+    ]
     result = subprocess.run(
-        ["systemd-run", "--user", "--wait", "--pipe", "--quiet", *props,
-         sys.executable, "-c", PROBE, str(port), unix_path],
-        capture_output=True, text=True, timeout=60, check=False,
+        [
+            "systemd-run",
+            "--user",
+            "--wait",
+            "--pipe",
+            "--quiet",
+            *env_props,
+            *props,
+            sys.executable,
+            "-c",
+            PROBE,
+            str(port),
+            unix_path,
+        ],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
     )
     if result.returncode != 0:
         raise SystemExit(f"probe failed rc={result.returncode}: {result.stderr.strip()}")
@@ -69,11 +159,23 @@ def run_probe(props: list[str], port: int, unix_path: str) -> dict[str, object]:
 
 
 def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--unit", default=str(DEFAULT_UNIT))
+    args = parser.parse_args()
     if os.environ.get("SKYNET_SESSION_MARKER"):
         raise SystemExit("run on the host: this lane needs the real user systemd manager")
-    props = sandbox_properties()
-    if "PrivateNetwork=yes" not in props:
-        raise SystemExit("agent unit lost PrivateNetwork=yes")
+    unit = Path(args.unit).resolve()
+    props = sandbox_properties(unit)
+    prop_map: dict[str, str] = {}
+    index = 0
+    while index + 1 < len(props):
+        if props[index] == "-p":
+            key, _, value = props[index + 1].partition("=")
+            prop_map[key] = value
+            index += 2
+        else:
+            index += 1
+    isolation_mode = require_isolation_declared(prop_map)
     runtime = Path(os.environ["XDG_RUNTIME_DIR"])
     with tempfile.TemporaryDirectory(dir=runtime, prefix="skynet-netprobe-") as tmp:
         unix_path = str(Path(tmp) / "probe.sock")
@@ -83,19 +185,29 @@ def main() -> int:
         tcp_listener = socket.socket()
         tcp_listener.bind(("127.0.0.1", 0))
         tcp_listener.listen(4)
-        port = tcp_listener.getsockname()[1]
+        port = int(tcp_listener.getsockname()[1])
         try:
             control = run_probe([], port, unix_path)
             sandboxed = run_probe(props, port, unix_path)
         finally:
             tcp_listener.close()
             unix_listener.close()
-    summary = {"control": control, "sandboxed": sandboxed}
+    summary = {
+        "control": control,
+        "sandboxed": sandboxed,
+        "unit": str(unit),
+        "isolation_mode": isolation_mode,
+        "private_network": prop_map.get("PrivateNetwork") == "yes",
+    }
     assert control["host_tcp"] is True, f"control cannot reach host listener: {summary}"
+    assert control["proxy_tcp"] is True, f"control cannot reach proxy env listener: {summary}"
     assert control["interfaces"] != ["lo"], f"control already isolated, check is blind: {summary}"
-    assert sandboxed["interfaces"] == ["lo"], f"agent sandbox has a network interface: {summary}"
-    assert sandboxed["host_tcp"] is False, f"agent sandbox reached the host network: {summary}"
-    assert sandboxed["unix"] is True, f"agent sandbox lost Unix-socket access: {summary}"
+    assert sandboxed["host_tcp"] is False, f"sandbox reached the host network: {summary}"
+    assert sandboxed["proxy_tcp"] is False, f"sandbox bypassed via proxy env: {summary}"
+    assert sandboxed["proxy_configured"] is True, f"proxy env was not set: {summary}"
+    assert sandboxed["unix"] is True, f"sandbox lost Unix-socket access: {summary}"
+    if isolation_mode == "private-network":
+        assert sandboxed["interfaces"] == ["lo"], f"sandbox has a network interface: {summary}"
     print(json.dumps({"ok": True, **summary}, sort_keys=True))
     return 0
 

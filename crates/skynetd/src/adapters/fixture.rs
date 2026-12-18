@@ -89,7 +89,56 @@ pub fn execute_send(
         "fixture_state": "sent",
     });
     append_private_jsonl(&root, "sent-mail.jsonl", &record)?;
+    update_fixture_draft(&root, draft_id, recipient)?;
     Ok(record)
+}
+
+fn update_fixture_draft(root: &Path, draft_id: &str, recipient: &str) -> Result<(), ProgramError> {
+    let draft_path = root.join("draft.json");
+    let metadata = match fs::symlink_metadata(&draft_path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(ProgramError::new(ErrorCode::Internal, error.to_string())),
+    };
+    if metadata.file_type().is_symlink() || !metadata.file_type().is_file() {
+        return Err(ProgramError::new(
+            ErrorCode::PolicyDenied,
+            "fixture draft.json must be a regular file",
+        ));
+    }
+    let raw = fs::read_to_string(&draft_path)
+        .map_err(|error| ProgramError::new(ErrorCode::Internal, error.to_string()))?;
+    let mut draft: Value = serde_json::from_str(&raw).map_err(|error| {
+        ProgramError::new(ErrorCode::Internal, format!("draft.json invalid: {error}"))
+    })?;
+    let Some(object) = draft.as_object_mut() else {
+        return Err(ProgramError::new(
+            ErrorCode::Internal,
+            "draft.json must contain an object",
+        ));
+    };
+    object.insert("sent".to_owned(), Value::Bool(true));
+    object.insert("draft_id".to_owned(), Value::String(draft_id.to_owned()));
+    object.insert("recipient".to_owned(), Value::String(recipient.to_owned()));
+    let mut encoded = serde_json::to_vec_pretty(&draft)
+        .map_err(|error| ProgramError::new(ErrorCode::Internal, error.to_string()))?;
+    encoded.push(b'\n');
+    let temp = root.join(".draft.json.tmp");
+    let mut file = OpenOptions::new()
+        .create(true)
+        .truncate(true)
+        .write(true)
+        .mode(0o600)
+        .open(&temp)
+        .map_err(|error| ProgramError::new(ErrorCode::Internal, error.to_string()))?;
+    file.write_all(&encoded)
+        .and_then(|()| file.sync_all())
+        .map_err(|error| ProgramError::new(ErrorCode::Internal, error.to_string()))?;
+    fs::set_permissions(&temp, fs::Permissions::from_mode(0o600))
+        .map_err(|error| ProgramError::new(ErrorCode::Internal, error.to_string()))?;
+    fs::rename(&temp, &draft_path)
+        .map_err(|error| ProgramError::new(ErrorCode::Internal, error.to_string()))?;
+    Ok(())
 }
 
 fn resolve_safe_fixture_target(root: &Path, raw_path: &str) -> Result<PathBuf, ProgramError> {

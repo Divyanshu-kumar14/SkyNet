@@ -200,7 +200,7 @@ The future helper—not the native user-session daemon—may use a rule scoped t
 
 **Symptom.** A 7B VLM at 1080p is too slow or OOMs; a 2B model is not smart enough for planning.
 
-**Decision.** Start with one Qwen3-VL-4B-Instruct for grounding, OCR and next-action planning. Benchmark UI-TARS-2B/ShowUI-2B as alternative grounders and a separate planner only if the complete loop improves. Include weights, projector, KV cache, image buffers, CUDA runtime and desktop usage in the memory measurement.
+**Decision.** Start with one Jedi-3B-1080p for grounding, OCR and next-action planning, keeping pinned Qwen3-VL-4B-Instruct as the fallback baseline. Benchmark UI-TARS-2B/ShowUI-2B as alternative grounders and a separate planner only if the complete loop improves. Include weights, projector, KV cache, image buffers, CUDA runtime and desktop usage in the memory measurement.
 
 **Rejected.** Assuming a 2B + 4B pair fits or is faster without measurement; requiring custom model code; cloud-only operation.
 

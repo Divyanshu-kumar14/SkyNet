@@ -246,32 +246,21 @@ pub fn plan_fresh_capture(
     })
 }
 
+fn map_image_error(error: crate::image::ImageError) -> CaptureError {
+    match error {
+        crate::image::ImageError::InvalidRequest(message)
+        | crate::image::ImageError::Overflow(message) => CaptureError::InvalidRequest(message),
+        crate::image::ImageError::InvalidBuffer(message) => CaptureError::InvalidBuffer(message),
+    }
+}
+
 /// Compute the published dimensions after enforcing `max_width`.
 pub fn fit_dimensions(
     width: u32,
     height: u32,
     max_width: Option<u32>,
 ) -> Result<(u32, u32), CaptureError> {
-    if width == 0 || height == 0 {
-        return Err(CaptureError::InvalidRequest(format!(
-            "capture dimensions must be positive (got {width}x{height})"
-        )));
-    }
-    let Some(max_width) = max_width else {
-        return Ok((width, height));
-    };
-    if max_width == 0 {
-        return Err(CaptureError::InvalidRequest(
-            "max_width must be positive".to_owned(),
-        ));
-    }
-    if width <= max_width {
-        return Ok((width, height));
-    }
-    let scaled =
-        (u64::from(height) * u64::from(max_width) + u64::from(width) / 2) / u64::from(width);
-    let scaled = u32::try_from(scaled).unwrap_or(u32::MAX).max(1);
-    Ok((max_width, scaled))
+    crate::image::fit_dimensions(width, height, max_width).map_err(map_image_error)
 }
 
 /// Re-pack a `wl_shm` buffer event's pixels into tightly packed upright BGRA.
@@ -335,52 +324,8 @@ pub fn downscale_bgra(
     dst_width: u32,
     dst_height: u32,
 ) -> Result<Vec<u8>, CaptureError> {
-    if src_width == 0 || src_height == 0 || dst_width == 0 || dst_height == 0 {
-        return Err(CaptureError::InvalidRequest(format!(
-            "downscale dimensions must be positive (got {src_width}x{src_height} -> {dst_width}x{dst_height})"
-        )));
-    }
-    if dst_width > src_width || dst_height > src_height {
-        return Err(CaptureError::InvalidRequest(format!(
-            "downscale cannot upscale {src_width}x{src_height} -> {dst_width}x{dst_height}"
-        )));
-    }
-    let expected = u64::from(src_width)
-        .checked_mul(u64::from(src_height))
-        .and_then(|pixels| pixels.checked_mul(4))
-        .and_then(|bytes| usize::try_from(bytes).ok())
-        .ok_or_else(|| CaptureError::InvalidBuffer("source size overflows".to_owned()))?;
-    if src.len() != expected {
-        return Err(CaptureError::InvalidBuffer(format!(
-            "source has {} bytes but {src_width}x{src_height} needs {expected}",
-            src.len()
-        )));
-    }
-    if dst_width == src_width && dst_height == src_height {
-        return Ok(src.to_vec());
-    }
-    let out_len = usize::try_from(
-        u64::from(dst_width)
-            .checked_mul(u64::from(dst_height))
-            .and_then(|pixels| pixels.checked_mul(4))
-            .ok_or_else(|| CaptureError::InvalidRequest("destination size overflows".to_owned()))?,
-    )
-    .map_err(|_| CaptureError::InvalidRequest("destination size overflows".to_owned()))?;
-    let mut out = vec![0_u8; out_len];
-    // Nearest-neighbor sampling at pixel centers keeps the copy O(dst pixels)
-    // and preserves exact source colors for flat UI regions.
-    let src_row_bytes = src_width as usize * 4;
-    let dst_row_bytes = dst_width as usize * 4;
-    for y in 0..dst_height as usize {
-        let src_y = ((y * src_height as usize) / dst_height as usize).min(src_height as usize - 1);
-        let src_row = &src[src_y * src_row_bytes..(src_y + 1) * src_row_bytes];
-        let dst_row = &mut out[y * dst_row_bytes..(y + 1) * dst_row_bytes];
-        for x in 0..dst_width as usize {
-            let src_x = ((x * src_width as usize) / dst_width as usize).min(src_width as usize - 1);
-            dst_row[x * 4..x * 4 + 4].copy_from_slice(&src_row[src_x * 4..src_x * 4 + 4]);
-        }
-    }
-    Ok(out)
+    crate::image::downscale_bgra(src, src_width, src_height, dst_width, dst_height)
+        .map_err(map_image_error)
 }
 
 /// Pixels copied out of one compositor frame, tightly packed upright BGRA.

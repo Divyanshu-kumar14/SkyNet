@@ -494,3 +494,88 @@ def test_doctor_fails_on_missing_capture_or_layer_shell_or_model_creds(
         assert out["checks"]["model"]["status"] == "fail"
     finally:
         sock.close()
+
+
+def test_socket_daemon_peer_get_frame_reads_memfd_and_releases_lease(tmp_path: Path) -> None:
+    from skynet_agent.session import SocketDaemonPeer
+
+    socket_path = tmp_path / "daemon.sock"
+    server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    server.bind(str(socket_path))
+    os.chmod(socket_path, 0o600)
+    server.listen(1)
+    pixels = bytes([1, 2, 3, 255, 4, 5, 6, 255, 7, 8, 9, 255, 10, 11, 12, 255])
+    observed: list[dict[str, Any]] = []
+
+    def serve() -> None:
+        connection, _ = server.accept()
+        with connection:
+            transport = JsonlConnection(connection)
+            for _ in range(3):
+                with transport.recv_frame() as frame:
+                    request = frame.value
+                observed.append(request)
+                op = request["op"]
+                if op == "session.start":
+                    transport.send_frame(
+                        {
+                            "id": request["id"],
+                            "ok": True,
+                            "result": {"session_handle": {"id": "sess-frame"}},
+                        }
+                    )
+                elif op == "frame.get":
+                    fd = os.memfd_create("skynet-test-frame", flags=0)
+                    try:
+                        os.write(fd, pixels)
+                        os.lseek(fd, 0, os.SEEK_SET)
+                        transport.send_frame(
+                            {
+                                "id": request["id"],
+                                "ok": True,
+                                "result": {
+                                    "fd_index": 0,
+                                    "lease": "lease-1",
+                                    "seq": 7,
+                                    "target": {
+                                        "kind": "window",
+                                        "address": "0xabc",
+                                        "observation_seq": 7,
+                                    },
+                                    "width": 2,
+                                    "height": 2,
+                                    "stride": 8,
+                                    "format": "BGRA",
+                                    "ts": 1.0,
+                                },
+                            },
+                            fds=[fd],
+                        )
+                    finally:
+                        os.close(fd)
+                elif op == "frame.release":
+                    transport.send_frame(
+                        {
+                            "id": request["id"],
+                            "ok": True,
+                            "result": {"released": True, "seq": 7},
+                        }
+                    )
+
+    thread = threading.Thread(target=serve, daemon=True)
+    thread.start()
+    try:
+        peer = SocketDaemonPeer(socket_path)
+        assert peer.connect_and_start() == "sess-frame"
+        frame = peer.get_frame(fresh_after_seq=6, max_width=1280)
+        peer.close(end_session=False)
+        thread.join(timeout=3.0)
+    finally:
+        server.close()
+
+    assert frame["image"] == pixels
+    assert frame["width"] == 2 and frame["height"] == 2
+    assert frame["target"]["address"] == "0xabc"
+    assert [item["op"] for item in observed] == ["session.start", "frame.get", "frame.release"]
+    assert observed[1]["payload"] == {"fresh_after_seq": 6, "max_width": 1280}
+    assert observed[2]["payload"] == {"lease": "lease-1", "seq": 7}

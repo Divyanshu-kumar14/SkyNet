@@ -1,0 +1,318 @@
+#!/usr/bin/env python3
+"""Verify pinned model manifests, artifacts, GPU availability, and runtime."""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import shutil
+import sys
+import tempfile
+from pathlib import Path
+from typing import Any
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "agent"))
+
+from skynet_agent.models.base import (  # noqa: E402
+    ModelError,
+    ModelManifest,
+    ModelManifestError,
+    ModelRuntimeError,
+    default_model_id,
+    default_models_dir,
+    load_model_manifest,
+    verify_model_files,
+)
+from skynet_agent.models.runtime import (  # noqa: E402
+    build_server_command,
+    parse_nvidia_smi_output,
+    probe_gpu,
+    verify_runtime_version,
+)
+
+COMMIT = "7b923e60af99239b876f33c192b736623ab573cf"
+
+
+def _valid_kwargs() -> dict[str, Any]:
+    return {
+        "repo": "lmstudio-community/Jedi-3B-1080p-GGUF",
+        "revision": "f352f5f70feb6948a9be8830a24fa0d80912627f",
+        "weights_file": "fixture-weights.gguf",
+        "weights_sha256": "a" * 64,
+        "mmproj_file": "fixture-mmproj.gguf",
+        "mmproj_sha256": "b" * 64,
+        "license": "Apache-2.0",
+        "runtime_version": f"v1.2.0@{COMMIT}",
+    }
+
+
+def run_self_test() -> dict[str, Any]:
+    checks: list[dict[str, Any]] = []
+    failed = 0
+
+    def check(name: str, fn: Any) -> None:
+        nonlocal failed
+        try:
+            fn()
+        except Exception as exc:  # noqa: BLE001 - report every self-test failure
+            failed += 1
+            checks.append({"name": name, "ok": False, "error": str(exc)})
+        else:
+            checks.append({"name": name, "ok": True})
+
+    def rejects_bad_revision() -> None:
+        try:
+            ModelManifest(**{**_valid_kwargs(), "revision": "main"})
+        except ModelManifestError:
+            return
+        raise AssertionError("mutable revision was accepted")
+
+    def rejects_missing_mmproj() -> None:
+        for change in ({"mmproj_file": ""}, {"mmproj_sha256": "not-a-sha"}):
+            try:
+                ModelManifest(**{**_valid_kwargs(), **change})
+            except ModelManifestError:
+                continue
+            raise AssertionError(f"invalid mmproj accepted: {change}")
+
+    def rejects_oversize_context() -> None:
+        try:
+            ModelManifest(**{**_valid_kwargs(), "context": 16384})
+        except ModelManifestError:
+            return
+        raise AssertionError("oversize context was accepted")
+
+    def verifies_hashes_and_missing_files() -> None:
+        with tempfile.TemporaryDirectory(prefix="skynet-model-selftest-") as raw:
+            directory = Path(raw)
+            weights = directory / "fixture-weights.gguf"
+            mmproj = directory / "fixture-mmproj.gguf"
+            weights.write_bytes(b"self-test-weights")
+            mmproj.write_bytes(b"self-test-mmproj")
+            manifest = ModelManifest(
+                **{
+                    **_valid_kwargs(),
+                    "weights_sha256": hashlib.sha256(weights.read_bytes()).hexdigest(),
+                    "mmproj_sha256": hashlib.sha256(mmproj.read_bytes()).hexdigest(),
+                    "weights_size": weights.stat().st_size,
+                    "mmproj_size": mmproj.stat().st_size,
+                }
+            )
+            resolved = verify_model_files(manifest, directory)
+            assert resolved.weights == weights
+            assert resolved.mmproj == mmproj
+            bad = ModelManifest(
+                **{
+                    **_valid_kwargs(),
+                    "weights_sha256": "f" * 64,
+                    "mmproj_sha256": manifest.mmproj_sha256,
+                    "weights_size": weights.stat().st_size,
+                    "mmproj_size": mmproj.stat().st_size,
+                }
+            )
+            try:
+                verify_model_files(bad, directory)
+            except ModelError:
+                pass
+            else:
+                raise AssertionError("wrong hash was accepted")
+            mmproj.unlink()
+            try:
+                verify_model_files(manifest, directory)
+            except ModelError:
+                pass
+            else:
+                raise AssertionError("missing mmproj was accepted")
+            symlink = directory / "link.gguf"
+            target = directory / "elsewhere.gguf"
+            target.write_bytes(b"elsewhere")
+            symlink.symlink_to(target)
+            manifest_link = ModelManifest(
+                **{
+                    **_valid_kwargs(),
+                    "weights_file": "link.gguf",
+                    "weights_sha256": hashlib.sha256(target.read_bytes()).hexdigest(),
+                    "weights_size": target.stat().st_size,
+                    "mmproj_file": "fixture-mmproj.gguf",
+                    "mmproj_sha256": hashlib.sha256(b"self-test-mmproj").hexdigest(),
+                    "mmproj_size": len(b"self-test-mmproj"),
+                }
+            )
+            mmproj.write_bytes(b"self-test-mmproj")
+            try:
+                verify_model_files(manifest_link, directory)
+            except ModelError:
+                pass
+            else:
+                raise AssertionError("symlink artifact was accepted")
+
+    def rejects_unavailable_gpu() -> None:
+        try:
+            parse_nvidia_smi_output("")
+        except ModelRuntimeError as exc:
+            assert "gpu" in str(exc).lower()
+        else:
+            raise AssertionError("empty GPU probe was accepted")
+        gpu = parse_nvidia_smi_output("Fixture GPU, 6144, 5500\n")
+        assert gpu.total_mb == 6144 and gpu.free_mb == 5500
+
+    def checks_pinned_runtime_and_command() -> None:
+        with tempfile.TemporaryDirectory(prefix="skynet-runtime-selftest-") as raw:
+            directory = Path(raw)
+            binary = directory / "llama-server"
+            binary.write_text(
+                f"#!/bin/sh\necho 'version: 1.2.0-dev (build 13368, commit {COMMIT[:9]})'\n",
+                encoding="utf-8",
+            )
+            binary.chmod(0o700)
+            output = verify_runtime_version(binary, f"v1.2.0@{COMMIT}")
+            assert COMMIT[:9] in output
+            try:
+                verify_runtime_version(binary, "v1.2.0@" + "1" * 40)
+            except ModelRuntimeError:
+                pass
+            else:
+                raise AssertionError("mismatched runtime was accepted")
+            binary.write_text(f"#!/bin/sh\necho 'commit {COMMIT}'\n", encoding="utf-8")
+            binary.chmod(0o700)
+            assert COMMIT in verify_runtime_version(binary, f"v1.2.0@{COMMIT}")
+            binary.write_text("#!/bin/sh\necho 'version: no commit here'\n", encoding="utf-8")
+            binary.chmod(0o700)
+            try:
+                verify_runtime_version(binary, f"v1.2.0@{COMMIT}")
+            except ModelRuntimeError:
+                pass
+            else:
+                raise AssertionError("runtime without commit was accepted")
+            weights = directory / "w.gguf"
+            mmproj = directory / "m.gguf"
+            weights.write_bytes(b"w")
+            mmproj.write_bytes(b"m")
+            manifest = ModelManifest(
+                **{
+                    **_valid_kwargs(),
+                    "weights_file": weights.name,
+                    "weights_sha256": hashlib.sha256(b"w").hexdigest(),
+                    "weights_size": 1,
+                    "mmproj_file": mmproj.name,
+                    "mmproj_sha256": hashlib.sha256(b"m").hexdigest(),
+                    "mmproj_size": 1,
+                }
+            )
+            sock = directory / "llama.sock"
+            argv = build_server_command(
+                manifest=manifest,
+                weights=weights,
+                mmproj=mmproj,
+                llama_server=binary,
+                socket_path=sock,
+            )
+            assert "--mmproj" in argv and "--host" in argv and str(sock) in argv
+            assert "--image-max-tokens" in argv and "--image-min-tokens" in argv
+            assert "127.0.0.1" not in argv
+            try:
+                build_server_command(
+                    manifest=manifest,
+                    weights=weights,
+                    mmproj=mmproj,
+                    llama_server=binary,
+                    socket_path=sock,
+                    context=16384,
+                )
+            except ModelRuntimeError:
+                pass
+            else:
+                raise AssertionError("oversize context command was accepted")
+
+    check("manifest_rejects_bad_revision", rejects_bad_revision)
+    check("manifest_rejects_missing_mmproj", rejects_missing_mmproj)
+    check("manifest_rejects_oversize_context", rejects_oversize_context)
+    check("artifact_hashes_and_missing_files", verifies_hashes_and_missing_files)
+    check("gpu_availability", rejects_unavailable_gpu)
+    check("runtime_version_and_bounded_command", checks_pinned_runtime_and_command)
+    return {
+        "self-test": True,
+        "passed": len(checks) - failed,
+        "failed": failed,
+        "checks": checks,
+    }
+
+
+def _find_llama_server(explicit: str | None) -> Path | None:
+    if explicit:
+        return Path(explicit)
+    found = shutil.which("llama-server")
+    if found:
+        return Path(found)
+    candidate = Path.home() / ".local" / "bin" / "llama-server"
+    return candidate if candidate.is_file() else None
+
+
+def run_checks(args: argparse.Namespace) -> dict[str, Any]:
+    manifest_path = Path(args.manifest)
+    model_id = args.model or default_model_id(manifest_path)
+    manifest = load_model_manifest(manifest_path, model_id)
+    models_dir = Path(args.models_dir) if args.models_dir else default_models_dir()
+    checks: list[dict[str, Any]] = []
+    failed = 0
+
+    def record(name: str, fn: Any) -> None:
+        nonlocal failed
+        try:
+            detail = fn()
+        except Exception as exc:  # noqa: BLE001
+            failed += 1
+            checks.append({"name": name, "ok": False, "error": str(exc)})
+        else:
+            checks.append({"name": name, "ok": True, "detail": detail})
+
+    record("manifest", lambda: {"model": model_id, "revision": manifest.revision})
+
+    def check_artifacts() -> dict[str, Any]:
+        paths = verify_model_files(manifest, models_dir)
+        return {"files": [str(paths.weights), str(paths.mmproj)]}
+
+    record("artifacts", check_artifacts)
+    record("gpu", lambda: probe_gpu().__dict__)
+    binary = _find_llama_server(args.llama_server)
+    if binary is None:
+        failed += 1
+        checks.append({"name": "runtime", "ok": False, "error": "llama-server not found"})
+    else:
+        record("runtime", lambda: verify_runtime_version(binary, manifest.runtime_version))
+    return {
+        "self-test": False,
+        "model": model_id,
+        "manifest": str(manifest_path),
+        "models_dir": str(models_dir),
+        "passed": len(checks) - failed,
+        "failed": failed,
+        "checks": checks,
+    }
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--manifest", default=str(ROOT / "config" / "models.lock"))
+    parser.add_argument("--model", default=None)
+    parser.add_argument("--models-dir", default=None)
+    parser.add_argument("--llama-server", default=None)
+    parser.add_argument("--self-test", action="store_true")
+    args = parser.parse_args()
+    try:
+        if args.self_test:
+            report = run_self_test()
+            print(json.dumps(report, indent=2, sort_keys=True))
+            return 0 if report["failed"] == 0 else 1
+        report = run_checks(args)
+        print(json.dumps(report, indent=2, sort_keys=True))
+        return 0 if report["failed"] == 0 else 1
+    except ModelError as exc:
+        print(json.dumps({"ok": False, "error": str(exc)}), file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

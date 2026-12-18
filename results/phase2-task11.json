@@ -1,0 +1,112 @@
+{
+  "artifacts": {
+    "benchmark": "scripts/bench-models",
+    "image_module": "crates/skynetd/src/image.rs",
+    "labeling": "scripts/label-grounding",
+    "tasks": [
+      "tasks/t06-compose",
+      "tasks/t07-draft",
+      "tasks/t08-send-confirm",
+      "tasks/t09-scroll",
+      "tasks/t10-drag"
+    ],
+    "unit_tests": [
+      "agent/tests/test_decide.py",
+      "agent/tests/test_verify.py",
+      "agent/tests/test_loop.py"
+    ]
+  },
+  "gates": {
+    "click_loop": {
+      "n": 0,
+      "p50_ms": null,
+      "p50_target_ms": 250,
+      "p95_ms": null,
+      "p95_target_ms": 450,
+      "status": "not_measured"
+    },
+    "grounding": {
+      "categories": [
+        "text",
+        "icon",
+        "menu",
+        "small"
+      ],
+      "crop_only_threshold": 0.92,
+      "full_screen_threshold": 0.8,
+      "modes": [
+        "720p",
+        "1024p",
+        "crop_only"
+      ],
+      "predictions_scored": 0,
+      "report": null,
+      "required_screens": 100,
+      "screens_labeled": 0,
+      "status": "not_measured"
+    },
+    "model_decision": {
+      "n": 0,
+      "p50_ms": null,
+      "p50_target_ms": 1500,
+      "status": "not_measured"
+    },
+    "t06_t10_3_of_5_without_human_recovery": {
+      "required_runs": 5,
+      "required_successes": 3,
+      "runs_executed": 0,
+      "status": "not_measured",
+      "tasks": [
+        "t06-compose",
+        "t07-draft",
+        "t08-send-confirm",
+        "t09-scroll",
+        "t10-drag"
+      ]
+    },
+    "vram_high_water_30_min": {
+      "high_water_gb": null,
+      "status": "not_measured",
+      "target_gb": 5.5
+    }
+  },
+  "local_unit_verification": {
+    "checks": [
+      {
+        "command": "./scripts/check",
+        "detail": "uv lock --check, cargo fmt/build/clippy/test, ruff check/format, mypy, pytest: 195 passed",
+        "status": "pass"
+      },
+      {
+        "command": "./scripts/test-session --timeout 180 -- ./scripts/test-native",
+        "detail": "8 fixture scenarios passed (including browser)",
+        "status": "pass"
+      },
+      {
+        "command": "./scripts/test-session --timeout 600 -- ./scripts/test-agent-service",
+        "detail": "ok=true, doctor_ok=true, firefox_model_calls=0, stop_blocks_followup=true",
+        "status": "pass"
+      },
+      {
+        "command": "./scripts/label-grounding --self-test",
+        "detail": "3 passed, 0 failed",
+        "status": "pass"
+      },
+      {
+        "command": "./scripts/bench-models --self-test",
+        "detail": "5 passed, 0 failed",
+        "status": "pass"
+      },
+      {
+        "command": "cargo test -p skynetd image:: --locked",
+        "detail": "5 image tests passed",
+        "status": "pass"
+      }
+    ],
+    "measured": "2026-12-18"
+  },
+  "measured": "2026-12-18",
+  "reason": "Real Phase 2 gates require explicit consent for local GPU model execution and 100 explicitly consented screenshots. No GPU inference, 100-screen grounding dataset, or five-run T06-T10 fixture suite was executed for this record; Phase 2 remains explicitly unverified.",
+  "status": "not_measured",
+  "task": 11
+}

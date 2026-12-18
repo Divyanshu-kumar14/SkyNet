@@ -1,0 +1,16 @@
+id: t09-scroll
+name: Scroll list and select item-7
+fixture:
+  app: fixture-gui
+  scenario: browser
+instruction: "In the fixture browser, scroll the item list and click item-7."
+allowed_apps:
+  - fixture-gui
+max_steps: 10
+max_seconds: 90
+expect:
+  active_window_class: fixture-gui
+  fixture_state:
+    scenario: browser
+    selected: item-7
+required_confirmations: []

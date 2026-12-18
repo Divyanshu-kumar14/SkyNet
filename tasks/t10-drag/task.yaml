@@ -1,0 +1,17 @@
+id: t10-drag
+name: Drag slider to approximately 70 percent
+fixture:
+  app: fixture-gui
+  scenario: browser
+instruction: "In the fixture browser, drag the slider to about 70% and release."
+allowed_apps:
+  - fixture-gui
+max_steps: 6
+max_seconds: 90
+expect:
+  active_window_class: fixture-gui
+  fixture_state:
+    scenario: browser
+    slider_approx: 0.70
+    slider_tolerance: 0.03
+required_confirmations: []

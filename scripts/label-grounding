@@ -1,0 +1,562 @@
+#!/usr/bin/env python3
+"""Validate consented grounding labels, prepare crops, and score point-in-target results.
+
+Grounding accuracy requires 100 screens explicitly consented by the user. This
+script never captures a desktop, downloads weights, or invents measurements.
+Crops are generated only from deterministic tiled/centre regions, never from
+ground-truth target coordinates.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import sys
+from pathlib import Path
+from typing import Any
+
+REQUIRED_SCREENS = 100
+CATEGORIES = ("text", "icon", "menu", "small")
+MODES = ("720p", "1024p", "crop_only")
+FULL_SCREEN_THRESHOLD = 0.80
+CROP_THRESHOLD = 0.92
+
+
+class GroundingError(ValueError):
+    """Invalid labels, predictions, or insufficient consented data."""
+
+
+def _load_json(path: Path) -> Any:
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except OSError as exc:
+        raise GroundingError(f"cannot read {path}: {exc}") from exc
+    except ValueError as exc:
+        raise GroundingError(f"invalid JSON in {path}: {exc}") from exc
+
+
+def _is_number(value: Any) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+
+
+def validate_labels(document: Any, *, require_count: bool = True) -> dict[str, Any]:
+    if not isinstance(document, dict):
+        raise GroundingError("labels document must be a JSON object")
+    if document.get("version") != 1:
+        raise GroundingError("labels version must be 1")
+    if document.get("consent") is not True:
+        raise GroundingError("dataset consent must be explicitly true")
+    screens = document.get("screens")
+    if not isinstance(screens, list):
+        raise GroundingError("screens must be a list")
+    if require_count and len(screens) < REQUIRED_SCREENS:
+        raise GroundingError(
+            f"grounding report requires {REQUIRED_SCREENS} consented screens, got {len(screens)}"
+        )
+    seen_screens: set[str] = set()
+    seen_targets: set[str] = set()
+    category_counts = {category: 0 for category in CATEGORIES}
+    for index, screen in enumerate(screens):
+        if not isinstance(screen, dict):
+            raise GroundingError(f"screens[{index}] must be an object")
+        screen_id = screen.get("id")
+        if not isinstance(screen_id, str) or not screen_id:
+            raise GroundingError(f"screens[{index}].id must be a non-empty string")
+        if screen_id in seen_screens:
+            raise GroundingError(f"duplicate screen id {screen_id!r}")
+        seen_screens.add(screen_id)
+        if "consent" in screen and screen.get("consent") is not True:
+            raise GroundingError(f"screen {screen_id!r} lacks explicit consent")
+        image = screen.get("image")
+        if not isinstance(image, str) or not image or Path(image).is_absolute() or ".." in Path(image).parts:
+            raise GroundingError(f"screen {screen_id!r} image must be a relative path")
+        width, height = screen.get("width"), screen.get("height")
+        if not all(isinstance(value, int) and not isinstance(value, bool) and value > 0 for value in (width, height)):
+            raise GroundingError(f"screen {screen_id!r} width/height must be positive integers")
+        targets = screen.get("targets")
+        if not isinstance(targets, list) or not targets:
+            raise GroundingError(f"screen {screen_id!r} must have at least one labelled target")
+        for target_index, target in enumerate(targets):
+            if not isinstance(target, dict):
+                raise GroundingError(f"screen {screen_id!r} target {target_index} must be an object")
+            target_id = target.get("id")
+            if not isinstance(target_id, str) or not target_id:
+                raise GroundingError(f"screen {screen_id!r} target {target_index} needs an id")
+            if target_id in seen_targets:
+                raise GroundingError(f"duplicate target id {target_id!r}")
+            seen_targets.add(target_id)
+            category = target.get("category")
+            if category not in CATEGORIES:
+                raise GroundingError(
+                    f"target {target_id!r} category must be one of {', '.join(CATEGORIES)}"
+                )
+            category_counts[category] += 1
+            if not isinstance(target.get("label"), str) or not target["label"].strip():
+                raise GroundingError(f"target {target_id!r} needs a non-empty instruction label")
+            box = target.get("box")
+            if not isinstance(box, list) or len(box) != 4 or not all(_is_number(v) for v in box):
+                raise GroundingError(f"target {target_id!r} box must be [x, y, w, h]")
+            x, y, w, h = (float(value) for value in box)
+            if x < 0 or y < 0 or w <= 0 or h <= 0 or x + w > width or y + h > height:
+                raise GroundingError(f"target {target_id!r} box is outside the screen")
+    return {
+        "screen_count": len(screens),
+        "target_count": sum(len(screen["targets"]) for screen in screens),
+        "category_counts": category_counts,
+    }
+
+
+def tiled_crop_regions(width: int, height: int) -> list[dict[str, Any]]:
+    """Deterministic 2x2 tiles plus centre crop; independent of target boxes."""
+
+    half_w = max(1, width // 2)
+    half_h = max(1, height // 2)
+    tiles = [
+        ("tile-0", [0, 0, half_w, half_h]),
+        ("tile-1", [half_w, 0, width - half_w, half_h]),
+        ("tile-2", [0, half_h, half_w, height - half_h]),
+        ("tile-3", [half_w, half_h, width - half_w, height - half_h]),
+    ]
+    centre_w = max(1, width // 2)
+    centre_h = max(1, height // 2)
+    centre_x = (width - centre_w) // 2
+    centre_y = (height - centre_h) // 2
+    tiles.append(("center", [centre_x, centre_y, centre_w, centre_h]))
+    return [{"id": crop_id, "box": box} for crop_id, box in tiles]
+
+
+def _in_box(box: list[float], x: float, y: float) -> bool:
+    x0, y0, w, h = box
+    return x0 <= x <= x0 + w and y0 <= y <= y0 + h
+
+
+def _wilson(hits: int, total: int, z: float = 1.96) -> tuple[float, float]:
+    if total <= 0:
+        return (0.0, 0.0)
+    phat = hits / total
+    denominator = 1 + z * z / total
+    centre = (phat + z * z / (2 * total)) / denominator
+    margin = z * math.sqrt(phat * (1 - phat) / total + z * z / (4 * total * total)) / denominator
+    return (max(0.0, centre - margin), min(1.0, centre + margin))
+
+
+def _percentile(values: list[float], fraction: float) -> float | None:
+    if not values:
+        return None
+    ordered = sorted(values)
+    index = min(len(ordered) - 1, max(0, math.ceil(fraction * len(ordered)) - 1))
+    return round(ordered[index], 3)
+
+
+def _prediction_point(
+    prediction: dict[str, Any],
+    screen: dict[str, Any],
+    mode: str,
+    *,
+    validate_crops: bool = True,
+) -> tuple[float, float] | None:
+    x, y = prediction.get("x"), prediction.get("y")
+    if not _is_number(x) or not _is_number(y):
+        return None
+    if mode != "crop_only":
+        return float(x), float(y)
+    crop_id = prediction.get("crop_id")
+    if not isinstance(crop_id, str):
+        return None
+    regions = {region["id"]: region["box"] for region in tiled_crop_regions(screen["width"], screen["height"])}
+    if crop_id not in regions:
+        return None
+    crop_box = regions[crop_id]
+    explicit_box = prediction.get("crop_box")
+    if explicit_box is not None:
+        if (
+            not isinstance(explicit_box, list)
+            or len(explicit_box) != 4
+            or not all(_is_number(value) for value in explicit_box)
+        ):
+            return None
+        if validate_crops and [float(v) for v in explicit_box] != [float(v) for v in crop_box]:
+            # Crops may only be deterministic fixed/tiled regions.
+            return None
+    coordinate_space = prediction.get("coordinate_space", "crop")
+    if coordinate_space == "original":
+        return float(x), float(y)
+    if coordinate_space != "crop":
+        return None
+    return crop_box[0] + float(x), crop_box[1] + float(y)
+
+
+def score_predictions(
+    labels: dict[str, Any],
+    predictions: Any,
+    *,
+    validate_crops: bool = True,
+) -> dict[str, Any]:
+    summary = validate_labels(labels, require_count=True)
+    if not isinstance(predictions, dict) or predictions.get("version") != 1:
+        raise GroundingError("predictions must be an object with version=1")
+    raw_predictions = predictions.get("predictions")
+    if not isinstance(raw_predictions, list):
+        raise GroundingError("predictions.predictions must be a list")
+    screens = {screen["id"]: screen for screen in labels["screens"]}
+    targets: dict[str, tuple[dict[str, Any], dict[str, Any]]] = {}
+    for screen in labels["screens"]:
+        for target in screen["targets"]:
+            targets[target["id"]] = (screen, target)
+    by_key: dict[tuple[str, str, str], dict[str, Any]] = {}
+    for index, prediction in enumerate(raw_predictions):
+        if not isinstance(prediction, dict):
+            raise GroundingError(f"predictions[{index}] must be an object")
+        screen_id = prediction.get("screen_id")
+        target_id = prediction.get("target_id")
+        mode = prediction.get("mode")
+        if screen_id not in screens or target_id not in targets or mode not in MODES:
+            raise GroundingError(f"predictions[{index}] has an unknown screen/target/mode")
+        if targets[target_id][0]["id"] != screen_id:
+            raise GroundingError(f"predictions[{index}] target does not belong to screen")
+        key = (screen_id, target_id, mode)
+        if key in by_key:
+            raise GroundingError(f"duplicate prediction for {key}")
+        by_key[key] = prediction
+
+    counts: dict[tuple[str, str], dict[str, Any]] = {
+        (mode, category): {"hits": 0, "total": 0}
+        for mode in MODES
+        for category in CATEGORIES
+    }
+    mode_counts = {mode: {"hits": 0, "total": 0} for mode in MODES}
+    category_counts = {category: {"hits": 0, "total": 0} for category in CATEGORIES}
+    latencies: list[float] = []
+    invalid = 0
+    for screen in labels["screens"]:
+        for target in screen["targets"]:
+            for mode in MODES:
+                prediction = by_key.get((screen["id"], target["id"], mode))
+                mode_counts[mode]["total"] += 1
+                counts[(mode, target["category"])]["total"] += 1
+                category_counts[target["category"]]["total"] += 1
+                hit = False
+                if prediction is not None and prediction.get("valid", True) is True:
+                    point = _prediction_point(
+                        prediction,
+                        screen,
+                        mode,
+                        validate_crops=validate_crops,
+                    )
+                    if point is not None:
+                        hit = _in_box(
+                            [float(value) for value in target["box"]],
+                            point[0],
+                            point[1],
+                        )
+                    latency = prediction.get("latency_ms")
+                    if _is_number(latency) and latency >= 0:
+                        latencies.append(float(latency))
+                else:
+                    invalid += 1
+                if hit:
+                    mode_counts[mode]["hits"] += 1
+                    counts[(mode, target["category"])]["hits"] += 1
+                    category_counts[target["category"]]["hits"] += 1
+
+    def ratio(entry: dict[str, Any]) -> float:
+        return round(entry["hits"] / entry["total"], 6) if entry["total"] else 0.0
+
+    mode_report = {}
+    for mode, entry in mode_counts.items():
+        low, high = _wilson(entry["hits"], entry["total"])
+        modereport_entry = {
+            **entry,
+            "accuracy": ratio(entry),
+            "wilson95": [round(low, 6), round(high, 6)],
+        }
+        mode_report[mode] = modereport_entry
+    category_report = {
+        category: {
+            **category_counts[category],
+            "accuracy": ratio(category_counts[category]),
+            "by_mode": {
+                mode: {
+                    **counts[(mode, category)],
+                    "accuracy": ratio(counts[(mode, category)]),
+                }
+                for mode in MODES
+            },
+        }
+        for category in CATEGORIES
+    }
+    full_screen_total = mode_counts["720p"]["total"] + mode_counts["1024p"]["total"]
+    full_screen_hits = mode_counts["720p"]["hits"] + mode_counts["1024p"]["hits"]
+    full_screen_accuracy = round(full_screen_hits / full_screen_total, 6) if full_screen_total else 0.0
+    crop_accuracy = mode_report["crop_only"]["accuracy"]
+    thresholds_met = (
+        full_screen_accuracy >= FULL_SCREEN_THRESHOLD
+        and crop_accuracy >= CROP_THRESHOLD
+    )
+    return {
+        "status": "measured",
+        "screen_count": summary["screen_count"],
+        "target_count": summary["target_count"],
+        "category_counts": summary["category_counts"],
+        "modes": mode_report,
+        "categories": category_report,
+        "aggregate": {
+            "full_screen": {
+                "hits": full_screen_hits,
+                "total": full_screen_total,
+                "accuracy": full_screen_accuracy,
+                "threshold": FULL_SCREEN_THRESHOLD,
+            },
+            "crop_only": {
+                "hits": mode_counts["crop_only"]["hits"],
+                "total": mode_counts["crop_only"]["total"],
+                "accuracy": crop_accuracy,
+                "threshold": CROP_THRESHOLD,
+            },
+        },
+        "thresholds_met": thresholds_met,
+        "invalid_predictions": invalid,
+        "latency_ms": {
+            "p50": _percentile(latencies, 0.50),
+            "p95": _percentile(latencies, 0.95),
+            "n": len(latencies),
+        },
+    }
+
+
+def prepare_images(labels: dict[str, Any], labels_dir: Path, out_dir: Path) -> dict[str, Any]:
+    """Write 720p/1024p and fixed-crop variants from consented source images."""
+
+    from PIL import Image
+
+    validate_labels(labels, require_count=True)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    prepared: list[dict[str, Any]] = []
+    for screen in labels["screens"]:
+        source_path = labels_dir / screen["image"]
+        if not source_path.is_file():
+            raise GroundingError(f"source image is missing: {source_path}")
+        with Image.open(source_path) as opened:
+            rgb = opened.convert("RGB")
+        screen_dir = out_dir / screen["id"]
+        screen_dir.mkdir(parents=True, exist_ok=True)
+        entries: dict[str, Any] = {}
+        for mode, target_height in (("720p", 720), ("1024p", 1024)):
+            scale = target_height / rgb.height
+            target_width = max(1, round(rgb.width * scale))
+            resized = rgb.resize((target_width, target_height), Image.Resampling.LANCZOS)
+            filename = f"{mode}.png"
+            resized.save(screen_dir / filename, format="PNG")
+            entries[mode] = {
+                "file": str((Path(screen["id"]) / filename).as_posix()),
+                "width": target_width,
+                "height": target_height,
+                "source_width": rgb.width,
+                "source_height": rgb.height,
+            }
+        crops = []
+        for region in tiled_crop_regions(rgb.width, rgb.height):
+            x, y, w, h = region["box"]
+            filename = f"crop-{region['id']}.png"
+            rgb.crop((x, y, x + w, y + h)).save(screen_dir / filename, format="PNG")
+            crops.append(
+                {
+                    "id": region["id"],
+                    "file": str((Path(screen["id"]) / filename).as_posix()),
+                    "box": region["box"],
+                }
+            )
+        entries["crop_only"] = {"crops": crops}
+        prepared.append({"screen_id": screen["id"], "images": entries})
+    manifest = {
+        "version": 1,
+        "consent": True,
+        "source_labels": str(labels_dir),
+        "screens": prepared,
+    }
+    (out_dir / "prepared.json").write_text(
+        json.dumps(manifest, indent=2, sort_keys=True) + "\n",
+        encoding="utf-8",
+    )
+    return manifest
+
+
+def _synthetic_labels(count: int = REQUIRED_SCREENS) -> dict[str, Any]:
+    screens = []
+    categories = list(CATEGORIES)
+    for index in range(count):
+        screens.append(
+            {
+                "id": f"synthetic-{index:03d}",
+                "image": f"synthetic-{index:03d}.png",
+                "width": 1280,
+                "height": 720,
+                "consent": True,
+                "targets": [
+                    {
+                        "id": f"target-{index:03d}",
+                        "category": categories[index % len(categories)],
+                        "label": "synthetic target",
+                        "box": [100, 100, 100, 50],
+                    }
+                ],
+            }
+        )
+    return {"version": 1, "consent": True, "screens": screens}
+
+
+def run_self_test() -> dict[str, Any]:
+    checks: list[dict[str, Any]] = []
+    failed = 0
+
+    def check(name: str, fn: Any) -> None:
+        nonlocal failed
+        try:
+            fn()
+        except Exception as exc:  # noqa: BLE001
+            failed += 1
+            checks.append({"name": name, "ok": False, "error": str(exc)})
+        else:
+            checks.append({"name": name, "ok": True})
+
+    def checks_crop_independence() -> None:
+        first = tiled_crop_regions(1280, 720)
+        second = tiled_crop_regions(1280, 720)
+        assert first == second
+        assert [region["box"] for region in first] == [region["box"] for region in second]
+        document = _synthetic_labels(1)
+        document["screens"][0]["targets"][0]["box"] = [0, 0, 5, 5]
+        assert tiled_crop_regions(1280, 720) == first
+
+    def checks_validation_refusals() -> None:
+        try:
+            validate_labels(_synthetic_labels(99), require_count=True)
+        except GroundingError:
+            pass
+        else:
+            raise AssertionError("fewer than 100 screens was accepted")
+        bad = _synthetic_labels()
+        bad["consent"] = False
+        try:
+            validate_labels(bad)
+        except GroundingError:
+            pass
+        else:
+            raise AssertionError("missing consent was accepted")
+        bad = _synthetic_labels()
+        bad["screens"][0]["targets"][0]["box"] = [1200, 700, 100, 50]
+        try:
+            validate_labels(bad)
+        except GroundingError:
+            pass
+        else:
+            raise AssertionError("out-of-bounds target box was accepted")
+
+    def checks_scoring_thresholds() -> None:
+        labels = _synthetic_labels()
+        predictions = []
+        for index in range(REQUIRED_SCREENS):
+            screen_id = labels["screens"][index]["id"]
+            target_id = labels["screens"][index]["targets"][0]["id"]
+            for mode in MODES:
+                if mode == "crop_only":
+                    predictions.append(
+                        {
+                            "screen_id": screen_id,
+                            "target_id": target_id,
+                            "mode": mode,
+                            "crop_id": "tile-0",
+                            "crop_box": [0, 0, 640, 360],
+                            "coordinate_space": "crop",
+                            "x": 150,
+                            "y": 125,
+                            "valid": True,
+                            "latency_ms": 10.0 + index,
+                        }
+                    )
+                else:
+                    predictions.append(
+                        {
+                            "screen_id": screen_id,
+                            "target_id": target_id,
+                            "mode": mode,
+                            "x": 150,
+                            "y": 125,
+                            "valid": True,
+                            "latency_ms": 20.0 + index,
+                        }
+                    )
+        report = score_predictions(labels, {"version": 1, "predictions": predictions})
+        assert report["aggregate"]["full_screen"]["accuracy"] == 1.0
+        assert report["aggregate"]["crop_only"]["accuracy"] == 1.0
+        assert report["thresholds_met"] is True
+        assert report["categories"]["text"]["total"] == 75
+        # A prediction using a crop around the answer must be rejected.
+        bad_predictions = [dict(item) for item in predictions]
+        bad_predictions[2]["crop_box"] = [100, 100, 100, 50]
+        bad_predictions[2]["x"] = 50
+        bad_predictions[2]["y"] = 25
+        bad_report = score_predictions(labels, {"version": 1, "predictions": bad_predictions})
+        assert bad_report["aggregate"]["crop_only"]["accuracy"] < 1.0
+        below = [dict(item) for item in predictions]
+        for item in below:
+            if item["mode"] == "crop_only":
+                item["x"] = 0
+                item["y"] = 0
+        below_report = score_predictions(labels, {"version": 1, "predictions": below})
+        assert below_report["thresholds_met"] is False
+
+    check("crop_generation_is_independent_of_targets", checks_crop_independence)
+    check("validation_requires_consent_bounds_and_100_screens", checks_validation_refusals)
+    check("scoring_reports_thresholds_and_rejects_answer_crops", checks_scoring_thresholds)
+    return {"self-test": True, "passed": len(checks) - failed, "failed": failed, "checks": checks}
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--self-test", action="store_true")
+    parser.add_argument("--labels", help="consented labels JSON")
+    parser.add_argument("--validate", action="store_true")
+    parser.add_argument("--predictions", help="predictions JSON")
+    parser.add_argument("--prepare", metavar="DIR", help="write 720p/1024p/crop variants into DIR")
+    parser.add_argument("--out", help="write JSON report to this path")
+    args = parser.parse_args()
+    try:
+        if args.self_test:
+            report = run_self_test()
+            print(json.dumps(report, indent=2, sort_keys=True))
+            return 0 if report["failed"] == 0 else 1
+        if not args.labels:
+            parser.error("--labels is required unless --self-test is used")
+        labels_path = Path(args.labels)
+        labels = _load_json(labels_path)
+        summary = validate_labels(labels, require_count=True)
+        if args.validate:
+            print(json.dumps({"ok": True, **summary}, indent=2, sort_keys=True))
+            return 0
+        if args.prepare:
+            manifest = prepare_images(labels, labels_path.parent, Path(args.prepare))
+            print(
+                json.dumps(
+                    {"ok": True, "prepared_screens": len(manifest["screens"])},
+                    indent=2,
+                    sort_keys=True,
+                )
+            )
+            return 0
+        if not args.predictions:
+            parser.error("--predictions is required for scoring")
+        report = score_predictions(labels, _load_json(Path(args.predictions)))
+        rendered = json.dumps(report, indent=2, sort_keys=True) + "\n"
+        if args.out:
+            Path(args.out).write_text(rendered, encoding="utf-8")
+        print(rendered, end="")
+        return 0 if report["thresholds_met"] else 1
+    except GroundingError as exc:
+        print(json.dumps({"status": "invalid", "error": str(exc)}), file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

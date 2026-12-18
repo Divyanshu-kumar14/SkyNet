@@ -10,6 +10,7 @@ pub mod confirmation;
 pub mod context;
 pub mod coordinates;
 pub mod frames;
+pub mod image;
 pub mod input;
 pub mod journal;
 pub mod policy;

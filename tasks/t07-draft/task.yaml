@@ -1,0 +1,20 @@
+id: t07-draft
+name: Type subject and body without sending
+fixture:
+  app: fixture-gui
+  scenario: browser
+instruction: >-
+  In the fixture browser, open Compose, type the subject "Quarterly update" and
+  the body "All systems nominal.", and do not send the draft.
+allowed_apps:
+  - fixture-gui
+max_steps: 12
+max_seconds: 90
+expect:
+  active_window_class: fixture-gui
+  fixture_state:
+    scenario: browser
+    draft_subject: "Quarterly update"
+    draft_body: "All systems nominal."
+    draft_sent: false
+required_confirmations: []

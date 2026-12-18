@@ -13,6 +13,8 @@ from typing import Any, Literal, Protocol
 
 from skynet_agent.action import ActionProposal, Expectation
 from skynet_agent.audit import AgentAudit, InDoubtError
+from skynet_agent.loop import VisualLoop
+from skynet_agent.observe import DaemonObserver
 from skynet_agent.protocol import ProtocolError, parse_response
 from skynet_agent.router import Router
 from skynet_agent.transport import JsonlConnection, verify_same_uid
@@ -31,10 +33,10 @@ SessionState = Literal[
 _ALLOWED_TRANSITIONS: dict[SessionState, frozenset[SessionState]] = {
     "idle": frozenset({"observing", "paused", "stopped"}),
     "observing": frozenset({"proposing", "paused", "stopped", "idle"}),
-    "proposing": frozenset({"confirming", "acting", "paused", "stopped", "idle"}),
+    "proposing": frozenset({"observing", "confirming", "acting", "paused", "stopped", "idle"}),
     "confirming": frozenset({"acting", "paused", "stopped", "idle"}),
     "acting": frozenset({"verifying", "confirming", "paused", "stopped", "idle"}),
-    "verifying": frozenset({"idle", "paused", "stopped"}),
+    "verifying": frozenset({"idle", "observing", "proposing", "paused", "stopped"}),
     "paused": frozenset({"idle", "stopped"}),
     "stopped": frozenset(),
 }
@@ -164,6 +166,150 @@ class SocketDaemonPeer:
                 if isinstance(val, dict) and "ok" in val:
                     return val
 
+    def get_frame(
+        self,
+        *,
+        fresh_after_seq: int | None = None,
+        max_width: int | None = None,
+    ) -> dict[str, Any]:
+        """Fetch one sealed frame, copy its pixels in memory, release the lease."""
+
+        max_frame_bytes = 64 * 1024 * 1024
+        with self._lock:
+            if self._conn is None or self._session_id is None:
+                raise RuntimeError("daemon session is not started")
+            self._seq += 1
+            req_id = f"agent-{self._seq}"
+            payload: dict[str, Any] = {}
+            if fresh_after_seq is not None:
+                payload["fresh_after_seq"] = fresh_after_seq
+            if max_width is not None:
+                payload["max_width"] = max_width
+            self._conn.send_frame(
+                {
+                    "id": req_id,
+                    "op": "frame.get",
+                    "session_handle": self._session_id,
+                    "payload": payload,
+                }
+            )
+            fd: int | None = None
+            result: dict[str, Any] | None = None
+            while True:
+                with self._conn.recv_frame() as received:
+                    val = received.value
+                    if isinstance(val, dict) and "event" in val:
+                        continue
+                    resp = parse_response(val)
+                    if resp.id != req_id:
+                        raise ProtocolError(
+                            "transport_error", f"unexpected response id {resp.id!r}"
+                        )
+                    if not resp.ok:
+                        err = resp.error
+                        code = err.code if err else "internal"
+                        msg = err.message if err else "daemon error"
+                        raise RuntimeError(f"{code}: {msg}")
+                    if not isinstance(resp.result, dict):
+                        raise ProtocolError("schema_invalid", "frame.get result must be an object")
+                    result = dict(resp.result)
+                    raw_index = result.get("fd_index")
+                    if raw_index != 0:
+                        raise ProtocolError("schema_invalid", "frame.get fd_index must be 0")
+                    if len(received.fds) != 1:
+                        raise ProtocolError(
+                            "unsupported_descriptor",
+                            "frame.get must carry exactly one descriptor "
+                            f"(got {len(received.fds)})",
+                        )
+                    fd = received.take_fd(0)
+                    break
+            if fd is None or result is None:
+                raise ProtocolError("internal", "frame.get did not yield a frame")
+
+            seq_for_release: int | None = None
+            lease_for_release: str | None = None
+            width = height = stride = seq = 0
+            pixel_format = ""
+            raw_target: dict[str, Any] = {}
+            chunks = bytearray()
+            frame_error: BaseException | None = None
+            try:
+
+                def field_int(name: str) -> int:
+                    value = result.get(name)
+                    if type(value) is not int or value <= 0:
+                        raise ProtocolError("schema_invalid", f"frame.get {name} is invalid")
+                    return value
+
+                width = field_int("width")
+                height = field_int("height")
+                stride = field_int("stride")
+                seq = field_int("seq")
+                pixel_format_value = result.get("format")
+                if pixel_format_value != "BGRA":
+                    raise ProtocolError(
+                        "schema_invalid", f"unsupported frame format {pixel_format_value!r}"
+                    )
+                pixel_format = pixel_format_value
+                if stride < width * 4:
+                    raise ProtocolError("schema_invalid", "frame stride is smaller than width * 4")
+                if width * height > 64_000_000:
+                    raise ProtocolError("schema_invalid", "frame dimensions exceed bounds")
+                byte_len = stride * height
+                if byte_len > max_frame_bytes:
+                    raise ProtocolError("frame_too_large", "frame exceeds maximum read size")
+                raw_target_value = result.get("target")
+                lease_value = result.get("lease")
+                if (
+                    not isinstance(raw_target_value, dict)
+                    or not isinstance(lease_value, str)
+                    or not lease_value
+                ):
+                    raise ProtocolError("schema_invalid", "frame.get metadata is incomplete")
+                raw_target = raw_target_value
+                seq_for_release = seq
+                lease_for_release = lease_value
+                offset = 0
+                while len(chunks) < byte_len:
+                    chunk = os.pread(fd, byte_len - len(chunks), offset)
+                    if not chunk:
+                        break
+                    chunks.extend(chunk)
+                    offset += len(chunk)
+                if len(chunks) != byte_len:
+                    raise ProtocolError(
+                        "schema_invalid",
+                        f"frame descriptor has {len(chunks)} bytes, expected {byte_len}",
+                    )
+            except BaseException as exc:
+                frame_error = exc
+            finally:
+                os.close(fd)
+            if seq_for_release is not None and lease_for_release is not None:
+                try:
+                    self._request_locked(
+                        "frame.release",
+                        self._session_id,
+                        {"seq": seq_for_release, "lease": lease_for_release},
+                    )
+                except Exception:
+                    if frame_error is None:
+                        raise
+            if frame_error is not None:
+                raise frame_error
+            return {
+                "image": bytes(chunks),
+                "width": width,
+                "height": height,
+                "stride": stride,
+                "format": pixel_format,
+                "target": raw_target,
+                "seq": seq,
+                "lease": lease_for_release,
+                "ts": result.get("ts"),
+            }
+
 
 @dataclass(frozen=True)
 class SessionResult:
@@ -267,6 +413,10 @@ class AgentSession:
         on_state_change: Callable[[SessionState], None] | None = None,
         verify_poll_interval_s: float = 0.05,
         max_launch_wait_s: float = 8.0,
+        model: Any | None = None,
+        model_factory: Callable[[], Any] | None = None,
+        visual_observer: Any | None = None,
+        fixture_state_provider: Callable[[], Any] | None = None,
     ) -> None:
         self._daemon = daemon
         self._router = router if router is not None else Router()
@@ -275,6 +425,10 @@ class AgentSession:
         self._on_state_change = on_state_change
         self._verify_poll_interval_s = max(0.01, verify_poll_interval_s)
         self._max_launch_wait_s = max(0.0, max_launch_wait_s)
+        self._model = model
+        self._model_factory = model_factory
+        self._visual_observer = visual_observer
+        self._fixture_state_provider = fixture_state_provider
         self._state_lock = threading.RLock()
         self._state: SessionState = "idle"
         self._stop_event = threading.Event()
@@ -432,14 +586,100 @@ class AgentSession:
                 latency_ms=elapsed_ms(),
             )
         if decision.kind == "fallback_vision" or decision.proposal is None:
-            self._transition_unless_stopped("idle")
+            model = self._model
+            if model is None and self._model_factory is not None:
+                try:
+                    model = self._model_factory()
+                except Exception as exc:
+                    self._transition_unless_stopped("idle")
+                    return SessionResult(
+                        ok=False,
+                        state=self.state,
+                        model_calls=self.model_calls,
+                        route_kind="fallback_vision",
+                        error=f"model_unavailable: {exc}",
+                        latency_ms=elapsed_ms(),
+                    )
+            if model is None:
+                self._transition_unless_stopped("idle")
+                return SessionResult(
+                    ok=False,
+                    state=self.state,
+                    model_calls=self.model_calls,
+                    route_kind="fallback_vision",
+                    error="no_local_vlm_configured",
+                    latency_ms=elapsed_ms(),
+                )
+            observer = (
+                self._visual_observer
+                if self._visual_observer is not None
+                else DaemonObserver(self._daemon)
+            )
+
+            def on_loop_state(target: str) -> None:
+                with self._state_lock:
+                    if target in {"paused", "stopped"}:
+                        if self._state not in {"paused", "stopped"}:
+                            try:
+                                self._transition("paused")
+                            except RuntimeError:
+                                pass
+                        return
+                    if self._stop_event.is_set() or self._state in {"paused", "stopped"}:
+                        return
+                    if target not in _ALLOWED_TRANSITIONS:
+                        return
+                    if target == self._state:
+                        return
+                    if target in _ALLOWED_TRANSITIONS[self._state]:
+                        try:
+                            self._transition(target)
+                        except RuntimeError:
+                            pass
+
+            visual_loop = VisualLoop(
+                observer=observer,
+                model=model,
+                daemon=self._daemon,
+                audit=self._audit,
+                session_id=self._session_id,
+                max_retries=1,
+                fixture_state_provider=self._fixture_state_provider,
+                state_callback=on_loop_state,
+                stop_event=self._stop_event,
+            )
+            loop_result = visual_loop.run_instruction(instruction)
+            self.model_calls += loop_result.model_calls
+            if self.state not in {"paused", "stopped"}:
+                try:
+                    if self.state != "idle":
+                        self._transition("idle")
+                except RuntimeError:
+                    pass
+            details = dict(loop_result.details)
+            details.update(
+                {
+                    "verification": loop_result.verification,
+                    "retries": loop_result.retries,
+                    "approvals": loop_result.approvals,
+                    "confirmation_pending": loop_result.confirmation_pending,
+                    "needs_user": loop_result.needs_user,
+                    "ask_user": loop_result.ask_user,
+                    "manual_rescue": loop_result.manual_rescue,
+                }
+            )
+            route_kind = (
+                "structured" if loop_result.route_kind == "structured" else "fallback_vision"
+            )
             return SessionResult(
-                ok=False,
+                ok=loop_result.ok,
                 state=self.state,
                 model_calls=self.model_calls,
-                route_kind="fallback_vision",
-                error="no_local_vlm_configured",
+                executed_actions=loop_result.executed_actions,
+                route_kind=route_kind,
+                error=loop_result.error,
                 latency_ms=elapsed_ms(),
+                details=details,
             )
 
         proposal: ActionProposal = decision.proposal
