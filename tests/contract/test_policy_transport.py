@@ -153,6 +153,47 @@ def test_trusted_routine_adapter_allows_only_after_freshness_and_strict_confirms
     assert decision.reason == DenyReason.STALE_TARGET.value
 
 
+def test_stale_and_disallowed_targets_deny_before_confirm_rules() -> None:
+    config = (
+        PolicyConfig()
+        .allow_target("0xallowed")
+        .trust_adapter("browser", TrustedAdapter.routine("navigate"))
+        .trust_adapter("email", TrustedAdapter.consequential("send"))
+    )
+    engine = PolicyEngine(config)
+    raw_click = validate_action_value(load_fixture("valid-action.json"))
+    send = proposal(
+        "adapter.email",
+        effect="send",
+        parameters={"draft_id": "fixture-17", "recipient": "test@example.invalid"},
+    )
+    routine = proposal(
+        "adapter.browser",
+        effect="navigate",
+        parameters={"url": "https://example.invalid"},
+    )
+    stale = ObservationState(target_kind="window", identity="0xabc", seq=8122)
+    for mode in ("strict", "balanced", "permissive"):
+        for item in (raw_click, send, routine):
+            denied = engine.evaluate_proposal(item, context(mode, observation=stale))
+            assert denied.kind is DecisionKind.DENY
+            assert denied.reason == DenyReason.STALE_TARGET.value
+
+    fresh_disallowed = ObservationState(target_kind="window", identity="0xabc", seq=8123)
+    for item in (raw_click, send, routine):
+        strict_denied = engine.evaluate_proposal(
+            item, context("strict", observation=fresh_disallowed)
+        )
+        assert strict_denied.kind is DecisionKind.DENY
+        assert strict_denied.reason == DenyReason.TARGET_NOT_ALLOWED.value
+
+        balanced_confirm = engine.evaluate_proposal(
+            item, context("balanced", observation=fresh_disallowed)
+        )
+        assert balanced_confirm.kind is DecisionKind.CONFIRM
+        assert balanced_confirm.reason == ConfirmReason.TARGET_NOT_ALLOWED.value
+
+
 def test_consequential_adapters_confirm_for_t08_send_and_t15_delete() -> None:
     config = (
         PolicyConfig()

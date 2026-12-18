@@ -486,27 +486,18 @@ impl PolicyEngine {
             _ => None,
         };
 
-        // 6. Trusted effect needs approval?
-        if let Some(adapter) = verified_adapter {
-            if !adapter.routine || self.config.confirm_effects.contains(&adapter.effect) {
-                return PolicyDecision::confirm(ConfirmReason::TrustedEffectNeedsApproval);
+        // 6. Target fresh? Stale non-daemon-local targets fail closed before any
+        // confirmation prompt.
+        if !is_daemon_local(&proposal.action) {
+            let fresh = context
+                .observation
+                .is_some_and(|observation| observation.is_fresh_for(&proposal.target));
+            if !fresh {
+                return PolicyDecision::deny(DenyReason::StaleTarget);
             }
-            if context.mode == SessionMode::Strict {
-                return PolicyDecision::confirm(ConfirmReason::StrictModeRequiresConfirmation);
-            }
         }
 
-        // 7. Unknown raw input? Never automatically allowed in any mode.
-        if is_raw_input(&proposal.action) {
-            return PolicyDecision::confirm(ConfirmReason::UnknownRawInput);
-        }
-
-        // Non-adapter, non-daemon-local actions have no verified effect.
-        if !matches!(&proposal.action, Action::Adapter(_)) && !is_daemon_local(&proposal.action) {
-            return PolicyDecision::confirm(ConfirmReason::UnverifiedEffect);
-        }
-
-        // 8. Target allowed and fresh?
+        // 7. Target allowed? Strict mode fails closed with Deny before confirm rules.
         if let Some(allowed_targets) = &self.config.allowed_targets {
             let identity = target_identity(&proposal.target);
             if !allowed_targets.iter().any(|allowed| allowed == identity) {
@@ -518,16 +509,27 @@ impl PolicyEngine {
             }
         }
 
-        if !is_daemon_local(&proposal.action) {
-            let fresh = context
-                .observation
-                .is_some_and(|observation| observation.is_fresh_for(&proposal.target));
-            if !fresh {
-                return PolicyDecision::deny(DenyReason::StaleTarget);
+        // 8. Trusted effect needs approval?
+        if let Some(adapter) = verified_adapter {
+            if !adapter.routine || self.config.confirm_effects.contains(&adapter.effect) {
+                return PolicyDecision::confirm(ConfirmReason::TrustedEffectNeedsApproval);
+            }
+            if context.mode == SessionMode::Strict {
+                return PolicyDecision::confirm(ConfirmReason::StrictModeRequiresConfirmation);
             }
         }
 
-        // 9. Adapter-verified routine allow (or daemon-local no-effect).
+        // 9. Unknown raw input? Never automatically allowed in any mode.
+        if is_raw_input(&proposal.action) {
+            return PolicyDecision::confirm(ConfirmReason::UnknownRawInput);
+        }
+
+        // Non-adapter, non-daemon-local actions have no verified effect.
+        if !matches!(&proposal.action, Action::Adapter(_)) && !is_daemon_local(&proposal.action) {
+            return PolicyDecision::confirm(ConfirmReason::UnverifiedEffect);
+        }
+
+        // 10. Adapter-verified routine allow (or daemon-local no-effect).
         if let Some(adapter) = verified_adapter {
             if adapter.routine {
                 return PolicyDecision::allow(AllowReason::RoutineAdapterVerified);
@@ -1185,5 +1187,73 @@ mod tests {
                 reason: ConfirmReason::StrictModeRequiresConfirmation
             }
         ));
+    }
+
+    #[test]
+    fn stale_and_disallowed_targets_deny_before_confirm_rules() {
+        let engine = PolicyEngine::new(
+            PolicyConfig::default()
+                .trust_adapter("browser", TrustedAdapter::routine(Effect::Navigate))
+                .trust_adapter("email", TrustedAdapter::consequential(Effect::Send))
+                .allow_target("0xallowed"),
+        );
+        let stale_obs = ObservationState::new(Target {
+            kind: crate::TargetKind::Window,
+            address: Some("0xabc".to_owned()),
+            connector: None,
+            observation_seq: 6,
+        });
+        let raw_click = proposal(
+            "click",
+            json!({"x": 0.5, "y": 0.5, "button": "left", "count": 1}),
+        );
+        let send = proposal(
+            "adapter.email",
+            json!({
+                "effect": "send",
+                "parameters": {"draft_id": "d1", "recipient": "a@example.invalid"}
+            }),
+        );
+        let routine = proposal(
+            "adapter.browser",
+            json!({"effect": "navigate", "parameters": {"url": "https://example.test"}}),
+        );
+
+        for mode in [
+            SessionMode::Strict,
+            SessionMode::Balanced,
+            SessionMode::Permissive,
+        ] {
+            for candidate in [&raw_click, &send, &routine] {
+                assert_eq!(
+                    engine.evaluate_json(candidate, &context(&stale_obs, mode)),
+                    PolicyDecision::Deny {
+                        reason: DenyReason::StaleTarget
+                    },
+                    "stale target must deny before confirm for {} in {mode:?}",
+                    candidate["action"]
+                );
+            }
+        }
+
+        let fresh_disallowed = observation();
+        for candidate in [&raw_click, &send, &routine] {
+            assert_eq!(
+                engine.evaluate_json(candidate, &context(&fresh_disallowed, SessionMode::Strict)),
+                PolicyDecision::Deny {
+                    reason: DenyReason::TargetNotAllowed
+                },
+                "strict mode disallowed target must deny before confirm"
+            );
+            assert_eq!(
+                engine.evaluate_json(
+                    candidate,
+                    &context(&fresh_disallowed, SessionMode::Balanced)
+                ),
+                PolicyDecision::Confirm {
+                    reason: ConfirmReason::TargetNotAllowed
+                }
+            );
+        }
     }
 }

@@ -11,10 +11,11 @@ allowed_apps:
 max_steps: 12
 max_seconds: 90
 expect:
-  active_window_class: fixture-gui
+  active_window_class: dev.skynet.fixture
   fixture_state:
     scenario: browser
-    draft_subject: "Quarterly update"
-    draft_body: "All systems nominal."
     draft_sent: false
+    fields:
+      Subject: "Quarterly update"
+      Body: "All systems nominal."
 required_confirmations: []

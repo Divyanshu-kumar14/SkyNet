@@ -9,9 +9,11 @@ import threading
 import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
-from skynet_agent.action import ActionProposal
+from skynet_agent.action import ActionProposal, Target
+from skynet_agent.audit import load_daemon_records
 from skynet_agent.decide import (
     InvalidModelProposal,
     ModelDecider,
@@ -19,7 +21,7 @@ from skynet_agent.decide import (
     StaleObservationError,
     ValidatedDecision,
     assert_observation_fresh,
-    await_model_cancellable,
+    await_model_plan_cancellable,
 )
 from skynet_agent.models.base import ModelCancelledError, ModelError
 from skynet_agent.observe import ImageBuffer, ObservationPacket, extract_observation_target
@@ -31,6 +33,7 @@ from skynet_agent.verify import (
     FrameStable,
     Mismatch,
     TitleContains,
+    Unknown,
     Verified,
     Verifier,
     WindowClass,
@@ -62,6 +65,9 @@ class _LoopStopped(RuntimeError):
     pass
 
 
+_MUTATING_PLAN_ACTIONS = frozenset({"click", "drag", "type", "key", "scroll"})
+
+
 def _run_awaitable(awaitable: Any) -> Any:
     if not inspect.isawaitable(awaitable):
         return awaitable
@@ -86,7 +92,7 @@ def _run_awaitable(awaitable: Any) -> Any:
 
 
 class VisualLoop:
-    """One visual action step with strict validation, fresh verification, and retry-once."""
+    """Bounded visual plan loop with strict validation, fresh verification, and retry-once."""
 
     def __init__(
         self,
@@ -102,6 +108,7 @@ class VisualLoop:
         fixture_state_provider: Callable[[], Any] | None = None,
         state_callback: Callable[[str], None] | None = None,
         stop_event: threading.Event | None = None,
+        confirmation_timeout_s: float = 10.0,
     ) -> None:
         if type(max_retries) is not int or max_retries < 0:
             raise ValueError("max_retries must be a non-negative integer")
@@ -116,6 +123,7 @@ class VisualLoop:
         self._fixture_state_provider = fixture_state_provider
         self._state_callback = state_callback
         self._stop_event = stop_event if stop_event is not None else threading.Event()
+        self._confirmation_timeout_s = max(0.1, float(confirmation_timeout_s))
         self._pre_dispatch_probe: Callable[[], dict[str, Any]] | None = None
         self._decider = ModelDecider(model)
         self.model_calls = 0
@@ -183,56 +191,113 @@ class VisualLoop:
         thread.start()
         return stop, thread
 
-    def _call_visual_model(
+    @staticmethod
+    def _stop_heartbeat(heartbeat: tuple[threading.Event, threading.Thread] | None) -> None:
+        if heartbeat is not None:
+            heartbeat[0].set()
+            heartbeat[1].join(timeout=1.0)
+
+    def _model_plan(
         self,
         packet: ObservationPacket,
         *,
         instruction: str,
         history: Sequence[Mapping[str, Any]],
         attempt: int,
-    ) -> ValidatedDecision:
+    ) -> tuple[list[ValidatedDecision], dict[str, Any]]:
         prepared = self._decider.prepare(packet, instruction=instruction, history=history)
         started = time.monotonic()
         heartbeat = self._start_heartbeat()
 
         async def run() -> Any:
-            output = await await_model_cancellable(
+            return await await_model_plan_cancellable(
                 self._model,
                 prepared,
                 stop_event=self._stop_event,
             )
-            return output
 
         try:
             output = _run_awaitable(run())
         finally:
-            if heartbeat is not None:
-                heartbeat[0].set()
-                heartbeat[1].join(timeout=1.0)
+            self._stop_heartbeat(heartbeat)
         latency_ms = (time.monotonic() - started) * 1000.0
-        return self._decider.validate(
+        decisions = self._decider.validate_plan(
             packet,
             output,
             latency_ms=latency_ms,
             retries=attempt,
         )
+        first = decisions[0]
+        metadata = {
+            "target_kind": first.target_kind,
+            "target_label": first.target_label,
+            "confidence_is_calibrated": False,
+            "model_latency_ms": first.model_latency_ms,
+            "plan_size": len(decisions),
+        }
+        return decisions, metadata
 
     @staticmethod
-    def _images_identical(first: Any, second: Any) -> bool:
+    def _image_rgb_signature(image: Any) -> tuple[tuple[int, int], bytes] | None:
+        if isinstance(image, ImageBuffer):
+            pil = image.to_pil()
+            return pil.size, pil.convert("RGB").tobytes()
+        if isinstance(image, bytes):
+            from PIL import Image, UnidentifiedImageError
+
+            try:
+                with Image.open(io.BytesIO(image)) as decoded:
+                    return decoded.size, decoded.convert("RGB").tobytes()
+            except OSError, UnidentifiedImageError, ValueError, EOFError:
+                return None
+        return None
+
+    @classmethod
+    def _images_safely_unchanged(cls, first: Any, second: Any) -> bool:
+        """Return True only when both observations have identical RGB pixels."""
+
+        if first is None or second is None:
+            return False
         if first is second:
-            return True
+            return isinstance(first, (ImageBuffer, bytes))
         if isinstance(first, ImageBuffer) and isinstance(second, ImageBuffer):
             return first.identical(second)
-        if isinstance(first, bytes) and isinstance(second, bytes):
-            return first == second
-        try:
-            from PIL import Image
+        if isinstance(first, bytes) and isinstance(second, bytes) and first == second:
+            return True
+        first_sig = cls._image_rgb_signature(first)
+        second_sig = cls._image_rgb_signature(second)
+        return first_sig is not None and first_sig == second_sig
 
-            with Image.open(io.BytesIO(first if isinstance(first, bytes) else b"")) as a:
-                with Image.open(io.BytesIO(second if isinstance(second, bytes) else b"")) as b:
-                    return a.convert("RGB").tobytes() == b.convert("RGB").tobytes()
-        except Exception:
-            return False
+    @staticmethod
+    def _same_target_identity(first: Target, second: Target) -> bool:
+        return (
+            first.kind == second.kind
+            and first.address == second.address
+            and first.connector == second.connector
+        )
+
+    @classmethod
+    def _rebind_proposal_target(cls, proposal: ActionProposal, target: Target) -> ActionProposal:
+        if not cls._same_target_identity(proposal.target, target):
+            raise StaleObservationError("stale_target: target identity changed before dispatch")
+        if proposal.target == target:
+            return proposal
+        payload = proposal.model_dump(by_alias=True, exclude_none=True, mode="json")
+        payload["target"] = target.model_dump(mode="json", exclude_none=True)
+        return ActionProposal.model_validate(payload)
+
+    @classmethod
+    def _requires_reobservation(
+        cls,
+        proposal: ActionProposal,
+        pre_packet: ObservationPacket,
+        fresh_packet: ObservationPacket,
+    ) -> bool:
+        return (
+            proposal.action in _MUTATING_PLAN_ACTIONS
+            or not cls._same_target_identity(proposal.target, fresh_packet.target)
+            or not cls._images_safely_unchanged(pre_packet.image, fresh_packet.image)
+        )
 
     def _refresh_identical_observation(
         self,
@@ -265,7 +330,7 @@ class VisualLoop:
             ):
                 self._release(fresh_observation)
                 return None
-            if not self._images_identical(packet.image, fresh_observation.image):
+            if not self._images_safely_unchanged(packet.image, fresh_observation.image):
                 self._release(fresh_observation)
                 return None
             try:
@@ -289,6 +354,97 @@ class VisualLoop:
                 return fresh_observation
             self._release(fresh_observation)
         return None
+
+    def _revalidate_before_dispatch(
+        self,
+        packet: ObservationPacket,
+        proposal: ActionProposal,
+        probe: Callable[[], dict[str, Any]],
+        decision_meta: dict[str, Any],
+    ) -> tuple[ObservationPacket, ActionProposal]:
+        if not self._same_target_identity(proposal.target, packet.target):
+            raise StaleObservationError(
+                "stale_target: proposal target identity does not match observation"
+            )
+        if proposal.target != packet.target:
+            raise StaleObservationError(
+                "stale_target: proposal target sequence does not match observation"
+            )
+        fresh_context = probe()
+        try:
+            assert_observation_fresh(packet.target, fresh_context=fresh_context)
+        except StaleObservationError:
+            refreshed = self._refresh_identical_observation(packet, probe)
+            if refreshed is None:
+                raise
+            old_packet = packet
+            packet = refreshed
+            self._release(old_packet)
+            proposal = self._rebind_proposal_target(proposal, packet.target)
+            decision_meta["refreshed_observation_seq"] = packet.target.observation_seq
+        return packet, proposal
+
+    def _wait_confirmation(
+        self,
+        confirmation_id: Any,
+    ) -> tuple[str, Mapping[str, Any]] | None:
+        if not isinstance(confirmation_id, str) or not confirmation_id:
+            return None
+        journal_dir = getattr(self._audit, "journal_dir", None)
+        if journal_dir is None:
+            return None
+        heartbeat = self._start_heartbeat()
+        try:
+            deadline = time.monotonic() + self._confirmation_timeout_s
+            while time.monotonic() < deadline:
+                if self._stopped():
+                    return "stopped", {}
+                try:
+                    records = load_daemon_records(Path(journal_dir))
+                except Exception:
+                    records = []
+                for record in reversed(records):
+                    if record.get("kind") != "confirmation.resolved":
+                        continue
+                    data = record.get("data")
+                    if not isinstance(data, Mapping):
+                        continue
+                    if data.get("confirmation_id") != confirmation_id:
+                        continue
+                    if data.get("approved") is True:
+                        if data.get("executed") is True:
+                            return "approved", data
+                        return "approved_failed", data
+                    return "denied", data
+                time.sleep(0.05)
+            return "timeout", {}
+        finally:
+            self._stop_heartbeat(heartbeat)
+
+    @staticmethod
+    def _history_entry(
+        proposal: ActionProposal,
+        packet: ObservationPacket,
+        result_map: Mapping[str, Any],
+        verification_name: str,
+        reason: str | None = None,
+    ) -> dict[str, Any]:
+        entry: dict[str, Any] = {
+            "action": {
+                "id": proposal.id,
+                "action": proposal.action,
+                "target_seq": packet.target.observation_seq,
+                "effect": proposal.effect,
+            },
+            "result": {
+                "decision": result_map.get("decision"),
+                "executed": result_map.get("executed"),
+            },
+            "verification": verification_name,
+        }
+        if reason:
+            entry["reason"] = reason
+        return entry
 
     def run_instruction(
         self,
@@ -319,7 +475,7 @@ class VisualLoop:
         attempts = self._max_retries + 1
         model_calls = 0
         executed_actions = 0
-        previous_observation: ObservationPacket | None = None
+        approvals = 0
         current_observation: ObservationPacket | None = None
 
         for attempt in range(attempts):
@@ -353,7 +509,6 @@ class VisualLoop:
                     )
             packet = current_observation
             current_observation = None
-            previous_observation = packet
             if self._stopped():
                 self._release(packet)
                 return LoopResult(
@@ -370,7 +525,7 @@ class VisualLoop:
             self._call_state("proposing")
             route_kind = "visual"
             decision_meta: dict[str, Any] = {}
-            proposal: ActionProposal
+            plan: list[ActionProposal] = []
             if self._router is not None:
                 route = self._router.route(
                     instruction,
@@ -390,97 +545,35 @@ class VisualLoop:
                         latency_ms=self._elapsed_ms(started),
                     )
                 if route.kind == "structured" and route.proposal is not None:
-                    proposal = route.proposal
-                    route_kind = "structured"
-                    decision_meta = {"intent_id": route.intent_id}
-                    try:
-                        expected_proposal_target = packet.target
-                        if proposal.target != expected_proposal_target:
-                            raise StaleObservationError(
+                    if route.proposal.target != packet.target:
+                        self._release(packet)
+                        return LoopResult(
+                            ok=False,
+                            model_calls=model_calls,
+                            executed_actions=executed_actions,
+                            retries=max(0, attempt),
+                            route_kind="structured",
+                            error=(
                                 "stale_target: structured proposal does not "
                                 "match observation target"
-                            )
-                    except StaleObservationError as exc:
-                        self._release(packet)
-                        return LoopResult(
-                            ok=False,
-                            model_calls=model_calls,
-                            executed_actions=executed_actions,
-                            retries=max(0, attempt),
-                            route_kind=route_kind,
-                            error=str(exc),
+                            ),
                             latency_ms=self._elapsed_ms(started),
                         )
+                    plan = [route.proposal]
+                    route_kind = "structured"
+                    decision_meta = {"intent_id": route.intent_id}
                 else:
                     route_kind = "fallback_vision"
-                    try:
-                        model_calls += 1
-                        validated = self._call_visual_model(
-                            packet,
-                            instruction=instruction,
-                            history=history,
-                            attempt=attempt,
-                        )
-                    except (
-                        ModelDecisionCancelled,
-                        ModelCancelledError,
-                    ):
-                        self._release(packet)
-                        return LoopResult(
-                            ok=False,
-                            state="paused",
-                            model_calls=model_calls,
-                            executed_actions=executed_actions,
-                            retries=max(0, attempt),
-                            route_kind=route_kind,
-                            error="stopped during inference",
-                            latency_ms=self._elapsed_ms(started),
-                        )
-                    except (InvalidModelProposal, StaleObservationError, ModelError) as exc:
-                        if self._stopped():
-                            self._release(packet)
-                            return LoopResult(
-                                ok=False,
-                                state="paused",
-                                model_calls=model_calls,
-                                executed_actions=executed_actions,
-                                retries=max(0, attempt),
-                                route_kind=route_kind,
-                                error="stopped during inference",
-                                latency_ms=self._elapsed_ms(started),
-                            )
-                        if attempt < self._max_retries:
-                            self._release(packet)
-                            current_observation = self._observer.fresh(packet)
-                            continue
-                        self._release(packet)
-                        return LoopResult(
-                            ok=False,
-                            model_calls=model_calls,
-                            executed_actions=executed_actions,
-                            retries=max(0, attempt),
-                            route_kind=route_kind,
-                            error=f"ask_user: {exc}",
-                            needs_user=True,
-                            ask_user=True,
-                            latency_ms=self._elapsed_ms(started),
-                        )
-                    proposal = validated.proposal
-                    decision_meta = {
-                        "target_kind": validated.target_kind,
-                        "target_label": validated.target_label,
-                        "confidence_is_calibrated": False,
-                        "model_latency_ms": validated.model_latency_ms,
-                    }
-            else:
+            if not plan:
                 try:
                     model_calls += 1
-                    validated = self._call_visual_model(
+                    decisions, decision_meta = self._model_plan(
                         packet,
                         instruction=instruction,
                         history=history,
                         attempt=attempt,
                     )
+                    plan = [decision.proposal for decision in decisions]
                 except ModelDecisionCancelled, ModelCancelledError:
                     self._release(packet)
                     return LoopResult(
@@ -508,7 +601,18 @@ class VisualLoop:
                         )
                     if attempt < self._max_retries:
                         self._release(packet)
-                        current_observation = self._observer.fresh(packet)
+                        try:
+                            current_observation = self._observer.fresh(packet)
+                        except Exception as fresh_exc:
+                            return LoopResult(
+                                ok=False,
+                                model_calls=model_calls,
+                                executed_actions=executed_actions,
+                                retries=max(0, attempt),
+                                route_kind=route_kind,
+                                error=f"fresh_observation_failed: {fresh_exc}",
+                                latency_ms=self._elapsed_ms(started),
+                            )
                         continue
                     self._release(packet)
                     return LoopResult(
@@ -520,37 +624,28 @@ class VisualLoop:
                         error=f"ask_user: {exc}",
                         needs_user=True,
                         ask_user=True,
+                        approvals=approvals,
                         latency_ms=self._elapsed_ms(started),
                     )
-                proposal = validated.proposal
-                decision_meta = {
-                    "target_kind": validated.target_kind,
-                    "target_label": validated.target_label,
-                    "confidence_is_calibrated": False,
-                    "model_latency_ms": validated.model_latency_ms,
-                }
-
-            if self._stopped():
+            if not plan:
                 self._release(packet)
                 return LoopResult(
                     ok=False,
-                    state="paused",
                     model_calls=model_calls,
                     executed_actions=executed_actions,
                     retries=max(0, attempt),
                     route_kind=route_kind,
-                    error="stopped before dispatch",
+                    error="empty_action_plan",
                     latency_ms=self._elapsed_ms(started),
                 )
 
-            # Freshness revalidation immediately before dispatch.
-            probe = self._pre_dispatch_probe or self._daemon.get_context
-            try:
-                fresh_context = probe()
-                assert_observation_fresh(packet.target, fresh_context=fresh_context)
-            except StaleObservationError as stale:
-                refreshed = self._refresh_identical_observation(packet, probe)
-                if refreshed is None:
+            task_mode = bool(expected_list)
+            plan_failure: Mismatch | Unknown | None = None
+            last_result_map: dict[str, Any] = {}
+            for plan_index, original_proposal in enumerate(plan):
+                try:
+                    proposal = self._rebind_proposal_target(original_proposal, packet.target)
+                except StaleObservationError as exc:
                     self._release(packet)
                     return LoopResult(
                         ok=False,
@@ -558,57 +653,30 @@ class VisualLoop:
                         executed_actions=executed_actions,
                         retries=max(0, attempt),
                         route_kind=route_kind,
-                        error=str(stale),
+                        error=str(exc),
+                        approvals=approvals,
                         latency_ms=self._elapsed_ms(started),
                     )
-                old_packet = packet
-                packet = refreshed
-                self._release(old_packet)
-                refreshed_payload = proposal.model_dump(
-                    by_alias=True,
-                    exclude_none=True,
-                    mode="json",
-                )
-                refreshed_payload["target"] = packet.target.model_dump(
-                    mode="json",
-                    exclude_none=True,
-                )
-                proposal = ActionProposal.model_validate(refreshed_payload)
-                decision_meta["refreshed_observation_seq"] = packet.target.observation_seq
-            except Exception as exc:
-                self._release(packet)
-                return LoopResult(
-                    ok=False,
-                    model_calls=model_calls,
-                    executed_actions=executed_actions,
-                    retries=max(0, attempt),
-                    route_kind=route_kind,
-                    error=str(exc),
-                    latency_ms=self._elapsed_ms(started),
-                )
-
-            if self._stopped():
-                self._release(packet)
-                return LoopResult(
-                    ok=False,
-                    state="paused",
-                    model_calls=model_calls,
-                    executed_actions=executed_actions,
-                    retries=max(0, attempt),
-                    route_kind=route_kind,
-                    error="stopped before dispatch",
-                    latency_ms=self._elapsed_ms(started),
-                )
-
-            self._action_seq += 1
-            wire_action = proposal.model_dump(by_alias=True, exclude_none=True, mode="json")
-            if self._audit is not None and hasattr(self._audit, "before_propose"):
+                if self._stopped():
+                    self._release(packet)
+                    return LoopResult(
+                        ok=False,
+                        state="paused",
+                        model_calls=model_calls,
+                        executed_actions=executed_actions,
+                        retries=max(0, attempt),
+                        route_kind=route_kind,
+                        error="stopped before dispatch",
+                        approvals=approvals,
+                        latency_ms=self._elapsed_ms(started),
+                    )
+                probe = self._pre_dispatch_probe or self._daemon.get_context
                 try:
-                    self._audit.before_propose(
-                        session_id=self._session_id,
-                        action_id=proposal.id,
-                        action=wire_action,
-                        target=packet.target.model_dump(mode="json", exclude_none=True),
+                    packet, proposal = self._revalidate_before_dispatch(
+                        packet,
+                        proposal,
+                        probe,
+                        decision_meta,
                     )
                 except Exception as exc:
                     self._release(packet)
@@ -618,201 +686,347 @@ class VisualLoop:
                         executed_actions=executed_actions,
                         retries=max(0, attempt),
                         route_kind=route_kind,
-                        error=f"audit_error: {exc}",
+                        error=str(exc),
+                        approvals=approvals,
                         latency_ms=self._elapsed_ms(started),
                     )
-            self._call_state("acting")
-            try:
-                response = self._daemon.propose(wire_action)
-            except Exception as exc:
-                self._release(packet)
-                return LoopResult(
-                    ok=False,
-                    model_calls=model_calls,
-                    executed_actions=executed_actions,
-                    retries=max(0, attempt),
-                    route_kind=route_kind,
-                    error=f"daemon_error: {exc}",
-                    latency_ms=self._elapsed_ms(started),
-                )
-            if self._stopped():
-                self._release(packet)
-                return LoopResult(
-                    ok=False,
-                    state="paused",
-                    model_calls=model_calls,
-                    executed_actions=executed_actions,
-                    retries=max(0, attempt),
-                    route_kind=route_kind,
-                    error="stopped during execution",
-                    latency_ms=self._elapsed_ms(started),
-                )
-            if not isinstance(response, Mapping) or not response.get("ok"):
-                error = response.get("error") if isinstance(response, Mapping) else None
-                if isinstance(error, Mapping):
-                    code = str(error.get("code", "internal"))
-                    message = str(error.get("message", "daemon rejected action"))
-                else:
-                    code = "internal"
-                    message = "daemon rejected action"
-                state = "paused" if code == "injection_suspended" else "idle"
-                if self._audit is not None and hasattr(self._audit, "after_result"):
-                    try:
-                        self._audit.after_result(
-                            session_id=self._session_id,
-                            action_id=proposal.id,
-                            ok=False,
-                            error_code=code,
-                        )
-                    except Exception:
-                        pass
-                self._release(packet)
-                return LoopResult(
-                    ok=False,
-                    state=state,
-                    model_calls=model_calls,
-                    executed_actions=executed_actions,
-                    retries=max(0, attempt),
-                    route_kind=route_kind,
-                    error=f"{code}: {message}",
-                    latency_ms=self._elapsed_ms(started),
-                )
-            result = response.get("result")
-            result_map = dict(result) if isinstance(result, Mapping) else {}
-            if result_map.get("pending") is True or result_map.get("decision") == "confirm":
-                if self._audit is not None and hasattr(self._audit, "append_event"):
-                    try:
-                        self._audit.append_event(
-                            "confirmation.requested",
-                            session_id=self._session_id,
-                            action_id=proposal.id,
-                            confirmation_id=result_map.get("confirmation_session_id"),
-                        )
-                    except Exception:
-                        pass
-                self._release(packet)
-                return LoopResult(
-                    ok=False,
-                    state="idle",
-                    model_calls=model_calls,
-                    executed_actions=executed_actions,
-                    retries=max(0, attempt),
-                    route_kind=route_kind,
-                    error="confirmation_pending",
-                    confirmation_pending=True,
-                    approvals=0,
-                    latency_ms=self._elapsed_ms(started),
-                    details={"daemon": result_map, "model": decision_meta},
-                )
-            executed_actions += 1
-            if self._audit is not None and hasattr(self._audit, "after_result"):
-                try:
-                    self._audit.after_result(
-                        session_id=self._session_id,
-                        action_id=proposal.id,
-                        ok=True,
-                        decision=str(result_map.get("decision", "allow")),
+                if self._stopped():
+                    self._release(packet)
+                    return LoopResult(
+                        ok=False,
+                        state="paused",
+                        model_calls=model_calls,
+                        executed_actions=executed_actions,
+                        retries=max(0, attempt),
+                        route_kind=route_kind,
+                        error="stopped before dispatch",
+                        approvals=approvals,
+                        latency_ms=self._elapsed_ms(started),
                     )
-                except Exception:
-                    pass
 
-            if self._stopped():
+                self._action_seq += 1
+                wire_action = proposal.model_dump(by_alias=True, exclude_none=True, mode="json")
+                if self._audit is not None and hasattr(self._audit, "before_propose"):
+                    try:
+                        self._audit.before_propose(
+                            session_id=self._session_id,
+                            action_id=proposal.id,
+                            action=wire_action,
+                            target=packet.target.model_dump(mode="json", exclude_none=True),
+                        )
+                    except Exception as exc:
+                        self._release(packet)
+                        return LoopResult(
+                            ok=False,
+                            model_calls=model_calls,
+                            executed_actions=executed_actions,
+                            retries=max(0, attempt),
+                            route_kind=route_kind,
+                            error=f"audit_error: {exc}",
+                            approvals=approvals,
+                            latency_ms=self._elapsed_ms(started),
+                        )
+                self._call_state("acting")
+                try:
+                    response = self._daemon.propose(wire_action)
+                except Exception as exc:
+                    self._release(packet)
+                    return LoopResult(
+                        ok=False,
+                        model_calls=model_calls,
+                        executed_actions=executed_actions,
+                        retries=max(0, attempt),
+                        route_kind=route_kind,
+                        error=f"daemon_error: {exc}",
+                        approvals=approvals,
+                        latency_ms=self._elapsed_ms(started),
+                    )
+                if self._stopped():
+                    self._release(packet)
+                    return LoopResult(
+                        ok=False,
+                        state="paused",
+                        model_calls=model_calls,
+                        executed_actions=executed_actions,
+                        retries=max(0, attempt),
+                        route_kind=route_kind,
+                        error="stopped during execution",
+                        approvals=approvals,
+                        latency_ms=self._elapsed_ms(started),
+                    )
+                if not isinstance(response, Mapping) or not response.get("ok"):
+                    error = response.get("error") if isinstance(response, Mapping) else None
+                    if isinstance(error, Mapping):
+                        code = str(error.get("code", "internal"))
+                        message = str(error.get("message", "daemon rejected action"))
+                    else:
+                        code = "internal"
+                        message = "daemon rejected action"
+                    state = "paused" if code == "injection_suspended" else "idle"
+                    if self._audit is not None and hasattr(self._audit, "after_result"):
+                        try:
+                            self._audit.after_result(
+                                session_id=self._session_id,
+                                action_id=proposal.id,
+                                ok=False,
+                                error_code=code,
+                            )
+                        except Exception:
+                            pass
+                    self._release(packet)
+                    return LoopResult(
+                        ok=False,
+                        state=state,
+                        model_calls=model_calls,
+                        executed_actions=executed_actions,
+                        retries=max(0, attempt),
+                        route_kind=route_kind,
+                        error=f"{code}: {message}",
+                        approvals=approvals,
+                        latency_ms=self._elapsed_ms(started),
+                    )
+                result = response.get("result")
+                result_map = dict(result) if isinstance(result, Mapping) else {}
+                approved_this_action = False
+                if result_map.get("pending") is True or result_map.get("decision") == "confirm":
+                    if self._audit is not None and hasattr(self._audit, "append_event"):
+                        try:
+                            self._audit.append_event(
+                                "confirmation.requested",
+                                session_id=self._session_id,
+                                action_id=proposal.id,
+                                confirmation_id=result_map.get("confirmation_session_id"),
+                            )
+                        except Exception:
+                            pass
+                    wait_result = self._wait_confirmation(result_map.get("confirmation_session_id"))
+                    if wait_result is None:
+                        self._release(packet)
+                        return LoopResult(
+                            ok=False,
+                            state="idle",
+                            model_calls=model_calls,
+                            executed_actions=executed_actions,
+                            retries=max(0, attempt),
+                            route_kind=route_kind,
+                            error="confirmation_pending",
+                            confirmation_pending=True,
+                            approvals=approvals,
+                            latency_ms=self._elapsed_ms(started),
+                            details={"daemon": result_map, "model": decision_meta},
+                        )
+                    wait_status, wait_data = wait_result
+                    if wait_status == "stopped":
+                        self._release(packet)
+                        return LoopResult(
+                            ok=False,
+                            state="paused",
+                            model_calls=model_calls,
+                            executed_actions=executed_actions,
+                            retries=max(0, attempt),
+                            route_kind=route_kind,
+                            error="stopped during confirmation",
+                            approvals=approvals,
+                            latency_ms=self._elapsed_ms(started),
+                        )
+                    if wait_status != "approved":
+                        error_code = (
+                            "confirmation_approved_not_executed"
+                            if wait_status == "approved_failed"
+                            else f"confirmation_{wait_status}"
+                        )
+                        detail_error = (
+                            wait_data.get("error") if isinstance(wait_data, Mapping) else None
+                        )
+                        if wait_status == "approved_failed":
+                            approvals += 1
+                            error_msg = (
+                                f"confirmation_approved_not_executed: {detail_error}"
+                                if isinstance(detail_error, str) and detail_error
+                                else "confirmation_approved_not_executed"
+                            )
+                            state = (
+                                "paused"
+                                if isinstance(detail_error, str)
+                                and detail_error.startswith("paused:")
+                                else "idle"
+                            )
+                        else:
+                            error_msg = f"confirmation_{wait_status}"
+                            state = "idle"
+                        if self._audit is not None and hasattr(self._audit, "after_result"):
+                            try:
+                                self._audit.after_result(
+                                    session_id=self._session_id,
+                                    action_id=proposal.id,
+                                    ok=False,
+                                    error_code=error_code,
+                                )
+                            except Exception:
+                                pass
+                        self._release(packet)
+                        return LoopResult(
+                            ok=False,
+                            state=state,
+                            model_calls=model_calls,
+                            executed_actions=executed_actions,
+                            retries=max(0, attempt),
+                            route_kind=route_kind,
+                            error=error_msg,
+                            needs_user=True,
+                            ask_user=True,
+                            approvals=approvals,
+                            latency_ms=self._elapsed_ms(started),
+                            details={
+                                "daemon": result_map,
+                                "confirmation": dict(wait_data),
+                                "model": decision_meta,
+                            },
+                        )
+                    approvals += 1
+                    approved_this_action = True
+                    result_map = {
+                        "decision": "allow",
+                        "approval": True,
+                        "executed": bool(wait_data.get("executed", True)),
+                        "confirmation_id": result_map.get("confirmation_session_id"),
+                    }
+                else:
+                    if self._audit is not None and hasattr(self._audit, "after_result"):
+                        try:
+                            self._audit.after_result(
+                                session_id=self._session_id,
+                                action_id=proposal.id,
+                                ok=True,
+                                decision=str(result_map.get("decision", "allow")),
+                            )
+                        except Exception:
+                            pass
+                last_result_map = result_map
+                executed_actions += 1
+                if self._stopped():
+                    self._release(packet)
+                    return LoopResult(
+                        ok=False,
+                        state="paused",
+                        model_calls=model_calls,
+                        executed_actions=executed_actions,
+                        retries=max(0, attempt),
+                        route_kind=route_kind,
+                        error="stopped before verification",
+                        approvals=approvals,
+                        latency_ms=self._elapsed_ms(started),
+                    )
+                self._call_state("verifying")
+                try:
+                    fresh_observation = self._observer.fresh(packet)
+                except Exception as exc:
+                    self._release(packet)
+                    return LoopResult(
+                        ok=False,
+                        model_calls=model_calls,
+                        executed_actions=executed_actions,
+                        retries=max(0, attempt),
+                        route_kind=route_kind,
+                        error=f"fresh_observation_failed: {exc}",
+                        approvals=approvals,
+                        latency_ms=self._elapsed_ms(started),
+                    )
+
+                reobserve_after_step = self._requires_reobservation(
+                    proposal, packet, fresh_observation
+                )
+                if task_mode:
+                    action_expects: tuple[Expect, ...] = expected_list
+                else:
+                    action_expects = expectations_from_wire(proposal.expect)
+                    if not action_expects and plan_index == len(plan) - 1:
+                        action_expects = (FrameStable(),)
+                if not action_expects:
+                    history.append(
+                        self._history_entry(
+                            proposal,
+                            packet,
+                            result_map,
+                            "not_checked",
+                        )
+                    )
+                    self._release(packet)
+                    packet = fresh_observation
+                    if reobserve_after_step and plan_index + 1 < len(plan):
+                        break
+                    continue
+
+                receipt = ActionReceipt(
+                    action_id=proposal.id,
+                    action=proposal.action,
+                    effect=proposal.effect,
+                    observation_seq=packet.target.observation_seq,
+                    target=proposal.target,
+                    daemon_result=result_map,
+                    before_image=packet.image,
+                    approval=approved_this_action,
+                    manual_rescue=False,
+                    expects=action_expects,
+                )
+                verification = self._verifier.check(
+                    receipt,
+                    fresh_observation,
+                    self._fixture_state(),
+                )
+                history.append(
+                    self._history_entry(
+                        proposal,
+                        packet,
+                        result_map,
+                        "mismatch"
+                        if isinstance(verification, Mismatch)
+                        else "unknown"
+                        if isinstance(verification, Unknown)
+                        else "verified",
+                        verification.reason,
+                    )
+                )
                 self._release(packet)
-                return LoopResult(
-                    ok=False,
-                    state="paused",
-                    model_calls=model_calls,
-                    executed_actions=executed_actions,
-                    retries=max(0, attempt),
-                    route_kind=route_kind,
-                    error="stopped before verification",
-                    latency_ms=self._elapsed_ms(started),
-                )
-            self._call_state("verifying")
-            try:
-                fresh_observation = self._observer.fresh(packet)
-            except Exception as exc:
-                self._release(packet)
-                return LoopResult(
-                    ok=False,
-                    model_calls=model_calls,
-                    executed_actions=executed_actions,
-                    retries=max(0, attempt),
-                    route_kind=route_kind,
-                    error=f"fresh_observation_failed: {exc}",
-                    latency_ms=self._elapsed_ms(started),
-                )
+                packet = fresh_observation
+                if isinstance(verification, Verified):
+                    self._release(packet)
+                    self._call_state("idle")
+                    return LoopResult(
+                        ok=not verification.manual_rescue,
+                        state="idle",
+                        model_calls=model_calls,
+                        executed_actions=executed_actions,
+                        retries=max(0, attempt),
+                        route_kind=route_kind,
+                        verification="verified",
+                        approvals=approvals,
+                        manual_rescue=verification.manual_rescue,
+                        latency_ms=self._elapsed_ms(started),
+                        details={
+                            "daemon": result_map,
+                            "model": decision_meta,
+                            "predicates": list(verification.predicates),
+                            "verification_reason": verification.reason,
+                            "approval": verification.approval,
+                            "plan_size": len(plan),
+                        },
+                    )
+                plan_failure = verification
+                if not task_mode or reobserve_after_step or plan_index + 1 >= len(plan):
+                    break
 
-            action_expects = expected_list
-            if not action_expects and proposal.expect is not None:
-                action_expects = expectations_from_wire(proposal.expect)
-            if not action_expects:
-                # Screenshot diff is the verification fallback when no
-                # deterministic state predicate was supplied or produced.
-                action_expects = (FrameStable(),)
-            receipt = ActionReceipt(
-                action_id=proposal.id,
-                action=proposal.action,
-                effect=proposal.effect,
-                observation_seq=packet.target.observation_seq,
-                target=proposal.target,
-                daemon_result=result_map,
-                before_image=packet.image,
-                approval=bool(result_map.get("approval")),
-                manual_rescue=False,
-                expects=action_expects,
+            verification_name = "mismatch" if isinstance(plan_failure, Mismatch) else "unknown"
+            final_reason = (
+                plan_failure.reason
+                if plan_failure is not None
+                else "plan ended without a verifiable expectation"
             )
-            verification = self._verifier.check(
-                receipt,
-                fresh_observation,
-                self._fixture_state(),
-            )
-            history.append(
-                {
-                    "action": {
-                        "id": proposal.id,
-                        "action": proposal.action,
-                        "target_seq": packet.target.observation_seq,
-                        "effect": proposal.effect,
-                    },
-                    "result": {
-                        "decision": result_map.get("decision"),
-                        "executed": result_map.get("executed"),
-                    },
-                    "verification": type(verification).__name__.lower(),
-                }
-            )
-            self._release(packet)
-            if isinstance(verification, Verified):
-                self._release(fresh_observation)
-                self._call_state("idle")
-                return LoopResult(
-                    ok=not verification.manual_rescue,
-                    state="idle",
-                    model_calls=model_calls,
-                    executed_actions=executed_actions,
-                    retries=max(0, attempt),
-                    route_kind=route_kind,
-                    verification="verified",
-                    approvals=1 if verification.approval else 0,
-                    manual_rescue=verification.manual_rescue,
-                    latency_ms=self._elapsed_ms(started),
-                    details={
-                        "daemon": result_map,
-                        "model": decision_meta,
-                        "predicates": list(verification.predicates),
-                        "verification_reason": verification.reason,
-                        "approval": verification.approval,
-                    },
-                )
-
-            verification_name = "mismatch" if isinstance(verification, Mismatch) else "unknown"
             if attempt < self._max_retries:
-                current_observation = fresh_observation
+                current_observation = packet
                 continue
-            self._release(fresh_observation)
+            self._release(packet)
             self._call_state("idle")
-            reason = verification.reason
             return LoopResult(
                 ok=False,
                 state="idle",
@@ -820,20 +1034,22 @@ class VisualLoop:
                 executed_actions=executed_actions,
                 retries=max(0, attempt),
                 route_kind=route_kind,
-                error=f"ask_user: verification {verification_name}: {reason}",
+                error=f"ask_user: verification {verification_name}: {final_reason}",
                 verification=verification_name,
                 needs_user=True,
                 ask_user=True,
+                approvals=approvals,
                 latency_ms=self._elapsed_ms(started),
                 details={
-                    "daemon": result_map,
+                    "daemon": last_result_map,
                     "model": decision_meta,
-                    "predicates": list(verification.predicates),
-                    "verification_reason": verification.reason,
+                    "predicates": (
+                        list(plan_failure.predicates) if plan_failure is not None else []
+                    ),
+                    "verification_reason": final_reason,
                 },
             )
 
-        self._release(previous_observation)
         return LoopResult(
             ok=False,
             model_calls=model_calls,
@@ -842,6 +1058,7 @@ class VisualLoop:
             error="loop exhausted attempts",
             needs_user=True,
             ask_user=True,
+            approvals=approvals,
             latency_ms=self._elapsed_ms(started),
         )
 

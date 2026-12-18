@@ -18,6 +18,7 @@ from skynet_agent.observe import DaemonObserver
 from skynet_agent.protocol import ProtocolError, parse_response
 from skynet_agent.router import Router
 from skynet_agent.transport import JsonlConnection, verify_same_uid
+from skynet_agent.verify import Expect
 
 SessionState = Literal[
     "idle",
@@ -498,7 +499,12 @@ class AgentSession:
             if self._state != "stopped":
                 self._transition("stopped")
 
-    def run_instruction(self, instruction: str) -> SessionResult:
+    def run_instruction(
+        self,
+        instruction: str,
+        *,
+        expects: tuple[Expect, ...] | None = None,
+    ) -> SessionResult:
         started = time.monotonic()
 
         def elapsed_ms() -> float:
@@ -656,7 +662,7 @@ class AgentSession:
                 state_callback=on_loop_state,
                 stop_event=self._stop_event,
             )
-            loop_result = visual_loop.run_instruction(instruction)
+            loop_result = visual_loop.run_instruction(instruction, expects=expects)
             self.model_calls += loop_result.model_calls
             if self.state not in {"paused", "stopped"}:
                 try:

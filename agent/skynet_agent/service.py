@@ -44,6 +44,7 @@ from skynet_agent.session import (
     default_runtime_dir,
 )
 from skynet_agent.transport import JsonlConnection, verify_same_uid
+from skynet_agent.verify import Expect, expects_from_payload
 
 AGENT_SOCKET_FILE = "agent.sock"
 DAEMON_SOCKET_FILE = "daemon.sock"
@@ -765,6 +766,17 @@ class AgentService:
                     "message": f"instruction exceeds {MAX_INSTRUCTION_CHARS} characters",
                 },
             }
+        expects: tuple[Expect, ...] | None = None
+        if "expect" in payload or "expects" in payload:
+            raw_expects = payload.get("expect", payload.get("expects"))
+            try:
+                expects = expects_from_payload(raw_expects)
+            except Exception as exc:
+                return {
+                    "id": req_id,
+                    "ok": False,
+                    "error": {"code": "invalid_request", "message": f"invalid expect: {exc}"},
+                }
 
         if self._stopped_flag.is_set():
             with self._control_lock:
@@ -807,7 +819,7 @@ class AgentService:
                 }
 
             try:
-                result = session.run_instruction(instruction)
+                result = session.run_instruction(instruction, expects=expects)
             except Exception as exc:
                 self._close_daemon_locked(end_session=False)
                 return {

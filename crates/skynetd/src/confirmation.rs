@@ -38,7 +38,7 @@ use crate::session::{constant_time_eq, random_hex, unix_now_seconds};
 /// Confirmation-session id prefix.
 pub const CONFIRMATION_ID_PREFIX: &str = "conf_";
 /// Default lifetime of a confirmation request and capability.
-pub const DEFAULT_CONFIRMATION_TTL_SECONDS: u64 = 30;
+pub const DEFAULT_CONFIRMATION_TTL_SECONDS: u64 = 20;
 /// Default wait for the surface Ready handshake and decisions.
 pub const DEFAULT_SURFACE_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -666,10 +666,18 @@ impl ConfirmationBroker {
                 }
             }
             Err(error) => {
+                let expired = matches!(
+                    error,
+                    ConfirmationError::Protocol(_) | ConfirmationError::Io(_)
+                ) && unix_now_seconds() >= expires_at;
                 if let Some(mut pending) = self.pending.take() {
                     pending.cancel();
                 }
-                Err(error)
+                if expired {
+                    Ok(Some(ConfirmationOutcome::TimedOut))
+                } else {
+                    Err(error)
+                }
             }
         }
     }

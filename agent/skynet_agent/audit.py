@@ -106,6 +106,20 @@ def resolve_audit_path(
     return base / "skynet" / "audit.jsonl"
 
 
+def _normalize_state_directory(state_directory: Path) -> Path:
+    if (
+        state_directory.name == "daemon-journal"
+        or (state_directory / "journal.jsonl").exists()
+        or (state_directory / "journal.jsonl.1").exists()
+    ):
+        return state_directory
+    if state_directory.name == "skynet" or (state_directory / "daemon-journal").is_dir():
+        return state_directory / "daemon-journal"
+    if (state_directory / "skynet" / "daemon-journal").is_dir():
+        return state_directory / "skynet" / "daemon-journal"
+    return state_directory
+
+
 def resolve_journal_dir(
     *,
     state_directory: Path | None = None,
@@ -115,22 +129,24 @@ def resolve_journal_dir(
     """Resolve the daemon's recovery journal directory.
 
     Mirrors the Rust daemon: an explicit/systemd ``STATE_DIRECTORY`` is used
-    directly (first entry if colon-separated), otherwise
-    ``$XDG_STATE_HOME/skynet/daemon-journal`` or
+    directly (preferring a ``daemon-journal`` entry when multiple are listed,
+    and normalizing the ``skynet`` state root to ``skynet/daemon-journal``),
+    otherwise ``$XDG_STATE_HOME/skynet/daemon-journal`` or
     ``$HOME/.local/state/skynet/daemon-journal``.
     """
 
     if state_directory is None and xdg_state_home is None and home is None:
         raw_state_dir = os.environ.get("STATE_DIRECTORY", "").strip()
         if raw_state_dir:
-            first = raw_state_dir.split(":", 1)[0].strip()
-            if first:
-                state_directory = Path(first)
+            parts = [Path(part.strip()) for part in raw_state_dir.split(":") if part.strip()]
+            if parts:
+                preferred = next((part for part in parts if part.name == "daemon-journal"), None)
+                state_directory = preferred if preferred is not None else parts[0]
         if state_directory is None:
             xdg_state_home = _env_path("XDG_STATE_HOME")
             home = _env_path("HOME")
     if state_directory is not None:
-        return state_directory
+        return _normalize_state_directory(state_directory)
     if home is None and xdg_state_home is None:
         home = Path.home()
     if xdg_state_home is not None:
@@ -530,12 +546,12 @@ class AgentAudit:
                         if matches:
                             matches.pop(0)
                 for (session_id, action_id), entries in pending.items():
-                    for _seq, data_map in entries:
+                    for seq_number, data_map in entries:
                         doubts.append(
                             InDoubt(
                                 daemon_boot_epoch=epoch,
                                 session_id=session_id,
-                                seq=None,
+                                seq=seq_number if seq_number > 0 else None,
                                 action_id=action_id,
                                 target=_mapping_or_none(data_map.get("target")),
                                 reason="unknown_outcome",
@@ -543,23 +559,10 @@ class AgentAudit:
                         )
 
             unresolved_doubts = [
-                doubt
-                for doubt in doubts
-                if _in_doubt_key(
-                    doubt.daemon_boot_epoch,
-                    doubt.session_id,
-                    doubt.action_id,
-                    doubt.reason,
-                )
-                not in resolved_keys
+                doubt for doubt in doubts if _doubt_key(doubt) not in resolved_keys
             ]
             for doubt in unresolved_doubts:
-                key = _in_doubt_key(
-                    doubt.daemon_boot_epoch,
-                    doubt.session_id,
-                    doubt.action_id,
-                    doubt.reason,
-                )
+                key = _doubt_key(doubt)
                 if key in existing_in_doubt:
                     continue
                 fields: dict[str, Any] = {
@@ -620,18 +623,19 @@ class AgentAudit:
             for record in existing:
                 if record.get("kind") != "in_doubt":
                     continue
-                epoch, session_id, action_id, reason = _record_doubt_key(record)
-                key = _in_doubt_key(epoch, session_id, action_id, reason)
+                key = _record_doubt_key(record)
                 if key in resolved_keys:
                     continue
-                resolves.append(
-                    {
-                        "daemon_boot_epoch": epoch,
-                        "session_id": session_id,
-                        "action_id": action_id,
-                        "reason": reason,
-                    }
-                )
+                epoch, session_id, daemon_seq, action_id, reason = key
+                resolve_entry: dict[str, Any] = {
+                    "daemon_boot_epoch": epoch,
+                    "session_id": session_id,
+                    "action_id": action_id,
+                    "reason": reason,
+                }
+                if daemon_seq is not None:
+                    resolve_entry["daemon_seq"] = daemon_seq
+                resolves.append(resolve_entry)
                 resolved_keys.add(key)
             record = self._append_locked(
                 "in_doubt.resolved",
@@ -649,24 +653,40 @@ def _str_or_none(value: Any) -> str | None:
     return value if isinstance(value, str) else None
 
 
+def _int_or_none(value: Any) -> int | None:
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
 def _mapping_or_none(value: Any) -> Mapping[str, Any] | None:
     return value if isinstance(value, Mapping) else None
 
 
-type DoubtKey = tuple[str | None, str | None, str | None, str | None]
+type DoubtKey = tuple[str | None, str | None, int | None, str | None, str | None]
 
 
 def _in_doubt_key(
     epoch: Any,
     session_id: Any,
+    seq: Any,
     action_id: Any,
     reason: Any,
 ) -> DoubtKey:
     return (
         _str_or_none(epoch),
         _str_or_none(session_id),
+        _int_or_none(seq),
         _str_or_none(action_id),
         _str_or_none(reason),
+    )
+
+
+def _doubt_key(doubt: InDoubt) -> DoubtKey:
+    return _in_doubt_key(
+        doubt.daemon_boot_epoch,
+        doubt.session_id,
+        doubt.seq,
+        doubt.action_id,
+        doubt.reason,
     )
 
 
@@ -674,6 +694,7 @@ def _record_doubt_key(record: Mapping[str, Any]) -> DoubtKey:
     return _in_doubt_key(
         record.get("daemon_boot_epoch"),
         record.get("session_id"),
+        record.get("daemon_seq"),
         record.get("action_id"),
         record.get("reason"),
     )

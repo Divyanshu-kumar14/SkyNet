@@ -27,25 +27,40 @@
       "reason": "Full-loop click latency over 200 actions was not measured; task-loop end-to-end latency is dominated by model inference and reported task runs, not a standalone click-loop benchmark."
     },
     "grounding": {
+      "status": "measured_local_firefox_pages_thresholds_met_latency_miss",
+      "required_screens": 100,
+      "modes": [
+        "720p",
+        "1024p",
+        "crop_only"
+      ],
       "categories": [
         "text",
         "icon",
         "menu",
         "small"
       ],
-      "crop_only_threshold": 0.92,
       "full_screen_threshold": 0.8,
-      "modes": [
-        "720p",
-        "1024p",
-        "crop_only"
-      ],
-      "predictions_scored": 0,
-      "report": null,
-      "required_screens": 100,
-      "screens_labeled": 0,
-      "status": "not_measured",
-      "reason": "No 100 explicitly consented user-app screenshots were available; synthetic fixtures are not a substitute for the gate."
+      "crop_only_threshold": 0.92,
+      "screens_labeled": 100,
+      "predictions_scored": 300,
+      "full_screen_accuracy": 1.0,
+      "crop_only_accuracy": 1.0,
+      "categories_accuracy": {
+        "text": 1.0,
+        "icon": 1.0,
+        "menu": 1.0,
+        "small": 1.0
+      },
+      "thresholds_met": true,
+      "model_decision_p50_ms": 2277.007,
+      "model_decision_p95_ms": 2374.863,
+      "model_decision_p50_target_ms": 1500,
+      "model_decision_target_met": false,
+      "report": "results/grounding-jedi-firefox100.json",
+      "dataset_path": "/home/rtx/skynet-grounding-100",
+      "dataset_caveat": "real Firefox kiosk screenshots of locally generated pages, not personal apps; dataset outside git",
+      "scope_note": "model decision only, not full visual task loop"
     },
     "model_decision": {
       "n": 0,
@@ -158,7 +173,7 @@
     "measured": "2026-12-18"
   },
   "measured": "2026-12-18",
-  "reason": "Model smoke measured, but the five visual task gate and 100-consented-screen grounding gate are not met: T06 5/5, T08 5/5, T07/T09/T10 0/5; grounding remains unmeasured without 100 consented user screens. Phase 2 remains explicitly unverified and the baseline miss is recorded without relaxing thresholds.",
+  "reason": "Grounding thresholds measured on 100 local real-Firefox captured screens (100% full-screen, 100% crop-only after scorer fix), but model decision p50 is 2277 ms (>1500 ms target), T07/T09/T10 visual tasks still miss, and the dataset uses generated local pages rather than personal applications. Phase 2 remains explicitly unverified; T06/T08 pass, T07/T09/T10 miss.",
   "status": "miss",
   "task": 11
 }

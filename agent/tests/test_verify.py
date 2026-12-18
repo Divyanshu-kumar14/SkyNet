@@ -3,7 +3,11 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from pathlib import Path
 from typing import Any
+
+import pytest
+import yaml
 
 from skynet_agent.action import Expectation, Target
 from skynet_agent.observe import ImageBuffer, make_observation_packet
@@ -19,7 +23,10 @@ from skynet_agent.verify import (
     WindowClass,
     Workspace,
     expectations_from_wire,
+    expects_from_payload,
 )
+
+ROOT = Path(__file__).resolve().parents[2]
 
 
 def rgb_image(
@@ -226,3 +233,78 @@ def test_wire_expectation_maps_to_deterministic_predicates() -> None:
         Workspace(2),
         FixtureState("sent"),
     )
+
+
+def test_fixture_state_mapping_supports_numeric_approx_tolerance() -> None:
+    expects = (FixtureState({"slider": {"approx": 70, "tolerance": 3}}),)
+    assert isinstance(
+        Verifier().check(receipt(expects=expects), observation(), {"slider": 67}),
+        Verified,
+    )
+    assert isinstance(
+        Verifier().check(receipt(expects=expects), observation(), {"slider": 73}),
+        Verified,
+    )
+    assert isinstance(
+        Verifier().check(receipt(expects=expects), observation(), {"slider": 74}),
+        Mismatch,
+    )
+
+
+def test_expects_from_payload_parses_supported_predicates() -> None:
+    assert expects_from_payload(None) == ()
+    parsed = expects_from_payload(
+        {
+            "window_class": "dev.skynet.fixture",
+            "title_contains": "browser",
+            "workspace": 2,
+            "fixture_state": {"draft_sent": True},
+            "frame_stable": {"require_change": False, "max_changed_fraction": 0.1, "threshold": 4},
+        }
+    )
+    assert parsed == (
+        WindowClass("dev.skynet.fixture"),
+        TitleContains("browser"),
+        Workspace(2),
+        FixtureState({"draft_sent": True}),
+        FrameStable(require_change=False, max_changed_fraction=0.1, threshold=4),
+    )
+    assert expects_from_payload({"frame_stable": True}) == (FrameStable(),)
+
+
+def test_expects_from_payload_accepts_all_phase2_task_manifests() -> None:
+    for task_name in (
+        "t06-compose",
+        "t07-draft",
+        "t08-send-confirm",
+        "t09-scroll",
+        "t10-drag",
+    ):
+        task_path = ROOT / "tasks" / task_name / "task.yaml"
+        task = yaml.safe_load(task_path.read_text(encoding="utf-8"))
+        expects = expects_from_payload(task["expect"])
+        assert expects
+        assert any(isinstance(item, WindowClass) for item in expects)
+        assert any(isinstance(item, FixtureState) for item in expects)
+    t08 = yaml.safe_load((ROOT / "tasks" / "t08-send-confirm" / "task.yaml").read_text("utf-8"))
+    assert t08["confirmation_event"] == "confirmation.requested"
+    assert "confirmation_event" not in t08["expect"]
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        [],
+        {},
+        {"frame_stable": False},
+        {"confirmation_event": "confirmation.requested"},
+        {"active_window_class": "a", "window_class": "b"},
+        {"active_window_class": None},
+        {"frame_stable": "yes"},
+        {"frame_stable": {"unknown": 1}},
+        {"frame_stable": {"require_change": "yes"}},
+    ],
+)
+def test_expects_from_payload_rejects_invalid_and_unknown_fields(payload: Any) -> None:
+    with pytest.raises(ValueError):
+        expects_from_payload(payload)

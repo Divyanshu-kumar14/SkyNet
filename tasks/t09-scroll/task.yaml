@@ -9,7 +9,7 @@ allowed_apps:
 max_steps: 10
 max_seconds: 90
 expect:
-  active_window_class: fixture-gui
+  active_window_class: dev.skynet.fixture
   fixture_state:
     scenario: browser
     selected: item-7

@@ -438,3 +438,92 @@ def test_load_daemon_records_reads_rotated_and_current_files_in_order(tmp_path: 
         handle.write('{"v":1,"truncated":')
     records = load_daemon_records(journal_dir)
     assert [record["seq"] for record in records] == [1, 2, 3]
+
+
+def test_resolve_journal_dir_handles_systemd_skynet_state_directory(tmp_path: Path) -> None:
+    import unittest.mock
+
+    skynet_dir = tmp_path / "systemd-state" / "skynet"
+    daemon_journal = skynet_dir / "daemon-journal"
+
+    resolved_root = resolve_journal_dir(state_directory=skynet_dir)
+    assert resolved_root == daemon_journal
+    assert resolved_root.is_relative_to(skynet_dir)
+
+    resolved_direct = resolve_journal_dir(state_directory=daemon_journal)
+    assert resolved_direct == daemon_journal
+
+    with unittest.mock.patch.dict(
+        "os.environ",
+        {"STATE_DIRECTORY": f"{skynet_dir}:{daemon_journal}"},
+        clear=True,
+    ):
+        assert resolve_journal_dir() == daemon_journal
+
+
+def test_replay_sequence_gaps_and_dispatches_preserve_distinct_seq_keys(tmp_path: Path) -> None:
+    journal_dir = tmp_path / "daemon-journal"
+    journal_dir.mkdir(parents=True)
+    journal_path = journal_dir / "journal.jsonl"
+    audit = AgentAudit(tmp_path / "audit.jsonl")
+
+    initial_records = [
+        {
+            "v": 1,
+            "daemon_boot_epoch": "boot-gap",
+            "session_id": None,
+            "seq": 1,
+            "monotonic_ms": 1,
+            "ts_ms": 1,
+            "kind": "daemon.start",
+            "data": {},
+        },
+        {
+            "v": 1,
+            "daemon_boot_epoch": "boot-gap",
+            "session_id": None,
+            "seq": 3,
+            "monotonic_ms": 2,
+            "ts_ms": 2,
+            "kind": "session.start",
+            "data": {},
+        },
+    ]
+    journal_path.write_text(
+        "\n".join(json.dumps(item) for item in initial_records) + "\n",
+        encoding="utf-8",
+    )
+
+    first = audit.replay(journal_dir)
+    assert first.blocked is True
+    gap_doubts = [item for item in first.in_doubt if item.reason == "sequence_gap"]
+    assert len(gap_doubts) == 1
+    first_gap_seq = gap_doubts[0].seq
+    assert first_gap_seq is not None
+
+    resolved = audit.resolve_in_doubt("reviewed first gap")
+    assert resolved["resolves"][0]["daemon_seq"] == first_gap_seq
+    assert audit.replay(journal_dir).blocked is False
+
+    later_record = {
+        "v": 1,
+        "daemon_boot_epoch": "boot-gap",
+        "session_id": "sess-1",
+        "seq": 5,
+        "monotonic_ms": 3,
+        "ts_ms": 3,
+        "kind": "action.dispatch",
+        "data": {"action_id": "act-1"},
+    }
+    with journal_path.open("a", encoding="utf-8") as handle:
+        handle.write(json.dumps(later_record) + "\n")
+
+    second = audit.replay(journal_dir)
+    assert second.blocked is True
+    second_gaps = [item for item in second.in_doubt if item.reason == "sequence_gap"]
+    assert len(second_gaps) == 1
+    assert second_gaps[0].seq is not None
+    assert second_gaps[0].seq != first_gap_seq
+    unknowns = [item for item in second.in_doubt if item.reason == "unknown_outcome"]
+    assert len(unknowns) == 1
+    assert unknowns[0].seq == 5

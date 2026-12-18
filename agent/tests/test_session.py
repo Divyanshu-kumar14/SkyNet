@@ -579,3 +579,87 @@ def test_socket_daemon_peer_get_frame_reads_memfd_and_releases_lease(tmp_path: P
     assert [item["op"] for item in observed] == ["session.start", "frame.get", "frame.release"]
     assert observed[1]["payload"] == {"fresh_after_seq": 6, "max_width": 1280}
     assert observed[2]["payload"] == {"lease": "lease-1", "seq": 7}
+
+
+def test_doctor_validates_models_lock_and_rejects_invalid_lock(tmp_path: Path) -> None:
+    import unittest.mock
+
+    from skynet_agent.doctor import run_doctor
+
+    with unittest.mock.patch.dict(
+        "os.environ",
+        {"XDG_RUNTIME_DIR": str(tmp_path / "empty-runtime")},
+        clear=True,
+    ):
+        repo_report = run_doctor()
+    assert repo_report["checks"]["model"]["status"] == "pass"
+    lock_reported = repo_report["checks"]["model"]["models_lock"]
+    assert isinstance(lock_reported, str) and lock_reported.endswith("config/models.lock")
+
+    bad_lock = tmp_path / "models.lock"
+    bad_lock.write_text("{}\n", encoding="utf-8")
+    with unittest.mock.patch.dict(
+        "os.environ",
+        {
+            "SKYNET_MODELS_LOCK": str(bad_lock),
+            "XDG_RUNTIME_DIR": str(tmp_path / "empty-runtime"),
+        },
+        clear=True,
+    ):
+        bad_report = run_doctor()
+    assert bad_report["ok"] is False
+    assert bad_report["checks"]["model"]["status"] == "fail"
+
+    with unittest.mock.patch.dict(
+        "os.environ",
+        {
+            "SKYNET_MODELS_LOCK": str(tmp_path / "missing.lock"),
+            "XDG_RUNTIME_DIR": str(tmp_path / "empty-runtime"),
+        },
+        clear=True,
+    ):
+        missing_report = run_doctor()
+    assert missing_report["ok"] is False
+    assert missing_report["checks"]["model"]["status"] == "fail"
+
+
+def test_doctor_checks_installed_agent_unit_private_network(tmp_path: Path) -> None:
+    import unittest.mock
+
+    from skynet_agent.doctor import _check_isolation
+
+    fake_systemctl = tmp_path / "systemctl"
+
+    def _fake_which(name: str) -> str | None:
+        return str(fake_systemctl) if name == "systemctl" else None
+
+    def _write_show(load_state: str, private_network: str) -> None:
+        fake_systemctl.write_text(
+            "#!/bin/sh\n"
+            f"echo 'LoadState={load_state}'\n"
+            "echo 'IPAddressDeny=any'\n"
+            f"echo 'PrivateNetwork={private_network}'\n"
+            "echo 'ProtectSystem=strict'\n",
+            encoding="utf-8",
+        )
+        fake_systemctl.chmod(0o755)
+
+    with (
+        unittest.mock.patch("shutil.which", side_effect=_fake_which),
+        unittest.mock.patch.dict("os.environ", {}, clear=True),
+    ):
+        _write_show("loaded", "no")
+        failed = _check_isolation()
+        assert failed["status"] == "fail"
+        assert failed["systemd_load_state"] == "loaded"
+        assert failed["systemd_private_network"] == "no"
+
+        _write_show("not-found", "no")
+        uninstalled = _check_isolation()
+        assert uninstalled["status"] == "pass"
+        assert uninstalled["systemd_load_state"] == "not-found"
+
+        _write_show("loaded", "yes")
+        hardened = _check_isolation()
+        assert hardened["status"] == "pass"
+        assert hardened["systemd_private_network"] == "yes"

@@ -204,9 +204,11 @@ async def _run_grounding_async(
                             entry["crop_id"] = mapping["crop_id"]
                             entry["crop_box"] = mapping["crop_box"]
                             entry["coordinate_space"] = "crop"
-                            crop_x, crop_y, crop_w, crop_h = mapping["crop_box"]
-                            entry["x"] = round(crop_x + proposal.x * crop_w, 3)
-                            entry["y"] = round(crop_y + proposal.y * crop_h, 3)
+                            _crop_x, _crop_y, crop_w, crop_h = mapping["crop_box"]
+                            # Scorer adds the deterministic crop origin, so store
+                            # coordinates relative to the crop image.
+                            entry["x"] = round(proposal.x * crop_w, 3)
+                            entry["y"] = round(proposal.y * crop_h, 3)
                         else:
                             entry["x"] = round(proposal.x * mapping["source_width"], 3)
                             entry["y"] = round(proposal.y * mapping["source_height"], 3)
@@ -299,6 +301,7 @@ def run_suite(args: argparse.Namespace) -> dict[str, Any]:
             "reason": "--state-dir is required for fixture end-state checks",
         }
     from skynet_agent.service import send_agent_request
+    from skynet_agent.verify import expects_from_payload
 
     runs = max(1, int(args.runs))
     if args.locked and not (ROOT / "config" / "models.lock").is_file():
@@ -310,6 +313,12 @@ def run_suite(args: argparse.Namespace) -> dict[str, Any]:
         task = yaml.safe_load((task_dir / "task.yaml").read_text(encoding="utf-8"))
         if not isinstance(task, dict) or not isinstance(task.get("instruction"), str):
             raise SystemExit(f"bench-models: invalid task.yaml in {task_dir}")
+        raw_expect = task.get("expect")
+        if raw_expect is not None:
+            expects_from_payload(raw_expect)
+        payload: dict[str, Any] = {"instruction": task["instruction"]}
+        if raw_expect is not None:
+            payload["expect"] = raw_expect
         successes = 0
         executions: list[dict[str, Any]] = []
         for run_index in range(runs):
@@ -317,7 +326,7 @@ def run_suite(args: argparse.Namespace) -> dict[str, Any]:
             response = send_agent_request(
                 Path(args.agent_socket),
                 "agent.do",
-                {"instruction": task["instruction"]},
+                payload,
                 timeout=float(args.timeout),
             )
             latency_ms = round((time.monotonic() - started) * 1000.0, 3)

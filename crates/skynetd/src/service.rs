@@ -321,6 +321,17 @@ impl ServiceExecutor {
         })
     }
 
+    fn recent_observation(&self, target: &Target) -> Option<Observation> {
+        let observations = self
+            .recent_observations
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        observations
+            .get(&target.observation_seq)
+            .filter(|observation| observation.target == *target)
+            .cloned()
+    }
+
     fn connection_cancelled(&self, connection_id: u64) -> bool {
         self.cancelled_connections
             .lock()
@@ -405,20 +416,25 @@ impl ActionExecutor for ServiceExecutor {
         if let Some(adapters) = &self.adapters
             && adapters.supports(&proposal.action)
         {
-            if let Some(resolver) = &self.resolver {
-                let observation = {
-                    let observations = self
-                        .recent_observations
-                        .lock()
-                        .unwrap_or_else(|poisoned| poisoned.into_inner());
-                    observations
-                        .get(&proposal.target.observation_seq)
-                        .filter(|observation| observation.target == proposal.target)
-                        .cloned()
+            if let Some(resolver) = &self.resolver
+                && !matches!(
+                    proposal.action,
+                    Action::Wait
+                        | Action::OverlayPoint
+                        | Action::OverlayCircle
+                        | Action::OverlayText
+                        | Action::OverlayClear
+                        | Action::Stop
+                )
+            {
+                let Some(observation) = self.recent_observation(&proposal.target) else {
+                    return ExecutionOutcome::failure(
+                        elapsed(),
+                        ErrorCode::StaleTarget,
+                        "no fresh observation is available for the action target",
+                    );
                 };
-                if let Some(observation) = observation
-                    && let Err(message) = resolver.resolve(&observation)
-                {
+                if let Err(message) = resolver.resolve(&observation) {
                     return ExecutionOutcome::failure(
                         elapsed(),
                         ErrorCode::StaleTarget,
@@ -468,17 +484,7 @@ impl ActionExecutor for ServiceExecutor {
                 return ExecutionOutcome::failure(elapsed(), code, message);
             }
         };
-        let observation = {
-            let observations = self
-                .recent_observations
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            observations
-                .get(&proposal.target.observation_seq)
-                .filter(|observation| observation.target == proposal.target)
-                .cloned()
-        };
-        let Some(observation) = observation else {
+        let Some(observation) = self.recent_observation(&proposal.target) else {
             return ExecutionOutcome::failure(
                 elapsed(),
                 ErrorCode::StaleTarget,
@@ -1287,4 +1293,69 @@ fn capture_loop(inner: Arc<ServiceInner>, mut backend: Box<dyn ServiceCapture + 
 /// Test/utility helper to validate a raw action value before sending it.
 pub fn validate_service_action(value: &Value) -> Result<ActionProposal, String> {
     validate_action_value(value).map_err(|error| error.message)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::unix::fs::PermissionsExt;
+
+    use super::*;
+    use crate::adapters::{AdapterConfig, AdapterRegistry};
+
+    #[test]
+    fn adapter_execution_fails_closed_when_observation_missing_with_resolver() {
+        let dir = std::env::temp_dir().join(format!(
+            "skynetd-service-stale-adapter-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("create temp dir");
+        let marker = dir.join("ran");
+        let script = dir.join("touch.sh");
+        fs::write(
+            &script,
+            format!("#!/bin/sh\ntouch '{}'\n", marker.display()),
+        )
+        .expect("write script");
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o700)).expect("chmod script");
+
+        let cfg = AdapterConfig {
+            allowed_executables: [script.display().to_string()].into_iter().collect(),
+            ..AdapterConfig::default()
+        };
+        let executor = ServiceExecutor::spawn(
+            None,
+            Some(Arc::new(StaticTargetResolver::new(
+                "HEADLESS-1",
+                LayoutBounds::new(0.0, 0.0, 1920.0, 1080.0),
+            ))),
+            Some(AdapterRegistry::new(cfg)),
+            Arc::new(Mutex::new(HashMap::new())),
+            CancellationToken::new(),
+            Arc::new(AtomicBool::new(false)),
+        )
+        .expect("spawn service executor");
+
+        let proposal = validate_action_value(&json!({
+            "v": 1,
+            "id": "rp-stale",
+            "action": "run_program",
+            "target": {"kind": "window", "address": "0xabc", "observation_seq": 99},
+            "executable": script.display().to_string(),
+            "argv": [],
+            "shell": false,
+            "effect": "unknown",
+            "timeout_ms": 1000
+        }))
+        .expect("valid proposal");
+
+        let outcome = executor.execute(&proposal, 1);
+        assert!(!outcome.ok);
+        assert_eq!(
+            outcome.error.as_ref().map(|(code, _)| *code),
+            Some(ErrorCode::StaleTarget)
+        );
+        assert!(!marker.exists(), "missing observation ran adapter");
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

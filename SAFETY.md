@@ -83,10 +83,10 @@ Default for an unrecognised op, target or effect: **deny**. Unknown is not allow
 4. session state acting?            no  → reject
 5. deny rules match?               yes  → deny
 6. trusted effect matches deny?      yes  → deny
-7. trusted effect needs approval?    yes  → confirm
-8. raw input, effect unknown?        yes  → confirm or deny; never default allow
-9. target app allowed?              no  → confirm (or deny in strict)
-10. coordinate inside observation target? no → reject
+7. target fresh for observation?     no   → deny (stale target)
+8. target app allowed?               no   → deny in strict; else confirm (after deny rules)
+9. trusted effect needs approval?    yes  → confirm
+10. raw input, effect unknown?       yes  → confirm or deny; never default allow
 11. → allow only a bounded, adapter-verified routine effect
 ```
 

@@ -349,7 +349,20 @@ class PolicyEngine:
                 return param_deny
             verified_adapter = adapter
 
-        # 6. Trusted effect needs approval?
+        # 6. Target fresh? Stale non-daemon-local targets fail closed before confirm rules.
+        if action_name not in _DAEMON_LOCAL:
+            if context.observation is None or not context.observation.is_fresh_for(proposal):
+                return PolicyDecision.deny(DenyReason.STALE_TARGET)
+
+        # 7. Target allowed? Strict mode fails closed with Deny before confirm rules.
+        if self.config.allowed_targets is not None:
+            identity = _target_identity(proposal)
+            if identity not in self.config.allowed_targets:
+                if context.mode == "strict":
+                    return PolicyDecision.deny(DenyReason.TARGET_NOT_ALLOWED)
+                return PolicyDecision.confirm(ConfirmReason.TARGET_NOT_ALLOWED)
+
+        # 8. Trusted effect needs approval?
         if verified_adapter is not None:
             if (
                 not verified_adapter.is_routine
@@ -359,25 +372,14 @@ class PolicyEngine:
             if context.mode == "strict":
                 return PolicyDecision.confirm(ConfirmReason.STRICT_MODE_REQUIRES_CONFIRMATION)
 
-        # 7. Unknown raw input? Never automatically allowed.
+        # 9. Unknown raw input? Never automatically allowed.
         if action_name in _RAW_INPUT:
             return PolicyDecision.confirm(ConfirmReason.UNKNOWN_RAW_INPUT)
 
         if verified_adapter is None and action_name not in _DAEMON_LOCAL:
             return PolicyDecision.confirm(ConfirmReason.UNVERIFIED_EFFECT)
 
-        # 8. Target allowed and fresh?
-        if self.config.allowed_targets is not None:
-            identity = _target_identity(proposal)
-            if identity not in self.config.allowed_targets:
-                if context.mode == "strict":
-                    return PolicyDecision.deny(DenyReason.TARGET_NOT_ALLOWED)
-                return PolicyDecision.confirm(ConfirmReason.TARGET_NOT_ALLOWED)
-        if action_name not in _DAEMON_LOCAL:
-            if context.observation is None or not context.observation.is_fresh_for(proposal):
-                return PolicyDecision.deny(DenyReason.STALE_TARGET)
-
-        # 9. Adapter-verified routine allow (or daemon-local no-effect).
+        # 10. Adapter-verified routine allow (or daemon-local no-effect).
         if verified_adapter is not None:
             if verified_adapter.is_routine:
                 return PolicyDecision.allow(AllowReason.ROUTINE_ADAPTER_VERIFIED)

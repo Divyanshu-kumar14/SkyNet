@@ -931,6 +931,7 @@ def main() -> int:
             float(notes_bounds[2]) / 2.0,
             float(notes_bounds[3]) / 2.0,
         )
+        time.sleep(0.12)
         typed = "Overlay pass 123"
         _run_input(input_bin, observation_a, "--action", "type", "--text", typed)
         _wait_state(

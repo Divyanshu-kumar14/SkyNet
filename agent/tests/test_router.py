@@ -339,6 +339,31 @@ def test_intent_12_stale_target_is_denied_even_for_routine_adapter() -> None:
     assert policy.kind is DecisionKind.DENY
     assert policy.reason == DenyReason.STALE_TARGET.value
 
+    raw_click = ActionProposal.model_validate(
+        {
+            "v": 1,
+            "id": "stale-click",
+            "action": "click",
+            "target": window_target(seq=41),
+            "x": 0.5,
+            "y": 0.5,
+            "button": "left",
+            "count": 1,
+            "effect": "unknown",
+            "timeout_ms": 1000,
+        }
+    )
+    send_decision = router.route(
+        "send fixture draft fixture-17 to test@example.invalid",
+        target=window_target(seq=41),
+    )
+    assert send_decision.proposal is not None
+    for mode in ("strict", "balanced", "permissive"):
+        for item in (raw_click, send_decision.proposal, decision.proposal):
+            stale = policy_engine().evaluate_proposal(item, policy_context(mode, seq=42))
+            assert stale.kind is DecisionKind.DENY
+            assert stale.reason == DenyReason.STALE_TARGET.value
+
 
 def test_intent_13_permission_and_package_install_require_canonical_params_and_confirm() -> None:
     router = Router()

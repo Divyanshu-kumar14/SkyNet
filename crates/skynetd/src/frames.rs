@@ -242,7 +242,7 @@ impl FrameRegistry {
             }
         }
         seal_immutable(&fd)?;
-        verify_sealed_mapping(&fd, length, expected)?;
+        verify_read_only_mapping(&fd, length, expected)?;
         self.finish_publish(fd, target, width, height, stride, timestamp)
     }
 
@@ -514,19 +514,6 @@ fn verify_mapping_readable(fd: &OwnedFd, length: usize) -> Result<(), FrameError
     .map_err(FrameError::Mapping)
 }
 
-fn verify_sealed_mapping(fd: &OwnedFd, length: usize, expected: &[u8]) -> Result<(), FrameError> {
-    let matches = with_read_only_mapping(fd, length, |mapped| {
-        length == expected.len()
-            && (length == 0
-                || (mapped[0] == expected[0] && mapped[length - 1] == expected[length - 1]))
-    })
-    .map_err(FrameError::Mapping)?;
-    if !matches {
-        return Err(FrameError::MappingMismatch);
-    }
-    Ok(())
-}
-
 fn verify_read_only_mapping(
     fd: &OwnedFd,
     length: usize,
@@ -697,5 +684,35 @@ mod tests {
             0,
             "the unpublished descriptor must be closed"
         );
+    }
+
+    #[test]
+    fn publish_from_fd_rejects_mid_buffer_mismatch_before_publishing() {
+        let expected = vec![0x2a; 4 * 3 * 4];
+        let mut source_bytes = expected.clone();
+        source_bytes[17] = 0xff;
+        let source = default_alloc().expect("memfd");
+        ftruncate(&source, source_bytes.len() as u64).expect("ftruncate");
+        write_all(&source, &source_bytes).expect("write source");
+
+        let mut registry = FrameRegistry::new();
+        let error = registry
+            .publish_from_fd(
+                source.as_fd(),
+                &expected,
+                Target {
+                    kind: TargetKind::Window,
+                    address: Some("0xabc".to_owned()),
+                    connector: None,
+                    observation_seq: 1,
+                },
+                4,
+                3,
+                16,
+                1.0,
+            )
+            .expect_err("mid-buffer mismatch must fail closed");
+        assert!(matches!(error, FrameError::MappingMismatch));
+        assert_eq!(registry.slot_count(), 0);
     }
 }

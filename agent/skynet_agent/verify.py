@@ -72,6 +72,14 @@ class FrameStable:
     threshold: int = 8
 
     def __post_init__(self) -> None:
+        if type(self.require_change) is not bool:
+            raise ValueError("require_change must be a boolean")
+        for label, value in (
+            ("min_changed_fraction", self.min_changed_fraction),
+            ("max_changed_fraction", self.max_changed_fraction),
+        ):
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                raise ValueError(f"{label} must be a number within 0..1")
         if not 0.0 <= self.min_changed_fraction <= 1.0:
             raise ValueError("min_changed_fraction must be within 0..1")
         if not 0.0 <= self.max_changed_fraction <= 1.0:
@@ -143,6 +151,59 @@ def expectations_from_wire(expectation: Expectation | None) -> tuple[Expect, ...
     return tuple(expects)
 
 
+def expects_from_payload(value: Any) -> tuple[Expect, ...]:
+    """Parse optional task expectations supplied to ``agent.do``."""
+
+    if value is None:
+        return ()
+    if not isinstance(value, Mapping):
+        raise ValueError("expect must be an object")
+    allowed = {
+        "active_window_class",
+        "window_class",
+        "title_contains",
+        "workspace",
+        "fixture_state",
+        "frame_stable",
+    }
+    unknown = sorted(set(value) - allowed)
+    if unknown:
+        raise ValueError(f"unknown expectation fields: {', '.join(unknown)}")
+    if "active_window_class" in value and "window_class" in value:
+        raise ValueError("specify only one of active_window_class or window_class")
+    expects: list[Expect] = []
+    if "active_window_class" in value:
+        expects.append(WindowClass(value["active_window_class"]))
+    elif "window_class" in value:
+        expects.append(WindowClass(value["window_class"]))
+    if "title_contains" in value:
+        expects.append(TitleContains(value["title_contains"]))
+    if "workspace" in value:
+        expects.append(Workspace(value["workspace"]))
+    if "fixture_state" in value:
+        expects.append(FixtureState(value["fixture_state"]))
+    if "frame_stable" in value:
+        frame = value["frame_stable"]
+        if frame is True:
+            expects.append(FrameStable())
+        elif isinstance(frame, Mapping):
+            allowed_frame = {
+                "require_change",
+                "min_changed_fraction",
+                "max_changed_fraction",
+                "threshold",
+            }
+            unknown_frame = sorted(set(frame) - allowed_frame)
+            if unknown_frame:
+                raise ValueError(f"unknown frame_stable fields: {', '.join(unknown_frame)}")
+            expects.append(FrameStable(**dict(frame)))
+        elif frame is not False:
+            raise ValueError("frame_stable must be a boolean or object")
+    if not expects:
+        raise ValueError("expect must contain at least one predicate")
+    return tuple(expects)
+
+
 def _fresh_context(fresh_observation: ObservationPacket | Mapping[str, Any]) -> Mapping[str, Any]:
     if isinstance(fresh_observation, ObservationPacket):
         return fresh_observation.context
@@ -200,7 +261,27 @@ def _mapping_subset_matches(actual: Any, expected: Mapping[str, Any]) -> tuple[b
         if key not in actual:
             return False, f"fixture state missing key {key!r}"
         value = actual[key]
-        if isinstance(expected_value, Mapping):
+        if isinstance(expected_value, Mapping) and set(expected_value) == {"approx", "tolerance"}:
+            approx = expected_value.get("approx")
+            tolerance = expected_value.get("tolerance")
+            if (
+                isinstance(approx, bool)
+                or not isinstance(approx, (int, float))
+                or isinstance(tolerance, bool)
+                or not isinstance(tolerance, (int, float))
+                or tolerance < 0
+            ):
+                return False, f"fixture state {key!r} has an invalid approx descriptor"
+            if (
+                isinstance(value, bool)
+                or not isinstance(value, (int, float))
+                or abs(float(value) - float(approx)) > float(tolerance) + 1e-9
+            ):
+                return (
+                    False,
+                    f"fixture state {key!r}={value!r}, expected {approx} ± {tolerance}",
+                )
+        elif isinstance(expected_value, Mapping):
             nested_ok, nested_error = _mapping_subset_matches(value, expected_value)
             if not nested_ok:
                 return False, nested_error
@@ -408,4 +489,5 @@ __all__ = [
     "WindowClass",
     "Workspace",
     "expectations_from_wire",
+    "expects_from_payload",
 ]

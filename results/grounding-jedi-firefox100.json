@@ -1,0 +1,171 @@
+{
+  "status": "measured",
+  "measured": "2026-12-18",
+  "scope": "model_decision_only_not_full_loop",
+  "model": "jedi-3b-1080p",
+  "dataset": {
+    "path": "/home/rtx/skynet-grounding-100",
+    "labels_sha256": "90822adf1a80a21e7b5e1a578cb270b3744f51302466999a4f8f91acaf2fb5bf",
+    "screens": 100,
+    "targets": 100,
+    "categories": {
+      "text": 25,
+      "icon": 25,
+      "menu": 25,
+      "small": 25
+    },
+    "consent": true,
+    "source": "real installed Firefox kiosk in fresh disposable nested Hyprland session; locally generated static workspace pages; no personal desktop content/accounts/network",
+    "caveat": "real-app screenshots with generated local page content; not screenshots of personal applications; dataset stored outside git and never committed"
+  },
+  "modes": {
+    "720p": {
+      "hits": 100,
+      "total": 100,
+      "accuracy": 1.0
+    },
+    "1024p": {
+      "hits": 100,
+      "total": 100,
+      "accuracy": 1.0
+    },
+    "crop_only": {
+      "accuracy": 1.0,
+      "hits": 100,
+      "threshold": 0.92,
+      "total": 100
+    }
+  },
+  "categories": {
+    "text": {
+      "hits": 75,
+      "total": 75,
+      "accuracy": 1.0,
+      "by_mode": {
+        "720p": {
+          "hits": 25,
+          "total": 25,
+          "accuracy": 1.0
+        },
+        "1024p": {
+          "hits": 25,
+          "total": 25,
+          "accuracy": 1.0
+        },
+        "crop_only": {
+          "hits": 25,
+          "total": 25,
+          "accuracy": 1.0
+        }
+      },
+      "note_old_crop_hits_before_scorer_fix": 5
+    },
+    "icon": {
+      "hits": 75,
+      "total": 75,
+      "accuracy": 1.0,
+      "by_mode": {
+        "720p": {
+          "hits": 25,
+          "total": 25,
+          "accuracy": 1.0
+        },
+        "1024p": {
+          "hits": 25,
+          "total": 25,
+          "accuracy": 1.0
+        },
+        "crop_only": {
+          "hits": 25,
+          "total": 25,
+          "accuracy": 1.0
+        }
+      },
+      "note_old_crop_hits_before_scorer_fix": 10
+    },
+    "menu": {
+      "hits": 75,
+      "total": 75,
+      "accuracy": 1.0,
+      "by_mode": {
+        "720p": {
+          "hits": 25,
+          "total": 25,
+          "accuracy": 1.0
+        },
+        "1024p": {
+          "hits": 25,
+          "total": 25,
+          "accuracy": 1.0
+        },
+        "crop_only": {
+          "hits": 25,
+          "total": 25,
+          "accuracy": 1.0
+        }
+      },
+      "note_old_crop_hits_before_scorer_fix": 5
+    },
+    "small": {
+      "hits": 75,
+      "total": 75,
+      "accuracy": 1.0,
+      "by_mode": {
+        "720p": {
+          "hits": 25,
+          "total": 25,
+          "accuracy": 1.0
+        },
+        "1024p": {
+          "hits": 25,
+          "total": 25,
+          "accuracy": 1.0
+        },
+        "crop_only": {
+          "hits": 25,
+          "total": 25,
+          "accuracy": 1.0
+        }
+      },
+      "note_old_crop_hits_before_scorer_fix": 10
+    }
+  },
+  "aggregate": {
+    "full_screen": {
+      "accuracy": 1.0,
+      "hits": 200,
+      "threshold": 0.8,
+      "total": 200
+    },
+    "crop_only": {
+      "accuracy": 1.0,
+      "hits": 100,
+      "threshold": 0.92,
+      "total": 100
+    }
+  },
+  "thresholds_met": true,
+  "thresholds": {
+    "full_screen": 0.8,
+    "crop_only": 0.92,
+    "full_screen_met": true,
+    "crop_only_met": true
+  },
+  "latency_ms": {
+    "overall_300_call_full_run": {
+      "n": 300,
+      "p50": 2277.007,
+      "p95": 2374.863
+    },
+    "crop_only_rerun_100_calls": {
+      "n": 100,
+      "p50": 1250.16,
+      "p95": 1282.651
+    },
+    "model_decision_p50_target_ms": 1500,
+    "model_decision_p50_target_met": false
+  },
+  "scorer_fix_note": "First full run used double crop-origin offset in bench-models mapping and reported 30/100 crop accuracy; scripts/bench-models was fixed and crop_only was rerun on identical 100 screens/labels (100/100). Full-screen 720p/1024p results are from the original valid run.",
+  "raw_crop_rerun_predictions": "/tmp/opencode/grounding-crop-predictions.json",
+  "latency_target_met": false
+}

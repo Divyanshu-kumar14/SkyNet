@@ -3,19 +3,33 @@
 from __future__ import annotations
 
 import asyncio
+import io
 import json
 import threading
+import time
+from pathlib import Path
 from typing import Any
 
 import pytest
+from PIL import Image
 
 from skynet_agent.action import ActionProposal, Target
 from skynet_agent.audit import AgentAudit
+from skynet_agent.decide import StaleObservationError
 from skynet_agent.loop import LoopResult, VisualLoop
 from skynet_agent.observe import ImageBuffer, ObservationPacket, make_observation_packet
 from skynet_agent.router import Router
 from skynet_agent.session import AgentSession
-from skynet_agent.verify import FixtureState, FrameStable, Mismatch, Unknown, Verified, WindowClass
+from skynet_agent.verify import (
+    ActionReceipt,
+    FixtureState,
+    FrameStable,
+    Mismatch,
+    Unknown,
+    Verified,
+    Verifier,
+    WindowClass,
+)
 
 
 def rgb_image(
@@ -634,3 +648,518 @@ def test_loop_heartbeats_daemon_during_slow_model_inference() -> None:
     )
     assert result.ok is True
     assert daemon.heartbeats >= 1
+
+
+class PlanModel:
+    def __init__(self, plans: list[list[ActionProposal]]) -> None:
+        self._plans = list(plans)
+        self.calls: list[dict[str, Any]] = []
+
+    async def propose_plan(
+        self,
+        observation: dict[str, Any],
+        instruction: str,
+        history: list[dict[str, Any]],
+        schema: dict[str, Any],
+        *,
+        cancel: asyncio.Event | None = None,
+    ) -> list[ActionProposal]:
+        self.calls.append(
+            {
+                "observation": observation,
+                "instruction": instruction,
+                "history": history,
+                "cancel": cancel,
+            }
+        )
+        return self._plans.pop(0) if len(self._plans) > 1 else self._plans[0]
+
+
+def typed_action(seq: int, text: str, action_id: str = "type-1") -> ActionProposal:
+    return ActionProposal.model_validate(
+        {
+            "v": 1,
+            "id": action_id,
+            "action": "type",
+            "target": target(seq).model_dump(),
+            "text": text,
+            "effect": "unknown",
+            "timeout_ms": 1500,
+        }
+    )
+
+
+def move_action(
+    seq: int,
+    *,
+    x: float = 0.25,
+    y: float = 0.25,
+    action_id: str = "move-1",
+) -> ActionProposal:
+    return ActionProposal.model_validate(
+        {
+            "v": 1,
+            "id": action_id,
+            "action": "move",
+            "target": target(seq).model_dump(),
+            "x": x,
+            "y": y,
+            "effect": "unknown",
+            "timeout_ms": 1500,
+        }
+    )
+
+
+class PlanStateDaemon(FakeDaemon):
+    def __init__(self, observer: FakeObserver) -> None:
+        super().__init__()
+        self._observer = observer
+        self.executed_ids: list[str] = []
+
+    def propose(self, action: dict[str, Any]) -> dict[str, Any]:
+        response = super().propose(action)
+        self.executed_ids.append(str(action["id"]))
+        if action["action"] == "click":
+            self._observer.state = {"compose_open": True}
+        elif action["action"] == "type":
+            self._observer.state = {"fields": {"Subject": action["text"]}}
+        return response
+
+
+def test_loop_executes_bounded_plan_until_task_expectation_verified() -> None:
+    observer = FakeObserver([packet(seq=4), packet(seq=5), packet(seq=6)])
+    observer.state = {"compose_open": False}
+    daemon = PlanStateDaemon(observer)
+    model = PlanModel(
+        [
+            [
+                move_action(4, action_id="move-compose"),
+                click(seq=4, action_id="click-compose"),
+                click(seq=4, action_id="click-extra"),
+            ]
+        ]
+    )
+    loop = VisualLoop(
+        observer=observer,
+        model=model,
+        daemon=daemon,
+        max_retries=1,
+        fixture_state_provider=observer.fixture_state,
+    )
+    result = loop.run_instruction(
+        "Click Compose",
+        expects=(FixtureState({"compose_open": True}),),
+    )
+    assert result.ok is True
+    assert result.executed_actions == 2
+    assert result.model_calls == 1
+    assert daemon.executed_ids == ["move-compose", "click-compose"]
+    assert daemon.requests[1]["target"]["observation_seq"] == 5
+
+
+def test_loop_reobserves_and_reproposes_after_state_mutating_plan_action() -> None:
+    observer = FakeObserver([packet(seq=4), packet(seq=5), packet(seq=6)])
+    observer.state = {"fields": {"Subject": ""}}
+    daemon = PlanStateDaemon(observer)
+    model = PlanModel(
+        [
+            [
+                click(seq=4, action_id="click-subject"),
+                typed_action(4, "Quarterly update", "stale-type"),
+            ],
+            [
+                typed_action(5, "Quarterly update", "fresh-type"),
+            ],
+        ]
+    )
+    loop = VisualLoop(
+        observer=observer,
+        model=model,
+        daemon=daemon,
+        max_retries=1,
+        fixture_state_provider=observer.fixture_state,
+    )
+    result = loop.run_instruction(
+        "Type the subject",
+        expects=(FixtureState({"fields": {"Subject": "Quarterly update"}}),),
+    )
+    assert result.ok is True
+    assert result.executed_actions == 2
+    assert result.model_calls == 2
+    assert daemon.executed_ids == ["click-subject", "fresh-type"]
+    assert model.calls[1]["observation"]["typed_target"]["observation_seq"] == 5
+
+
+def test_loop_stops_plan_on_target_identity_or_screen_mutation() -> None:
+    other_target = Target(kind="window", address="0xdef", observation_seq=5)
+    mutated_packet = make_observation_packet(
+        image=rgb_image(),
+        typed_target=other_target.model_dump(),
+        context={
+            "active": {"address": "0xdef", "class": "fixture-gui", "title": "Dialog"},
+            "observation": {"target": other_target.model_dump(), "seq": 5},
+        },
+        user_instruction="Move then click",
+    )
+    observer = FakeObserver([packet(seq=4), mutated_packet])
+    observer.state = {"compose_open": False}
+    daemon = FakeDaemon()
+    model = PlanModel(
+        [
+            [
+                move_action(4, action_id="move-1"),
+                click(seq=4, action_id="stale-click"),
+            ],
+            [
+                move_action(5, action_id="move-2"),
+            ],
+        ]
+    )
+    # Give second call a valid target matching window 0xdef so only the cross-target
+    # continuation is blocked.
+    model._plans[1] = [
+        ActionProposal.model_validate(
+            {
+                "v": 1,
+                "id": "fresh-click-0xdef",
+                "action": "click",
+                "target": other_target.model_dump(),
+                "x": 0.5,
+                "y": 0.5,
+                "button": "left",
+                "count": 1,
+                "effect": "unknown",
+                "timeout_ms": 1500,
+            }
+        )
+    ]
+    daemon.seq = 4
+    loop = VisualLoop(
+        observer=observer,
+        model=model,
+        daemon=daemon,
+        max_retries=1,
+        fixture_state_provider=observer.fixture_state,
+    )
+
+    def dynamic_context() -> dict[str, Any]:
+        if len(daemon.requests) == 0:
+            return {
+                "active": {"address": "0xabc", "class": "fixture-gui"},
+                "observation": {"target": target(4).model_dump(), "seq": 4},
+            }
+        return {
+            "active": {"address": "0xdef", "class": "fixture-gui"},
+            "observation": {"target": other_target.model_dump(), "seq": 5},
+        }
+
+    loop.set_pre_dispatch_context_probe(dynamic_context)
+    result = loop.run_instruction(
+        "Move then click",
+        expects=(FixtureState({"compose_open": True}),),
+    )
+    assert result.model_calls == 2
+    assert [req["id"] for req in daemon.requests] == ["move-1", "fresh-click-0xdef"]
+
+
+def test_revalidate_before_dispatch_rejects_mismatched_target_identity_and_seq() -> None:
+    observer = FakeObserver([packet(seq=4)])
+    daemon = FakeDaemon()
+    loop = VisualLoop(observer=observer, model=FakeModel([click(seq=4)]), daemon=daemon)
+    obs = packet(seq=4)
+    wrong_window = ActionProposal.model_validate(
+        {
+            "v": 1,
+            "id": "click-other",
+            "action": "click",
+            "target": {"kind": "window", "address": "0x999", "observation_seq": 4},
+            "x": 0.5,
+            "y": 0.5,
+            "button": "left",
+            "count": 1,
+            "effect": "unknown",
+            "timeout_ms": 1500,
+        }
+    )
+    with pytest.raises(StaleObservationError, match="identity"):
+        loop._revalidate_before_dispatch(obs, wrong_window, daemon.get_context, {})
+    with pytest.raises(StaleObservationError, match="sequence"):
+        loop._revalidate_before_dispatch(obs, click(seq=3), daemon.get_context, {})
+
+
+def test_loop_requires_exact_pixel_identity_and_handles_mixed_bytes_rebind() -> None:
+    base_img = rgb_image(width=32, height=32, color=(10, 20, 30))
+    one_pixel_diff = bytearray(base_img.data)
+    one_pixel_diff[0] = 200
+    diff_img = ImageBuffer(
+        data=bytes(one_pixel_diff),
+        width=32,
+        height=32,
+        stride=32 * 3,
+        format="RGB",
+    )
+    observer = FakeObserver([packet(seq=4, image=base_img), packet(seq=5, image=diff_img)])
+    observer.state = {"compose_open": True}
+    daemon = FakeDaemon()
+    daemon.seq = 5
+    loop = VisualLoop(
+        observer=observer,
+        model=FakeModel([click(seq=4, expect={"active_window_class": "fixture-gui"})]),
+        daemon=daemon,
+        max_retries=0,
+        fixture_state_provider=observer.fixture_state,
+    )
+    rejected = loop.run_instruction(
+        "Click Compose",
+        expects=(FixtureState({"compose_open": True}),),
+    )
+    assert rejected.ok is False
+    assert rejected.executed_actions == 0
+    assert "stale" in (rejected.error or "").lower()
+
+    png_buf = io.BytesIO()
+    Image.new("RGB", (32, 32), (10, 20, 30)).save(png_buf, format="PNG")
+    same_png_pkt = make_observation_packet(
+        image=png_buf.getvalue(),
+        typed_target=target(5).model_dump(),
+        context={
+            "active": {"address": "0xabc", "class": "fixture-gui", "title": "Fixture browser"},
+            "observation": {"target": target(5).model_dump(), "seq": 5},
+        },
+        user_instruction="Click Compose",
+    )
+    mixed_observer = FakeObserver([packet(seq=4, image=base_img), same_png_pkt])
+    mixed_observer.state = {"compose_open": True}
+    mixed_daemon = FakeDaemon()
+    mixed_daemon.seq = 5
+    mixed_loop = VisualLoop(
+        observer=mixed_observer,
+        model=FakeModel([click(seq=4, expect={"active_window_class": "fixture-gui"})]),
+        daemon=mixed_daemon,
+        max_retries=0,
+        fixture_state_provider=mixed_observer.fixture_state,
+    )
+    accepted = mixed_loop.run_instruction(
+        "Click Compose",
+        expects=(FixtureState({"compose_open": True}),),
+    )
+    assert accepted.ok is True
+    assert mixed_daemon.requests[0]["target"]["observation_seq"] == 5
+
+
+class ConfirmJournalDaemon(HeartbeatDaemon):
+    def __init__(
+        self,
+        observer: FakeObserver,
+        journal_dir: Path,
+        *,
+        delay_s: float = 0.1,
+        approved: bool = True,
+        executed: bool = True,
+        error: str | None = None,
+    ) -> None:
+        super().__init__(decision="confirm")
+        self._observer = observer
+        self._journal_dir = journal_dir
+        self._delay_s = delay_s
+        self._approved = approved
+        self._executed = executed
+        self._error = error
+
+    def propose(self, action: dict[str, Any]) -> dict[str, Any]:
+        self.requests.append(action)
+        confirmation_id = "conf_" + "a" * 32
+        response = {
+            "ok": True,
+            "result": {
+                "decision": "confirm",
+                "pending": True,
+                "confirmation_session_id": confirmation_id,
+                "reason": "unknown_raw_input",
+            },
+        }
+
+        def resolve() -> None:
+            time.sleep(self._delay_s)
+            if self._approved and self._executed:
+                self._observer.state = {"compose_open": True}
+            self._journal_dir.mkdir(parents=True, exist_ok=True)
+            record = {
+                "v": 1,
+                "daemon_boot_epoch": "epoch-test",
+                "session_id": "sess_local",
+                "seq": 1,
+                "kind": "confirmation.resolved",
+                "data": {
+                    "confirmation_id": confirmation_id,
+                    "approved": self._approved,
+                    "executed": self._executed,
+                    "error": self._error,
+                },
+            }
+            with (self._journal_dir / "journal.jsonl").open("a", encoding="utf-8") as handle:
+                handle.write(json.dumps(record) + "\n")
+
+        threading.Thread(target=resolve, daemon=True).start()
+        return response
+
+
+def test_loop_waits_for_confirmation_resolution_and_records_approval(tmp_path: Any) -> None:
+    observer = FakeObserver([packet(seq=4), packet(seq=5)])
+    observer.state = {"compose_open": False}
+    audit = _make_audit(tmp_path)
+    daemon = ConfirmJournalDaemon(observer, audit.journal_dir, delay_s=0.85)
+    model = FakeModel([click(seq=4, expect={"active_window_class": "fixture-gui"})])
+    loop = VisualLoop(
+        observer=observer,
+        model=model,
+        daemon=daemon,
+        audit=audit,
+        max_retries=1,
+        fixture_state_provider=observer.fixture_state,
+        confirmation_timeout_s=3.0,
+    )
+    result = loop.run_instruction(
+        "Click Compose",
+        expects=(FixtureState({"compose_open": True}),),
+    )
+    assert result.ok is True
+    assert result.approvals == 1
+    assert daemon.heartbeats >= 1
+    assert result.confirmation_pending is False
+    assert result.executed_actions == 1
+    assert observer.state == {"compose_open": True}
+
+
+def test_loop_distinguishes_approved_not_executed_confirmation_from_denied(tmp_path: Any) -> None:
+    observer = FakeObserver([packet(seq=4), packet(seq=5)])
+    observer.state = {"compose_open": False}
+    audit = _make_audit(tmp_path)
+    daemon = ConfirmJournalDaemon(
+        observer,
+        audit.journal_dir,
+        delay_s=0.05,
+        approved=True,
+        executed=False,
+        error="target_or_observation_changed",
+    )
+    model = FakeModel([click(seq=4)])
+    loop = VisualLoop(
+        observer=observer,
+        model=model,
+        daemon=daemon,
+        audit=audit,
+        max_retries=1,
+        fixture_state_provider=observer.fixture_state,
+        confirmation_timeout_s=2.0,
+    )
+    result = loop.run_instruction(
+        "Click Compose",
+        expects=(FixtureState({"compose_open": True}),),
+    )
+    assert result.ok is False
+    assert result.approvals == 1
+    assert result.executed_actions == 0
+    assert "denied" not in (result.error or "")
+    assert "confirmation_approved_not_executed" in (result.error or "")
+    assert result.details["confirmation"]["approved"] is True
+    assert result.details["confirmation"]["executed"] is False
+
+
+class RecordingVerifier(Verifier):
+    def __init__(self) -> None:
+        self.receipts: list[ActionReceipt] = []
+
+    def check(
+        self,
+        receipt: ActionReceipt,
+        fresh_observation: ObservationPacket | Any,
+        fixture_state: Any,
+    ) -> Any:
+        self.receipts.append(receipt)
+        return super().check(receipt, fresh_observation, fixture_state)
+
+
+def test_loop_does_not_bleed_approvals_across_subsequent_steps(tmp_path: Any) -> None:
+    observer = FakeObserver([packet(seq=4), packet(seq=5), packet(seq=6)])
+    observer.state = {"compose_open": False}
+    audit = _make_audit(tmp_path)
+    confirmation_id = "conf_" + "b" * 32
+
+    class ConfirmThenAllowDaemon(FakeDaemon):
+        def propose(self, action: dict[str, Any]) -> dict[str, Any]:
+            self.requests.append(action)
+            if len(self.requests) == 1:
+
+                def resolve() -> None:
+                    time.sleep(0.05)
+                    audit.journal_dir.mkdir(parents=True, exist_ok=True)
+                    record = {
+                        "v": 1,
+                        "daemon_boot_epoch": "epoch-test",
+                        "session_id": "sess_local",
+                        "seq": 1,
+                        "kind": "confirmation.resolved",
+                        "data": {
+                            "confirmation_id": confirmation_id,
+                            "approved": True,
+                            "executed": True,
+                            "error": None,
+                        },
+                    }
+                    with (audit.journal_dir / "journal.jsonl").open(
+                        "a", encoding="utf-8"
+                    ) as handle:
+                        handle.write(json.dumps(record) + "\n")
+
+                threading.Thread(target=resolve, daemon=True).start()
+                self.seq = 5
+                return {
+                    "ok": True,
+                    "result": {
+                        "decision": "confirm",
+                        "pending": True,
+                        "confirmation_session_id": confirmation_id,
+                        "reason": "unknown_raw_input",
+                    },
+                }
+            self.seq = 6
+            observer.state = {"compose_open": True}
+            return {
+                "ok": True,
+                "result": {
+                    "decision": "allow",
+                    "reason": "policy",
+                    "action_id": action["id"],
+                    "executed": True,
+                    "event_count": 1,
+                    "duration_ms": 2,
+                },
+            }
+
+    daemon = ConfirmThenAllowDaemon()
+    verifier = RecordingVerifier()
+    model = FakeModel(
+        [
+            click(seq=4, action_id="step-confirm"),
+            click(seq=5, action_id="step-allow"),
+        ]
+    )
+    loop = VisualLoop(
+        observer=observer,
+        model=model,
+        daemon=daemon,
+        verifier=verifier,
+        audit=audit,
+        max_retries=1,
+        fixture_state_provider=observer.fixture_state,
+        confirmation_timeout_s=2.0,
+    )
+    result = loop.run_instruction(
+        "Click Compose",
+        expects=(FixtureState({"compose_open": True}),),
+    )
+    assert result.ok is True
+    assert result.approvals == 1
+    assert [receipt.approval for receipt in verifier.receipts] == [True, False]
+    assert result.details["approval"] is False

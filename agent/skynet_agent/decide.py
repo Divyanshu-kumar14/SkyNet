@@ -209,6 +209,27 @@ class ModelDecider:
             schema=dict(self._schema),
         )
 
+    def validate_plan(
+        self,
+        packet: ObservationPacket,
+        outputs: Any,
+        *,
+        latency_ms: float = 0.0,
+        retries: int = 0,
+    ) -> list[ValidatedDecision]:
+        if isinstance(outputs, (list, tuple)):
+            items = list(outputs)
+        else:
+            items = [outputs]
+        if not items:
+            raise InvalidModelProposal("model returned an empty action plan")
+        if len(items) > 8:
+            raise InvalidModelProposal("model action plan exceeds 8 actions")
+        return [
+            self.validate(packet, output, latency_ms=latency_ms, retries=retries)
+            for output in items
+        ]
+
     def validate(
         self,
         packet: ObservationPacket,
@@ -394,6 +415,61 @@ async def await_model_cancellable(
             await watcher
 
 
+async def await_model_plan_cancellable(
+    model: Any,
+    prepared: PreparedRequest,
+    *,
+    stop_event: threading.Event,
+) -> Any:
+    """Call the model plan method (or single propose fallback) with cancellation."""
+
+    if stop_event.is_set():
+        raise ModelDecisionCancelled("stopped during inference")
+    cancel = asyncio.Event()
+
+    async def watch_stop() -> None:
+        while not stop_event.is_set():
+            await asyncio.sleep(0.01)
+        cancel.set()
+
+    plan_method = getattr(model, "propose_plan", None)
+    caller = plan_method if callable(plan_method) else model.propose
+    watcher = asyncio.create_task(watch_stop())
+    try:
+        result = caller(
+            observation=prepared.observation,
+            instruction=prepared.instruction,
+            history=prepared.history,
+            schema=prepared.schema,
+            cancel=cancel,
+        )
+        if not inspect.isawaitable(result):
+            if stop_event.is_set():
+                raise ModelDecisionCancelled("stopped during inference")
+            return result
+        task: asyncio.Task[Any] = asyncio.ensure_future(result)
+        done, _pending = await asyncio.wait(
+            {task, watcher},
+            return_when=asyncio.FIRST_COMPLETED,
+        )
+        if task in done and not stop_event.is_set():
+            return task.result()
+        cancel.set()
+        if task in done and stop_event.is_set():
+            if not task.cancelled():
+                with contextlib.suppress(BaseException):
+                    task.exception()
+            raise ModelDecisionCancelled("stopped during inference")
+        task.cancel()
+        with contextlib.suppress(BaseException):
+            await task
+        raise ModelDecisionCancelled("stopped during inference")
+    finally:
+        watcher.cancel()
+        with contextlib.suppress(BaseException):
+            await watcher
+
+
 __all__ = [
     "DecisionError",
     "InvalidModelProposal",
@@ -405,6 +481,7 @@ __all__ = [
     "assert_observation_fresh",
     "await_model",
     "await_model_cancellable",
+    "await_model_plan_cancellable",
     "call_model_sync",
     "validate_model_output",
 ]

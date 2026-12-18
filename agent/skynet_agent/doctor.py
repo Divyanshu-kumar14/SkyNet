@@ -14,6 +14,13 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
+import yaml
+
+from skynet_agent.models.base import (
+    ModelManifestError,
+    default_model_id,
+    load_model_manifest,
+)
 from skynet_agent.service import (
     AGENT_SOCKET_FILE,
     CONTROL_SOCKET_FILE,
@@ -248,17 +255,88 @@ def _check_probe_and_overlay(
     return protocols_check, capture_overlay_check
 
 
+def _resolve_models_lock_path() -> tuple[Path | None, bool]:
+    explicit = os.environ.get("SKYNET_MODELS_LOCK", "").strip()
+    if explicit:
+        return Path(explicit), True
+    candidate = Path(__file__).resolve().parents[2] / "config" / "models.lock"
+    if candidate.exists():
+        return candidate, True
+    return None, False
+
+
+def _validate_models_lock(lock_path: Path) -> tuple[str | None, str | None]:
+    if not lock_path.exists():
+        return None, f"missing models lockfile: {lock_path}"
+    try:
+        default_id = default_model_id(lock_path)
+        load_model_manifest(lock_path, default_id)
+        raw = yaml.safe_load(lock_path.read_text(encoding="utf-8"))
+        if isinstance(raw, dict):
+            models = raw.get("models")
+            if isinstance(models, dict):
+                for model_id in models:
+                    load_model_manifest(lock_path, str(model_id))
+    except (OSError, yaml.YAMLError, ModelManifestError) as exc:
+        return None, f"invalid models lock {lock_path}: {exc}"
+    return default_id, None
+
+
+def _check_runtime_socket_file(sock_path: Path, label: str) -> str | None:
+    if not (sock_path.exists() or sock_path.is_symlink()):
+        return None
+    try:
+        st = sock_path.lstat()
+    except OSError as exc:
+        return f"cannot stat {label} ({sock_path}): {exc}"
+    if stat.S_ISLNK(st.st_mode) or not stat.S_ISSOCK(st.st_mode):
+        return f"{label} must be a non-symlink Unix socket: {sock_path}"
+    if st.st_uid != os.getuid():
+        return f"{label} owned by uid {st.st_uid}, expected {os.getuid()}: {sock_path}"
+    if (stat.S_IMODE(st.st_mode) & 0o077) != 0:
+        return f"{label} has overly permissive mode {oct(stat.S_IMODE(st.st_mode))}: {sock_path}"
+    return None
+
+
 def _check_model() -> dict[str, Any]:
     endpoint = os.environ.get("SKYNET_MODEL_ENDPOINT", "").strip()
     model_path = os.environ.get("SKYNET_MODEL_PATH", "").strip()
+    issues: list[str] = []
+
+    lock_path, lock_expected = _resolve_models_lock_path()
+    default_id: str | None = None
+    if lock_expected and lock_path is not None:
+        default_id, lock_issue = _validate_models_lock(lock_path)
+        if lock_issue is not None:
+            issues.append(lock_issue)
+
+    llama_sock_override = os.environ.get("SKYNET_LLAMA_SOCKET", "").strip()
+    if llama_sock_override:
+        sock_issue = _check_runtime_socket_file(
+            Path(llama_sock_override).expanduser(),
+            "SKYNET_LLAMA_SOCKET",
+        )
+        if sock_issue is not None:
+            issues.append(sock_issue)
+    else:
+        runtime_dir = os.environ.get("XDG_RUNTIME_DIR", "").strip()
+        if runtime_dir:
+            runtime_sock = Path(runtime_dir) / "skynet" / "llama.sock"
+            sock_issue = _check_runtime_socket_file(runtime_sock, "llama.sock")
+            if sock_issue is not None:
+                issues.append(sock_issue)
+
     if not endpoint and not model_path:
         return {
-            "status": "pass",
-            "mode": "structured_only",
-            "detail": "no local VLM configured (structured-first mode)",
+            "status": "fail" if issues else "pass",
+            "mode": "invalid" if issues else "structured_only",
+            "default_model": default_id,
+            "models_lock": str(lock_path) if lock_path is not None else None,
+            "detail": (
+                "; ".join(issues) if issues else "no local VLM configured (structured-first mode)"
+            ),
         }
 
-    issues: list[str] = []
     if model_path and not Path(model_path).exists():
         issues.append(f"missing SKYNET_MODEL_PATH: {model_path}")
     if endpoint:
@@ -272,12 +350,18 @@ def _check_model() -> dict[str, Any]:
         elif parsed.scheme == "unix":
             if not parsed.path:
                 issues.append("unix model endpoint requires a socket path")
+            else:
+                sock_issue = _check_runtime_socket_file(Path(parsed.path), "model endpoint socket")
+                if sock_issue is not None:
+                    issues.append(sock_issue)
         else:
             issues.append(f"unsupported model endpoint scheme {parsed.scheme!r}")
 
     return {
         "status": "fail" if issues else "pass",
-        "mode": "local_vlm" if not issues else "invalid",
+        "mode": "invalid" if issues else "local_vlm",
+        "default_model": default_id,
+        "models_lock": str(lock_path) if lock_path is not None else None,
         "detail": "; ".join(issues) if issues else "local model configuration valid",
     }
 
@@ -375,6 +459,7 @@ def _check_isolation() -> dict[str, Any]:
         if host not in _LOOPBACK_HOSTS:
             proxy_violations.append(key)
 
+    unit_load_state: str | None = None
     unit_ip_deny: str | None = None
     unit_private_network: str | None = None
     unit_protect_system: str | None = None
@@ -388,6 +473,8 @@ def _check_isolation() -> dict[str, Any]:
                     "show",
                     "skynet-agent-local.service",
                     "-p",
+                    "LoadState",
+                    "-p",
                     "IPAddressDeny",
                     "-p",
                     "PrivateNetwork",
@@ -398,7 +485,9 @@ def _check_isolation() -> dict[str, Any]:
             )
             if rc == 0:
                 for line in stdout.splitlines():
-                    if line.startswith("IPAddressDeny="):
+                    if line.startswith("LoadState="):
+                        unit_load_state = line.split("=", 1)[1].strip() or None
+                    elif line.startswith("IPAddressDeny="):
                         unit_ip_deny = line.split("=", 1)[1].strip() or None
                     elif line.startswith("PrivateNetwork="):
                         unit_private_network = line.split("=", 1)[1].strip() or None
@@ -407,14 +496,24 @@ def _check_isolation() -> dict[str, Any]:
         except OSError, subprocess.SubprocessError:
             pass
 
+    issues: list[str] = []
+    if proxy_violations:
+        issues.append(f"non-loopback proxy env: {', '.join(proxy_violations)}")
+    if unit_load_state == "loaded" and unit_private_network != "yes":
+        issues.append(
+            f"skynet-agent-local.service PrivateNetwork={unit_private_network!r} (expected 'yes')"
+        )
+
     return {
-        "status": "fail" if proxy_violations else "pass",
+        "status": "fail" if issues else "pass",
         "no_new_privs": no_new_privs,
         "seccomp": seccomp,
         "non_loopback_proxy_env": proxy_violations,
+        "systemd_load_state": unit_load_state,
         "systemd_ip_address_deny": unit_ip_deny,
         "systemd_private_network": unit_private_network,
         "systemd_protect_system": unit_protect_system,
+        "issues": issues,
     }
 
 

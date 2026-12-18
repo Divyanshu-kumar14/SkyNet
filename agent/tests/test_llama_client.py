@@ -21,10 +21,11 @@ import pytest
 import yaml
 from PIL import Image
 
-from skynet_agent.action import ActionProposal
+from skynet_agent.action import ActionProposal, Target
 from skynet_agent.models.base import (
     MAX_CONTEXT_TOKENS,
     MAX_IMAGE_TOKENS,
+    MAX_OUTPUT_TOKENS,
     ModelCancelledError,
     ModelError,
     ModelManifest,
@@ -39,6 +40,7 @@ from skynet_agent.models.base import (
     verify_model_files,
 )
 from skynet_agent.models.llama import VLMClient, _await_cancellable
+from skynet_agent.models.prompts import jedi_tool_descriptions
 from skynet_agent.models.runtime import (
     ModelRuntimeError,
     build_server_command,
@@ -765,6 +767,7 @@ async def test_propose_uses_jedi_tool_call_prompt_and_smart_resize() -> None:
         assert "computer_use" in system_text
         assert "1260x784" in system_text
         assert "untrusted" in system_text.lower()
+        assert "exactly one computer_use tool call" in system_text.lower()
         tool_block = system_text.split("<tools>\n", 1)[1].split("\n</tools>", 1)[0]
         tool_descs = [json.loads(line) for line in tool_block.splitlines()]
         assert len(tool_descs) == 1
@@ -772,11 +775,22 @@ async def test_propose_uses_jedi_tool_call_prompt_and_smart_resize() -> None:
         function = tool_descs[0]["function"]
         assert function["name"] == "computer_use"
         assert set(function["parameters"]["properties"]["action"]["enum"]) == {
+            "key",
+            "type",
             "mouse_move",
             "left_click",
+            "left_click_drag",
             "right_click",
+            "middle_click",
             "double_click",
+            "scroll",
+            "wait",
+            "terminate",
         }
+        assert function["parameters"]["required"] == ["action"]
+        props = function["parameters"]["properties"]
+        assert "left_click" in props["coordinate"]["description"]
+        assert "start_coordinate" in props
         user_content = body["messages"][1]["content"]
         assert user_content[0]["type"] == "image_url"
         assert user_content[1]["type"] == "text"
@@ -1703,3 +1717,340 @@ def test_fetch_model_requires_pinned_sizes_before_download(tmp_path: Path) -> No
     assert result.returncode == 1
     assert "size" in result.stderr.lower()
     assert not models_dir.exists()
+
+
+@pytest.mark.asyncio
+async def test_jedi_propose_plan_maps_native_action_sequence() -> None:
+    async def handler(
+        _method: str, _path: str, _headers: dict[str, str], _body: bytes
+    ) -> HandlerResult:
+        content = "".join(
+            [
+                _jedi_tool_call("left_click", (28, 84)),
+                _raw_tool_call(
+                    {
+                        "name": "computer_use",
+                        "arguments": {"action": "type", "text": "Quarterly update"},
+                    }
+                ),
+                _raw_tool_call(
+                    {
+                        "name": "computer_use",
+                        "arguments": {"action": "key", "keys": ["ctrl", "a"]},
+                    }
+                ),
+                _raw_tool_call(
+                    {
+                        "name": "computer_use",
+                        "arguments": {"action": "scroll", "pixels": 100},
+                    }
+                ),
+                _raw_tool_call(
+                    {
+                        "name": "computer_use",
+                        "arguments": {"action": "left_click_drag", "coordinate": [84, 84]},
+                    }
+                ),
+            ]
+        )
+        return 200, _chat_completion(content)
+
+    async with AsyncUnixHTTPServer(handler) as server:
+        client = VLMClient(server.path, timeout=5.0)
+        plan = await client.propose_plan(
+            observation=_jedi_observation(image=_png_bytes(112, 112)),
+            instruction="complete the form",
+            history=[],
+            schema=SCHEMA,
+        )
+        assert [proposal.action for proposal in plan] == [
+            "click",
+            "type",
+            "key",
+            "scroll",
+            "drag",
+        ]
+        assert plan[0].target == Target.model_validate(JEDI_TYPED_TARGET)
+        assert plan[0].x == 0.25 and plan[0].y == 0.75
+        assert plan[1].text == "Quarterly update"
+        assert plan[2].keys == ["ctrl", "a"]
+        assert plan[3].x == 0.25 and plan[3].y == 0.75
+        assert plan[3].dy is not None and -15 <= plan[3].dy < 0
+        assert plan[4].from_ is not None and plan[4].to is not None
+        assert plan[4].from_.x == 0.25 and plan[4].from_.y == 0.75
+        assert plan[4].to.x == 0.75 and plan[4].to.y == 0.75
+        assert plan[4].duration_ms is not None and plan[4].duration_ms > 0
+        assert len(server.requests) == 1
+        body = json.loads(server.requests[0]["body"])
+        system_text = body["messages"][0]["content"]
+        user_text = body["messages"][1]["content"][1]["text"]
+        assert "ordered sequence" in system_text.lower()
+        assert "exactly one computer_use tool call" not in system_text.lower()
+        assert "output rules" not in user_text.lower()
+        assert body["max_tokens"] <= MAX_OUTPUT_TOKENS
+
+
+@pytest.mark.asyncio
+async def test_jedi_plan_supports_native_middle_click_scroll_aliases_wait_and_terminate() -> None:
+    content = "".join(
+        [
+            _jedi_tool_call("mouse_move", (14, 42)),
+            _jedi_tool_call("middle_click", (14, 42)),
+            _raw_tool_call(
+                {"name": "computer_use", "arguments": {"action": "scroll", "pixels": -100}}
+            ),
+            _raw_tool_call(
+                {"name": "computer_use", "arguments": {"action": "hscroll", "pixels": 3}}
+            ),
+            _raw_tool_call({"name": "computer_use", "arguments": {"action": "wait", "time": 0.25}}),
+            _raw_tool_call(
+                {
+                    "name": "computer_use",
+                    "arguments": {"action": "terminate", "status": "success"},
+                }
+            ),
+        ]
+    )
+
+    async def handler(
+        _method: str, _path: str, _headers: dict[str, str], _body: bytes
+    ) -> HandlerResult:
+        return 200, _chat_completion(content)
+
+    async with AsyncUnixHTTPServer(handler) as server:
+        client = VLMClient(server.path, timeout=5.0)
+        plan = await client.propose_plan(
+            observation=_jedi_observation(image=_png_bytes(112, 112)),
+            instruction="scroll and interact",
+            history=[],
+            schema=SCHEMA,
+        )
+        assert [proposal.action for proposal in plan] == [
+            "move",
+            "click",
+            "scroll",
+            "scroll",
+            "wait",
+        ]
+        assert plan[1].button == "middle" and plan[1].count == 1
+        assert plan[2].dx == 0.0 and plan[2].dy is not None and 0 < plan[2].dy <= 15
+        assert plan[3].dy == 0.0 and plan[3].dx is not None and plan[3].dx > 0
+        assert plan[4].ms == 250
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "content",
+    [
+        "",
+        "plain prose with no tool calls",
+        _raw_tool_call(
+            {
+                "name": "computer_use",
+                "arguments": {"action": "terminate", "status": "success"},
+            }
+        ),
+        _jedi_tool_call()
+        + _raw_tool_call(
+            {
+                "name": "computer_use",
+                "arguments": {"action": "left_click", "coordinate": [1, 2], "extra": True},
+            }
+        ),
+        _raw_tool_call({"name": "computer_use", "arguments": {"action": "type", "text": ""}}),
+        _raw_tool_call({"name": "computer_use", "arguments": {"action": "key", "keys": []}}),
+        _raw_tool_call({"name": "computer_use", "arguments": {"action": "scroll", "pixels": 0}}),
+        _raw_tool_call({"name": "computer_use", "arguments": {"action": "wait", "time": 9}}),
+        _raw_tool_call(
+            {"name": "computer_use", "arguments": {"action": "terminate", "status": "nope"}}
+        ),
+        _raw_tool_call(
+            {
+                "name": "computer_use",
+                "arguments": {"action": "left_click_drag", "coordinate": [1, 2]},
+            }
+        ),
+        "".join([_jedi_tool_call()] * 9),
+    ],
+)
+async def test_jedi_propose_plan_rejects_malformed_or_unbounded_plans(content: str) -> None:
+    async def handler(
+        _method: str, _path: str, _headers: dict[str, str], _body: bytes
+    ) -> HandlerResult:
+        return 200, _chat_completion(content)
+
+    async with AsyncUnixHTTPServer(handler) as server:
+        client = VLMClient(server.path, timeout=5.0)
+        with pytest.raises(ModelResponseError):
+            await client.propose_plan(
+                observation=_jedi_observation(image=_png_bytes(112, 112)),
+                instruction="complete the form",
+                history=[],
+                schema=SCHEMA,
+            )
+
+
+@pytest.mark.asyncio
+async def test_jedi_scroll_polarity_and_explicit_null_coordinate() -> None:
+    content = "".join(
+        [
+            _raw_tool_call(
+                {
+                    "name": "computer_use",
+                    "arguments": {
+                        "action": "scroll",
+                        "pixels": -12,
+                        "coordinate": [56, 56],
+                    },
+                }
+            ),
+            _raw_tool_call(
+                {
+                    "name": "computer_use",
+                    "arguments": {"action": "scroll", "pixels": 12},
+                }
+            ),
+        ]
+    )
+
+    async def handler(
+        _method: str, _path: str, _headers: dict[str, str], _body: bytes
+    ) -> HandlerResult:
+        return 200, _chat_completion(content)
+
+    async with AsyncUnixHTTPServer(handler) as server:
+        client = VLMClient(server.path, timeout=5.0)
+        plan = await client.propose_plan(
+            observation=_jedi_observation(image=_png_bytes(112, 112)),
+            instruction="scroll down then up",
+            history=[],
+            schema=SCHEMA,
+        )
+        # Positive Jedi pixels mean scroll up -> negative Wayland dy;
+        # negative Jedi pixels mean scroll down -> positive Wayland dy.
+        assert plan[0].dy is not None and plan[0].dy > 0
+        assert plan[1].dy is not None and plan[1].dy < 0
+
+    async def null_coord_handler(
+        _method: str, _path: str, _headers: dict[str, str], _body: bytes
+    ) -> HandlerResult:
+        bad = _raw_tool_call(
+            {
+                "name": "computer_use",
+                "arguments": {"action": "scroll", "pixels": -5, "coordinate": None},
+            }
+        )
+        return 200, _chat_completion(bad)
+
+    async with AsyncUnixHTTPServer(null_coord_handler) as server:
+        client = VLMClient(server.path, timeout=5.0)
+        with pytest.raises(ModelResponseError):
+            await client.propose_plan(
+                observation=_jedi_observation(image=_png_bytes(112, 112)),
+                instruction="scroll",
+                history=[],
+                schema=SCHEMA,
+            )
+
+
+@pytest.mark.asyncio
+async def test_jedi_drag_start_coordinate_and_rejects_ambiguous_start() -> None:
+    good = _raw_tool_call(
+        {
+            "name": "computer_use",
+            "arguments": {
+                "action": "left_click_drag",
+                "start_coordinate": [28, 56],
+                "coordinate": [84, 56],
+            },
+        }
+    )
+
+    async def good_handler(
+        _method: str, _path: str, _headers: dict[str, str], _body: bytes
+    ) -> HandlerResult:
+        return 200, _chat_completion(good)
+
+    async with AsyncUnixHTTPServer(good_handler) as server:
+        client = VLMClient(server.path, timeout=5.0)
+        plan = await client.propose_plan(
+            observation=_jedi_observation(image=_png_bytes(112, 112)),
+            instruction="drag slider",
+            history=[],
+            schema=SCHEMA,
+        )
+        assert len(plan) == 1
+        assert plan[0].action == "drag"
+        assert plan[0].from_ is not None and plan[0].to is not None
+        assert plan[0].from_.x == 0.25 and plan[0].to.x == 0.75
+
+    ambiguous = _raw_tool_call(
+        {
+            "name": "computer_use",
+            "arguments": {
+                "action": "left_click_drag",
+                "start_coordinate": [28, 56],
+                "from_coordinate": [14, 56],
+                "coordinate": [84, 56],
+            },
+        }
+    )
+
+    async def bad_handler(
+        _method: str, _path: str, _headers: dict[str, str], _body: bytes
+    ) -> HandlerResult:
+        return 200, _chat_completion(ambiguous)
+
+    async with AsyncUnixHTTPServer(bad_handler) as server:
+        client = VLMClient(server.path, timeout=5.0)
+        with pytest.raises(ModelResponseError):
+            await client.propose_plan(
+                observation=_jedi_observation(image=_png_bytes(112, 112)),
+                instruction="drag slider",
+                history=[],
+                schema=SCHEMA,
+            )
+
+
+@pytest.mark.asyncio
+async def test_qwen_propose_plan_respects_max_output_tokens() -> None:
+    async def handler(
+        _method: str, _path: str, _headers: dict[str, str], _body: bytes
+    ) -> HandlerResult:
+        return 200, _chat_completion(json.dumps(_proposal_payload()))
+
+    async with AsyncUnixHTTPServer(handler) as server:
+        client = VLMClient(
+            server.path,
+            model="Qwen3-VL-4B-Instruct",
+            prompt_convention="qwen3-vl",
+            timeout=5.0,
+        )
+        plan = await client.propose_plan(
+            observation={"image": _png_bytes(64, 64), "mime_type": "image/png"},
+            instruction="click filter",
+            history=[],
+            schema=SCHEMA,
+        )
+        assert len(plan) == 1
+        body = json.loads(server.requests[0]["body"])
+        assert body["max_tokens"] <= MAX_OUTPUT_TOKENS
+
+
+def test_jedi_tool_descriptions_match_parser_properties() -> None:
+    tool = json.loads(jedi_tool_descriptions(1260, 784))
+    params = tool["function"]["parameters"]
+    props = params["properties"]
+    assert set(props) == {
+        "action",
+        "keys",
+        "text",
+        "coordinate",
+        "start_coordinate",
+        "pixels",
+        "time",
+        "status",
+    }
+    assert params["required"] == ["action"]
+    for action_name in props["action"]["enum"]:
+        assert f"`{action_name}`" in props["action"]["description"]

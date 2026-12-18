@@ -23,7 +23,9 @@ use gtk::prelude::*;
 use gtk4 as gtk;
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 use serde_json::{Value, json};
-use skynet_overlay::confirm::{ConfirmationDecision, PreconnectedSurface};
+use skynet_overlay::confirm::{
+    ConfirmationDecision, ConfirmationSurfaceError, PreconnectedSurface,
+};
 use skynet_overlay::{
     Annotation, DEFAULT_POINT_RADIUS, OVERLAY_NAMESPACE, OverlayCommand, OverlayState, SurfaceSpec,
 };
@@ -709,12 +711,12 @@ fn run_confirmation_surface(fd: RawFd) -> ExitCode {
         let window_for_deny = window.clone();
         let app_for_deny = app.clone();
         deny.connect_clicked(move |_| {
-            if let Err(error) = surface_for_deny
-                .borrow_mut()
-                .decide(ConfirmationDecision::Deny)
-            {
-                eprintln!("skynet-overlay: confirmation deny: {error}");
-            }
+            send_confirmation_decision(
+                &surface_for_deny,
+                ConfirmationDecision::Deny,
+                "deny",
+                false,
+            );
             window_for_deny.close();
             app_for_deny.quit();
         });
@@ -722,22 +724,44 @@ fn run_confirmation_surface(fd: RawFd) -> ExitCode {
         let window_for_approve = window.clone();
         let app_for_approve = app.clone();
         approve.connect_clicked(move |_| {
-            if let Err(error) = surface_for_approve
-                .borrow_mut()
-                .decide(ConfirmationDecision::Approve)
-            {
-                eprintln!("skynet-overlay: confirmation approve: {error}");
-            }
+            send_confirmation_decision(
+                &surface_for_approve,
+                ConfirmationDecision::Approve,
+                "approve",
+                false,
+            );
             window_for_approve.close();
             app_for_approve.quit();
+        });
+
+        let surface_for_close = surface_for_activate.clone();
+        let app_for_close = app.clone();
+        window.connect_close_request(move |_| {
+            send_confirmation_decision(
+                &surface_for_close,
+                ConfirmationDecision::Deny,
+                "close",
+                true,
+            );
+            app_for_close.quit();
+            gtk::glib::Propagation::Proceed
         });
 
         let remaining = card_for_activate
             .expires_at
             .saturating_sub(unix_now_seconds());
         let timeout_seconds = u32::try_from(remaining.max(1)).unwrap_or(u32::MAX);
+        let surface_for_timeout = surface_for_activate.clone();
+        let window_for_timeout = window.clone();
         let app_for_timeout = app.clone();
         gtk::glib::timeout_add_seconds_local_once(timeout_seconds, move || {
+            send_confirmation_decision(
+                &surface_for_timeout,
+                ConfirmationDecision::Deny,
+                "timeout",
+                true,
+            );
+            window_for_timeout.close();
             app_for_timeout.quit();
         });
 
@@ -918,4 +942,24 @@ fn main() -> ExitCode {
     app.run_with_args(&["skynet-overlay"]);
     let _ = fs::remove_file(&socket_path);
     ExitCode::SUCCESS
+}
+
+fn send_confirmation_decision(
+    surface: &Rc<RefCell<PreconnectedSurface>>,
+    decision: ConfirmationDecision,
+    label: &str,
+    ignore_terminal: bool,
+) {
+    let outcome = {
+        let mut guard = surface.borrow_mut();
+        guard.decide(decision)
+    };
+    match outcome {
+        Ok(()) => {}
+        Err(ConfirmationSurfaceError::AlreadyResolved | ConfirmationSurfaceError::Expired)
+            if ignore_terminal => {}
+        Err(error) => {
+            eprintln!("skynet-overlay: confirmation {label}: {error}");
+        }
+    }
 }

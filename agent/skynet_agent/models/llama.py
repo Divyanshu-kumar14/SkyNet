@@ -20,7 +20,7 @@ import httpx
 from PIL import Image, UnidentifiedImageError
 from pydantic import ValidationError
 
-from skynet_agent.action import MAX_TEXT_CHARS, ActionProposal, Target
+from skynet_agent.action import MAX_TEXT_CHARS, MAX_WAIT_MS, ActionProposal, Target
 from skynet_agent.models.base import (
     MAX_IMAGE_BYTES,
     MAX_IMAGE_TOKENS,
@@ -51,6 +51,9 @@ JEDI_PROMPT_CONVENTION = "jedi-3b-1080p"
 MAX_HISTORY_ITEMS = 32
 MAX_METADATA_BYTES = 32 * 1024
 MAX_SCHEMA_BYTES = 512 * 1024
+MAX_PLAN_ACTIONS = 8
+_JEDI_SCROLL_PIXELS_PER_NOTCH = 0.75
+_JEDI_MAX_SCROLL_NOTCHES = 15.0
 _MAX_JEDI_PIXELS = 64_000_000
 _JEDI_IMAGE_FACTOR = 28
 _JEDI_MIN_PIXELS = 3136
@@ -150,33 +153,12 @@ def _prepare_jedi_image(
     return buffer.getvalue(), new_width, new_height
 
 
-def _parse_jedi_tool_call(
-    content: str,
+def _jedi_point(
+    coordinate: Any,
     *,
-    target: Target,
     width: int,
     height: int,
-) -> ActionProposal:
-    """Convert one Jedi <tool_call> pixel coordinate into a strict ActionProposal."""
-
-    matches = _JEDI_TOOL_CALL_RE.findall(content)
-    if len(matches) != 1 or content.count("<tool_call>") != 1 or content.count("</tool_call>") != 1:
-        raise ModelResponseError("model response must contain exactly one <tool_call> block")
-    try:
-        payload = json.loads(matches[0].strip())
-    except ValueError as exc:
-        raise ModelResponseError(f"model tool call is not valid JSON: {exc}") from exc
-    if not isinstance(payload, dict) or set(payload) != {"name", "arguments"}:
-        raise ModelResponseError("model tool call must contain only name and arguments")
-    if payload.get("name") != "computer_use":
-        raise ModelResponseError("model tool call must invoke computer_use")
-    arguments = payload.get("arguments")
-    if not isinstance(arguments, dict) or set(arguments) != {"action", "coordinate"}:
-        raise ModelResponseError("computer_use arguments must contain only action and coordinate")
-    action = arguments.get("action")
-    coordinate = arguments.get("coordinate")
-    if action not in ("mouse_move", "left_click", "right_click", "double_click"):
-        raise ModelResponseError(f"unsupported computer_use action: {action!r}")
+) -> tuple[float, float]:
     if not isinstance(coordinate, list) or len(coordinate) != 2:
         raise ModelResponseError("computer_use coordinate must be a two-element list")
     x_px, y_px = coordinate
@@ -187,36 +169,222 @@ def _parse_jedi_tool_call(
         raise ModelResponseError("computer_use coordinate values must be finite numbers")
     if not (0 <= x_px <= width and 0 <= y_px <= height):
         raise ModelResponseError(f"computer_use coordinate out of bounds for {width}x{height}")
-    fields: dict[str, Any] = {
-        "x": float(x_px) / width,
-        "y": float(y_px) / height,
-    }
-    if action == "mouse_move":
-        fields["action"] = "move"
-    else:
-        fields["action"] = "click"
-        if action == "left_click":
-            fields["button"] = "left"
-            fields["count"] = 1
-        elif action == "right_click":
-            fields["button"] = "right"
-            fields["count"] = 1
-        else:
-            fields["button"] = "left"
-            fields["count"] = 2
-    try:
-        return ActionProposal.model_validate(
-            {
-                "v": 1,
-                "id": f"jedi-{uuid.uuid4().hex}",
-                "target": target.model_dump(),
-                "effect": "unknown",
-                "timeout_ms": _JEDI_TIMEOUT_MS,
-                **fields,
+    return float(x_px) / width, float(y_px) / height
+
+
+def _parse_jedi_tool_calls(
+    content: str,
+    *,
+    target: Target,
+    width: int,
+    height: int,
+    max_actions: int,
+) -> list[ActionProposal]:
+    """Parse a bounded Jedi <tool_call> action plan into strict proposals.
+
+    Every block is validated strictly before any action can execute. Native
+    pointer actions, typing, key chords, wheel scroll and drag (with an
+    explicit start or the previous pointer position) are mapped to the strict
+    normalized action schema.
+    """
+
+    matches = _JEDI_TOOL_CALL_RE.findall(content)
+    if (
+        not matches
+        or content.count("<tool_call>") != len(matches)
+        or content.count("</tool_call>") != len(matches)
+    ):
+        raise ModelResponseError("model response must contain a <tool_call> block")
+    if max_actions == 1 and len(matches) != 1:
+        raise ModelResponseError("model response must contain exactly one <tool_call> block")
+    if len(matches) > max_actions:
+        raise ModelResponseError(f"model response exceeds {max_actions} tool calls")
+    outside = _JEDI_TOOL_CALL_RE.sub("", content).strip()
+    if outside:
+        raise ModelResponseError("model response contains text outside tool calls")
+    proposals: list[ActionProposal] = []
+    last_point: tuple[float, float] | None = None
+    for match in matches:
+        try:
+            payload = json.loads(match.strip())
+        except ValueError as exc:
+            raise ModelResponseError(f"model tool call is not valid JSON: {exc}") from exc
+        if not isinstance(payload, dict) or set(payload) != {"name", "arguments"}:
+            raise ModelResponseError("model tool call must contain only name and arguments")
+        if payload.get("name") != "computer_use":
+            raise ModelResponseError("model tool call must invoke computer_use")
+        arguments = payload.get("arguments")
+        if not isinstance(arguments, dict):
+            raise ModelResponseError("computer_use arguments must be an object")
+        action = arguments.get("action")
+        if not isinstance(action, str):
+            raise ModelResponseError("computer_use action must be a string")
+        fields: dict[str, Any] = {}
+        if action in ("mouse_move", "left_click", "right_click", "double_click", "middle_click"):
+            if set(arguments) != {"action", "coordinate"}:
+                raise ModelResponseError(
+                    "computer_use pointer arguments must contain only action and coordinate"
+                )
+            x, y = _jedi_point(arguments.get("coordinate"), width=width, height=height)
+            last_point = (x, y)
+            fields = {"x": x, "y": y}
+            if action == "mouse_move":
+                fields["action"] = "move"
+            else:
+                fields["action"] = "click"
+                if action == "left_click":
+                    fields["button"] = "left"
+                    fields["count"] = 1
+                elif action == "right_click":
+                    fields["button"] = "right"
+                    fields["count"] = 1
+                elif action == "middle_click":
+                    fields["button"] = "middle"
+                    fields["count"] = 1
+                else:
+                    fields["button"] = "left"
+                    fields["count"] = 2
+        elif action == "type":
+            if set(arguments) != {"action", "text"}:
+                raise ModelResponseError("type arguments must contain only action and text")
+            text = arguments.get("text")
+            if not isinstance(text, str) or not text.strip() or len(text) > MAX_TEXT_CHARS:
+                raise ModelResponseError("type text must be a non-empty bounded string")
+            fields = {"action": "type", "text": text}
+        elif action == "key":
+            if set(arguments) != {"action", "keys"}:
+                raise ModelResponseError("key arguments must contain only action and keys")
+            keys = arguments.get("keys")
+            if (
+                not isinstance(keys, list)
+                or not keys
+                or len(keys) > 8
+                or any(not isinstance(key, str) or not key.strip() for key in keys)
+            ):
+                raise ModelResponseError("key keys must be a bounded non-empty string list")
+            fields = {"action": "key", "keys": list(keys)}
+        elif action in ("scroll", "vscroll", "hscroll"):
+            if set(arguments) not in (
+                {"action", "pixels"},
+                {"action", "pixels", "coordinate"},
+            ):
+                raise ModelResponseError(
+                    "scroll arguments must contain action, pixels, optional coordinate"
+                )
+            pixels = arguments.get("pixels")
+            if (
+                isinstance(pixels, bool)
+                or not isinstance(pixels, (int, float))
+                or not math.isfinite(pixels)
+                or pixels == 0
+            ):
+                raise ModelResponseError("scroll pixels must be a finite non-zero number")
+            if "coordinate" in arguments:
+                coordinate = arguments.get("coordinate")
+                if coordinate is None:
+                    raise ModelResponseError("computer_use coordinate must be a two-element list")
+                x, y = _jedi_point(coordinate, width=width, height=height)
+            elif last_point is not None:
+                x, y = last_point
+            else:
+                raise ModelResponseError("scroll requires a coordinate or prior pointer position")
+            last_point = (x, y)
+            magnitude = abs(float(pixels)) / _JEDI_SCROLL_PIXELS_PER_NOTCH
+            magnitude = min(_JEDI_MAX_SCROLL_NOTCHES, max(1.0, magnitude))
+            delta = math.copysign(magnitude, float(pixels))
+            if action == "hscroll":
+                fields = {"action": "scroll", "x": x, "y": y, "dx": delta, "dy": 0.0}
+            else:
+                # Jedi defines positive pixels as scroll up and negative as scroll down,
+                # whereas skynetd/Wayland wl_pointer::axis uses dy > 0 for down.
+                fields = {"action": "scroll", "x": x, "y": y, "dx": 0.0, "dy": -delta}
+        elif action == "left_click_drag":
+            allowed = {"action", "coordinate", "start_coordinate", "from_coordinate"}
+            if set(arguments) - allowed or "coordinate" not in arguments:
+                raise ModelResponseError(
+                    "left_click_drag arguments must contain action and coordinate"
+                )
+            if "start_coordinate" in arguments and "from_coordinate" in arguments:
+                raise ModelResponseError(
+                    "left_click_drag accepts only one of start_coordinate or from_coordinate"
+                )
+            end_x, end_y = _jedi_point(arguments.get("coordinate"), width=width, height=height)
+            if "start_coordinate" in arguments or "from_coordinate" in arguments:
+                start_raw = arguments.get("start_coordinate", arguments.get("from_coordinate"))
+                start_x, start_y = _jedi_point(start_raw, width=width, height=height)
+            elif last_point is not None:
+                start_x, start_y = last_point
+            else:
+                raise ModelResponseError(
+                    "left_click_drag requires start_coordinate or prior pointer position"
+                )
+            last_point = (end_x, end_y)
+            fields = {
+                "action": "drag",
+                "from": {"x": start_x, "y": start_y},
+                "to": {"x": end_x, "y": end_y},
+                "duration_ms": 300,
             }
-        )
-    except (ValidationError, ValueError) as exc:
-        raise ModelResponseError(f"model response is not a valid ActionProposal: {exc}") from exc
+        elif action == "wait":
+            if set(arguments) != {"action", "time"}:
+                raise ModelResponseError("wait arguments must contain only action and time")
+            wait_time = arguments.get("time")
+            if (
+                isinstance(wait_time, bool)
+                or not isinstance(wait_time, (int, float))
+                or not math.isfinite(wait_time)
+                or not 0.0 <= float(wait_time) <= MAX_WAIT_MS / 1000.0
+            ):
+                raise ModelResponseError("wait time must be a finite number within 0..5 seconds")
+            fields = {"action": "wait", "ms": round(float(wait_time) * 1000.0)}
+        elif action == "terminate":
+            if set(arguments) != {"action", "status"}:
+                raise ModelResponseError("terminate arguments must contain only action and status")
+            if arguments.get("status") not in ("success", "failure"):
+                raise ModelResponseError("terminate status must be 'success' or 'failure'")
+            # Jedi emits a terminal marker after the plan; it carries no action
+            # to execute in the strict SkyNet action schema.
+            continue
+        else:
+            raise ModelResponseError(f"unsupported computer_use action: {action!r}")
+        try:
+            proposals.append(
+                ActionProposal.model_validate(
+                    {
+                        "v": 1,
+                        "id": f"jedi-{uuid.uuid4().hex}",
+                        "target": target.model_dump(),
+                        "effect": "unknown",
+                        "timeout_ms": _JEDI_TIMEOUT_MS,
+                        **fields,
+                    }
+                )
+            )
+        except (ValidationError, ValueError) as exc:
+            raise ModelResponseError(
+                f"model response is not a valid ActionProposal: {exc}"
+            ) from exc
+    if not proposals:
+        raise ModelResponseError("model plan contains no executable actions")
+    return proposals
+
+
+def _parse_jedi_tool_call(
+    content: str,
+    *,
+    target: Target,
+    width: int,
+    height: int,
+) -> ActionProposal:
+    """Convert one Jedi <tool_call> pixel coordinate into a strict ActionProposal."""
+
+    return _parse_jedi_tool_calls(
+        content,
+        target=target,
+        width=width,
+        height=height,
+        max_actions=1,
+    )[0]
 
 
 @dataclass(frozen=True)
@@ -430,6 +598,9 @@ class VLMClient:
         instruction: str,
         history: Sequence[dict[str, Any]],
         schema: dict[str, Any],
+        *,
+        plan_mode: bool = False,
+        max_actions: int = MAX_PLAN_ACTIONS,
     ) -> _BuiltRequest:
         if not isinstance(observation, dict):
             raise ModelRequestError("observation must be an object")
@@ -501,7 +672,12 @@ class VLMClient:
                 image_max_tokens=self._image_max_tokens,
             )
             encoded_image = base64.b64encode(resized_bytes).decode("ascii")
-            system_text = jedi_system_prompt(width, height)
+            system_text = jedi_system_prompt(
+                width,
+                height,
+                plan_mode=plan_mode,
+                max_actions=max_actions,
+            )
             try:
                 user_text = provenance_user_prompt(
                     metadata=metadata_json,
@@ -586,18 +762,11 @@ class VLMClient:
             },
         )
 
-    async def propose(
+    async def _complete_content(
         self,
-        observation: dict[str, Any],
-        instruction: str,
-        history: Sequence[dict[str, Any]],
-        schema: dict[str, Any],
-        *,
-        cancel: asyncio.Event | None = None,
-    ) -> ActionProposal:
-        """Request one schema-constrained action proposal over the UDS transport."""
-
-        built = self._build_request(observation, instruction, history, schema)
+        built: _BuiltRequest,
+        cancel: asyncio.Event | None,
+    ) -> str:
         try:
             status, body = await _await_cancellable(
                 self._request_bounded(built.payload),
@@ -642,6 +811,21 @@ class VLMClient:
         content = choice_message.get("content")
         if not isinstance(content, str) or not content.strip():
             raise ModelResponseError("model response content is empty")
+        return content
+
+    async def propose(
+        self,
+        observation: dict[str, Any],
+        instruction: str,
+        history: Sequence[dict[str, Any]],
+        schema: dict[str, Any],
+        *,
+        cancel: asyncio.Event | None = None,
+    ) -> ActionProposal:
+        """Request one schema-constrained action proposal over the UDS transport."""
+
+        built = self._build_request(observation, instruction, history, schema)
+        content = await self._complete_content(built, cancel)
         if self._prompt_convention == JEDI_PROMPT_CONVENTION:
             if built.jedi_target is None:
                 raise ModelResponseError("model request missing typed target context")
@@ -653,6 +837,46 @@ class VLMClient:
             )
         try:
             return ActionProposal.model_validate_json(content)
+        except (ValidationError, ValueError) as exc:
+            raise ModelResponseError(
+                f"model response is not a valid ActionProposal: {exc}"
+            ) from exc
+
+    async def propose_plan(
+        self,
+        observation: dict[str, Any],
+        instruction: str,
+        history: Sequence[dict[str, Any]],
+        schema: dict[str, Any],
+        *,
+        cancel: asyncio.Event | None = None,
+        max_actions: int = MAX_PLAN_ACTIONS,
+    ) -> list[ActionProposal]:
+        """Request a bounded ordered action plan over the UDS transport."""
+
+        if type(max_actions) is not int or not 1 <= max_actions <= MAX_PLAN_ACTIONS:
+            raise ModelRequestError(f"max_actions must be between 1 and {MAX_PLAN_ACTIONS}")
+        built = self._build_request(
+            observation,
+            instruction,
+            history,
+            schema,
+            plan_mode=True,
+            max_actions=max_actions,
+        )
+        content = await self._complete_content(built, cancel)
+        if self._prompt_convention == JEDI_PROMPT_CONVENTION:
+            if built.jedi_target is None:
+                raise ModelResponseError("model request missing typed target context")
+            return _parse_jedi_tool_calls(
+                content,
+                target=built.jedi_target,
+                width=built.jedi_width,
+                height=built.jedi_height,
+                max_actions=max_actions,
+            )
+        try:
+            return [ActionProposal.model_validate_json(content)]
         except (ValidationError, ValueError) as exc:
             raise ModelResponseError(
                 f"model response is not a valid ActionProposal: {exc}"

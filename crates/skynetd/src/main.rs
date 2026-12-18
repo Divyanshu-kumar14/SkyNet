@@ -628,6 +628,9 @@ fn resolve_target(options: &ServeOptions, context: &HyprlandContext) -> Result<T
 fn run_serve(options: ServeOptions) -> Result<(), String> {
     install_panic_flag();
     install_signal_handlers()?;
+    skynetd::wayland::probe()
+        .and_then(|capabilities| capabilities.require_native_input())
+        .map_err(|error| format!("native input capability gate failed: {error}"))?;
     let context = HyprlandContext::from_env().map_err(|error| error.to_string())?;
     let target = resolve_target(&options, &context)?;
     let capture = WaylandServiceCapture::connect(context.clone())
