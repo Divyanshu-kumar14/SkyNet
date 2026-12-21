@@ -24,7 +24,12 @@ from skynet_agent.decide import (
     await_model_plan_cancellable,
 )
 from skynet_agent.models.base import ModelCancelledError, ModelError
-from skynet_agent.observe import ImageBuffer, ObservationPacket, extract_observation_target
+from skynet_agent.observe import (
+    MAX_OBSERVATION_HISTORY_ITEMS,
+    ImageBuffer,
+    ObservationPacket,
+    extract_observation_target,
+)
 from skynet_agent.router import Router
 from skynet_agent.verify import (
     ActionReceipt,
@@ -66,6 +71,8 @@ class _LoopStopped(RuntimeError):
 
 
 _MUTATING_PLAN_ACTIONS = frozenset({"click", "drag", "type", "key", "scroll"})
+_NON_SPATIAL_PLAN_ACTIONS = frozenset({"type", "key", "wait"})
+_PLAN_MAX_ACTIONS = 2
 
 
 def _run_awaitable(awaitable: Any) -> Any:
@@ -105,6 +112,8 @@ class VisualLoop:
         audit: Any | None = None,
         session_id: str = "sess_local",
         max_retries: int = 1,
+        max_steps: int = 12,
+        max_seconds: int = 300,
         fixture_state_provider: Callable[[], Any] | None = None,
         state_callback: Callable[[str], None] | None = None,
         stop_event: threading.Event | None = None,
@@ -112,6 +121,10 @@ class VisualLoop:
     ) -> None:
         if type(max_retries) is not int or max_retries < 0:
             raise ValueError("max_retries must be a non-negative integer")
+        if type(max_steps) is not int or not 1 <= max_steps <= 12:
+            raise ValueError("max_steps must be between 1 and 12")
+        if type(max_seconds) is not int or not 1 <= max_seconds <= 300:
+            raise ValueError("max_seconds must be between 1 and 300")
         self._observer = observer
         self._model = model
         self._daemon = daemon
@@ -120,6 +133,8 @@ class VisualLoop:
         self._audit = audit
         self._session_id = session_id
         self._max_retries = max_retries
+        self._max_steps = max_steps
+        self._max_seconds = max_seconds
         self._fixture_state_provider = fixture_state_provider
         self._state_callback = state_callback
         self._stop_event = stop_event if stop_event is not None else threading.Event()
@@ -214,6 +229,7 @@ class VisualLoop:
                 self._model,
                 prepared,
                 stop_event=self._stop_event,
+                max_actions=_PLAN_MAX_ACTIONS,
             )
 
         try:
@@ -471,14 +487,37 @@ class VisualLoop:
         else:
             expected_list = tuple(expects)
 
-        history: list[dict[str, Any]] = [dict(entry) for entry in (action_history or ())]
-        attempts = self._max_retries + 1
+        reset_pointer = getattr(self._model, "reset_jedi_pointer", None)
+        if callable(reset_pointer):
+            reset_pointer()
+        history: list[dict[str, Any]] = [dict(entry) for entry in (action_history or ())][
+            -MAX_OBSERVATION_HISTORY_ITEMS:
+        ]
         model_calls = 0
         executed_actions = 0
+        error_retries = 0
+        stale_retries = 0
         approvals = 0
         current_observation: ObservationPacket | None = None
+        route_kind = "visual"
+        baseline_seeded = False
+        prior_satisfied: set[str] = set()
 
-        for attempt in range(attempts):
+        for step in range(self._max_steps):
+            attempt = error_retries
+            if time.monotonic() - started >= self._max_seconds:
+                return LoopResult(
+                    ok=False,
+                    model_calls=model_calls,
+                    executed_actions=executed_actions,
+                    retries=error_retries,
+                    route_kind=route_kind,
+                    error="time budget exhausted",
+                    needs_user=True,
+                    ask_user=True,
+                    approvals=approvals,
+                    latency_ms=self._elapsed_ms(started),
+                )
             if self._stopped():
                 return LoopResult(
                     ok=False,
@@ -524,6 +563,7 @@ class VisualLoop:
 
             self._call_state("proposing")
             route_kind = "visual"
+            recovered_stale = False
             decision_meta: dict[str, Any] = {}
             plan: list[ActionProposal] = []
             if self._router is not None:
@@ -599,7 +639,8 @@ class VisualLoop:
                             error="stopped during inference",
                             latency_ms=self._elapsed_ms(started),
                         )
-                    if attempt < self._max_retries:
+                    if error_retries < self._max_retries and step + 1 < self._max_steps:
+                        error_retries += 1
                         self._release(packet)
                         try:
                             current_observation = self._observer.fresh(packet)
@@ -608,7 +649,7 @@ class VisualLoop:
                                 ok=False,
                                 model_calls=model_calls,
                                 executed_actions=executed_actions,
-                                retries=max(0, attempt),
+                                retries=error_retries,
                                 route_kind=route_kind,
                                 error=f"fresh_observation_failed: {fresh_exc}",
                                 latency_ms=self._elapsed_ms(started),
@@ -640,8 +681,33 @@ class VisualLoop:
                 )
 
             task_mode = bool(expected_list)
+            if not baseline_seeded and task_mode:
+                baseline_seeded = True
+                baseline_expects = tuple(
+                    expect for expect in expected_list if not isinstance(expect, FrameStable)
+                )
+                if baseline_expects:
+                    baseline_receipt = ActionReceipt(
+                        action_id="baseline",
+                        action="wait",
+                        effect="unknown",
+                        observation_seq=packet.target.observation_seq,
+                        target=packet.target,
+                        daemon_result={"decision": "allow", "executed": True},
+                        before_image=packet.image,
+                        approval=False,
+                        manual_rescue=False,
+                        expects=baseline_expects,
+                    )
+                    baseline_check = Verifier().check(
+                        baseline_receipt,
+                        packet,
+                        self._fixture_state(),
+                    )
+                    prior_satisfied.update(baseline_check.predicates)
             plan_failure: Mismatch | Unknown | None = None
             last_result_map: dict[str, Any] = {}
+            made_progress = False
             for plan_index, original_proposal in enumerate(plan):
                 try:
                     proposal = self._rebind_proposal_target(original_proposal, packet.target)
@@ -678,13 +744,76 @@ class VisualLoop:
                         probe,
                         decision_meta,
                     )
+                except StaleObservationError as exc:
+                    same_identity = self._same_target_identity(proposal.target, packet.target)
+                    can_retry = (
+                        same_identity
+                        and stale_retries < self._max_retries
+                        and step + 1 < self._max_steps
+                    )
+                    if can_retry:
+                        released_packet = False
+                        try:
+                            fresh_context = probe()
+                            latest_target = extract_observation_target(fresh_context)
+                        except Exception:
+                            latest_target = None
+                        if latest_target is not None:
+                            latest_raw, _latest_seq = latest_target
+                            same_identity = (
+                                latest_raw.get("kind") == packet.target.kind
+                                and latest_raw.get("address") == packet.target.address
+                                and latest_raw.get("connector") == packet.target.connector
+                            )
+                        else:
+                            same_identity = False
+                        if same_identity:
+                            self._release(packet)
+                            released_packet = True
+                            try:
+                                current_observation = self._observer.capture(
+                                    instruction, [dict(item) for item in history]
+                                )
+                            except Exception as fresh_exc:
+                                return LoopResult(
+                                    ok=False,
+                                    model_calls=model_calls,
+                                    executed_actions=executed_actions,
+                                    retries=error_retries + 1,
+                                    route_kind=route_kind,
+                                    error=f"fresh_observation_failed: {fresh_exc}",
+                                    approvals=approvals,
+                                    latency_ms=self._elapsed_ms(started),
+                                )
+                            if self._same_target_identity(
+                                current_observation.target, proposal.target
+                            ):
+                                stale_retries += 1
+                                recovered_stale = True
+                                break
+                            self._release(current_observation)
+                            current_observation = None
+                        if not released_packet:
+                            self._release(packet)
+                    else:
+                        self._release(packet)
+                    return LoopResult(
+                        ok=False,
+                        model_calls=model_calls,
+                        executed_actions=executed_actions,
+                        retries=error_retries,
+                        route_kind=route_kind,
+                        error=str(exc),
+                        approvals=approvals,
+                        latency_ms=self._elapsed_ms(started),
+                    )
                 except Exception as exc:
                     self._release(packet)
                     return LoopResult(
                         ok=False,
                         model_calls=model_calls,
                         executed_actions=executed_actions,
-                        retries=max(0, attempt),
+                        retries=error_retries,
                         route_kind=route_kind,
                         error=str(exc),
                         approvals=approvals,
@@ -903,6 +1032,7 @@ class VisualLoop:
                         except Exception:
                             pass
                 last_result_map = result_map
+                stale_retries = 0
                 executed_actions += 1
                 if self._stopped():
                     self._release(packet)
@@ -935,6 +1065,10 @@ class VisualLoop:
 
                 reobserve_after_step = self._requires_reobservation(
                     proposal, packet, fresh_observation
+                )
+                after_fixture_state = self._fixture_state()
+                made_progress = made_progress or not self._images_safely_unchanged(
+                    packet.image, fresh_observation.image
                 )
                 if task_mode:
                     action_expects: tuple[Expect, ...] = expected_list
@@ -972,8 +1106,11 @@ class VisualLoop:
                 verification = self._verifier.check(
                     receipt,
                     fresh_observation,
-                    self._fixture_state(),
+                    after_fixture_state,
                 )
+                newly_satisfied = set(verification.predicates) - prior_satisfied
+                prior_satisfied.update(verification.predicates)
+                made_progress = made_progress or bool(newly_satisfied)
                 history.append(
                     self._history_entry(
                         proposal,
@@ -1013,16 +1150,38 @@ class VisualLoop:
                         },
                     )
                 plan_failure = verification
-                if not task_mode or reobserve_after_step or plan_index + 1 >= len(plan):
+                if not task_mode or plan_index + 1 >= len(plan):
+                    break
+                if reobserve_after_step:
+                    next_proposal = plan[plan_index + 1]
+                    if (
+                        next_proposal.action in _NON_SPATIAL_PLAN_ACTIONS
+                        and self._same_target_identity(
+                            next_proposal.target, fresh_observation.target
+                        )
+                    ):
+                        # Re-observe and rebind non-spatial follow-ups after a
+                        # fresh frame; spatial actions still require re-proposal.
+                        continue
                     break
 
+            if recovered_stale:
+                continue
             verification_name = "mismatch" if isinstance(plan_failure, Mismatch) else "unknown"
             final_reason = (
                 plan_failure.reason
                 if plan_failure is not None
                 else "plan ended without a verifiable expectation"
             )
-            if attempt < self._max_retries:
+            if plan_failure is None or made_progress:
+                error_retries = 0
+                current_observation = packet
+                continue
+            if error_retries < self._max_retries:
+                if step + 1 >= self._max_steps:
+                    self._release(packet)
+                    break
+                error_retries += 1
                 current_observation = packet
                 continue
             self._release(packet)
@@ -1054,8 +1213,9 @@ class VisualLoop:
             ok=False,
             model_calls=model_calls,
             executed_actions=executed_actions,
-            retries=max(0, attempts - 1),
-            error="loop exhausted attempts",
+            retries=error_retries,
+            route_kind=route_kind,
+            error="step budget exhausted",
             needs_user=True,
             ask_user=True,
             approvals=approvals,

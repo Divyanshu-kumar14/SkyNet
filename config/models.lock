@@ -14,7 +14,7 @@ models:
     runtime: llama.cpp
     runtime_version: v1.2.0@7b923e60af99239b876f33c192b736623ab573cf
     context: 8192
-    image_max_tokens: 1280
+    image_max_tokens: 704
     ngl: 99
     max_output_tokens: 120
     prompt_convention: jedi-3b-1080p

@@ -238,6 +238,8 @@ class ImageBuffer:
 
         if (self.width, self.height) != (other.width, other.height):
             return False
+        if self.format == other.format and self.stride == other.stride and self.data == other.data:
+            return True
         return self._to_pil().convert("RGB").tobytes() == other._to_pil().convert("RGB").tobytes()
 
 

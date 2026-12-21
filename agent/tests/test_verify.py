@@ -143,6 +143,55 @@ def test_fixture_state_requires_fresh_fixture_state() -> None:
     )
 
 
+def test_fixture_state_reports_partially_satisfied_predicates_on_mismatch() -> None:
+    result = Verifier().check(
+        receipt(
+            expects=(
+                FixtureState(
+                    {"fields": {"Subject": "Quarterly update", "Body": "All systems nominal."}}
+                ),
+            )
+        ),
+        observation(),
+        {"fields": {"Subject": "Quarterly update", "Body": ""}},
+    )
+    assert isinstance(result, Mismatch)
+    assert result.predicates == ("fixture_state.fields.Subject",)
+    assert "Body" in result.reason
+
+
+def test_fixture_state_bool_and_int_do_not_match_each_other() -> None:
+    result = Verifier().check(
+        receipt(expects=(FixtureState({"compose_open": True}),)),
+        observation(),
+        {"compose_open": 1},
+    )
+    assert isinstance(result, Mismatch)
+    assert result.predicates == ()
+
+    result = Verifier().check(
+        receipt(expects=(FixtureState({"slider": 1}),)),
+        observation(),
+        {"slider": True},
+    )
+    assert isinstance(result, Mismatch)
+    assert result.predicates == ()
+
+
+def test_fixture_state_reports_satisfied_approx_leaf_on_other_mismatch() -> None:
+    result = Verifier().check(
+        receipt(
+            expects=(
+                FixtureState({"slider": {"approx": 70, "tolerance": 3}, "selected": "item-7"}),
+            )
+        ),
+        observation(),
+        {"slider": 72, "selected": ""},
+    )
+    assert isinstance(result, Mismatch)
+    assert result.predicates == ("fixture_state.slider",)
+
+
 def test_missing_data_is_unknown_not_verified() -> None:
     # Missing active context cannot prove a window predicate.
     obs = observation()

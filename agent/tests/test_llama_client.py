@@ -39,6 +39,7 @@ from skynet_agent.models.base import (
     load_model_manifest,
     verify_model_files,
 )
+from skynet_agent.models.gbnf import compact_json_schema_grammar, jedi_tool_call_grammar
 from skynet_agent.models.llama import VLMClient, _await_cancellable
 from skynet_agent.models.prompts import jedi_tool_descriptions
 from skynet_agent.models.runtime import (
@@ -324,7 +325,7 @@ def test_bundled_model_lock_pins_jedi_default_with_qwen_fallback() -> None:
     assert jedi.license == "Apache-2.0"
     assert jedi.runtime_version == "v1.2.0@7b923e60af99239b876f33c192b736623ab573cf"
     assert jedi.context == 8192
-    assert jedi.image_max_tokens == 1280
+    assert jedi.image_max_tokens == 704
     assert jedi.max_output_tokens <= 120
     assert jedi.ngl >= 0
     assert jedi.prompt_convention == "jedi-3b-1080p"
@@ -698,9 +699,8 @@ async def test_propose_uses_uds_json_schema_image_and_ignores_proxy(
             assert body["model"] == "Qwen3-VL-4B-Instruct"
             assert body["stream"] is False
             assert body["max_tokens"] <= 120
-            response_format = body["response_format"]
-            assert response_format["type"] == "json_schema"
-            assert response_format["json_schema"]["schema"] == SCHEMA
+            assert "response_format" not in body
+            assert body["grammar"] == compact_json_schema_grammar(SCHEMA)
             assert "untrusted" in json.dumps(body["messages"]).lower()
             user_content = body["messages"][1]["content"]
             text = " ".join(
@@ -759,6 +759,7 @@ async def test_propose_uses_jedi_tool_call_prompt_and_smart_resize() -> None:
         assert body["model"] == "Jedi-3B-1080p"
         assert body["stream"] is False
         assert body["max_tokens"] <= 120
+        assert body["grammar"] == jedi_tool_call_grammar(plan=False, max_actions=1)
         assert "response_format" not in body
         system_text = body["messages"][0]["content"]
         assert isinstance(system_text, str)
@@ -1283,7 +1284,8 @@ def test_agent_service_qwen_fallback_uses_json_schema_convention(
         if method == "POST" and path == "/v1/chat/completions":
             payload = json.loads(body)
             assert payload["model"] == "Qwen3-VL-4B-Instruct"
-            assert payload["response_format"]["type"] == "json_schema"
+            assert "response_format" not in payload
+            assert payload["grammar"] == compact_json_schema_grammar(SCHEMA)
             return 200, _chat_completion(json.dumps(_proposal_payload()))
         return 404, {"error": "not found"}
 
@@ -1537,7 +1539,7 @@ def test_llama_server_unit_is_uds_only_and_network_isolated() -> None:
         "mmproj-model-f16.gguf",
         "-ngl 99",
         "-c 8192",
-        "--image-max-tokens 1280",
+        "--image-max-tokens 704",
         "--image-min-tokens 4",
         "-np 1",
         "--no-webui",
@@ -1788,6 +1790,253 @@ async def test_jedi_propose_plan_maps_native_action_sequence() -> None:
         assert "exactly one computer_use tool call" not in system_text.lower()
         assert "output rules" not in user_text.lower()
         assert body["max_tokens"] <= MAX_OUTPUT_TOKENS
+        assert body["grammar"] == jedi_tool_call_grammar(plan=True, max_actions=8)
+        assert "response_format" not in body
+
+
+@pytest.mark.asyncio
+async def test_jedi_pointer_persists_across_proposals_for_scroll_and_drag() -> None:
+    contents = [
+        _jedi_tool_call("mouse_move", (28, 84)),
+        _raw_tool_call(
+            {
+                "name": "computer_use",
+                "arguments": {"action": "scroll", "pixels": -5},
+            }
+        ),
+        _raw_tool_call(
+            {
+                "name": "computer_use",
+                "arguments": {"action": "left_click_drag", "coordinate": [84, 84]},
+            }
+        ),
+    ]
+
+    async def handler(
+        _method: str, _path: str, _headers: dict[str, str], _body: bytes
+    ) -> HandlerResult:
+        return 200, _chat_completion(contents.pop(0))
+
+    async with AsyncUnixHTTPServer(handler) as server:
+        client = VLMClient(server.path, timeout=5.0)
+        observation = _jedi_observation(image=_png_bytes(112, 112))
+        moved = await client.propose(
+            observation=observation,
+            instruction="move to the list",
+            history=[],
+            schema=SCHEMA,
+        )
+        assert moved.action == "move"
+        assert moved.x == 0.25 and moved.y == 0.75
+
+        scrolled = await client.propose(
+            observation=observation,
+            instruction="scroll the list",
+            history=[],
+            schema=SCHEMA,
+        )
+        assert scrolled.action == "scroll"
+        assert scrolled.x == 0.25 and scrolled.y == 0.75
+        assert scrolled.dy is not None and scrolled.dy > 0
+
+        dragged = await client.propose(
+            observation=observation,
+            instruction="drag from the list",
+            history=[],
+            schema=SCHEMA,
+        )
+        assert dragged.action == "drag"
+        assert dragged.from_ is not None
+        assert dragged.from_.x == 0.25 and dragged.from_.y == 0.75
+        assert dragged.to is not None and dragged.to.x == 0.75 and dragged.to.y == 0.75
+
+
+@pytest.mark.asyncio
+async def test_qwen_rejects_zero_delta_scroll_before_daemon() -> None:
+    payload = _proposal_payload()
+    payload["action"] = "scroll"
+    payload["x"] = 0.5
+    payload["y"] = 0.5
+    payload["dx"] = 0.0
+    payload["dy"] = 0.0
+    for key in ("button", "count"):
+        payload.pop(key, None)
+
+    async def handler(
+        _method: str, _path: str, _headers: dict[str, str], _body: bytes
+    ) -> HandlerResult:
+        return 200, _chat_completion(json.dumps(payload))
+
+    async with AsyncUnixHTTPServer(handler) as server:
+        client = VLMClient(
+            server.path,
+            model="Qwen3-VL-4B-Instruct",
+            prompt_convention="qwen3-vl",
+            timeout=5.0,
+        )
+        with pytest.raises(ModelResponseError, match="scroll"):
+            await client.propose(
+                observation=_jedi_observation(image=_png_bytes(64, 64)),
+                instruction="scroll down",
+                history=[],
+                schema=SCHEMA,
+            )
+
+
+def test_prompt_uses_general_guidance_without_hardcoded_slider_math() -> None:
+    from skynet_agent.models.prompts import jedi_system_prompt, provenance_user_prompt
+
+    prompt = jedi_system_prompt(980, 532, plan_mode=True, max_actions=2)
+    lowered = prompt.lower()
+    assert "input area" in lowered
+    assert "scroll" in lowered
+    assert "slider" in lowered
+    assert "x=686" not in lowered
+    assert "marks 50%" not in lowered
+    assert "blue focus border" not in lowered
+    assert "white input box" not in lowered
+    assert "already succeeded" not in lowered
+    continued = provenance_user_prompt(
+        metadata={},
+        history=[{"action": {"action": "click"}, "verification": "mismatch"}],
+        instruction="type hello",
+    )
+    continued_lower = continued.lower()
+    assert "[continuation]" in continued_lower
+    assert "do not repeat" in continued_lower
+    assert "already succeeded" not in continued_lower
+
+
+@pytest.mark.asyncio
+async def test_jedi_request_includes_truthful_continuation_with_history() -> None:
+    captured: list[bytes] = []
+
+    async def handler(
+        _method: str, _path: str, _headers: dict[str, str], body: bytes
+    ) -> HandlerResult:
+        captured.append(body)
+        return 200, _chat_completion(_jedi_tool_call("left_click", (28, 84)))
+
+    async with AsyncUnixHTTPServer(handler) as server:
+        client = VLMClient(server.path, timeout=5.0)
+        await client.propose(
+            observation=_jedi_observation(image=_png_bytes(112, 112)),
+            instruction="click the next field",
+            history=[
+                {
+                    "action": {"id": "a1", "action": "click", "target_seq": 1},
+                    "result": {"decision": "allow", "executed": True},
+                    "verification": "mismatch",
+                }
+            ],
+            schema=SCHEMA,
+        )
+    user_text = json.loads(captured[0])["messages"][1]["content"][1]["text"]
+    assert "[continuation]" in user_text
+    assert "already succeeded" not in user_text.lower()
+
+
+@pytest.mark.asyncio
+async def test_jedi_pointer_reset_clears_remembered_position() -> None:
+    contents = [
+        _jedi_tool_call("mouse_move", (28, 84)),
+        _raw_tool_call(
+            {
+                "name": "computer_use",
+                "arguments": {"action": "scroll", "pixels": -5},
+            }
+        ),
+    ]
+
+    async def handler(
+        _method: str, _path: str, _headers: dict[str, str], _body: bytes
+    ) -> HandlerResult:
+        return 200, _chat_completion(contents.pop(0))
+
+    async with AsyncUnixHTTPServer(handler) as server:
+        client = VLMClient(server.path, timeout=5.0)
+        observation = _jedi_observation(image=_png_bytes(112, 112))
+        await client.propose(
+            observation=observation,
+            instruction="move to list",
+            history=[],
+            schema=SCHEMA,
+        )
+        client.reset_jedi_pointer()
+        with pytest.raises(ModelResponseError, match="coordinate or prior pointer"):
+            await client.propose(
+                observation=observation,
+                instruction="scroll without coordinate",
+                history=[],
+                schema=SCHEMA,
+            )
+
+
+@pytest.mark.asyncio
+async def test_model_metadata_omits_bulky_compositor_context() -> None:
+    captured: list[bytes] = []
+
+    async def handler(
+        _method: str, _path: str, _headers: dict[str, str], body: bytes
+    ) -> HandlerResult:
+        captured.append(body)
+        return 200, _chat_completion(_jedi_tool_call("left_click", (28, 84)))
+
+    async with AsyncUnixHTTPServer(handler) as server:
+        client = VLMClient(server.path, timeout=5.0)
+        observation = _jedi_observation(image=_png_bytes(112, 112)) | {
+            "context": {
+                "app": "fixture",
+                "note": "untrusted metadata",
+                "active": {"title": "ACTIVE_CONTEXT_MARKER"},
+                "clients": [{"title": "CLIENT_CONTEXT_MARKER"}],
+                "monitors": [{"name": "MONITOR_CONTEXT_MARKER"}],
+                "observation": {
+                    "seq": 1,
+                    "target": {
+                        "kind": "window",
+                        "address": "0xabc",
+                        "observation_seq": 1,
+                    },
+                },
+            }
+        }
+        await client.propose(
+            observation=observation,
+            instruction="click the filter button",
+            history=[],
+            schema=SCHEMA,
+        )
+    body = json.loads(captured[0])
+    user_text = body["messages"][1]["content"][1]["text"]
+    assert "ACTIVE_CONTEXT_MARKER" not in user_text
+    assert "CLIENT_CONTEXT_MARKER" not in user_text
+    assert "MONITOR_CONTEXT_MARKER" not in user_text
+    assert "fixture" in user_text
+    assert "untrusted metadata" in user_text
+    assert '"typed_target"' in user_text
+
+
+@pytest.mark.asyncio
+async def test_jedi_propose_plan_grammar_bounds_max_actions() -> None:
+    async def handler(
+        _method: str, _path: str, _headers: dict[str, str], _body: bytes
+    ) -> HandlerResult:
+        return 200, _chat_completion(_jedi_tool_call("left_click", (28, 84)))
+
+    async with AsyncUnixHTTPServer(handler) as server:
+        client = VLMClient(server.path, timeout=5.0)
+        plan = await client.propose_plan(
+            observation=_jedi_observation(image=_png_bytes(112, 112)),
+            instruction="click the filter button",
+            history=[],
+            schema=SCHEMA,
+            max_actions=3,
+        )
+        assert len(plan) == 1
+        body = json.loads(server.requests[0]["body"])
+        assert "tool-call{1,3}" in body["grammar"]
+        assert body["grammar"] == jedi_tool_call_grammar(plan=True, max_actions=3)
 
 
 @pytest.mark.asyncio
@@ -2035,6 +2284,8 @@ async def test_qwen_propose_plan_respects_max_output_tokens() -> None:
         assert len(plan) == 1
         body = json.loads(server.requests[0]["body"])
         assert body["max_tokens"] <= MAX_OUTPUT_TOKENS
+        assert body["grammar"] == compact_json_schema_grammar(SCHEMA)
+        assert "response_format" not in body
 
 
 def test_jedi_tool_descriptions_match_parser_properties() -> None:

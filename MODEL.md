@@ -51,12 +51,12 @@ One `llama-server` for the baseline:
 ```bash
 llama-server -m Jedi-3B-1080p-Q4_K_M.gguf \
   --mmproj mmproj-model-f16.gguf \
-  -ngl 99 -c 8192 --image-max-tokens 1280 --image-min-tokens 4 \
+  -ngl 99 -c 8192 --image-max-tokens 704 --image-min-tokens 4 \
   --host "$XDG_RUNTIME_DIR/skynet/llama.sock"
 ```
 
 - OpenAI-compatible `/v1/chat/completions` over a Unix socket; image encoding at the model boundary, not as a persistent intermediate.
-- Jedi uses its native `<tools>`/`<tool_call>` pixel-coordinate convention; the client smart-resizes to the 1280-token budget and parses one tool call into a strict `ActionProposal` validated against the action schema. The Qwen fallback uses `response_format` JSON Schema; the daemon validates every proposal again.
+- Jedi uses its native `<tools>`/`<tool_call>` pixel-coordinate convention; the client smart-resizes to the 704-token budget and constrains output with compact top-level GBNF before parsing one tool call into a strict `ActionProposal` validated against the action schema. The Qwen fallback compiles the action JSON Schema into compact GBNF and validates the returned proposal; the daemon validates every proposal again.
 - `--no-mmap` only if VRAM paging is a problem; otherwise mmap saves RAM.
 - Health endpoint polled by `skynet doctor`.
 - Start with Instruct rather than Thinking for short action outputs; compare only if task success justifies added latency.
@@ -73,7 +73,7 @@ User message: resized screenshot, then untrusted metadata/history/instruction.
 Return exactly one <tool_call>{"name":"computer_use","arguments":{...}}</tool_call>.
 ```
 
-The client parses the pixel coordinate using the resized dimensions and emits a strict normalized `ActionProposal` bound to the typed observation target (`effect="unknown"`, 1500 ms timeout). The Qwen fallback keeps its JSON-Schema convention: return one JSON proposal matching the schema, with normalized 0..1 coordinates for the supplied observation target. In both cases the instruction is separate from untrusted screen content and the daemon still validates the proposal and target freshness.
+The client parses the pixel coordinate using the resized dimensions and emits a strict normalized `ActionProposal` bound to the typed observation target (`effect="unknown"`, 1500 ms timeout). The Qwen fallback keeps its JSON-Schema convention compiled into compact GBNF: return one compact JSON proposal matching the schema, with normalized 0..1 coordinates for the supplied observation target. In both cases the instruction is separate from untrusted screen content and the daemon still validates the proposal and target freshness.
 
 ### Output rules
 - One action per response; grounding can be a point/box only when that mode wins the benchmark.

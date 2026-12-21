@@ -766,6 +766,26 @@ class AgentService:
                     "message": f"instruction exceeds {MAX_INSTRUCTION_CHARS} characters",
                 },
             }
+        max_steps = payload.get("max_steps", 12)
+        max_seconds = payload.get("max_seconds", 300)
+        if type(max_steps) is not int or not 1 <= max_steps <= 12:
+            return {
+                "id": req_id,
+                "ok": False,
+                "error": {
+                    "code": "invalid_request",
+                    "message": "max_steps must be an integer between 1 and 12",
+                },
+            }
+        if type(max_seconds) is not int or not 1 <= max_seconds <= 300:
+            return {
+                "id": req_id,
+                "ok": False,
+                "error": {
+                    "code": "invalid_request",
+                    "message": "max_seconds must be an integer between 1 and 300",
+                },
+            }
         expects: tuple[Expect, ...] | None = None
         if "expect" in payload or "expects" in payload:
             raw_expects = payload.get("expect", payload.get("expects"))
@@ -819,7 +839,12 @@ class AgentService:
                 }
 
             try:
-                result = session.run_instruction(instruction, expects=expects)
+                result = session.run_instruction(
+                    instruction,
+                    expects=expects,
+                    max_steps=max_steps,
+                    max_seconds=max_seconds,
+                )
             except Exception as exc:
                 self._close_daemon_locked(end_session=False)
                 return {

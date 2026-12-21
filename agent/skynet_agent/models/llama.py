@@ -34,6 +34,7 @@ from skynet_agent.models.base import (
     ModelTimeoutError,
     ModelUnavailableError,
 )
+from skynet_agent.models.gbnf import compact_json_schema_grammar, jedi_tool_call_grammar
 from skynet_agent.models.prompts import (
     JEDI_SYSTEM_TEMPLATE,
     QWEN_SYSTEM_PROMPT,
@@ -172,14 +173,15 @@ def _jedi_point(
     return float(x_px) / width, float(y_px) / height
 
 
-def _parse_jedi_tool_calls(
+def _parse_jedi_tool_calls_with_pointer(
     content: str,
     *,
     target: Target,
     width: int,
     height: int,
     max_actions: int,
-) -> list[ActionProposal]:
+    initial_point: tuple[float, float] | None = None,
+) -> tuple[list[ActionProposal], tuple[float, float] | None]:
     """Parse a bounded Jedi <tool_call> action plan into strict proposals.
 
     Every block is validated strictly before any action can execute. Native
@@ -203,7 +205,7 @@ def _parse_jedi_tool_calls(
     if outside:
         raise ModelResponseError("model response contains text outside tool calls")
     proposals: list[ActionProposal] = []
-    last_point: tuple[float, float] | None = None
+    last_point: tuple[float, float] | None = initial_point
     for match in matches:
         try:
             payload = json.loads(match.strip())
@@ -366,7 +368,24 @@ def _parse_jedi_tool_calls(
             ) from exc
     if not proposals:
         raise ModelResponseError("model plan contains no executable actions")
-    return proposals
+    return proposals, last_point
+
+
+def _parse_jedi_tool_calls(
+    content: str,
+    *,
+    target: Target,
+    width: int,
+    height: int,
+    max_actions: int,
+) -> list[ActionProposal]:
+    return _parse_jedi_tool_calls_with_pointer(
+        content,
+        target=target,
+        width=width,
+        height=height,
+        max_actions=max_actions,
+    )[0]
 
 
 def _parse_jedi_tool_call(
@@ -495,6 +514,8 @@ class VLMClient:
         self._max_response_bytes = int(max_response_bytes)
         self._max_output_tokens = int(max_output_tokens)
         self._image_max_tokens = int(image_max_tokens)
+        self._jedi_pointer: tuple[float, float] | None = None
+        self._jedi_pointer_target: tuple[str, str | None, str | None] | None = None
         if prompt_convention not in PROMPT_CONVENTIONS:
             allowed = ", ".join(sorted(PROMPT_CONVENTIONS))
             raise ValueError(f"prompt_convention must be one of: {allowed}")
@@ -533,6 +554,39 @@ class VLMClient:
     @property
     def socket_path(self) -> Path:
         return self._socket_path
+
+    @staticmethod
+    def _jedi_target_key(target: Target) -> tuple[str, str | None, str | None]:
+        return (target.kind, target.address, target.connector)
+
+    def reset_jedi_pointer(self) -> None:
+        """Clear remembered pointer coordinates between instructions/sessions."""
+
+        self._jedi_pointer = None
+        self._jedi_pointer_target = None
+
+    def _remembered_jedi_pointer(self, target: Target) -> tuple[float, float] | None:
+        if self._jedi_pointer_target != self._jedi_target_key(target):
+            return None
+        return self._jedi_pointer
+
+    def _store_jedi_pointer(
+        self,
+        target: Target,
+        point: tuple[float, float] | None,
+    ) -> None:
+        self._jedi_pointer_target = self._jedi_target_key(target)
+        self._jedi_pointer = point
+
+    @staticmethod
+    def _validate_qwen_proposal(proposal: ActionProposal) -> ActionProposal:
+        if (
+            proposal.action == "scroll"
+            and (proposal.dx or 0.0) == 0.0
+            and (proposal.dy or 0.0) == 0.0
+        ):
+            raise ModelResponseError("scroll requires a non-zero dx or dy")
+        return proposal
 
     def _make_client(self) -> httpx.AsyncClient:
         transport = httpx.AsyncHTTPTransport(
@@ -644,13 +698,40 @@ class VLMClient:
             for key, value in observation.items()
             if key not in {"image", "image_base64", "untrusted_screen", "action_history"}
         }
+        context = metadata.get("context")
+        if isinstance(context, dict):
+            # The raw compositor dump is large and visually noisy for the VLM;
+            # keep only stable observation identity plus caller metadata.
+            metadata["context"] = {
+                key: value
+                for key, value in context.items()
+                if key not in {"active", "clients", "monitors", "source", "observation"}
+            }
         metadata_json = _serialize_bounded(
             metadata,
             label="observation metadata",
             max_bytes=MAX_METADATA_BYTES,
         )
+        model_history: list[dict[str, Any]] = []
+        for entry in history:
+            if self._prompt_convention == JEDI_PROMPT_CONVENTION:
+                action = entry.get("action")
+                compact_action = (
+                    {key: value for key, value in action.items() if key != "parameters"}
+                    if isinstance(action, dict)
+                    else action
+                )
+                model_history.append(
+                    {
+                        "action": compact_action,
+                        "result": entry.get("result"),
+                        "verification": entry.get("verification"),
+                    }
+                )
+            else:
+                model_history.append(entry)
         history_json = _serialize_bounded(
-            list(history),
+            model_history,
             label="history",
             max_bytes=MAX_METADATA_BYTES,
         )
@@ -706,6 +787,10 @@ class VLMClient:
                     "temperature": 0,
                     "max_tokens": self._max_output_tokens,
                     "stream": False,
+                    "grammar": jedi_tool_call_grammar(
+                        plan=plan_mode,
+                        max_actions=max_actions if plan_mode else 1,
+                    ),
                 },
                 jedi_target=target,
                 jedi_width=width,
@@ -732,6 +817,10 @@ class VLMClient:
             )
         except PromptError as exc:
             raise ModelRequestError(str(exc)) from exc
+        try:
+            grammar = compact_json_schema_grammar(schema)
+        except ValueError as exc:
+            raise ModelRequestError(f"schema cannot be constrained with GBNF: {exc}") from exc
         return _BuiltRequest(
             payload={
                 "model": self._model,
@@ -751,14 +840,7 @@ class VLMClient:
                 "temperature": 0,
                 "max_tokens": self._max_output_tokens,
                 "stream": False,
-                "response_format": {
-                    "type": "json_schema",
-                    "json_schema": {
-                        "name": "skynet_action_proposal",
-                        "strict": True,
-                        "schema": schema,
-                    },
-                },
+                "grammar": grammar,
             },
         )
 
@@ -829,14 +911,19 @@ class VLMClient:
         if self._prompt_convention == JEDI_PROMPT_CONVENTION:
             if built.jedi_target is None:
                 raise ModelResponseError("model request missing typed target context")
-            return _parse_jedi_tool_call(
+            proposals, last_point = _parse_jedi_tool_calls_with_pointer(
                 content,
                 target=built.jedi_target,
                 width=built.jedi_width,
                 height=built.jedi_height,
+                max_actions=1,
+                initial_point=self._remembered_jedi_pointer(built.jedi_target),
             )
+            self._store_jedi_pointer(built.jedi_target, last_point)
+            return proposals[0]
         try:
-            return ActionProposal.model_validate_json(content)
+            proposal = ActionProposal.model_validate_json(content)
+            return self._validate_qwen_proposal(proposal)
         except (ValidationError, ValueError) as exc:
             raise ModelResponseError(
                 f"model response is not a valid ActionProposal: {exc}"
@@ -868,15 +955,19 @@ class VLMClient:
         if self._prompt_convention == JEDI_PROMPT_CONVENTION:
             if built.jedi_target is None:
                 raise ModelResponseError("model request missing typed target context")
-            return _parse_jedi_tool_calls(
+            proposals, last_point = _parse_jedi_tool_calls_with_pointer(
                 content,
                 target=built.jedi_target,
                 width=built.jedi_width,
                 height=built.jedi_height,
                 max_actions=max_actions,
+                initial_point=self._remembered_jedi_pointer(built.jedi_target),
             )
+            self._store_jedi_pointer(built.jedi_target, last_point)
+            return proposals
         try:
-            return [ActionProposal.model_validate_json(content)]
+            proposal = ActionProposal.model_validate_json(content)
+            return [self._validate_qwen_proposal(proposal)]
         except (ValidationError, ValueError) as exc:
             raise ModelResponseError(
                 f"model response is not a valid ActionProposal: {exc}"

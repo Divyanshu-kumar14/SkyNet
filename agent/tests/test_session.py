@@ -10,12 +10,14 @@ import threading
 from pathlib import Path
 from typing import Any
 
+from skynet_agent.action import ActionProposal
 from skynet_agent.audit import AgentAudit
 from skynet_agent.cli import main as cli_main
 from skynet_agent.router import Router
 from skynet_agent.service import AgentService
 from skynet_agent.session import AgentSession
 from skynet_agent.transport import JsonlConnection
+from skynet_agent.verify import expects_from_payload
 
 
 class FakeDaemonTransport:
@@ -309,6 +311,92 @@ def test_agent_service_serves_do_and_preempts_concurrent_stop(tmp_path: Path) ->
         service.stop_serving()
         ctrl_srv.close()
         stop_srv.close()
+
+
+def test_visual_session_honors_instruction_step_budget() -> None:
+    class Observer:
+        def capture(self, instruction: str, history: Any) -> Any:
+            from skynet_agent.observe import make_observation_packet
+
+            return make_observation_packet(
+                image=b"not-used",
+                typed_target={"kind": "window", "address": "0xabc", "observation_seq": 1},
+                context={
+                    "observation": {
+                        "target": {
+                            "kind": "window",
+                            "address": "0xabc",
+                            "observation_seq": 1,
+                        },
+                        "seq": 1,
+                    }
+                },
+                user_instruction=instruction,
+            )
+
+        def fresh(self, previous: Any) -> Any:
+            return previous
+
+        def release(self, observation: Any) -> None:
+            pass
+
+    class Model:
+        calls = 0
+
+        async def propose(self, **kwargs: Any) -> Any:
+            self.calls += 1
+            return ActionProposal.model_validate(
+                {
+                    "v": 1,
+                    "id": "click-1",
+                    "action": "click",
+                    "target": {
+                        "kind": "window",
+                        "address": "0xabc",
+                        "observation_seq": 1,
+                    },
+                    "x": 0.5,
+                    "y": 0.5,
+                    "button": "left",
+                    "count": 1,
+                    "effect": "unknown",
+                    "timeout_ms": 1500,
+                }
+            )
+
+    model = Model()
+    daemon = FakeDaemonTransport()
+    daemon.seq = 1
+    session = AgentSession(
+        daemon=daemon,
+        router=Router(),
+        audit=make_audit(Path("/tmp") / "skynet-test-budget-session"),
+        model=model,
+        visual_observer=Observer(),
+        fixture_state_provider=lambda: {"compose_open": True, "selected": ""},
+    )
+    result = session.run_instruction(
+        "impossible",
+        expects=expects_from_payload(
+            {"fixture_state": {"compose_open": True, "selected": "item-7"}}
+        ),
+        max_steps=1,
+    )
+    assert result.ok is False
+    assert "step budget" in (result.error or "")
+    assert model.calls == 1
+
+
+def test_agent_service_rejects_invalid_visual_budgets(tmp_path: Path) -> None:
+    service = AgentService(
+        agent_socket=tmp_path / "agent.sock",
+        control_socket=tmp_path / "control.sock",
+        stop_socket=tmp_path / "stop.sock",
+    )
+    for payload in ({"max_steps": 0}, {"max_steps": 13}, {"max_seconds": 0}):
+        response = service._handle_do("req", {"instruction": "click", **payload})
+        assert response["ok"] is False
+        assert response["error"]["code"] == "invalid_request"
 
 
 def test_session_records_confirmation_pending(tmp_path: Path) -> None:

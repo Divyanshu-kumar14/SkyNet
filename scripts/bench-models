@@ -13,7 +13,6 @@ import asyncio
 import importlib.util
 import json
 import math
-import os
 import subprocess
 import sys
 import time
@@ -81,7 +80,9 @@ def evaluate_primary_gates(report: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _prepare_in_memory(image: Any, *, mode: str, target: dict[str, Any]) -> tuple[Any, dict[str, Any]]:
+def _prepare_in_memory(
+    image: Any, *, mode: str, target: dict[str, Any]
+) -> tuple[Any, dict[str, Any]]:
     """Return an ImageBuffer for one benchmark mode and crop mapping metadata."""
 
     from PIL import Image
@@ -136,16 +137,28 @@ def _prepare_in_memory(image: Any, *, mode: str, target: dict[str, Any]) -> tupl
     }
 
 
+def _resolve_image_max_tokens(manifest: Any, override: int | None) -> int:
+    from skynet_agent.models.base import MAX_IMAGE_TOKENS
+
+    if override is None:
+        return int(manifest.image_max_tokens)
+    if not 1 <= override <= MAX_IMAGE_TOKENS:
+        raise SystemExit(
+            f"bench-models: --image-max-tokens must be between 1 and {MAX_IMAGE_TOKENS}"
+        )
+    return int(override)
+
+
 async def _run_grounding_async(
     *,
     labels: dict[str, Any],
     labels_dir: Path,
     model_socket: Path,
     model_id: str | None,
+    image_max_tokens: int | None = None,
 ) -> dict[str, Any]:
     from PIL import Image
 
-    from skynet_agent.action import Target
     from skynet_agent.models.base import default_model_id, load_action_schema, load_model_manifest
     from skynet_agent.models.llama import VLMClient, model_display_name
     from skynet_agent.observe import make_observation_packet
@@ -153,11 +166,12 @@ async def _run_grounding_async(
     lock_path = ROOT / "config" / "models.lock"
     selected_id = model_id or default_model_id(lock_path)
     manifest = load_model_manifest(lock_path, selected_id)
+    effective_image_max_tokens = _resolve_image_max_tokens(manifest, image_max_tokens)
     client = VLMClient(
         model_socket,
         model=model_display_name(manifest.model_id),
         prompt_convention=manifest.prompt_convention,
-        image_max_tokens=manifest.image_max_tokens,
+        image_max_tokens=effective_image_max_tokens,
         max_output_tokens=manifest.max_output_tokens,
     )
     schema = load_action_schema()
@@ -221,6 +235,7 @@ async def _run_grounding_async(
         "version": 1,
         "model": manifest.model_id,
         "model_display_name": model_display_name(manifest.model_id),
+        "image_max_tokens": effective_image_max_tokens,
         "scope": "model_decision_only_not_full_loop",
         "predictions": predictions,
     }
@@ -260,11 +275,13 @@ def run_grounding(args: argparse.Namespace) -> dict[str, Any]:
             labels_dir=images_dir,
             model_socket=socket_path,
             model_id=args.model,
+            image_max_tokens=getattr(args, "image_max_tokens", None),
         )
     )
     report = GROUNDING.score_predictions(labels, predictions)
     report["model"] = predictions["model"]
     report["model_display_name"] = predictions["model_display_name"]
+    report["image_max_tokens"] = predictions["image_max_tokens"]
     report["scope"] = predictions["scope"]
     return report
 
@@ -282,9 +299,31 @@ def _load_task_dirs(path: Path) -> list[Path]:
     return tasks
 
 
-def run_suite(args: argparse.Namespace) -> dict[str, Any]:
+def build_task_request(task_dir: Path) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Validate one task YAML and build the exact `agent.do` payload sent to the service."""
+
     import yaml
 
+    from skynet_agent.verify import expects_from_payload
+
+    task = yaml.safe_load((task_dir / "task.yaml").read_text(encoding="utf-8"))
+    if not isinstance(task, dict) or not isinstance(task.get("instruction"), str):
+        raise SystemExit(f"bench-models: invalid task.yaml in {task_dir}")
+    raw_expect = task.get("expect")
+    if raw_expect is not None:
+        expects_from_payload(raw_expect)
+    payload: dict[str, Any] = {"instruction": task["instruction"]}
+    for field in ("max_steps", "max_seconds"):
+        value = task.get(field)
+        if type(value) is not int or value < 1:
+            raise SystemExit(f"bench-models: {field} must be a positive integer in {task_dir}")
+        payload[field] = value
+    if raw_expect is not None:
+        payload["expect"] = raw_expect
+    return task, payload
+
+
+def run_suite(args: argparse.Namespace) -> dict[str, Any]:
     if not args.consent:
         return {
             "status": "not_measured",
@@ -301,7 +340,6 @@ def run_suite(args: argparse.Namespace) -> dict[str, Any]:
             "reason": "--state-dir is required for fixture end-state checks",
         }
     from skynet_agent.service import send_agent_request
-    from skynet_agent.verify import expects_from_payload
 
     runs = max(1, int(args.runs))
     if args.locked and not (ROOT / "config" / "models.lock").is_file():
@@ -310,15 +348,7 @@ def run_suite(args: argparse.Namespace) -> dict[str, Any]:
     report_tasks: dict[str, Any] = {}
     all_latencies: list[float] = []
     for task_dir in task_dirs:
-        task = yaml.safe_load((task_dir / "task.yaml").read_text(encoding="utf-8"))
-        if not isinstance(task, dict) or not isinstance(task.get("instruction"), str):
-            raise SystemExit(f"bench-models: invalid task.yaml in {task_dir}")
-        raw_expect = task.get("expect")
-        if raw_expect is not None:
-            expects_from_payload(raw_expect)
-        payload: dict[str, Any] = {"instruction": task["instruction"]}
-        if raw_expect is not None:
-            payload["expect"] = raw_expect
+        task, payload = build_task_request(task_dir)
         successes = 0
         executions: list[dict[str, Any]] = []
         for run_index in range(runs):
@@ -337,7 +367,9 @@ def run_suite(args: argparse.Namespace) -> dict[str, Any]:
             check_cmd = [sys.executable, str(checker), "--state-dir", str(args.state_dir)]
             if args.audit:
                 check_cmd.extend(["--audit", str(args.audit)])
-            check = subprocess.run(check_cmd, capture_output=True, text=True, timeout=30, check=False)
+            check = subprocess.run(
+                check_cmd, capture_output=True, text=True, timeout=30, check=False
+            )
             manual_rescue = bool(result.get("manual_rescue", False))
             details = result.get("details")
             details_map = details if isinstance(details, dict) else {}
@@ -462,12 +494,20 @@ def main() -> int:
     parser.add_argument("--predictions")
     parser.add_argument("--model")
     parser.add_argument("--model-socket")
+    parser.add_argument(
+        "--image-max-tokens",
+        type=int,
+        default=None,
+        help="override the manifest image token cap for grounding runs",
+    )
     parser.add_argument("--agent-socket")
     parser.add_argument("--state-dir")
     parser.add_argument("--audit")
     parser.add_argument("--runs", type=int, default=5)
     parser.add_argument("--timeout", type=float, default=120.0)
-    parser.add_argument("--consent", action="store_true", help="explicit consent to invoke local models/tasks")
+    parser.add_argument(
+        "--consent", action="store_true", help="explicit consent to invoke local models/tasks"
+    )
     parser.add_argument("--out")
     args = parser.parse_args()
     try:

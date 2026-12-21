@@ -663,6 +663,7 @@ class PlanModel:
         schema: dict[str, Any],
         *,
         cancel: asyncio.Event | None = None,
+        max_actions: int | None = None,
     ) -> list[ActionProposal]:
         self.calls.append(
             {
@@ -670,6 +671,7 @@ class PlanModel:
                 "instruction": instruction,
                 "history": history,
                 "cancel": cancel,
+                "max_actions": max_actions,
             }
         )
         return self._plans.pop(0) if len(self._plans) > 1 else self._plans[0]
@@ -757,7 +759,237 @@ def test_loop_executes_bounded_plan_until_task_expectation_verified() -> None:
     assert daemon.requests[1]["target"]["observation_seq"] == 5
 
 
-def test_loop_reobserves_and_reproposes_after_state_mutating_plan_action() -> None:
+def test_loop_three_action_task_uses_steps_without_burning_error_retries() -> None:
+    observer = FakeObserver([packet(seq=4), packet(seq=5), packet(seq=6), packet(seq=7)])
+    observer.state = {"compose_open": False, "fields": {"Subject": "", "Body": ""}}
+
+    class DraftDaemon(FakeDaemon):
+        def propose(self, action: dict[str, Any]) -> dict[str, Any]:
+            response = FakeDaemon.propose(self, action)
+            if action["action"] == "click":
+                observer.state["compose_open"] = True
+            elif action["action"] == "type":
+                field = "Subject" if action["id"] == "subject" else "Body"
+                observer.state["fields"][field] = action["text"]
+            return response
+
+    daemon = DraftDaemon()
+    model = PlanModel(
+        [
+            [click(seq=4, action_id="open-compose")],
+            [typed_action(5, "Quarterly update", "subject")],
+            [typed_action(6, "All systems nominal.", "body")],
+        ]
+    )
+    loop = VisualLoop(
+        observer=observer,
+        model=model,
+        daemon=daemon,
+        max_steps=4,
+        max_retries=1,
+        fixture_state_provider=observer.fixture_state,
+    )
+    result = loop.run_instruction(
+        "Type subject and body",
+        expects=(
+            FixtureState(
+                {"fields": {"Subject": "Quarterly update", "Body": "All systems nominal."}}
+            ),
+        ),
+    )
+    assert result.ok is True
+    assert result.executed_actions == 3
+    assert result.model_calls == 3
+    assert result.retries == 0
+    assert [entry["action"]["target_seq"] for entry in model.calls[-1]["history"]] == [4, 5]
+
+
+def test_loop_does_not_treat_preexisting_predicates_as_progress() -> None:
+    observer = FakeObserver(
+        [packet(seq=4), packet(seq=5), packet(seq=6), packet(seq=7), packet(seq=8)]
+    )
+    observer.state = {"scenario": "browser", "selected": ""}
+    daemon = FakeDaemon()
+    model = PlanModel(
+        [
+            [click(seq=4, action_id="c1")],
+            [click(seq=5, action_id="c2")],
+            [click(seq=6, action_id="c3")],
+            [click(seq=7, action_id="c4")],
+        ]
+    )
+    loop = VisualLoop(
+        observer=observer,
+        model=model,
+        daemon=daemon,
+        max_steps=6,
+        max_retries=1,
+        fixture_state_provider=observer.fixture_state,
+    )
+    result = loop.run_instruction(
+        "Select item-7",
+        expects=(FixtureState({"scenario": "browser", "selected": "item-7"}),),
+    )
+    assert result.ok is False
+    assert result.ask_user is True
+    assert "verification mismatch" in (result.error or "")
+    assert result.model_calls == 2
+    assert result.executed_actions == 2
+
+
+def test_loop_resets_model_pointer_at_instruction_start() -> None:
+    observer = FakeObserver([packet(seq=4)])
+    observer.state = {"compose_open": True}
+    daemon = FakeDaemon()
+
+    class PointerModel(FakeModel):
+        def __init__(self, proposals: list[ActionProposal]) -> None:
+            super().__init__(proposals)
+            self.resets = 0
+
+        def reset_jedi_pointer(self) -> None:
+            self.resets += 1
+
+    model = PointerModel([click(seq=4)])
+    loop = VisualLoop(
+        observer=observer,
+        model=model,
+        daemon=daemon,
+        max_steps=2,
+        fixture_state_provider=observer.fixture_state,
+    )
+    result = loop.run_instruction("Click Compose", expects=(FixtureState({"compose_open": True}),))
+    assert result.ok is True
+    assert model.resets == 1
+
+
+def test_loop_step_budget_stops_after_progress_without_consuming_retry() -> None:
+    observer = FakeObserver([packet(seq=4), packet(seq=5)])
+    observer.state = {"compose_open": False}
+    daemon = PlanStateDaemon(observer)
+    model = PlanModel([[click(seq=4)]])
+    loop = VisualLoop(
+        observer=observer,
+        model=model,
+        daemon=daemon,
+        max_steps=1,
+        max_retries=1,
+        fixture_state_provider=observer.fixture_state,
+    )
+    result = loop.run_instruction(
+        "Click Compose",
+        expects=(FixtureState({"compose_open": True, "selected": "item-7"}),),
+    )
+    assert result.ok is False
+    assert "step budget" in (result.error or "")
+    assert result.model_calls == 1
+    assert result.executed_actions == 1
+    assert result.retries == 0
+
+
+def test_stale_target_same_identity_reobserves_and_reproposes_before_dispatch() -> None:
+    observer = FakeObserver([packet(seq=4), packet(seq=5, image=rgb_image(color=(220, 20, 20)))])
+    observer.state = {"compose_open": True}
+    daemon = FakeDaemon()
+    daemon.seq = 5
+    model = FakeModel(
+        [click(seq=4, action_id="stale-click"), click(seq=5, action_id="fresh-click")]
+    )
+    loop = VisualLoop(
+        observer=observer,
+        model=model,
+        daemon=daemon,
+        max_steps=2,
+        max_retries=1,
+        fixture_state_provider=observer.fixture_state,
+    )
+    result = loop.run_instruction("Click Compose", expects=(FixtureState({"compose_open": True}),))
+    assert result.ok is True
+    assert result.executed_actions == 1
+    assert result.retries == 0
+    assert [request["id"] for request in daemon.requests] == ["fresh-click"]
+    assert daemon.requests[0]["target"]["observation_seq"] == 5
+
+
+def test_stale_target_recovery_is_bounded_by_max_retries() -> None:
+    observer = FakeObserver(
+        [
+            packet(seq=4, image=rgb_image(color=(10, 20, 30))),
+            packet(seq=5, image=rgb_image(color=(200, 20, 20))),
+            packet(seq=6, image=rgb_image(color=(20, 200, 20))),
+            packet(seq=7, image=rgb_image(color=(20, 20, 200))),
+        ]
+    )
+    daemon = FakeDaemon()
+    daemon.seq = 99
+
+    class MatchingSeqModel:
+        calls = 0
+
+        def propose(self, *, observation: dict[str, Any], **_kwargs: Any) -> ActionProposal:
+            self.calls += 1
+            seq = int(observation["typed_target"]["observation_seq"])
+            return click(seq=seq, action_id=f"c{self.calls}")
+
+    model = MatchingSeqModel()
+    loop = VisualLoop(
+        observer=observer,
+        model=model,
+        daemon=daemon,
+        max_steps=6,
+        max_retries=1,
+    )
+    result = loop.run_instruction("Click Compose")
+    assert result.ok is False
+    assert "stale_target" in (result.error or "")
+    assert result.model_calls == 2
+    assert daemon.requests == []
+
+
+def test_stale_target_identity_change_fails_closed_without_dispatch() -> None:
+    observer = FakeObserver([packet(seq=4), packet(seq=5, image=rgb_image(color=(220, 20, 20)))])
+    daemon = FakeDaemon()
+    daemon.seq = 5
+    model = FakeModel([click(seq=4)])
+    loop = VisualLoop(observer=observer, model=model, daemon=daemon, max_retries=1)
+    loop.set_pre_dispatch_context_probe(
+        lambda: {
+            "observation": {
+                "target": {"kind": "window", "address": "0xdef", "observation_seq": 5},
+                "seq": 5,
+            }
+        }
+    )
+    result = loop.run_instruction("Click Compose")
+    assert result.ok is False
+    assert "stale" in (result.error or "")
+    assert observer.captures == 1
+    assert daemon.requests == []
+
+
+def test_loop_input_history_is_bounded() -> None:
+    observer = FakeObserver([packet(seq=4)])
+    observer.state = {"compose_open": True}
+    daemon = FakeDaemon()
+    model = FakeModel([click(seq=4)])
+    loop = VisualLoop(
+        observer=observer,
+        model=model,
+        daemon=daemon,
+        max_steps=1,
+        fixture_state_provider=observer.fixture_state,
+    )
+    result = loop.run_instruction(
+        "Click Compose",
+        expects=(FixtureState({"compose_open": True}),),
+        action_history=[{"action": {"id": f"old-{index}"}} for index in range(40)],
+    )
+    assert result.ok is True
+    assert len(model.calls[0]["history"]) == 32
+    assert model.calls[0]["history"][0]["action"]["id"] == "old-8"
+
+
+def test_loop_rebinds_non_spatial_plan_followup_to_fresh_observation() -> None:
     observer = FakeObserver([packet(seq=4), packet(seq=5), packet(seq=6)])
     observer.state = {"fields": {"Subject": ""}}
     daemon = PlanStateDaemon(observer)
@@ -765,10 +997,10 @@ def test_loop_reobserves_and_reproposes_after_state_mutating_plan_action() -> No
         [
             [
                 click(seq=4, action_id="click-subject"),
-                typed_action(4, "Quarterly update", "stale-type"),
+                typed_action(4, "Quarterly update", "followup-type"),
             ],
             [
-                typed_action(5, "Quarterly update", "fresh-type"),
+                typed_action(5, "Quarterly update", "unused-type"),
             ],
         ]
     )
@@ -785,9 +1017,60 @@ def test_loop_reobserves_and_reproposes_after_state_mutating_plan_action() -> No
     )
     assert result.ok is True
     assert result.executed_actions == 2
+    assert result.model_calls == 1
+    assert model.calls[0]["max_actions"] == 2
+    assert daemon.executed_ids == ["click-subject", "followup-type"]
+    assert daemon.requests[1]["target"]["observation_seq"] == 5
+
+
+def test_loop_reproposes_spatial_plan_followup_after_observation_change() -> None:
+    observer = FakeObserver(
+        [
+            packet(seq=4),
+            packet(seq=5, image=rgb_image(color=(200, 20, 20))),
+            packet(seq=6, image=rgb_image(color=(200, 20, 20))),
+        ]
+    )
+
+    class CountingDaemon(PlanStateDaemon):
+        def __init__(self, observer: FakeObserver) -> None:
+            super().__init__(observer)
+            self.clicks = 0
+
+        def propose(self, action: dict[str, Any]) -> dict[str, Any]:
+            response = super().propose(action)
+            if action["action"] == "click":
+                self.clicks += 1
+                self._observer.state = {"clicks": self.clicks}
+            return response
+
+    observer.state = {"clicks": 0}
+    daemon = CountingDaemon(observer)
+    second = click(seq=5, action_id="fresh-click")
+    model = PlanModel(
+        [
+            [
+                click(seq=4, action_id="stale-click"),
+                click(seq=4, action_id="stale-followup-click"),
+            ],
+            [second],
+        ]
+    )
+    loop = VisualLoop(
+        observer=observer,
+        model=model,
+        daemon=daemon,
+        max_retries=1,
+        fixture_state_provider=observer.fixture_state,
+    )
+    result = loop.run_instruction(
+        "Click twice",
+        expects=(FixtureState({"clicks": 2}),),
+    )
+    assert result.ok is True
     assert result.model_calls == 2
-    assert daemon.executed_ids == ["click-subject", "fresh-type"]
-    assert model.calls[1]["observation"]["typed_target"]["observation_seq"] == 5
+    assert daemon.executed_ids == ["stale-click", "fresh-click"]
+    assert daemon.requests[1]["target"]["observation_seq"] == 5
 
 
 def test_loop_stops_plan_on_target_identity_or_screen_mutation() -> None:

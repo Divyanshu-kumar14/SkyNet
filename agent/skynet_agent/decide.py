@@ -420,6 +420,7 @@ async def await_model_plan_cancellable(
     prepared: PreparedRequest,
     *,
     stop_event: threading.Event,
+    max_actions: int | None = None,
 ) -> Any:
     """Call the model plan method (or single propose fallback) with cancellation."""
 
@@ -434,15 +435,23 @@ async def await_model_plan_cancellable(
 
     plan_method = getattr(model, "propose_plan", None)
     caller = plan_method if callable(plan_method) else model.propose
+    call_kwargs: dict[str, Any] = {
+        "observation": prepared.observation,
+        "instruction": prepared.instruction,
+        "history": prepared.history,
+        "schema": prepared.schema,
+        "cancel": cancel,
+    }
+    if max_actions is not None:
+        try:
+            has_max_actions = "max_actions" in inspect.signature(caller).parameters
+        except TypeError, ValueError:
+            has_max_actions = False
+        if has_max_actions:
+            call_kwargs["max_actions"] = max_actions
     watcher = asyncio.create_task(watch_stop())
     try:
-        result = caller(
-            observation=prepared.observation,
-            instruction=prepared.instruction,
-            history=prepared.history,
-            schema=prepared.schema,
-            cancel=cancel,
-        )
+        result = caller(**call_kwargs)
         if not inspect.isawaitable(result):
             if stop_event.is_set():
                 raise ModelDecisionCancelled("stopped during inference")

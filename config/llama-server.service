@@ -13,7 +13,7 @@ ExecStart=%h/.local/bin/llama-server \
   --mmproj %h/.local/share/skynet/models/mmproj-model-f16.gguf \
   -ngl 99 \
   -c 8192 \
-  --image-max-tokens 1280 \
+  --image-max-tokens 704 \
   --image-min-tokens 4 \
   -np 1 \
   --no-webui \

@@ -254,6 +254,46 @@ def _lookup_fixture_value(fixture_state: Any, expected: str) -> tuple[bool, Any]
     return False, None
 
 
+def _equal_leaf(actual: Any, expected: Any) -> bool:
+    if isinstance(actual, bool) or isinstance(expected, bool):
+        return type(actual) is type(expected) and actual == expected
+    return bool(actual == expected)
+
+
+def _approx_match(actual: Any, approx: Any, tolerance: Any) -> bool:
+    return (
+        not isinstance(actual, bool)
+        and isinstance(actual, (int, float))
+        and not isinstance(approx, bool)
+        and isinstance(approx, (int, float))
+        and not isinstance(tolerance, bool)
+        and isinstance(tolerance, (int, float))
+        and tolerance >= 0
+        and abs(float(actual) - float(approx)) <= float(tolerance) + 1e-9
+    )
+
+
+def _satisfied_fixture_paths(
+    actual: Any, expected: Any, prefix: str = "fixture_state"
+) -> list[str]:
+    """Report satisfied leaves of a nested fixture expectation, never overall success."""
+
+    if isinstance(expected, Mapping):
+        if set(expected) == {"approx", "tolerance"}:
+            matched = _approx_match(actual, expected.get("approx"), expected.get("tolerance"))
+            return [prefix] if matched else []
+        if not isinstance(actual, Mapping):
+            return []
+        satisfied: list[str] = []
+        for key, value in expected.items():
+            if key in actual:
+                satisfied.extend(_satisfied_fixture_paths(actual[key], value, f"{prefix}.{key}"))
+        return satisfied
+    if _equal_leaf(actual, expected):
+        return [prefix]
+    return []
+
+
 def _mapping_subset_matches(actual: Any, expected: Mapping[str, Any]) -> tuple[bool, str | None]:
     if not isinstance(actual, Mapping):
         return False, "fixture state is not an object"
@@ -285,7 +325,7 @@ def _mapping_subset_matches(actual: Any, expected: Mapping[str, Any]) -> tuple[b
             nested_ok, nested_error = _mapping_subset_matches(value, expected_value)
             if not nested_ok:
                 return False, nested_error
-        elif value != expected_value:
+        elif not _equal_leaf(value, expected_value):
             return False, f"fixture state {key!r}={value!r}, expected {expected_value!r}"
     return True, None
 
@@ -390,6 +430,9 @@ class Verifier:
                         )
                 else:
                     matched, error = _mapping_subset_matches(fixture_state, predicate.value)
+                    verified_predicates.extend(
+                        _satisfied_fixture_paths(fixture_state, predicate.value)
+                    )
                     if not matched:
                         if error and "missing key" in error:
                             unknown_reason = error

@@ -504,7 +504,13 @@ class AgentSession:
         instruction: str,
         *,
         expects: tuple[Expect, ...] | None = None,
+        max_steps: int = 12,
+        max_seconds: int = 300,
     ) -> SessionResult:
+        if type(max_steps) is not int or not 1 <= max_steps <= 12:
+            raise ValueError("max_steps must be between 1 and 12")
+        if type(max_seconds) is not int or not 1 <= max_seconds <= 300:
+            raise ValueError("max_seconds must be between 1 and 300")
         started = time.monotonic()
 
         def elapsed_ms() -> float:
@@ -658,6 +664,8 @@ class AgentSession:
                 audit=self._audit,
                 session_id=self._session_id,
                 max_retries=1,
+                max_steps=max_steps,
+                max_seconds=max_seconds,
                 fixture_state_provider=self._fixture_state_provider,
                 state_callback=on_loop_state,
                 stop_event=self._stop_event,
