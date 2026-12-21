@@ -21,6 +21,7 @@ from PIL import Image, UnidentifiedImageError
 from pydantic import ValidationError
 
 from skynet_agent.action import MAX_TEXT_CHARS, MAX_WAIT_MS, ActionProposal, Target
+from skynet_agent.context import project_atspi_for_model
 from skynet_agent.models.base import (
     MAX_IMAGE_BYTES,
     MAX_IMAGE_TOKENS,
@@ -752,6 +753,16 @@ class VLMClient:
                 prepared_image,
                 image_max_tokens=self._image_max_tokens,
             )
+            jedi_screen = (
+                project_atspi_for_model(
+                    untrusted_screen,
+                    target_width=width,
+                    target_height=height,
+                )
+                if isinstance(untrusted_screen, dict)
+                and untrusted_screen.get("provenance") == "untrusted_atspi"
+                else untrusted_screen
+            )
             encoded_image = base64.b64encode(resized_bytes).decode("ascii")
             system_text = jedi_system_prompt(
                 width,
@@ -764,7 +775,7 @@ class VLMClient:
                     metadata=metadata_json,
                     history=history_json,
                     instruction=instruction,
-                    untrusted_screen=untrusted_screen,
+                    untrusted_screen=jedi_screen,
                 )
             except PromptError as exc:
                 raise ModelRequestError(str(exc)) from exc
@@ -808,12 +819,18 @@ class VLMClient:
                 raise ModelRequestError("observation.image is missing")
             encoded_bytes = image_bytes
         encoded_image = base64.b64encode(encoded_bytes).decode("ascii")
+        qwen_screen = (
+            project_atspi_for_model(untrusted_screen)
+            if isinstance(untrusted_screen, dict)
+            and untrusted_screen.get("provenance") == "untrusted_atspi"
+            else untrusted_screen
+        )
         try:
             user_text = provenance_user_prompt(
                 metadata=metadata_json,
                 history=history_json,
                 instruction=instruction,
-                untrusted_screen=untrusted_screen,
+                untrusted_screen=qwen_screen,
             )
         except PromptError as exc:
             raise ModelRequestError(str(exc)) from exc

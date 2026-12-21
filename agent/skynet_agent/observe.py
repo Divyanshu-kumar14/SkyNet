@@ -573,7 +573,10 @@ class DaemonObserver:
                         screen = packet_context.get("untrusted_screen")
                         if screen is None:
                             screen = packet_context.get("screen")
-                        if screen is None and isinstance(raw_atspi, Mapping):
+                        is_window_target = (
+                            isinstance(raw_target, Mapping) and raw_target.get("kind") == "window"
+                        )
+                        if screen is None and is_window_target and isinstance(raw_atspi, Mapping):
                             raw_nodes = raw_atspi.get("nodes")
                             if isinstance(raw_nodes, Sequence) and not isinstance(
                                 raw_nodes, (str, bytes, bytearray)

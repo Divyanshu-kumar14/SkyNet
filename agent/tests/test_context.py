@@ -223,3 +223,89 @@ def test_visual_loop_hands_off_on_password_role_before_model_call() -> None:
     assert result.model_calls == 0
     assert result.executed_actions == 0
     assert "SECRET_CANARY_999" not in (result.error or "")
+
+
+def test_project_atspi_for_model_scales_to_image_pixels_and_normalized() -> None:
+    from skynet_agent.context import project_atspi_for_model
+
+    nodes = sanitize_nodes(
+        [
+            _raw_node(role="application", name="fixture-gui", bounds=None),
+            _raw_node(
+                role="window",
+                name="Fixture",
+                bounds={"x": 0, "y": 0, "width": 879, "height": 677},
+            ),
+            _raw_node(
+                role="text box",
+                name="Body",
+                state=["editable", "focusable", "showing", "visible"],
+                bounds={"x": 130, "y": 208, "width": 737, "height": 34},
+            ),
+            _raw_node(role="scroll bar", name="", bounds=None),
+            _raw_node(role="button", name="item-12", bounds=None),
+        ]
+    )
+    local = for_local_model(nodes, window_class="dev.skynet.fixture")
+    assert local["window_size"] == [879, 677]
+
+    jedi = project_atspi_for_model(local, target_width=1008, target_height=560)
+    assert jedi["provenance"] == "untrusted_atspi"
+    assert jedi["trusted"] is False
+    assert jedi["coord_space"] == "image_px_1008x560"
+    assert all(n["role"] not in {"application", "window", "scroll bar"} for n in jedi["nodes"])
+    body = next(n for n in jedi["nodes"] if n.get("name") == "Body")
+    assert body["rect"] == [
+        round(130 / 879 * 1008),
+        round(208 / 677 * 560),
+        round((130 + 737) / 879 * 1008),
+        round((208 + 34) / 677 * 560),
+    ]
+    assert body["state"] == ["editable"]
+    assert "actions" not in body
+    item12 = next(n for n in jedi["nodes"] if n.get("name") == "item-12")
+    assert "rect" not in item12
+
+    qwen = project_atspi_for_model(local)
+    assert qwen["coord_space"] == "normalized_0_1"
+    qbody = next(n for n in qwen["nodes"] if n.get("name") == "Body")
+    assert 0.0 <= qbody["center"][0] <= 1.0
+    assert 0.0 <= qbody["center"][1] <= 1.0
+
+
+def test_daemon_observer_skips_atspi_for_monitor_targets() -> None:
+    from skynet_agent.observe import DaemonObserver, ImageBuffer
+
+    img = ImageBuffer.from_bgra(bytes([0, 0, 0, 255]) * 16, 4, 4)
+
+    class MonitorDaemon:
+        def get_context(self) -> dict[str, object]:
+            return {
+                "monitors": [{"name": "HEADLESS-1"}],
+                "observation": {
+                    "target": {"kind": "monitor", "connector": "HEADLESS-1", "observation_seq": 1},
+                    "seq": 1,
+                },
+                "atspi": {"provenance": "untrusted_atspi", "nodes": [_raw_node(name="Send")]},
+            }
+
+        def get_frame(
+            self,
+            *,
+            fresh_after_seq: int | None = None,
+            max_width: int | None = None,
+        ) -> dict[str, object]:
+            _ = fresh_after_seq, max_width
+            return {
+                "seq": 1,
+                "target": {"kind": "monitor", "connector": "HEADLESS-1"},
+                "width": 4,
+                "height": 4,
+                "stride": 16,
+                "format": "BGRA",
+                "image": img.data,
+            }
+
+    pkt = DaemonObserver(MonitorDaemon()).capture("Click", [])
+    assert "atspi" not in pkt.context
+    assert pkt.untrusted_screen is None

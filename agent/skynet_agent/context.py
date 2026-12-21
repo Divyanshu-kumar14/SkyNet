@@ -153,6 +153,100 @@ def _serialize_node(node: UiNode, *, redact_editable: bool) -> dict[str, Any]:
     }
 
 
+def _window_size(nodes: Sequence[UiNode]) -> tuple[int, int] | None:
+    for node in nodes:
+        if node.role == "window" and node.bounds is not None:
+            return node.bounds.width, node.bounds.height
+    return None
+
+
+def project_atspi_for_model(
+    untrusted_screen: Mapping[str, Any],
+    *,
+    target_width: int | None = None,
+    target_height: int | None = None,
+) -> dict[str, Any]:
+    """Project untrusted AT-SPI bounds into exact model coordinates (compact form).
+
+    When ``target_width`` and ``target_height`` are provided, bounds are scaled
+    from the AT-SPI ``window`` node's logical dimensions into resized image
+    pixels (``rect=[x1,y1,x2,y2]``, ``center=[cx,cy]``). Otherwise coordinates
+    are normalized into ``[0, 1]``. Sensitive/password roles remain redacted.
+    """
+
+    raw_nodes = untrusted_screen.get("nodes")
+    if not isinstance(raw_nodes, Sequence) or isinstance(raw_nodes, (str, bytes, bytearray)):
+        return {"provenance": "untrusted_atspi", "trusted": False, "nodes": []}
+    nodes = sanitize_nodes(raw_nodes)
+    raw_size = untrusted_screen.get("window_size")
+    win_size: tuple[int, int] | None = None
+    if (
+        isinstance(raw_size, Sequence)
+        and not isinstance(raw_size, (str, bytes, bytearray))
+        and len(raw_size) == 2
+        and all(type(v) is int and v > 0 for v in raw_size)
+    ):
+        win_size = (int(raw_size[0]), int(raw_size[1]))
+    else:
+        win_size = _window_size(nodes)
+
+    pixel_mode = (
+        target_width is not None
+        and target_height is not None
+        and target_width > 0
+        and target_height > 0
+    )
+    projected: list[dict[str, Any]] = []
+    for node in nodes[:MAX_ATSPI_NODES]:
+        if node.role in {"application", "window", "scroll bar"}:
+            continue
+        if node.role == "label" and not node.name:
+            continue
+        entry: dict[str, Any] = {"role": node.role}
+        if node.sensitive or _is_sensitive_role(node.role):
+            entry["sensitive"] = True
+        elif node.name:
+            entry["name"] = node.name
+        notable_state = [
+            state for state in node.state if state in {"focused", "editable", "checked", "selected"}
+        ]
+        if notable_state:
+            entry["state"] = notable_state
+        if node.bounds is not None and win_size is not None:
+            win_w, win_h = win_size
+            x1 = max(0.0, min(1.0, node.bounds.x / win_w))
+            y1 = max(0.0, min(1.0, node.bounds.y / win_h))
+            x2 = max(x1, min(1.0, (node.bounds.x + node.bounds.width) / win_w))
+            y2 = max(y1, min(1.0, (node.bounds.y + node.bounds.height) / win_h))
+            if pixel_mode:
+                assert target_width is not None and target_height is not None
+                px1 = round(x1 * target_width)
+                py1 = round(y1 * target_height)
+                px2 = round(x2 * target_width)
+                py2 = round(y2 * target_height)
+                entry["rect"] = [px1, py1, px2, py2]
+                entry["center"] = [round((px1 + px2) / 2), round((py1 + py2) / 2)]
+            else:
+                entry["rect"] = [round(x1, 4), round(y1, 4), round(x2, 4), round(y2, 4)]
+                entry["center"] = [round((x1 + x2) / 2, 4), round((y1 + y2) / 2, 4)]
+        projected.append(entry)
+
+    out: dict[str, Any] = {
+        "provenance": "untrusted_atspi",
+        "trusted": False,
+        "coord_space": (
+            f"image_px_{target_width}x{target_height}"
+            if pixel_mode and win_size is not None
+            else ("normalized_0_1" if win_size is not None else "none")
+        ),
+        "nodes": projected,
+    }
+    window_class = untrusted_screen.get("window_class")
+    if isinstance(window_class, str) and window_class:
+        out["window_class"] = window_class
+    return out
+
+
 def for_local_model(
     nodes: Sequence[UiNode] | None,
     *,
@@ -161,11 +255,15 @@ def for_local_model(
     """Render bounded, explicitly untrusted AT-SPI context for the local model."""
 
     safe_nodes = [_serialize_node(node, redact_editable=False) for node in (nodes or ())]
-    return {
+    payload: dict[str, Any] = {
         "provenance": "untrusted_atspi",
         "window_class": window_class,
         "nodes": safe_nodes[:MAX_ATSPI_NODES],
     }
+    win_size = _window_size(nodes or ())
+    if win_size is not None:
+        payload["window_size"] = [win_size[0], win_size[1]]
+    return payload
 
 
 def for_cloud(
