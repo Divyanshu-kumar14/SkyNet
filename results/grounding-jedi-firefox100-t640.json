@@ -1,0 +1,159 @@
+{
+  "aggregate": {
+    "crop_only": {
+      "accuracy": 0.94,
+      "hits": 94,
+      "threshold": 0.92,
+      "total": 100
+    },
+    "full_screen": {
+      "accuracy": 0.95,
+      "hits": 190,
+      "threshold": 0.8,
+      "total": 200
+    }
+  },
+  "categories": {
+    "icon": {
+      "accuracy": 0.853333,
+      "by_mode": {
+        "1024p": {
+          "accuracy": 0.8,
+          "hits": 20,
+          "total": 25
+        },
+        "720p": {
+          "accuracy": 0.8,
+          "hits": 20,
+          "total": 25
+        },
+        "crop_only": {
+          "accuracy": 0.96,
+          "hits": 24,
+          "total": 25
+        }
+      },
+      "hits": 64,
+      "total": 75
+    },
+    "menu": {
+      "accuracy": 0.946667,
+      "by_mode": {
+        "1024p": {
+          "accuracy": 1.0,
+          "hits": 25,
+          "total": 25
+        },
+        "720p": {
+          "accuracy": 1.0,
+          "hits": 25,
+          "total": 25
+        },
+        "crop_only": {
+          "accuracy": 0.84,
+          "hits": 21,
+          "total": 25
+        }
+      },
+      "hits": 71,
+      "total": 75
+    },
+    "small": {
+      "accuracy": 1.0,
+      "by_mode": {
+        "1024p": {
+          "accuracy": 1.0,
+          "hits": 25,
+          "total": 25
+        },
+        "720p": {
+          "accuracy": 1.0,
+          "hits": 25,
+          "total": 25
+        },
+        "crop_only": {
+          "accuracy": 1.0,
+          "hits": 25,
+          "total": 25
+        }
+      },
+      "hits": 75,
+      "total": 75
+    },
+    "text": {
+      "accuracy": 0.986667,
+      "by_mode": {
+        "1024p": {
+          "accuracy": 1.0,
+          "hits": 25,
+          "total": 25
+        },
+        "720p": {
+          "accuracy": 1.0,
+          "hits": 25,
+          "total": 25
+        },
+        "crop_only": {
+          "accuracy": 0.96,
+          "hits": 24,
+          "total": 25
+        }
+      },
+      "hits": 74,
+      "total": 75
+    }
+  },
+  "category_counts": {
+    "icon": 25,
+    "menu": 25,
+    "small": 25,
+    "text": 25
+  },
+  "image_max_tokens": 640,
+  "invalid_predictions": 16,
+  "latency_ms": {
+    "n": 284,
+    "p50": 1357.739,
+    "p95": 1410.864
+  },
+  "model": "jedi-3b-1080p",
+  "model_display_name": "Jedi-3B-1080p",
+  "modes": {
+    "1024p": {
+      "accuracy": 0.95,
+      "hits": 95,
+      "total": 100,
+      "wilson95": [
+        0.888248,
+        0.978457
+      ]
+    },
+    "720p": {
+      "accuracy": 0.95,
+      "hits": 95,
+      "total": 100,
+      "wilson95": [
+        0.888248,
+        0.978457
+      ]
+    },
+    "crop_only": {
+      "accuracy": 0.94,
+      "hits": 94,
+      "total": 100,
+      "wilson95": [
+        0.87523,
+        0.972214
+      ]
+    }
+  },
+  "primary_gates": {
+    "grounding_crop_only_\u22650.92": true,
+    "grounding_full_screen_\u22650.80": true
+  },
+  "scope": "model_decision_only_not_full_loop",
+  "screen_count": 100,
+  "status": "measured",
+  "target_count": 100,
+  "thresholds_met": true
+}

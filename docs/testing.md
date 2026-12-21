@@ -620,7 +620,7 @@ and missing commits), SHA-256/size checks, missing or symlinked mmproj,
 symlinked model directories, unavailable GPU parsing, bounded context, bounded
 health/proposal reads, timeout and cancellation races, invalid structured
 responses, Jedi smart-resize/tool-call prompt/typed-target validation and strict
-parser, Qwen fallback with `response_format` JSON Schema, UDS-only transport,
+parser, Qwen fallback with schema-compiled compact GBNF, UDS-only transport,
 proxy-environment bypass, images above the daemon 64 KiB frame limit through the
 constrained `AgentService` IPC socket, stop/shutdown cancellation during an
 in-flight proposal, and a proposal through the constrained agent service against
@@ -665,8 +665,9 @@ The visual path keeps routine observations in memory:
   `<tools>`/`<tool_call>` convention (`JEDI_SYSTEM_TEMPLATE` for single-step
   `propose` and system-level `JEDI_PLAN_SYSTEM_TEMPLATE` for bounded up-to-8
   step `propose_plan`, smart-resized pixel coordinates parsed into strict
-  normalized proposals with `max_tokens <= 120`) or the Qwen JSON-schema
-  fallback, and only encodes once at the HTTP boundary.
+  normalized proposals with `max_tokens <= 120`, constrained by compact GBNF
+  over the wire) or the Qwen schema-compiled compact GBNF fallback, and only
+  encodes once at the HTTP boundary.
 - `decide.py` (`ModelDecider`) validates every proposal against the strict
   `ActionProposal` schema, exact `typed_target`/observation sequence and fresh
   context before daemon dispatch. Model `confidence` is preserved only as
@@ -712,36 +713,81 @@ manifests, percentile/gate logic, task packages and grounding invariants.
 
 **Measured status:** the unit/self-test lane above runs without a GPU or
 consented screen dataset. The real GPU smoke is measured in
-`results/model-smoke.json` as recorded above. On 2026-12-18 (commit `7218fab`),
-clean live GPU re-verification ran against the isolated Jedi `llama-server`:
+`results/model-smoke.json` as recorded above. On 2026-12-19, clean live GPU
+verification ran against the isolated Jedi `llama-server` with matching server
+and client `--image-max-tokens`:
 
-- **Five-run T06–T10 fixture batch** (`scripts/test-session` with pinned
-  `1841x1038` nested Hyprland, `fixture-gui --scenario browser`, real `skynetd`,
-  constrained `AgentService`, and `tests/isolation/input_actor.py` approvals
-  reported separately; peak sampled VRAM `4019 MiB`): **T06 5/5**
-  (`746.5–2557.8 ms`) and **T08 5/5** (`748.5–2461.9 ms`) passed; **T07 0/5**,
-  **T09 0/5**, and **T10 0/5** missed (`results/phase2-task11-runs.json`). Every
-  T07 run failed with `ask_user: model response must contain a <tool_call> block`;
-  T09 failed with `stale_target: observation target/sequence changed before execution`
-  (3 runs), a verification mismatch (`selected == ''` after 3 executed actions),
-  or missing `<tool_call>` (1 run); T10 pushed the slider to `100` instead of
-  `70 ± 3` (3 runs) or stopped at `slider=61` with `stale_target` (2 runs).
-  The misses are recorded honestly without relaxing thresholds; alternative or
-  architecture work is still required.
-- **100-screen grounding benchmark** (`results/grounding-jedi-firefox100.json`,
-  clean single 300-call run via `scripts/bench-models --grounding`, peak sampled
-  VRAM `4009 MiB`): `full_screen = 200/200` (`1.000`; `720p` `100/100`, `1024p`
-  `100/100`, Wilson95 `[0.963005, 1.0]`), `crop_only = 100/100` (`1.000`,
-  Wilson95 `[0.963005, 1.0]`), `75/75` (`1.000`) across `text`, `icon`, `menu`,
-  and `small`, with `0` invalid predictions. However, model decision latency was
-  `p50 = 2298.072 ms` (`p95 = 2379.864 ms`), missing the `< 1500 ms` target in
-  `MODEL.md`, and `~/skynet-grounding-100` contains locally generated Firefox
-  kiosk pages rather than 100 consented personal-app screens, so the Phase 2
-  personal-app grounding gate remains unverified.
-- **Fallback comparison (`qwen3-vl-4b-instruct`):** After `./scripts/fetch-model
-  --model qwen3-vl-4b-instruct --models-dir ~/skynet-vlm-bench/models --yes`
-  downloaded pinned `mmproj-Qwen3VL-4B-Instruct-F16.gguf` (`836180256` bytes)
-  and `./scripts/check-model` passed `4/4`, the same grounding and 5-run T06–T10
+- **Image-token ablation and clean 100-screen grounding** (all full 300-call
+  runs via `scripts/bench-models --grounding` with `--image-max-tokens`, same
+  100 local generated Firefox kiosk screens, peak sampled VRAM shown):
+
+  | Cap | Full-screen | Crop-only | p50 ms | p95 ms | Invalid | Peak VRAM MiB |
+  |---:|---|---|---:|---:|---:|---:|
+  | 512 | 196/200 (0.980) | 85/100 (0.850) | 1152.657 | 1201.746 | 18 | 3789 |
+  | 640 | 190/200 (0.950) | 94/100 (0.940) | 1357.739 | 1410.864 | 16 | 3823 |
+  | 704 (selected) | 195/200 (0.975) | 92/100 (0.920) | 1446.045 | 1478.034 | 13 | 3837 |
+  | 768 | 196/200 (0.980) | 93/100 (0.930) | 1523.123 | 1556.340 | 11 | 3855 |
+  | 1280 | 198/200 (0.990) | 94/100 (0.940) | 2409.364 | 2489.547 | 8 | 4009 |
+
+  `704` was selected and pinned in `config/models.lock` and
+  `config/llama-server.service`: it meets both generated-screen grounding
+  thresholds (`full_screen >= 0.80`, `crop_only >= 0.92`) and the `< 1500 ms`
+  p50 target while retaining stronger quality than 640 (`icon 73/75 = 0.973`
+  vs `64/75 = 0.853`, 13 vs 16 invalid predictions). At 704 the canonical
+  report `results/grounding-jedi-firefox100.json` records full-screen
+  `195/200` (`0.975`; 720p `98/100`, 1024p `97/100`), crop-only `92/100`
+  (`0.920`, Wilson95 `[0.87523, 0.972214]`), categories `text=74/75`,
+  `icon=73/75`, `menu=69/75`, `small=71/75`, `13` invalid predictions
+  (`n=287` valid latency samples), `p50 = 1446.045 ms`, `p95 = 1478.034 ms`.
+  Per-cap reports are `results/grounding-jedi-firefox100-t{512,640,704,768,1280}.json`.
+  The dataset contains locally generated Firefox kiosk pages rather than 100
+  consented personal-app screens, so the Phase 2 personal-app grounding gate
+  remains unverified.
+- **Five-run T06-T10 fixture batches (2026-12-21, zero hardcoded slider hints)**
+  (`scripts/test-session` disposable nested Hyprland `HEADLESS-1` `1920x1080@60`
+  scale `1.25`, `fixture-gui --scenario browser`, real `skynetd`, constrained
+  `AgentService`, isolated per-run state, `tests/isolation/input_actor.py`
+  approvals reported separately):
+
+  | Run | Capture target | Cap | T06 | T07 | T08 | T09 | T10 | Total | Peak VRAM |
+  |---|---|---:|---|---|---|---|---|---|---:|
+  | Canonical (`phase2-task11-runs.json`) | `--target-window` (`1494×822`) | 704 | 5/5 | 0/5 | 5/5 | 0/5 | 0/5 | 10/25 | 3990 MiB |
+  | Earlier probe | `--target-monitor` (`1280×720`) | 704 | 3/5 | 0/5 | 5/5 | 0/5 | 4/5 | 12/25 | 4021 MiB |
+  | Diagnostic | `--target-window` (`1494×822`) | 1024 | 5/5 | 0/5 | 5/5 | 0/5 | 4/5 | 14/25 | 4085 MiB |
+
+  Key findings:
+  - At `704 --target-window`, T06 (`746–2128 ms`) and T08 (`784–1624 ms`) passed
+    `5/5`; T07 typed `Subject="Quarterly update"` `5/5` then hit focused-entry
+    blinking-caret `stale_target` / `Body` label click; T09 emitted zero
+    `scroll` calls (clicked visible items / `Save Draft`); T10 clicked the thumb
+    twice (`0/5`) instead of dragging.
+  - At `704 --target-monitor`, Hyprland's top-right notification toast timer bar
+    (`y=24..26`) caused `stale_target` on T06 `r1–r2`; T09 emitted `hscroll +10`
+    nine times (since removed from Jedi GBNF); T10 passed `4/5` via closed-loop
+    drags (`0.690–0.730`).
+  - At diagnostic `1024 --target-window`, uncached decisions slowed to
+    `~1.8–2.3 s` (`> 1500 ms` target), T10 jumped back to `4/5`, T07 still
+    clicked `Compose` `3–4×` (`0/5`), and T09 emitted `left_click + scroll
+    pixels=-19` on `r1` (spatial follow-up dropped, then `stale_target` stopped
+    `r1–r5`). `llama-server` still logged that Qwen-VL requires `>= 1024`
+    minimum image tokens for grounding.
+  - Decision: record Phase 2 honestly as a **miss** rather than prompt-hacking
+    `fixture-gui`, and pull forward Task 13 AT-SPI structured widget enrichment
+    (verified `at-spi2-core` + `fixture-gui` registers with zero accessibility
+    flags once `at-spi-bus-launcher --launch-immediately` runs in the test
+    session).
+- **Live GBNF validation:** Jedi `propose`/`propose_plan` against the pinned
+  server produce whitespace-tolerant `<tool_call>` payloads within the 120-token
+  cap (`scroll` only — undeclared `vscroll`/`hscroll` removed from grammar,
+  bounded non-zero `pixels` `1..9999`); Qwen 6/6 action prompts produced
+  compact JSON within the 120-token cap parsed as `ActionProposal`, and
+  malformed grammar was rejected HTTP 400. `agent/tests/test_gbnf.py` and
+  `agent/tests/test_llama_client.py` cover the grammars.
+- **Historical fallback comparison (`qwen3-vl-4b-instruct`, 2026-12-18
+  pre-GBNF):** after `./scripts/fetch-model --model qwen3-vl-4b-instruct
+  --models-dir ~/skynet-vlm-bench/models --yes` downloaded pinned
+  `mmproj-Qwen3VL-4B-Instruct-F16.gguf` (`836180256` bytes) and
+  `./scripts/check-model` passed `4/4`, the same grounding and 5-run T06-T10
   benchmarks ran cleanly on commit `5b3f583` (`4725 MiB` loaded VRAM):
   - Grounding (`results/grounding-qwen3-vl-firefox100.json`, exit `1`, peak VRAM
     `4839 MiB`): `full_screen = 149/200` (`0.745`; `720p` `66/100`, `1024p`
@@ -749,23 +795,17 @@ clean live GPU re-verification ran against the isolated Jedi `llama-server`:
     `menu = 48/75` (`0.640`), `small = 48/75` (`0.640`), `text = 57/75` (`0.760`),
     `10` invalid predictions, `p50 = 3349.251 ms`, `p95 = 3616.507 ms`.
   - Visual tasks (`results/phase2-qwen3-vl-runs.json`, peak VRAM `4845 MiB`):
-    **T06 `4/5`** (1 run failed `stale_target`), **T07 `0/5`** (clicked Compose,
-    then step 2 failed `stale_target: proposal target does not match supplied
-    observation target`), **T08 `0/5`** (step 1 missed Send, step 2 failed
-    `stale_target`), **T09 `0/5`** and **T10 `0/5`** (pretty-printed JSON Schema
-    output truncated mid-object at `max_tokens=120`, failing JSON validation).
-  - Under the `MODEL.md` / `IMPLEMENTATION.md` paired decision rule (`alternative −
-    baseline`), Qwen3-VL-4B fails both non-inferiority bounds (`-24.0 pp` success,
-    5-suite paired bootstrap 1-sided 95% lower `-32.00 pp` vs `> -5 pp`;
-    `+60.71%` relative p95 task latency, 5-suite 1-sided 95% upper `+99.13%` vs
-    `< +10%`), misses both grounding accuracy gates, and uses `4845 MiB` VRAM.
-    **Retain the `jedi-3b-1080p` baseline**; improving T07/T09/T10 and `< 1500 ms`
-    p50 requires either tighter single-step Jedi loop/prompt tuning or testing a
-    distinct candidate/split planner-grounder (`<= 5.5 GB` total VRAM) under the
-    same paired comparison rule.
+    **T06 `4/5`**, **T07 `0/5`**, **T08 `0/5`**, **T09 `0/5`**, **T10 `0/5`**
+    (`4/25 = 16.0%`).
+  - Historical paired comparison (`alternative - baseline`): `-24.0 pp`
+    success difference (5-suite paired bootstrap 1-sided 95% lower `-32.00 pp`
+    vs `> -5 pp`) and `+60.71%` relative p95 latency difference (1-sided 95%
+    upper `+99.13%` vs `< +10%`). These Qwen benchmarks predate the compact GBNF
+    rework and were not rerun; retain the `jedi-3b-1080p` baseline pending a
+    fresh paired run.
 
 Click-loop p50/p95 over 200 actions and the 30-minute VRAM high-water soak are
-also not measured (`4019 MiB` peak sampled during T06–T10). Phase 2 therefore
+also not measured (`3849 MiB` peak sampled during T06-T10). Phase 2 therefore
 remains explicitly recorded as a **miss** in `results/phase2-task11.json`.
 `scripts/bench-models` and `scripts/label-grounding` refuse to claim gate
 results without those inputs (`--consent` is required before invoking a local

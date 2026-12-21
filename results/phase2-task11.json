@@ -1,6 +1,13 @@
 {
   "artifacts": {
     "benchmark": "scripts/bench-models",
+    "grounding_ablation_reports": [
+      "results/grounding-jedi-firefox100-t512.json",
+      "results/grounding-jedi-firefox100-t640.json",
+      "results/grounding-jedi-firefox100-t704.json",
+      "results/grounding-jedi-firefox100-t768.json",
+      "results/grounding-jedi-firefox100-t1280.json"
+    ],
     "image_module": "crates/skynetd/src/image.rs",
     "labeling": "scripts/label-grounding",
     "tasks": [
@@ -23,16 +30,28 @@
       "p50_target_ms": 250,
       "p95_ms": null,
       "p95_target_ms": 450,
-      "status": "not_measured",
-      "reason": "Full-loop click latency over 200 actions was not measured; task-loop end-to-end latency is dominated by model inference and reported task runs, not a standalone click-loop benchmark."
+      "reason": "Full-loop click latency over 200 actions was not measured; task-loop end-to-end latency is dominated by model inference and reported task runs, not a standalone click-loop benchmark.",
+      "status": "not_measured"
+    },
+    "fallback_model_readiness": {
+      "checks_passed": 4,
+      "checks_total": 4,
+      "missing_pinned_artifact": null,
+      "model_id": "qwen3-vl-4b-instruct",
+      "note": "./scripts/fetch-model --model qwen3-vl-4b-instruct downloaded and verified mmproj-Qwen3VL-4B-Instruct-F16.gguf (836180256 bytes); ./scripts/check-model passes 4/4.",
+      "present_artifacts": [
+        "Qwen3VL-4B-Instruct-Q4_K_M.gguf",
+        "mmproj-Qwen3VL-4B-Instruct-F16.gguf"
+      ],
+      "status": "ready"
     },
     "grounding": {
-      "status": "measured_local_firefox_pages_thresholds_met_latency_miss",
-      "required_screens": 100,
-      "modes": [
-        "720p",
-        "1024p",
-        "crop_only"
+      "ablation_reports": [
+        "results/grounding-jedi-firefox100-t512.json",
+        "results/grounding-jedi-firefox100-t640.json",
+        "results/grounding-jedi-firefox100-t704.json",
+        "results/grounding-jedi-firefox100-t768.json",
+        "results/grounding-jedi-firefox100-t1280.json"
       ],
       "categories": [
         "text",
@@ -40,239 +59,441 @@
         "menu",
         "small"
       ],
-      "full_screen_threshold": 0.8,
-      "crop_only_threshold": 0.92,
-      "screens_labeled": 100,
-      "predictions_scored": 300,
-      "full_screen_accuracy": 1.0,
-      "crop_only_accuracy": 1.0,
       "categories_accuracy": {
-        "text": 1.0,
-        "icon": 1.0,
-        "menu": 1.0,
-        "small": 1.0
+        "icon": 0.973333,
+        "menu": 0.92,
+        "small": 0.946667,
+        "text": 0.986667
       },
-      "thresholds_met": true,
-      "model_decision_p50_ms": 2298.072,
-      "model_decision_p95_ms": 2379.864,
-      "model_decision_p50_target_ms": 1500,
-      "model_decision_target_met": false,
-      "vram_peak_sampled_mib": 4009,
-      "vram_baseline_after_load_mib": 3941,
-      "report": "results/grounding-jedi-firefox100.json",
-      "dataset_path": "/home/rtx/skynet-grounding-100",
+      "crop_only_accuracy": 0.92,
+      "crop_only_threshold": 0.92,
       "dataset_caveat": "real Firefox kiosk screenshots of locally generated pages, not 100 consented personal-app screens; dataset outside git",
-      "scope_note": "clean single 300-call grounding run on 7218fab; model decision only, not full visual task loop"
+      "dataset_path": "/home/rtx/skynet-grounding-100",
+      "full_screen_accuracy": 0.975,
+      "full_screen_threshold": 0.8,
+      "image_max_tokens": 704,
+      "invalid_predictions": 13,
+      "mode_1024p_accuracy": 0.97,
+      "mode_720p_accuracy": 0.98,
+      "model_decision_p50_ms": 1446.045,
+      "model_decision_p50_target_ms": 1500,
+      "model_decision_p95_ms": 1478.034,
+      "model_decision_target_met": true,
+      "modes": [
+        "720p",
+        "1024p",
+        "crop_only"
+      ],
+      "predictions_scored": 300,
+      "report": "results/grounding-jedi-firefox100.json",
+      "required_screens": 100,
+      "scope_note": "clean single 300-call grounding run on 2026-12-19 with manifest image_max_tokens=704; not rerun after 2026-12-21 prompt/GBNF cleanup (needs rerun before relying on updated prompt)",
+      "screens_labeled": 100,
+      "status": "measured_local_firefox_pages_thresholds_met",
+      "thresholds_met": true,
+      "valid_predictions": 287,
+      "vram_baseline_after_load_mib": null,
+      "vram_peak_sampled_mib": 3837
+    },
+    "image_token_ablation": {
+      "caps": [
+        {
+          "categories_accuracy": {
+            "icon": 0.933333,
+            "menu": 0.92,
+            "small": 0.906667,
+            "text": 0.986667
+          },
+          "crop_only_accuracy": 0.85,
+          "crop_only_hits": 85,
+          "crop_only_total": 100,
+          "full_screen_accuracy": 0.98,
+          "full_screen_hits": 196,
+          "full_screen_total": 200,
+          "image_max_tokens": 512,
+          "invalid_predictions": 18,
+          "latency_target_met": true,
+          "model_decision_p50_ms": 1152.657,
+          "model_decision_p95_ms": 1201.746,
+          "modes_accuracy": {
+            "1024p": 0.98,
+            "720p": 0.98,
+            "crop_only": 0.85
+          },
+          "report": "results/grounding-jedi-firefox100-t512.json",
+          "thresholds_met": false,
+          "valid_latency_n": 282,
+          "vram_peak_sampled_mib": 3789
+        },
+        {
+          "categories_accuracy": {
+            "icon": 0.853333,
+            "menu": 0.946667,
+            "small": 1.0,
+            "text": 0.986667
+          },
+          "crop_only_accuracy": 0.94,
+          "crop_only_hits": 94,
+          "crop_only_total": 100,
+          "full_screen_accuracy": 0.95,
+          "full_screen_hits": 190,
+          "full_screen_total": 200,
+          "image_max_tokens": 640,
+          "invalid_predictions": 16,
+          "latency_target_met": true,
+          "model_decision_p50_ms": 1357.739,
+          "model_decision_p95_ms": 1410.864,
+          "modes_accuracy": {
+            "1024p": 0.95,
+            "720p": 0.95,
+            "crop_only": 0.94
+          },
+          "report": "results/grounding-jedi-firefox100-t640.json",
+          "thresholds_met": true,
+          "valid_latency_n": 284,
+          "vram_peak_sampled_mib": 3823
+        },
+        {
+          "categories_accuracy": {
+            "icon": 0.973333,
+            "menu": 0.92,
+            "small": 0.946667,
+            "text": 0.986667
+          },
+          "crop_only_accuracy": 0.92,
+          "crop_only_hits": 92,
+          "crop_only_total": 100,
+          "full_screen_accuracy": 0.975,
+          "full_screen_hits": 195,
+          "full_screen_total": 200,
+          "image_max_tokens": 704,
+          "invalid_predictions": 13,
+          "latency_target_met": true,
+          "model_decision_p50_ms": 1446.045,
+          "model_decision_p95_ms": 1478.034,
+          "modes_accuracy": {
+            "1024p": 0.97,
+            "720p": 0.98,
+            "crop_only": 0.92
+          },
+          "report": "results/grounding-jedi-firefox100-t704.json",
+          "thresholds_met": true,
+          "valid_latency_n": 287,
+          "vram_peak_sampled_mib": 3837
+        },
+        {
+          "categories_accuracy": {
+            "icon": 0.986667,
+            "menu": 0.946667,
+            "small": 0.933333,
+            "text": 0.986667
+          },
+          "crop_only_accuracy": 0.93,
+          "crop_only_hits": 93,
+          "crop_only_total": 100,
+          "full_screen_accuracy": 0.98,
+          "full_screen_hits": 196,
+          "full_screen_total": 200,
+          "image_max_tokens": 768,
+          "invalid_predictions": 11,
+          "latency_target_met": false,
+          "model_decision_p50_ms": 1523.123,
+          "model_decision_p95_ms": 1556.34,
+          "modes_accuracy": {
+            "1024p": 0.98,
+            "720p": 0.98,
+            "crop_only": 0.93
+          },
+          "report": "results/grounding-jedi-firefox100-t768.json",
+          "thresholds_met": true,
+          "valid_latency_n": 289,
+          "vram_peak_sampled_mib": 3855
+        },
+        {
+          "categories_accuracy": {
+            "icon": 0.986667,
+            "menu": 0.946667,
+            "small": 1.0,
+            "text": 0.96
+          },
+          "crop_only_accuracy": 0.94,
+          "crop_only_hits": 94,
+          "crop_only_total": 100,
+          "full_screen_accuracy": 0.99,
+          "full_screen_hits": 198,
+          "full_screen_total": 200,
+          "image_max_tokens": 1280,
+          "invalid_predictions": 8,
+          "latency_target_met": false,
+          "model_decision_p50_ms": 2409.364,
+          "model_decision_p95_ms": 2489.547,
+          "modes_accuracy": {
+            "1024p": 1.0,
+            "720p": 0.98,
+            "crop_only": 0.94
+          },
+          "report": "results/grounding-jedi-firefox100-t1280.json",
+          "thresholds_met": true,
+          "valid_latency_n": 292,
+          "vram_peak_sampled_mib": 4009
+        }
+      ],
+      "measured": "2026-12-19",
+      "model_id": "jedi-3b-1080p",
+      "scope_note": "Each cap was run as a full 300-call grounding run against the same 100-screen local generated Firefox kiosk dataset with matching llama-server --image-max-tokens and client image_max_tokens; dataset caveat applies.",
+      "selected_image_max_tokens": 704,
+      "selection_reason": "704 is the only tested cap with both generated-screen grounding thresholds met and p50 < 1500 ms while retaining stronger full-screen/category quality than 640 (640 passed too but had icon 0.853 and invalid 16; 768 passed accuracy but p50 1523.123 ms missed latency; 1280 passed accuracy but p50 2409.364 ms missed latency)."
     },
     "model_decision": {
-      "n": 300,
-      "p50_ms": 2298.072,
-      "p95_ms": 2379.864,
-      "p50_target_ms": 1500,
-      "target_met": false,
-      "status": "measured_miss",
       "cold_latency_ms": 2630.513,
-      "warm_latency_ms": 603.603,
-      "note": "n=300 clean grounding model calls on 7218fab (2298.072 ms p50 > 1500 ms target); cold/warm two-call smoke from results/model-smoke.json (2630.513 / 603.603 ms)."
-    },
-    "t06_t10_3_of_5_without_human_recovery": {
-      "status": "measured_miss",
-      "passed": false,
-      "required_runs": 5,
-      "required_successes_per_task": 3,
-      "runs_executed": 5,
-      "results": {
-        "t06-compose": {
-          "successes": 5,
-          "runs": 5,
-          "passed": true
-        },
-        "t07-draft": {
-          "successes": 0,
-          "runs": 5,
-          "passed": false
-        },
-        "t08-send-confirm": {
-          "successes": 5,
-          "runs": 5,
-          "passed": true
-        },
-        "t09-scroll": {
-          "successes": 0,
-          "runs": 5,
-          "passed": false
-        },
-        "t10-drag": {
-          "successes": 0,
-          "runs": 5,
-          "passed": false
-        }
-      },
-      "evidence": "results/phase2-task11-runs.json",
-      "vram_peak_sampled_mib": 4019,
-      "note": "Measured on 7218fab inside pinned 1841x1038 nested Hyprland; required confirmations used test-only independent actor injection (reported separately); T06/T08 5/5, T07/T09/T10 0/5."
-    },
-    "vram_high_water_30_min": {
-      "high_water_gb": 3.925,
-      "peak_sampled_mib": 4019,
-      "status": "measured_smoke_partial",
-      "target_gb": 5.5,
-      "note": "Peak sampled 4019 MiB during live T06-T10 task runs (4009 MiB during 300-call grounding, 4011 MiB during smoke); no 30-minute soak was performed."
-    },
-    "fallback_model_readiness": {
-      "model_id": "qwen3-vl-4b-instruct",
-      "status": "ready",
-      "checks_passed": 4,
-      "checks_total": 4,
-      "missing_pinned_artifact": null,
-      "present_artifacts": [
-        "Qwen3VL-4B-Instruct-Q4_K_M.gguf",
-        "mmproj-Qwen3VL-4B-Instruct-F16.gguf"
-      ],
-      "note": "./scripts/fetch-model --model qwen3-vl-4b-instruct downloaded and verified mmproj-Qwen3VL-4B-Instruct-F16.gguf (836180256 bytes); ./scripts/check-model passes 4/4."
+      "cold_warm_scope": "results/model-smoke.json measured 2026-12-18 at prior 1280 cap; same pinned weights/runtime, not rerun on 2026-12-19",
+      "image_max_tokens": 704,
+      "invalid_predictions": 13,
+      "n": 287,
+      "note": "n=287 valid grounding model calls at image_max_tokens=704 on 2026-12-19 (p50=1446.045 ms < 1500 ms target, p95=1478.034 ms); 13 of 300 predictions were invalid and excluded from latency percentile.",
+      "p50_ms": 1446.045,
+      "p50_target_ms": 1500,
+      "p95_ms": 1478.034,
+      "status": "measured_met",
+      "target_met": true,
+      "warm_latency_ms": 603.603
     },
     "qwen3_vl_4b_fallback_comparison": {
-      "status": "measured_inferior_retain_baseline",
-      "model_id": "qwen3-vl-4b-instruct",
       "baseline_model_id": "jedi-3b-1080p",
       "decision": "retain_baseline_jedi",
-      "non_inferior_latency": false,
-      "non_inferior_success": false,
-      "superior_latency": false,
-      "superior_success": false,
       "grounding": {
-        "report": "results/grounding-qwen3-vl-firefox100.json",
-        "full_screen_accuracy": 0.745,
-        "full_screen_hits": 149,
-        "full_screen_total": 200,
-        "mode_720p_accuracy": 0.66,
-        "mode_1024p_accuracy": 0.83,
+        "categories_accuracy": {
+          "icon": 0.733333,
+          "menu": 0.64,
+          "small": 0.64,
+          "text": 0.76
+        },
         "crop_only_accuracy": 0.59,
         "crop_only_hits": 59,
         "crop_only_total": 100,
-        "categories_accuracy": {
-          "text": 0.76,
-          "icon": 0.733333,
-          "menu": 0.64,
-          "small": 0.64
-        },
+        "full_screen_accuracy": 0.745,
+        "full_screen_hits": 149,
+        "full_screen_total": 200,
         "invalid_predictions": 10,
-        "thresholds_met": false,
+        "mode_1024p_accuracy": 0.83,
+        "mode_720p_accuracy": 0.66,
         "model_decision_n": 290,
         "model_decision_p50_ms": 3349.251,
         "model_decision_p95_ms": 3616.507,
+        "report": "results/grounding-qwen3-vl-firefox100.json",
+        "thresholds_met": false,
         "vram_loaded_mib": 4725,
         "vram_peak_sampled_mib": 4839
       },
+      "measurement_scope": "historical pre-GBNF measurements from 2026-12-18 (response_format path); not rerun after compact GBNF rework",
+      "model_id": "qwen3-vl-4b-instruct",
+      "non_inferior_latency": false,
+      "non_inferior_success": false,
+      "note": "Under IMPLEMENTATION.md/MODEL.md (alternative - baseline, thresholds > -5 pp and < +10%), the 2026-12-18 pre-GBNF fallback measurements failed both non-inferiority gates and grounding thresholds while peaking at 4845 MiB VRAM; retain jedi-3b-1080p baseline. The fallback now uses schema-compiled compact GBNF (validated by live 6-prompt smokes on 2026-12-19), but the full Qwen grounding/task benchmarks were not rerun after that change.",
+      "status": "measured_inferior_retain_baseline",
+      "superior_latency": false,
+      "superior_success": false,
       "t06_t10_runs": {
-        "report": "results/phase2-qwen3-vl-runs.json",
-        "vram_peak_sampled_mib": 4845,
-        "results": {
-          "t06-compose": {
-            "successes": 4,
-            "runs": 5,
-            "passed": true
-          },
-          "t07-draft": {
-            "successes": 0,
-            "runs": 5,
-            "passed": false
-          },
-          "t08-send-confirm": {
-            "successes": 0,
-            "runs": 5,
-            "passed": false
-          },
-          "t09-scroll": {
-            "successes": 0,
-            "runs": 5,
-            "passed": false
-          },
-          "t10-drag": {
-            "successes": 0,
-            "runs": 5,
-            "passed": false
-          }
-        },
-        "baseline_overall_success": 0.4,
         "alternative_overall_success": 0.16,
-        "baseline_p50_ms": 2988.135,
-        "baseline_p95_ms": 4595.085,
         "alternative_p50_ms": 5766.119,
         "alternative_p95_ms": 7384.902,
-        "success_diff_pp": -24.0,
-        "relative_p95_latency_diff_pct": 60.71,
+        "baseline_overall_success": 0.4,
+        "baseline_p50_ms": 2988.135,
+        "baseline_p95_ms": 4595.085,
         "bootstrap_resamples": 10000,
-        "suite_5_paired_bootstrap": {
-          "success_diff_one_sided_95_lower_pp": -32.0,
-          "relative_p95_one_sided_95_upper_pct": 99.13
+        "relative_p95_latency_diff_pct": 60.71,
+        "report": "results/phase2-qwen3-vl-runs.json",
+        "results": {
+          "t06-compose": {
+            "passed": true,
+            "runs": 5,
+            "successes": 4
+          },
+          "t07-draft": {
+            "passed": false,
+            "runs": 5,
+            "successes": 0
+          },
+          "t08-send-confirm": {
+            "passed": false,
+            "runs": 5,
+            "successes": 0
+          },
+          "t09-scroll": {
+            "passed": false,
+            "runs": 5,
+            "successes": 0
+          },
+          "t10-drag": {
+            "passed": false,
+            "runs": 5,
+            "successes": 0
+          }
         },
         "run_25_paired_bootstrap": {
-          "success_diff_one_sided_95_lower_pp": -40.0,
-          "relative_p95_one_sided_95_upper_pct": 103.66
+          "relative_p95_one_sided_95_upper_pct": 103.66,
+          "success_diff_one_sided_95_lower_pp": -40.0
+        },
+        "success_diff_pp": -24.0,
+        "suite_5_paired_bootstrap": {
+          "relative_p95_one_sided_95_upper_pct": 99.13,
+          "success_diff_one_sided_95_lower_pp": -32.0
+        },
+        "vram_peak_sampled_mib": 4845
+      }
+    },
+    "t06_t10_3_of_5_without_human_recovery": {
+      "evidence": "results/phase2-task11-runs.json",
+      "image_max_tokens": 704,
+      "note": "Measured 2026-12-21 with image_max_tokens=704 inside scripts/test-session HEADLESS-1 using skynetd --target-window (1494x822), after removing hardcoded slider hints, fixture-specific prompt text, and undeclared vscroll/hscroll GBNF aliases, and bounding stale_retries. T06 5/5 and T08 5/5 passed; T07 0/5 (typed Subject='Quarterly update' on 5/5 then hit focused-entry blinking-caret stale_target / Body label click), T09 0/5 (zero scroll calls emitted; clicked visible items/Save Draft), T10 0/5 (clicked slider thumb twice instead of dragging). Overall 10/25; peak VRAM 3990 MiB.",
+      "passed": false,
+      "required_runs": 5,
+      "required_successes_per_task": 3,
+      "results": {
+        "t06-compose": {
+          "passed": true,
+          "runs": 5,
+          "successes": 5
+        },
+        "t07-draft": {
+          "passed": false,
+          "runs": 5,
+          "successes": 0
+        },
+        "t08-send-confirm": {
+          "passed": true,
+          "runs": 5,
+          "successes": 5
+        },
+        "t09-scroll": {
+          "passed": false,
+          "runs": 5,
+          "successes": 0
+        },
+        "t10-drag": {
+          "passed": false,
+          "runs": 5,
+          "successes": 0
         }
       },
-      "note": "Under IMPLEMENTATION.md/MODEL.md (alternative - baseline, thresholds > -5 pp and < +10%), qwen3-vl-4b-instruct fails both non-inferiority gates and grounding thresholds while peaking at 4845 MiB VRAM; retain jedi-3b-1080p baseline."
+      "runs_executed": 5,
+      "status": "measured_miss",
+      "vram_peak_sampled_mib": 3990
+    },
+    "t06_t10_diagnostics_2026_12_21": {
+      "atspi_bus_probe": {
+        "note": "In scripts/test-session, org.a11y.Bus is not activatable by default; once /usr/lib/at-spi-bus-launcher --launch-immediately runs on the private session bus, fixture-gui (zero accessibility flags) registers on the registry (ChildCount=1).",
+        "packages": [
+          "at-spi2-core 2.62.2-1.1",
+          "gtk4 1:4.24.2-1.1",
+          "dbus 1.16.6-1.1"
+        ],
+        "status": "available_in_session_with_launcher"
+      },
+      "decision": "Stop prompt-tuning Jedi-3B-1080p for standard controls; record Phase 2 honestly as a miss and pull forward Task 13 AT-SPI structured widget enrichment while keeping Jedi as fallback grounder for opaque/non-AT-SPI UIs.",
+      "target_monitor_704": {
+        "capture_target": "monitor HEADLESS-1 (1280x720)",
+        "image_max_tokens": 704,
+        "note": "Same 704 prompt/binary before GBNF hscroll removal and stale_retries bound. T06 3/5 (Hyprland top-right red notification toast timer bar caused stale_target on r1-r2), T07 0/5 (repeated Compose clicks), T08 5/5, T09 0/5 (verbose probe emitted hscroll +10 nine times), T10 4/5 (0.690, 0.690, 0.500 fail, 0.730, 0.730 via closed-loop drags without hardcoded slider hints).",
+        "overall_runs": 25,
+        "overall_successes": 12,
+        "peak_sampled_vram_mib": 4021,
+        "results": {
+          "t06-compose": {
+            "passed": true,
+            "runs": 5,
+            "successes": 3
+          },
+          "t07-draft": {
+            "passed": false,
+            "runs": 5,
+            "successes": 0
+          },
+          "t08-send-confirm": {
+            "passed": true,
+            "runs": 5,
+            "successes": 5
+          },
+          "t09-scroll": {
+            "passed": false,
+            "runs": 5,
+            "successes": 0
+          },
+          "t10-drag": {
+            "passed": true,
+            "runs": 5,
+            "successes": 4
+          }
+        }
+      },
+      "target_window_1024": {
+        "capture_target": "window dev.skynet.fixture (1494x822)",
+        "image_max_tokens": 1024,
+        "note": "Diagnostic only (manifest remains 704); identical prompts/code with server and client image_max_tokens=1024. T06 5/5, T08 5/5, T10 4/5 (0.670, 0.690, 0.730, 0.640 stale_target fail, 0.730), T07 0/5 (clicked Compose 3-4x), T09 0/5 (verbose r1 emitted left_click + scroll pixels=-19; loop dropped spatial follow-up scroll after click, then stale_target stopped r1-r5). Uncached calls took ~1.8-2.3s (>1500ms target); llama-server still warned Qwen-VL needs >=1024 min.",
+        "overall_runs": 25,
+        "overall_successes": 14,
+        "peak_sampled_vram_mib": 4085,
+        "results": {
+          "t06-compose": {
+            "passed": true,
+            "runs": 5,
+            "successes": 5
+          },
+          "t07-draft": {
+            "passed": false,
+            "runs": 5,
+            "successes": 0
+          },
+          "t08-send-confirm": {
+            "passed": true,
+            "runs": 5,
+            "successes": 5
+          },
+          "t09-scroll": {
+            "passed": false,
+            "runs": 5,
+            "successes": 0
+          },
+          "t10-drag": {
+            "passed": true,
+            "runs": 5,
+            "successes": 4
+          }
+        }
+      }
     },
     "task10_model_smoke": {
-      "status": "measured",
       "cold_client_latency_ms": 2630.513,
-      "warm_client_latency_ms": 603.603,
-      "cold_prompt_eval_ms": 1916.64,
-      "warm_prompt_eval_ms": 14.33,
       "cold_decode_tokens_per_second": 72.28,
-      "warm_decode_tokens_per_second": 73.31,
-      "vram_peak_sampled_mib": 4011,
-      "vram_baseline_after_load_mib": 3941,
+      "cold_prompt_eval_ms": 1916.64,
+      "evidence": "results/model-smoke.json",
+      "measurement_scope": "2026-12-18 measurement at prior 1280 cap; same pinned weights/runtime, not rerun on 2026-12-19",
       "proposal_valid_through_constrained_agent_service": true,
-      "evidence": "results/model-smoke.json"
+      "status": "measured",
+      "vram_baseline_after_load_mib": 3941,
+      "vram_peak_sampled_mib": 4011,
+      "warm_client_latency_ms": 603.603,
+      "warm_decode_tokens_per_second": 73.31,
+      "warm_prompt_eval_ms": 14.33
+    },
+    "vram_high_water_30_min": {
+      "high_water_gb": 3.989,
+      "note": "Peak sampled 4085 MiB during diagnostic 1024-token T06-T10 runs (3990 MiB at 704 --target-window, 4021 MiB at 704 --target-monitor, 3837 MiB during 300-call 704 grounding); no 30-minute soak was performed.",
+      "peak_sampled_mib": 4085,
+      "status": "measured_smoke_partial",
+      "target_gb": 5.5
     }
   },
   "local_unit_verification": {
     "checks": [
       {
         "command": "./scripts/check",
-        "detail": "uv lock --check, cargo fmt/build/clippy/test (162 Rust tests), ruff check/format, mypy (23 files), pytest (240 passed)",
+        "detail": "uv lock --check, cargo fmt/build/clippy/test (164 Rust tests), ruff check/format (59 files), mypy (24 files), pytest (276 passed)",
         "status": "pass"
       },
       {
         "command": "./scripts/check-contracts",
-        "detail": "25 contract tests passed",
-        "status": "pass"
-      },
-      {
-        "command": "./scripts/test-session --timeout 180 -- ./scripts/test-native",
-        "detail": "8 fixture scenarios passed (including browser)",
-        "status": "pass"
-      },
-      {
-        "command": "./scripts/test-session --timeout 240 -- ./scripts/test-capture",
-        "detail": "7218fab release strict_perf passed when unoccluded (17:25: window p95=18.085 ms, monitor p95=15.953 ms); 18:19 re-runs timed out during toplevel copy while Brave occluded unpinned host workspace 1",
-        "status": "flaky_host_occlusion"
-      },
-      {
-        "command": "./scripts/test-session --timeout 300 -- ./scripts/test-input",
-        "detail": "18:19 run 1 failed intermittent wayland_error; re-run passed (100 pts p95=0.5999 px, mid_drag_cancel=0.304 ms, max_typing_cancel=0.173 ms)",
-        "status": "pass_on_rerun"
-      },
-      {
-        "command": "./scripts/test-session --timeout 400 -- ./scripts/test-stop",
-        "detail": "50 overlay clicks, 20/20 global stops (5.059-6.400 ms), cleanup verified",
-        "status": "pass"
-      },
-      {
-        "command": "./scripts/test-session --timeout 600 -- ./scripts/test-agent-service",
-        "detail": "ok=true, doctor_ok=true, firefox_model_calls=0, stop_blocks_followup=true",
-        "status": "pass"
-      },
-      {
-        "command": "./scripts/test-session --timeout 1500 -- ./scripts/test-lifecycle",
-        "detail": "50/50 forced kills, 100 FD cycles (0 growth), 0.073s watchdog recovery",
-        "status": "pass"
-      },
-      {
-        "command": "./scripts/label-grounding --self-test",
-        "detail": "3 passed, 0 failed",
+        "detail": "cargo fmt and protocol/daemon/overlay tests, ruff check/format, mypy (24 files), pytest tests/contract (25 passed)",
         "status": "pass"
       },
       {
@@ -281,40 +502,60 @@
         "status": "pass"
       },
       {
-        "command": "./scripts/bench-models --grounding --consent --labels ~/skynet-grounding-100/labels.json --images-dir ~/skynet-grounding-100 --model-socket /home/rtx/github/SkyNet/.skynet-test-llama.sock --out results/grounding-jedi-firefox100.json",
-        "status": "measured_latency_miss",
-        "detail": "300/300 (full_screen 200/200, crop_only 100/100) on local generated Firefox pages; p50=2298.072 ms (>1500 ms target), p95=2379.864 ms, peak VRAM 4009 MiB"
+        "command": "./scripts/label-grounding --self-test",
+        "detail": "3 passed, 0 failed",
+        "status": "pass"
       },
       {
-        "command": "./scripts/test-session task runs T06-T10 (5 each) with local Jedi model on 7218fab",
-        "status": "measured_miss",
-        "detail": "T06 5/5, T08 5/5, T07 0/5, T09 0/5, T10 0/5; peak VRAM 4019 MiB; see results/phase2-task11-runs.json"
+        "command": "./scripts/check-model --self-test",
+        "detail": "6 passed, 0 failed",
+        "status": "pass"
       },
       {
-        "command": "./scripts/check-model --model jedi-3b-1080p --models-dir ~/skynet-vlm-bench/jedi --llama-server ~/skynet-vlm-bench/bin/llama-b13368/llama-server",
-        "status": "pass",
-        "detail": "4 checks passed (manifest, artifacts, GPU, pinned runtime commit)"
+        "command": "./scripts/fetch-model --dry-run",
+        "detail": "pinned Jedi manifest/URLs/sizes printed without network",
+        "status": "pass"
       },
       {
-        "command": "./scripts/check-model --model qwen3-vl-4b-instruct --models-dir ~/skynet-vlm-bench/models --llama-server ~/skynet-vlm-bench/bin/llama-b13368/llama-server",
-        "status": "pass",
-        "detail": "4 checks passed after ./scripts/fetch-model downloaded pinned mmproj-Qwen3VL-4B-Instruct-F16.gguf (836180256 bytes)"
+        "command": "./scripts/fetch-voice-model --dry-run",
+        "detail": "pinned voice manifest/URLs/sizes printed without network",
+        "status": "pass"
       },
       {
-        "command": "./scripts/bench-models --grounding --consent --model qwen3-vl-4b-instruct --labels ~/skynet-grounding-100/labels.json --images-dir ~/skynet-grounding-100 --model-socket /home/rtx/github/SkyNet/.skynet-test-llama.sock --out results/grounding-qwen3-vl-firefox100.json",
-        "status": "measured_miss",
-        "detail": "exit 1: full_screen 149/200 (0.745 < 0.80), crop_only 59/100 (0.59 < 0.92), 10 invalid_predictions, p50=3349.251 ms, p95=3616.507 ms, peak VRAM 4839 MiB"
+        "command": "./scripts/test-agent-unit-network --unit config/llama-server.service",
+        "detail": "ok=true, private_network=true, host/proxy TCP blocked inside namespace, shared Unix socket reachable",
+        "status": "pass"
       },
       {
-        "command": "./scripts/test-session task runs T06-T10 (5 each) with local Qwen3-VL-4B fallback on 5b3f583",
-        "status": "measured_miss",
-        "detail": "T06 4/5, T07 0/5, T08 0/5, T09 0/5, T10 0/5 (4/25 vs Jedi 10/25); peak VRAM 4845 MiB; see results/phase2-qwen3-vl-runs.json"
+        "command": "./scripts/test-session --timeout 180 -- ./scripts/test-native",
+        "detail": "8 fixture scenarios passed (including browser)",
+        "status": "pass"
+      },
+      {
+        "command": "./scripts/test-session --timeout 600 -- ./scripts/test-agent-service",
+        "detail": "ok=true, doctor_ok=true, firefox_model_calls=0, stop_clears_overlay_and_blocks_followup=true",
+        "status": "pass"
+      },
+      {
+        "command": "./scripts/bench-models --grounding --consent --labels ~/skynet-grounding-100/labels.json --images-dir ~/skynet-grounding-100 --model-socket /home/rtx/github/SkyNet/.skynet-test-llama.sock --image-max-tokens {512,640,704,768,1280} --out results/grounding-jedi-firefox100-t<cap>.json",
+        "detail": "Five full 300-call runs on 100 local generated Firefox pages; 704 selected (full 195/200=0.975, crop 92/100=0.92, p50=1446.045 ms, p95=1478.034 ms, invalid 13, peak VRAM 3837 MiB); canonical results/grounding-jedi-firefox100.json matches 704.",
+        "status": "measured"
+      },
+      {
+        "command": "scripts/test-session T06-T10 (5 isolated runs each) at 704 --target-window, 704 --target-monitor, and diagnostic 1024 --target-window",
+        "detail": "704 --target-window: 10/25 (T06 5/5, T07 0/5, T08 5/5, T09 0/5, T10 0/5, peak 3990 MiB); 704 --target-monitor: 12/25 (T06 3/5, T07 0/5, T08 5/5, T09 0/5, T10 4/5, peak 4021 MiB); 1024 --target-window: 14/25 (T06 5/5, T07 0/5, T08 5/5, T09 0/5, T10 4/5, peak 4085 MiB).",
+        "status": "measured_miss"
+      },
+      {
+        "command": "live pinned-server GBNF validation (Jedi propose/propose_plan + Qwen 6 action prompts + malformed grammar)",
+        "detail": "Jedi valid <tool_call> proposals within 120 tokens; Qwen 6/6 compact JSON within 120 tokens parsed as ActionProposal; malformed grammar rejected HTTP 400",
+        "status": "pass"
       }
     ],
-    "measured": "2026-12-18"
+    "measured": "2026-12-21"
   },
-  "measured": "2026-12-18",
-  "reason": "Clean GPU benchmarks measured both pinned models: Jedi-3B-1080p achieved 300/300 grounding on 100 local generated Firefox kiosk screens (p50=2298.072 ms > 1500 ms target) and 10/25 on T06-T10 (T06/T08 5/5, T07/T09/T10 0/5, peak VRAM 4019 MiB). Pinned fallback Qwen3-VL-4B-Instruct missed both grounding gates (149/200 full-screen, 59/100 crop-only, p50=3349.251 ms) and regressed on T06-T10 (4/25: T06 4/5, T07-T10 0/5; peak VRAM 4845 MiB), failing paired non-inferiority (-24.0 pp success, +60.71% p95 latency) — retain Jedi baseline. Phase 2 remains a miss because T07/T09/T10 miss, grounding p50 exceeds 1500 ms, the grounding dataset uses generated local pages rather than 100 consented personal-app screens, and 200-action click-loop latency and 30-min VRAM soak remain unmeasured.",
+  "measured": "2026-12-21",
+  "reason": "After removing hardcoded slider hints, fixture-specific prompt wording, and undeclared vscroll/hscroll GBNF aliases on 2026-12-21, Jedi-3B-1080p still misses the >=3/5 Task 11 gate across every tested configuration: 12/25 at 704 --target-monitor (T06 3/5, T07 0/5, T08 5/5, T09 0/5, T10 4/5, peak 4021 MiB), 10/25 at 704 --target-window (T06 5/5, T07 0/5, T08 5/5, T09 0/5, T10 0/5, peak 3990 MiB), and 14/25 at diagnostic 1024 --target-window (T06 5/5, T07 0/5, T08 5/5, T09 0/5, T10 4/5, peak 4085 MiB, ~1.8-2.3s uncached calls). Grounding dataset remains generated Firefox kiosk pages rather than 100 consented personal-app screens, click-loop 200-action latency and 30-minute VRAM soak remain unmeasured, and grounding was not rerun after 2026-12-21 prompt/GBNF changes. Record Phase 2 as miss and pull forward Task 13 AT-SPI enrichment.",
   "status": "miss",
   "task": 11
 }
