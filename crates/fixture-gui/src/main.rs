@@ -824,6 +824,7 @@ fn build_ui(app: &Application, state_dir: &Path, state: Rc<RefCell<FixtureState>
         let label = Label::new(Some(&name));
         label.set_width_chars(14);
         let entry = Entry::new();
+        label.set_mnemonic_widget(Some(&entry));
         bound_widgets.push((format!("field:{name}"), entry.clone().upcast()));
         entry.set_text(&initial);
         entry.set_hexpand(true);
@@ -878,8 +879,10 @@ fn build_ui(app: &Application, state_dir: &Path, state: Rc<RefCell<FixtureState>
     root.append(&menu_row);
 
     let slider_row = GtkBox::new(Orientation::Horizontal, 6);
-    slider_row.append(&Label::new(Some("Slider:")));
+    let slider_label = Label::new(Some("Slider:"));
+    slider_row.append(&slider_label);
     let slider = Scale::with_range(Orientation::Horizontal, 0.0, 100.0, 1.0);
+    slider_label.set_mnemonic_widget(Some(&slider));
     slider.set_hexpand(true);
     slider.set_value(state.borrow().slider as f64);
     bound_widgets.push(("slider".to_string(), slider.clone().upcast()));

@@ -5,12 +5,13 @@
 //! before leaving this module, and missing/disabled/slow/empty buses fail
 //! closed to `None` so callers fall back to vision without restarting apps.
 
+use std::collections::HashMap;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
-use zbus::blocking::{Connection, Proxy, connection::Builder};
-use zbus::zvariant::OwnedObjectPath;
+use zbus::blocking::{Connection, connection::Builder};
+use zbus::zvariant::{OwnedObjectPath, OwnedValue};
 
 use crate::input::CancellationToken;
 
@@ -23,19 +24,26 @@ pub const MAX_ATSPI_NODES: usize = 256;
 /// Maximum recursion depth for accessibility tree traversal.
 pub const MAX_ATSPI_DEPTH: usize = 16;
 
+const PER_CALL_TIMEOUT: Duration = Duration::from_millis(40);
 const MAX_APPS: i32 = 64;
-const MAX_CHILDREN_PER_NODE: i32 = 64;
+const MAX_CHILDREN_PER_NODE: usize = 64;
 const MAX_ROLE_CHARS: usize = 64;
 const MAX_TEXT_CHARS: usize = 256;
 const MAX_STATES: usize = 32;
 const MAX_ACTIONS: usize = 16;
 const ATSPI_COORD_TYPE_WINDOW: u32 = 1;
+// Verified from `/usr/include/at-spi-2.0/atspi/atspi-constants.h` (`AtspiRelationType`).
+const ATSPI_RELATION_LABELLED_BY: u32 = 2;
 
 const REGISTRY_DEST: &str = "org.a11y.atspi.Registry";
 const REGISTRY_ROOT: &str = "/org/a11y/atspi/accessible/root";
 const ACCESSIBLE_IFACE: &str = "org.a11y.atspi.Accessible";
 const COMPONENT_IFACE: &str = "org.a11y.atspi.Component";
 const ACTION_IFACE: &str = "org.a11y.atspi.Action";
+const PROPS_IFACE: &str = "org.freedesktop.DBus.Properties";
+const DBUS_DEST: &str = "org.freedesktop.DBus";
+const DBUS_PATH: &str = "/org/freedesktop/DBus";
+const DBUS_IFACE: &str = "org.freedesktop.DBus";
 const BUS_DEST: &str = "org.a11y.Bus";
 const BUS_PATH: &str = "/org/a11y/bus";
 const BUS_IFACE: &str = "org.a11y.Bus";
@@ -47,6 +55,31 @@ pub struct NodeBounds {
     pub y: i32,
     pub width: i32,
     pub height: i32,
+}
+
+/// Intersect `bounds` with an enclosing viewport `clip` rectangle.
+pub fn clip_bounds(bounds: NodeBounds, clip: NodeBounds) -> Option<NodeBounds> {
+    if bounds.width <= 0 || bounds.height <= 0 || clip.width <= 0 || clip.height <= 0 {
+        return None;
+    }
+    let left = bounds.x.max(clip.x);
+    let top = bounds.y.max(clip.y);
+    let right = bounds
+        .x
+        .saturating_add(bounds.width)
+        .min(clip.x.saturating_add(clip.width));
+    let bottom = bounds
+        .y
+        .saturating_add(bounds.height)
+        .min(clip.y.saturating_add(clip.height));
+    let width = right.saturating_sub(left);
+    let height = bottom.saturating_sub(top);
+    (width > 0 && height > 0).then_some(NodeBounds {
+        x: left,
+        y: top,
+        width,
+        height,
+    })
 }
 
 /// Sanitized, untrusted AT-SPI node metadata.
@@ -92,7 +125,7 @@ pub trait AtspiClient: Send + Sync {
 struct CacheEntry {
     window: AtspiWindow,
     stored_at: Instant,
-    nodes: Vec<UiNode>,
+    nodes: Option<Vec<UiNode>>,
 }
 
 /// Cached, deadline-enforced AT-SPI enrichment provider.
@@ -140,26 +173,34 @@ impl AtspiProvider {
                 && entry.window == *window
                 && entry.stored_at.elapsed() < self.cache_ttl
             {
-                return Some(entry.nodes.clone());
+                return entry.nodes.clone();
             }
         }
         let started = Instant::now();
         let fetched = self.client.fetch_window_nodes(window, deadline, cancel);
-        if cancel.is_cancelled() || started.elapsed() > deadline {
+        if cancel.is_cancelled() || matches!(fetched, Err(AtspiError::Cancelled)) {
             return None;
         }
-        let Ok(Some(raw_nodes)) = fetched else {
-            return None;
+        let result = if started.elapsed() > deadline {
+            None
+        } else {
+            match fetched {
+                Ok(Some(raw_nodes)) => {
+                    let mut nodes: Vec<UiNode> = raw_nodes
+                        .into_iter()
+                        .take(MAX_ATSPI_NODES)
+                        .map(sanitize_node)
+                        .collect();
+                    if nodes.is_empty() {
+                        None
+                    } else {
+                        nodes.shrink_to_fit();
+                        Some(nodes)
+                    }
+                }
+                _ => None,
+            }
         };
-        let mut nodes: Vec<UiNode> = raw_nodes
-            .into_iter()
-            .take(MAX_ATSPI_NODES)
-            .map(sanitize_node)
-            .collect();
-        if nodes.is_empty() {
-            return None;
-        }
-        nodes.shrink_to_fit();
         let mut guard = self
             .cache
             .lock()
@@ -167,9 +208,9 @@ impl AtspiProvider {
         *guard = Some(CacheEntry {
             window: window.clone(),
             stored_at: Instant::now(),
-            nodes: nodes.clone(),
+            nodes: result.clone(),
         });
-        Some(nodes)
+        result
     }
 }
 
@@ -216,7 +257,7 @@ pub fn sanitize_node(mut node: UiNode) -> UiNode {
     node
 }
 
-/// Live `zbus` AT-SPI client using explicit per-call `method_timeout`.
+/// Live `zbus` AT-SPI client using direct `call_method` (no per-node proxy builds).
 pub struct ZbusAtspiClient {
     session_bus_address: Option<String>,
 }
@@ -273,7 +314,62 @@ fn is_bounds_role(role: &str) -> bool {
             | "menu item"
             | "list item"
             | "scroll pane"
+            | "viewport"
             | "link"
+    )
+}
+
+fn is_clip_role(role: &str) -> bool {
+    matches!(
+        role,
+        "window" | "dialog" | "frame" | "scroll pane" | "viewport" | "document web"
+    )
+}
+
+fn is_leaf_role(role: &str) -> bool {
+    matches!(
+        role,
+        "button"
+            | "toggle button"
+            | "check box"
+            | "radio button"
+            | "label"
+            | "entry"
+            | "text"
+            | "text box"
+            | "password text"
+            | "slider"
+            | "spin button"
+            | "link"
+            | "menu item"
+            | "scroll bar"
+    )
+}
+
+fn should_read_actions(role: &str) -> bool {
+    matches!(
+        role,
+        "button"
+            | "toggle button"
+            | "check box"
+            | "radio button"
+            | "combo box"
+            | "entry"
+            | "text"
+            | "text box"
+            | "slider"
+            | "spin button"
+            | "menu"
+            | "menu item"
+            | "list item"
+            | "link"
+    )
+}
+
+fn needs_label_relation(role: &str) -> bool {
+    matches!(
+        role,
+        "entry" | "text" | "text box" | "combo box" | "spin button" | "slider"
     )
 }
 
@@ -299,35 +395,66 @@ fn decode_states(words: &[u32]) -> Vec<String> {
     out
 }
 
-fn proxy<'a>(
-    conn: &'a Connection,
-    dest: &'a str,
-    path: &'a str,
-    iface: &'a str,
-) -> Result<Proxy<'a>, AtspiError> {
-    zbus::blocking::proxy::Builder::new(conn)
-        .destination(dest)
-        .and_then(|b| b.path(path))
-        .and_then(|b| b.interface(iface))
-        .map(|b| b.cache_properties(zbus::proxy::CacheProperties::No))
-        .and_then(|b| b.build())
-        .map_err(|err| AtspiError::Unavailable(err.to_string()))
-}
-
-fn child_count(
+fn call_role(
     conn: &Connection,
     dest: &str,
     path: &str,
     end: Instant,
     cancel: &CancellationToken,
-) -> Result<i32, AtspiError> {
+) -> Result<String, AtspiError> {
     remaining(end, cancel)?;
-    let p = proxy(conn, dest, path, ACCESSIBLE_IFACE)?;
-    p.get_property::<i32>("ChildCount")
+    let msg = conn
+        .call_method(Some(dest), path, Some(ACCESSIBLE_IFACE), "GetRoleName", &())
+        .map_err(|err| AtspiError::Unavailable(err.to_string()))?;
+    msg.body()
+        .deserialize::<String>()
+        .map(|role| role.trim().to_ascii_lowercase())
         .map_err(|err| AtspiError::Unavailable(err.to_string()))
 }
 
-fn child_at(
+fn call_prop_i32(
+    conn: &Connection,
+    dest: &str,
+    path: &str,
+    iface: &str,
+    prop: &str,
+    end: Instant,
+    cancel: &CancellationToken,
+) -> Result<i32, AtspiError> {
+    remaining(end, cancel)?;
+    let msg = conn
+        .call_method(Some(dest), path, Some(PROPS_IFACE), "Get", &(iface, prop))
+        .map_err(|err| AtspiError::Unavailable(err.to_string()))?;
+    let val: OwnedValue = msg
+        .body()
+        .deserialize()
+        .map_err(|err| AtspiError::Unavailable(err.to_string()))?;
+    i32::try_from(val).map_err(|err| AtspiError::Unavailable(err.to_string()))
+}
+
+fn call_prop_string(
+    conn: &Connection,
+    dest: &str,
+    path: &str,
+    iface: &str,
+    prop: &str,
+    end: Instant,
+    cancel: &CancellationToken,
+) -> String {
+    if remaining(end, cancel).is_err() {
+        return String::new();
+    }
+    let Ok(msg) = conn.call_method(Some(dest), path, Some(PROPS_IFACE), "Get", &(iface, prop))
+    else {
+        return String::new();
+    };
+    let Ok(val) = msg.body().deserialize::<OwnedValue>() else {
+        return String::new();
+    };
+    String::try_from(val).unwrap_or_default()
+}
+
+fn call_child_at(
     conn: &Connection,
     dest: &str,
     path: &str,
@@ -336,66 +463,43 @@ fn child_at(
     cancel: &CancellationToken,
 ) -> Result<(String, OwnedObjectPath), AtspiError> {
     remaining(end, cancel)?;
-    let p = proxy(conn, dest, path, ACCESSIBLE_IFACE)?;
-    p.call("GetChildAtIndex", &(index,))
+    let msg = conn
+        .call_method(
+            Some(dest),
+            path,
+            Some(ACCESSIBLE_IFACE),
+            "GetChildAtIndex",
+            &(index,),
+        )
+        .map_err(|err| AtspiError::Unavailable(err.to_string()))?;
+    msg.body()
+        .deserialize()
         .map_err(|err| AtspiError::Unavailable(err.to_string()))
 }
 
-fn connection_pid(
-    conn: &Connection,
-    bus_name: &str,
-    end: Instant,
-    cancel: &CancellationToken,
-) -> Option<u32> {
-    remaining(end, cancel).ok()?;
-    let p = proxy(
-        conn,
-        "org.freedesktop.DBus",
-        "/org/freedesktop/DBus",
-        "org.freedesktop.DBus",
-    )
-    .ok()?;
-    p.call("GetConnectionUnixProcessID", &(bus_name,)).ok()
-}
-
-fn read_name(
+fn call_children(
     conn: &Connection,
     dest: &str,
     path: &str,
     end: Instant,
     cancel: &CancellationToken,
-) -> String {
+) -> Vec<(String, OwnedObjectPath)> {
     if remaining(end, cancel).is_err() {
-        return String::new();
+        return Vec::new();
     }
-    proxy(conn, dest, path, ACCESSIBLE_IFACE)
-        .and_then(|p| {
-            p.get_property::<String>("Name")
-                .map_err(|err| AtspiError::Unavailable(err.to_string()))
-        })
+    let Ok(msg) = conn.call_method(Some(dest), path, Some(ACCESSIBLE_IFACE), "GetChildren", &())
+    else {
+        return Vec::new();
+    };
+    msg.body()
+        .deserialize::<Vec<(String, OwnedObjectPath)>>()
         .unwrap_or_default()
+        .into_iter()
+        .take(MAX_CHILDREN_PER_NODE)
+        .collect()
 }
 
-fn read_bounds(
-    conn: &Connection,
-    dest: &str,
-    path: &str,
-    end: Instant,
-    cancel: &CancellationToken,
-) -> Option<NodeBounds> {
-    remaining(end, cancel).ok()?;
-    let p = proxy(conn, dest, path, COMPONENT_IFACE).ok()?;
-    let (x, y, width, height): (i32, i32, i32, i32) =
-        p.call("GetExtents", &(ATSPI_COORD_TYPE_WINDOW,)).ok()?;
-    (width > 0 && height > 0).then_some(NodeBounds {
-        x,
-        y,
-        width,
-        height,
-    })
-}
-
-fn read_actions(
+fn call_state(
     conn: &Connection,
     dest: &str,
     path: &str,
@@ -405,13 +509,135 @@ fn read_actions(
     if remaining(end, cancel).is_err() {
         return Vec::new();
     }
-    proxy(conn, dest, path, ACTION_IFACE)
-        .and_then(|p| {
-            p.call::<_, _, Vec<(String, String, String)>>("GetActions", &())
-                .map_err(|err| AtspiError::Unavailable(err.to_string()))
-        })
+    let Ok(msg) = conn.call_method(Some(dest), path, Some(ACCESSIBLE_IFACE), "GetState", &())
+    else {
+        return Vec::new();
+    };
+    msg.body()
+        .deserialize::<Vec<u32>>()
+        .map(|words| decode_states(&words))
+        .unwrap_or_default()
+}
+
+fn call_extents(
+    conn: &Connection,
+    dest: &str,
+    path: &str,
+    end: Instant,
+    cancel: &CancellationToken,
+) -> Option<NodeBounds> {
+    remaining(end, cancel).ok()?;
+    let msg = conn
+        .call_method(
+            Some(dest),
+            path,
+            Some(COMPONENT_IFACE),
+            "GetExtents",
+            &(ATSPI_COORD_TYPE_WINDOW,),
+        )
+        .ok()?;
+    let (x, y, width, height): (i32, i32, i32, i32) = msg.body().deserialize().ok()?;
+    (width > 0 && height > 0).then_some(NodeBounds {
+        x,
+        y,
+        width,
+        height,
+    })
+}
+
+fn call_actions(
+    conn: &Connection,
+    dest: &str,
+    path: &str,
+    end: Instant,
+    cancel: &CancellationToken,
+) -> Vec<String> {
+    if remaining(end, cancel).is_err() {
+        return Vec::new();
+    }
+    let Ok(msg) = conn.call_method(Some(dest), path, Some(ACTION_IFACE), "GetActions", &()) else {
+        return Vec::new();
+    };
+    msg.body()
+        .deserialize::<Vec<(String, String, String)>>()
         .map(|items| items.into_iter().map(|(name, _, _)| name).collect())
         .unwrap_or_default()
+}
+
+fn call_labelled_by(
+    conn: &Connection,
+    dest: &str,
+    path: &str,
+    label_names: &mut HashMap<(String, String), String>,
+    end: Instant,
+    cancel: &CancellationToken,
+) -> String {
+    if remaining(end, cancel).is_err() {
+        return String::new();
+    }
+    let Ok(msg) = conn.call_method(
+        Some(dest),
+        path,
+        Some(ACCESSIBLE_IFACE),
+        "GetRelationSet",
+        &(),
+    ) else {
+        return String::new();
+    };
+    let Ok(relations) = msg
+        .body()
+        .deserialize::<Vec<(u32, Vec<(String, OwnedObjectPath)>)>>()
+    else {
+        return String::new();
+    };
+    for (rel_type, targets) in relations {
+        if rel_type != ATSPI_RELATION_LABELLED_BY {
+            continue;
+        }
+        for (target_dest, target_path) in targets {
+            let key = (target_dest.clone(), target_path.as_str().to_owned());
+            if let Some(cached) = label_names.get(&key) {
+                if !cached.is_empty() {
+                    return cached.clone();
+                }
+                continue;
+            }
+            let name = call_prop_string(
+                conn,
+                &target_dest,
+                target_path.as_str(),
+                ACCESSIBLE_IFACE,
+                "Name",
+                end,
+                cancel,
+            );
+            let trimmed = name.trim().to_owned();
+            label_names.insert(key, trimmed.clone());
+            if !trimmed.is_empty() {
+                return trimmed;
+            }
+        }
+    }
+    String::new()
+}
+
+fn call_connection_pid(
+    conn: &Connection,
+    bus_name: &str,
+    end: Instant,
+    cancel: &CancellationToken,
+) -> Option<u32> {
+    remaining(end, cancel).ok()?;
+    let msg = conn
+        .call_method(
+            Some(DBUS_DEST),
+            DBUS_PATH,
+            Some(DBUS_IFACE),
+            "GetConnectionUnixProcessID",
+            &(bus_name,),
+        )
+        .ok()?;
+    msg.body().deserialize::<u32>().ok()
 }
 
 fn matches_app(
@@ -423,11 +649,12 @@ fn matches_app(
     cancel: &CancellationToken,
 ) -> bool {
     if let Some(expected_pid) = window.pid
-        && connection_pid(conn, bus_name, end, cancel) == Some(expected_pid)
+        && call_connection_pid(conn, bus_name, end, cancel) == Some(expected_pid)
     {
         return true;
     }
-    let name = read_name(conn, bus_name, path, end, cancel).to_ascii_lowercase();
+    let name = call_prop_string(conn, bus_name, path, ACCESSIBLE_IFACE, "Name", end, cancel)
+        .to_ascii_lowercase();
     if name.is_empty() {
         return false;
     }
@@ -437,90 +664,123 @@ fn matches_app(
         || (!title_lower.is_empty() && (title_lower.contains(&name) || name.contains(&title_lower)))
 }
 
-fn is_leaf_role(role: &str) -> bool {
-    matches!(
-        role,
-        "button"
-            | "toggle button"
-            | "check box"
-            | "radio button"
-            | "label"
-            | "entry"
-            | "text"
-            | "text box"
-            | "password text"
-            | "slider"
-            | "spin button"
-            | "link"
-            | "menu item"
-    )
-}
-
-fn should_read_actions(role: &str) -> bool {
-    matches!(
-        role,
-        "button"
-            | "toggle button"
-            | "check box"
-            | "radio button"
-            | "combo box"
-            | "entry"
-            | "text"
-            | "text box"
-            | "slider"
-            | "spin button"
-            | "menu"
-            | "menu item"
-            | "list item"
-            | "link"
-    )
+struct WalkCtx<'a> {
+    conn: &'a Connection,
+    end: Instant,
+    cancel: &'a CancellationToken,
+    label_names: HashMap<(String, String), String>,
+    out: Vec<UiNode>,
 }
 
 fn walk_node(
-    conn: &Connection,
+    ctx: &mut WalkCtx<'_>,
     dest: &str,
     path: &str,
+    prefetched_role: Option<String>,
+    clip: Option<NodeBounds>,
     depth: usize,
-    end: Instant,
-    cancel: &CancellationToken,
-    out: &mut Vec<UiNode>,
 ) -> Result<(), AtspiError> {
-    if depth > MAX_ATSPI_DEPTH || out.len() >= MAX_ATSPI_NODES {
+    if depth > MAX_ATSPI_DEPTH || ctx.out.len() >= MAX_ATSPI_NODES {
         return Ok(());
     }
-    remaining(end, cancel)?;
-    let acc = proxy(conn, dest, path, ACCESSIBLE_IFACE)?;
-    let role: String = acc
-        .call("GetRoleName", &())
-        .map_err(|err| AtspiError::Unavailable(err.to_string()))?;
-    let role_lower = role.trim().to_ascii_lowercase();
+    remaining(ctx.end, ctx.cancel)?;
+    let role_lower = match prefetched_role {
+        Some(role) => role,
+        None => call_role(ctx.conn, dest, path, ctx.end, ctx.cancel)?,
+    };
     let sensitive = is_sensitive_role(&role_lower);
     let is_structural = matches!(role_lower.as_str(), "generic" | "panel" | "filler");
-    let name = if sensitive || is_structural {
+
+    let mut name = if sensitive || is_structural {
         String::new()
     } else {
-        acc.get_property::<String>("Name").unwrap_or_default()
+        call_prop_string(
+            ctx.conn,
+            dest,
+            path,
+            ACCESSIBLE_IFACE,
+            "Name",
+            ctx.end,
+            ctx.cancel,
+        )
     };
-    let state = if sensitive || is_bounds_role(&role_lower) {
-        acc.call::<_, _, Vec<u32>>("GetState", &())
-            .map(|words| decode_states(&words))
-            .unwrap_or_default()
-    } else {
-        Vec::new()
-    };
-    let bounds = if is_bounds_role(&role_lower) {
-        read_bounds(conn, dest, path, end, cancel)
+    if !sensitive && role_lower == "label" && !name.is_empty() {
+        ctx.label_names
+            .insert((dest.to_owned(), path.to_owned()), name.trim().to_owned());
+    }
+    if !sensitive && name.is_empty() && needs_label_relation(&role_lower) {
+        name = call_labelled_by(
+            ctx.conn,
+            dest,
+            path,
+            &mut ctx.label_names,
+            ctx.end,
+            ctx.cancel,
+        );
+    }
+
+    let can_descend =
+        !is_leaf_role(&role_lower) && depth < MAX_ATSPI_DEPTH && ctx.out.len() < MAX_ATSPI_NODES;
+    // Fetch children before extents on structural containers so GTK4 `GtkScrolledWindow`
+    // (which reports role "generic" with a direct "scroll bar" child) can clip descendants.
+    let children_with_roles: Vec<(String, OwnedObjectPath, String)> =
+        if can_descend && is_structural {
+            call_children(ctx.conn, dest, path, ctx.end, ctx.cancel)
+                .into_iter()
+                .filter_map(|(child_dest, child_path)| {
+                    let role = call_role(
+                        ctx.conn,
+                        &child_dest,
+                        child_path.as_str(),
+                        ctx.end,
+                        ctx.cancel,
+                    )
+                    .ok()?;
+                    Some((child_dest, child_path, role))
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+    let is_scroll_container = is_structural
+        && children_with_roles
+            .iter()
+            .any(|(_, _, child_role)| child_role == "scroll bar");
+
+    let raw_bounds = if is_bounds_role(&role_lower) || is_scroll_container {
+        call_extents(ctx.conn, dest, path, ctx.end, ctx.cancel)
     } else {
         None
     };
-    let actions = if !sensitive && should_read_actions(&role_lower) {
-        read_actions(conn, dest, path, end, cancel)
+    let bounds = match (raw_bounds, clip) {
+        (Some(b), Some(c)) => clip_bounds(b, c),
+        (Some(b), None) => Some(b),
+        (None, _) => None,
+    };
+    let next_clip = if is_clip_role(&role_lower) || is_scroll_container {
+        bounds.or(clip)
+    } else {
+        clip
+    };
+
+    let state = if sensitive || is_bounds_role(&role_lower) || is_scroll_container {
+        call_state(ctx.conn, dest, path, ctx.end, ctx.cancel)
     } else {
         Vec::new()
     };
-    if !is_structural || !name.is_empty() {
-        out.push(sanitize_node(UiNode {
-            role: role_lower.clone(),
+    let actions = if !sensitive && should_read_actions(&role_lower) {
+        call_actions(ctx.conn, dest, path, ctx.end, ctx.cancel)
+    } else {
+        Vec::new()
+    };
+    let emitted_role = if is_scroll_container {
+        "scroll pane".to_owned()
+    } else {
+        role_lower.clone()
+    };
+    if !is_structural || is_scroll_container || !name.is_empty() {
+        ctx.out.push(sanitize_node(UiNode {
+            role: emitted_role,
             name,
             state,
             bounds,
@@ -529,30 +789,39 @@ fn walk_node(
             trusted: false,
         }));
     }
-    if is_leaf_role(&role_lower) || depth == MAX_ATSPI_DEPTH || out.len() >= MAX_ATSPI_NODES {
+    if !can_descend || ctx.out.len() >= MAX_ATSPI_NODES {
         return Ok(());
     }
-    remaining(end, cancel)?;
-    let children: Vec<(String, OwnedObjectPath)> = acc
-        .call::<_, _, Vec<(String, OwnedObjectPath)>>("GetChildren", &())
-        .unwrap_or_default()
-        .into_iter()
-        .take(usize::try_from(MAX_CHILDREN_PER_NODE).unwrap_or(64))
-        .collect();
-    for (child_dest, child_path) in children {
-        if out.len() >= MAX_ATSPI_NODES {
-            break;
+    if is_structural {
+        for (child_dest, child_path, child_role) in children_with_roles {
+            if ctx.out.len() >= MAX_ATSPI_NODES {
+                break;
+            }
+            remaining(ctx.end, ctx.cancel)?;
+            let _ = walk_node(
+                ctx,
+                &child_dest,
+                child_path.as_str(),
+                Some(child_role),
+                next_clip,
+                depth + 1,
+            );
         }
-        remaining(end, cancel)?;
-        let _ = walk_node(
-            conn,
-            &child_dest,
-            child_path.as_str(),
-            depth + 1,
-            end,
-            cancel,
-            out,
-        );
+    } else {
+        for (child_dest, child_path) in call_children(ctx.conn, dest, path, ctx.end, ctx.cancel) {
+            if ctx.out.len() >= MAX_ATSPI_NODES {
+                break;
+            }
+            remaining(ctx.end, ctx.cancel)?;
+            let _ = walk_node(
+                ctx,
+                &child_dest,
+                child_path.as_str(),
+                None,
+                next_clip,
+                depth + 1,
+            );
+        }
     }
     Ok(())
 }
@@ -572,12 +841,14 @@ impl AtspiClient for ZbusAtspiClient {
             None => Builder::session().map_err(|_| AtspiError::Disabled)?,
         };
         let session = session_builder
-            .method_timeout(rem)
+            .method_timeout(rem.min(PER_CALL_TIMEOUT))
             .build()
             .map_err(|_| AtspiError::Disabled)?;
-        let bus_proxy = proxy(&session, BUS_DEST, BUS_PATH, BUS_IFACE)?;
         remaining(end, cancel)?;
-        let a11y_addr: String = match bus_proxy.call("GetAddress", &()) {
+        let a11y_addr: String = match session
+            .call_method(Some(BUS_DEST), BUS_PATH, Some(BUS_IFACE), "GetAddress", &())
+            .and_then(|msg| msg.body().deserialize())
+        {
             Ok(addr) => addr,
             Err(_) => return Ok(None),
         };
@@ -587,39 +858,45 @@ impl AtspiClient for ZbusAtspiClient {
         let rem = remaining(end, cancel)?;
         let a11y = Builder::address(a11y_addr.as_str())
             .map_err(|err| AtspiError::Unavailable(err.to_string()))?
-            .method_timeout(rem)
+            .method_timeout(rem.min(PER_CALL_TIMEOUT))
             .build()
             .map_err(|err| AtspiError::Unavailable(err.to_string()))?;
 
-        let app_count =
-            child_count(&a11y, REGISTRY_DEST, REGISTRY_ROOT, end, cancel)?.clamp(0, MAX_APPS);
-        let mut nodes = Vec::new();
+        let app_count = call_prop_i32(
+            &a11y,
+            REGISTRY_DEST,
+            REGISTRY_ROOT,
+            ACCESSIBLE_IFACE,
+            "ChildCount",
+            end,
+            cancel,
+        )?
+        .clamp(0, MAX_APPS);
+        let mut ctx = WalkCtx {
+            conn: &a11y,
+            end,
+            cancel,
+            label_names: HashMap::new(),
+            out: Vec::new(),
+        };
         for idx in 0..app_count {
             remaining(end, cancel)?;
             let Ok((app_dest, app_path)) =
-                child_at(&a11y, REGISTRY_DEST, REGISTRY_ROOT, idx, end, cancel)
+                call_child_at(&a11y, REGISTRY_DEST, REGISTRY_ROOT, idx, end, cancel)
             else {
                 continue;
             };
             if !matches_app(&a11y, &app_dest, app_path.as_str(), window, end, cancel) {
                 continue;
             }
-            walk_node(
-                &a11y,
-                &app_dest,
-                app_path.as_str(),
-                0,
-                end,
-                cancel,
-                &mut nodes,
-            )?;
-            if !nodes.is_empty() {
+            walk_node(&mut ctx, &app_dest, app_path.as_str(), None, None, 0)?;
+            if !ctx.out.is_empty() {
                 break;
             }
         }
-        if nodes.is_empty() {
+        if ctx.out.is_empty() {
             return Ok(None);
         }
-        Ok(Some(nodes))
+        Ok(Some(ctx.out))
     }
 }

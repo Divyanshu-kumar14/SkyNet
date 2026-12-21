@@ -111,3 +111,115 @@ def test_sanitize_nodes_bounds_oversized_tree_and_drops_invalid_bounds() -> None
     nodes = sanitize_nodes(raw)
     assert len(nodes) == MAX_ATSPI_NODES
     assert all(node.bounds is None for node in nodes)
+
+
+def test_daemon_observer_moves_sanitized_atspi_to_untrusted_screen() -> None:
+    from skynet_agent.observe import DaemonObserver, ImageBuffer
+
+    raw_bytes = bytes([10, 20, 30, 255]) * (4 * 4)
+    img = ImageBuffer.from_bgra(raw_bytes, 4, 4)
+
+    class FakeDaemon:
+        def __init__(self, atspi: object) -> None:
+            self._atspi = atspi
+
+        def get_context(self) -> dict[str, object]:
+            ctx: dict[str, object] = {
+                "active": {"address": "0xabc", "class": "dev.skynet.fixture", "title": "Fixture"},
+                "observation": {
+                    "target": {"kind": "window", "address": "0xabc", "observation_seq": 3},
+                    "seq": 3,
+                },
+            }
+            if self._atspi is not None:
+                ctx["atspi"] = self._atspi
+            return ctx
+
+        def get_frame(
+            self,
+            *,
+            fresh_after_seq: int | None = None,
+            max_width: int | None = None,
+        ) -> dict[str, object]:
+            _ = fresh_after_seq, max_width
+            return {
+                "seq": 3,
+                "target": {"kind": "window", "address": "0xabc"},
+                "width": 4,
+                "height": 4,
+                "stride": 16,
+                "format": "BGRA",
+                "image": img.data,
+            }
+
+    observer = DaemonObserver(
+        FakeDaemon(
+            {
+                "provenance": "untrusted_atspi",
+                "nodes": [_raw_node(name="Send", trusted=True)],
+            }
+        )
+    )
+    pkt = observer.capture("Click Compose", [])
+    assert "atspi" not in pkt.context
+    assert isinstance(pkt.untrusted_screen, dict)
+    assert pkt.untrusted_screen["provenance"] == "untrusted_atspi"
+    assert pkt.untrusted_screen["nodes"][0]["trusted"] is False
+
+    empty_observer = DaemonObserver(FakeDaemon({"provenance": "untrusted_atspi", "nodes": []}))
+    empty_pkt = empty_observer.capture("Click Compose", [])
+    assert "atspi" not in empty_pkt.context
+    assert empty_pkt.untrusted_screen is None
+
+
+def test_visual_loop_hands_off_on_password_role_before_model_call() -> None:
+    from skynet_agent.loop import VisualLoop
+    from skynet_agent.observe import ImageBuffer, make_observation_packet
+
+    img = ImageBuffer.from_rgb(bytes([10, 20, 30]) * (4 * 4), 4, 4)
+    target = {"kind": "window", "address": "0xabc", "observation_seq": 1}
+    pkt = make_observation_packet(
+        image=img,
+        typed_target=target,
+        context={
+            "active": {"address": "0xabc", "class": "dev.skynet.fixture"},
+            "observation": {"target": target, "seq": 1},
+        },
+        user_instruction="Log in",
+        untrusted_screen=for_local_model(
+            sanitize_nodes([_raw_node(role="password text", name="SECRET_CANARY_999")]),
+            window_class="dev.skynet.fixture",
+        ),
+    )
+
+    class Obs:
+        def capture(self, instruction: str, history: object) -> object:
+            _ = instruction, history
+            return pkt
+
+        def fresh(self, previous: object) -> object:
+            return previous
+
+        def release(self, observation: object) -> None:
+            _ = observation
+
+    class BoomModel:
+        def propose(self, **kwargs: object) -> object:
+            raise AssertionError(f"model must not be called on password handoff: {kwargs}")
+
+    class BoomDaemon:
+        def get_context(self) -> dict[str, object]:
+            return pkt.context
+
+        def propose(self, action: dict[str, object]) -> dict[str, object]:
+            raise AssertionError(f"daemon must not execute on password handoff: {action}")
+
+    loop = VisualLoop(observer=Obs(), model=BoomModel(), daemon=BoomDaemon())
+    result = loop.run_instruction("Log in")
+    assert result.ok is False
+    assert result.state == "paused"
+    assert result.route_kind == "handoff"
+    assert result.needs_user is True
+    assert result.model_calls == 0
+    assert result.executed_actions == 0
+    assert "SECRET_CANARY_999" not in (result.error or "")

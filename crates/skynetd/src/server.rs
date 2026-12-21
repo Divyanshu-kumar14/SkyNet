@@ -42,6 +42,7 @@ use skynet_protocol::{
     parse_json_bounded,
 };
 
+use crate::accessibility::{AtspiProvider, AtspiWindow, DEFAULT_ATSPI_DEADLINE, UiNode};
 use crate::confirmation::{
     ConfirmationBroker, ConfirmationError, ConfirmationOutcome, ConfirmationView,
     DEFAULT_CONFIRMATION_TTL_SECONDS, DEFAULT_SURFACE_TIMEOUT, SurfaceLauncher,
@@ -135,6 +136,8 @@ pub struct ServerConfig {
     pub executor: Option<Arc<dyn ActionExecutor>>,
     /// Live compositor context provider for `context.get`.
     pub context_provider: Option<Arc<dyn ContextProvider>>,
+    /// Optional timeout-bounded AT-SPI enrichment provider for `context.get`.
+    pub atspi_provider: Option<Arc<AtspiProvider>>,
     /// Shared agent-heartbeat watchdog.
     pub watchdog: Option<Arc<Watchdog>>,
 }
@@ -156,6 +159,7 @@ impl fmt::Debug for ServerConfig {
                 "context_provider_configured",
                 &self.context_provider.is_some(),
             )
+            .field("atspi_provider_configured", &self.atspi_provider.is_some())
             .field("watchdog_configured", &self.watchdog.is_some())
             .finish()
     }
@@ -174,6 +178,7 @@ impl Default for ServerConfig {
             journal: None,
             executor: None,
             context_provider: None,
+            atspi_provider: None,
             watchdog: None,
         }
     }
@@ -492,6 +497,7 @@ struct ServerState {
     journal: Option<JournalHandle>,
     executor: Option<Arc<dyn ActionExecutor>>,
     context_provider: Option<Arc<dyn ContextProvider>>,
+    atspi_provider: Option<Arc<AtspiProvider>>,
     watchdog: Option<Arc<Watchdog>>,
     paused: Option<String>,
     deferred_execution: Option<PendingActionExecution>,
@@ -533,6 +539,77 @@ fn frame_error(error: FrameError) -> (ErrorCode, String) {
     (code, error.to_string())
 }
 
+/// Maximum serialized AT-SPI JSON budget embedded in `context.get`.
+pub const MAX_CONTEXT_ATSPI_BYTES: usize = 12 * 1024;
+
+/// Serialize untrusted AT-SPI nodes within a strict byte budget.
+pub fn bounded_atspi_context_json(nodes: &[UiNode], max_bytes: usize) -> Value {
+    let mut kept = Vec::new();
+    let mut used = 64_usize;
+    let mut truncated = false;
+    for node in nodes {
+        let mut clean = node.clone();
+        clean.trusted = false;
+        let Ok(value) = serde_json::to_value(&clean) else {
+            continue;
+        };
+        let encoded_len = serde_json::to_vec(&value).map(|b| b.len() + 1).unwrap_or(0);
+        if encoded_len == 0 || used.saturating_add(encoded_len) > max_bytes {
+            truncated = true;
+            break;
+        }
+        used = used.saturating_add(encoded_len);
+        kept.push(value);
+    }
+    let mut obj = serde_json::Map::new();
+    obj.insert("provenance".to_owned(), json!("untrusted_atspi"));
+    obj.insert("nodes".to_owned(), Value::Array(kept));
+    if truncated {
+        obj.insert("truncated".to_owned(), json!(true));
+    }
+    Value::Object(obj)
+}
+
+fn assemble_context_payload(
+    observation: Option<Value>,
+    context_provider: Option<&Arc<dyn ContextProvider>>,
+    atspi_provider: Option<&Arc<AtspiProvider>>,
+) -> Value {
+    let snapshot = context_provider.and_then(|provider| provider.snapshot().ok());
+    let atspi_value = snapshot.as_ref().and_then(|snap| {
+        let provider = atspi_provider?;
+        let active = snap.active_window.as_ref()?;
+        let pid = snap.client(&active.address).and_then(|client| client.pid);
+        let window = AtspiWindow {
+            address: active.address.clone(),
+            app_class: active.class.clone(),
+            title: active.title.clone(),
+            pid,
+        };
+        let nodes = provider.focused_nodes(&window, DEFAULT_ATSPI_DEADLINE)?;
+        if nodes.is_empty() {
+            return None;
+        }
+        Some(bounded_atspi_context_json(&nodes, MAX_CONTEXT_ATSPI_BYTES))
+    });
+    let mut payload = match snapshot {
+        Some(snap) => snap.to_context_json(),
+        None => json!({
+            "active": Value::Null,
+            "monitors": [],
+            "clients": [],
+        }),
+    };
+    if let Some(obj) = payload.as_object_mut() {
+        obj.insert("observation".to_owned(), json!(observation));
+        obj.insert("source".to_owned(), json!("daemon"));
+        if let Some(atspi) = atspi_value {
+            obj.insert("atspi".to_owned(), atspi);
+        }
+    }
+    payload
+}
+
 impl ServerState {
     fn new(config: &ServerConfig, allowed_uid: u32) -> Result<Self, ServerError> {
         let sessions = SessionManager::new(config.mode, config.budget.clone())
@@ -558,6 +635,7 @@ impl ServerState {
             journal: config.journal.clone(),
             executor: config.executor.clone(),
             context_provider: config.context_provider.clone(),
+            atspi_provider: config.atspi_provider.clone(),
             watchdog: config.watchdog.clone(),
             paused: None,
             deferred_execution: None,
@@ -1304,22 +1382,11 @@ impl ServerState {
                         "seq": observation.seq,
                     })
                 });
-                let mut payload = match self
-                    .context_provider
-                    .as_ref()
-                    .and_then(|provider| provider.snapshot().ok())
-                {
-                    Some(snapshot) => snapshot.to_context_json(),
-                    None => json!({
-                        "active": Value::Null,
-                        "monitors": [],
-                        "clients": [],
-                    }),
-                };
-                if let Some(obj) = payload.as_object_mut() {
-                    obj.insert("observation".to_owned(), json!(observation));
-                    obj.insert("source".to_owned(), json!("daemon"));
-                }
+                let payload = assemble_context_payload(
+                    observation,
+                    self.context_provider.as_ref(),
+                    self.atspi_provider.as_ref(),
+                );
                 Ok((payload, None))
             }
             (Op::ActionPropose, ValidatedPayload::ActionPropose { action }) => {
@@ -2025,6 +2092,59 @@ impl DaemonHandle {
     ) -> RequestOutcome {
         self.heartbeat();
         let _ = self.poll_confirmation(Duration::from_millis(1));
+        if request.op == Op::ContextGet && matches!(validated, ValidatedPayload::Empty) {
+            let (observation, context_provider, atspi_provider) = {
+                let state = self.state.lock().expect("server state lock");
+                let op_decision = state.policy.engine().evaluate_op(request.op);
+                if !op_decision.is_allow() {
+                    let err = (ErrorCode::PolicyDenied, "op_not_allowed".to_owned());
+                    let session_id = request
+                        .session_handle
+                        .clone()
+                        .or_else(|| state.active_session_id());
+                    state.journal_error_best_effort(
+                        session_id.as_deref(),
+                        Some(request),
+                        err.0,
+                        &err.1,
+                    );
+                    return RequestOutcome::Reply(Err(err));
+                }
+                if let Err((code, message)) =
+                    state.verify_connection(connection_id, request.session_handle.as_deref())
+                {
+                    let session_id = request
+                        .session_handle
+                        .clone()
+                        .or_else(|| state.active_session_id());
+                    state.journal_error_best_effort(
+                        session_id.as_deref(),
+                        Some(request),
+                        code,
+                        &message,
+                    );
+                    return RequestOutcome::Reply(Err((code, message)));
+                }
+                (
+                    state.observation.as_ref().map(|observation| {
+                        json!({
+                            "target": observation.target,
+                            "seq": observation.seq,
+                        })
+                    }),
+                    state.context_provider.clone(),
+                    state.atspi_provider.clone(),
+                )
+            };
+            // Run compositor and AT-SPI queries outside the server state lock so
+            // stop/pause preemption never waits on D-Bus or hyprctl latency.
+            let payload = assemble_context_payload(
+                observation,
+                context_provider.as_ref(),
+                atspi_provider.as_ref(),
+            );
+            return RequestOutcome::Reply(Ok((payload, None)));
+        }
         let mut state = self.state.lock().expect("server state lock");
         let result = state.handle_request(connection_id, request, validated, notify_stream);
         if let Err((code, message)) = &result {

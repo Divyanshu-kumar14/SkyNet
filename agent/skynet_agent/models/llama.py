@@ -705,7 +705,7 @@ class VLMClient:
             metadata["context"] = {
                 key: value
                 for key, value in context.items()
-                if key not in {"active", "clients", "monitors", "source", "observation"}
+                if key not in {"active", "clients", "monitors", "source", "observation", "atspi"}
             }
         metadata_json = _serialize_bounded(
             metadata,

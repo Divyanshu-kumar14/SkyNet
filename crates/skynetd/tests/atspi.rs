@@ -5,11 +5,15 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use serde_json::json;
 use skynetd::accessibility::{
     AtspiClient, AtspiError, AtspiProvider, AtspiWindow, DEFAULT_ATSPI_DEADLINE, MAX_ATSPI_NODES,
-    NodeBounds, UiNode, ZbusAtspiClient, sanitize_node,
+    NodeBounds, UiNode, ZbusAtspiClient, clip_bounds, sanitize_node,
 };
+use skynetd::context::{CompositorState, ContextProvider};
 use skynetd::input::CancellationToken;
+use skynetd::server::{MAX_CONTEXT_ATSPI_BYTES, ServerConfig, bounded_atspi_context_json};
+use skynetd::service::{DaemonService, ServiceConfig};
 
 fn fixture_window(address: &str, pid: Option<u32>) -> AtspiWindow {
     AtspiWindow {
@@ -268,6 +272,209 @@ fn zbus_client_fails_closed_when_session_bus_is_missing() {
 }
 
 #[test]
+fn disabled_or_empty_result_is_negative_cached_within_ttl() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let provider = AtspiProvider::with_cache_ttl(
+        Box::new(StaticClient {
+            calls: calls.clone(),
+            result: Ok(None),
+        }),
+        Duration::from_millis(250),
+    );
+    let win = fixture_window("0xempty", Some(42));
+    assert!(
+        provider
+            .focused_nodes(&win, DEFAULT_ATSPI_DEADLINE)
+            .is_none()
+    );
+    assert!(
+        provider
+            .focused_nodes(&win, DEFAULT_ATSPI_DEADLINE)
+            .is_none()
+    );
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+    // Switching windows bypasses the negative cache immediately.
+    let other = fixture_window("0xother", Some(43));
+    assert!(
+        provider
+            .focused_nodes(&other, DEFAULT_ATSPI_DEADLINE)
+            .is_none()
+    );
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+}
+
+#[test]
+fn bounded_atspi_context_json_caps_size_and_forces_untrusted() {
+    let nodes: Vec<UiNode> = (0..120)
+        .map(|i| node("button", &format!("Action-{i}-{}", "x".repeat(120))))
+        .collect();
+    let value = bounded_atspi_context_json(&nodes, MAX_CONTEXT_ATSPI_BYTES);
+    let encoded = serde_json::to_vec(&value).expect("serialize bounded atspi");
+    assert!(
+        encoded.len() <= MAX_CONTEXT_ATSPI_BYTES,
+        "encoded {} bytes > {MAX_CONTEXT_ATSPI_BYTES}",
+        encoded.len()
+    );
+    assert_eq!(value["provenance"], "untrusted_atspi");
+    assert_eq!(value["truncated"], true);
+    let arr = value["nodes"].as_array().expect("nodes array");
+    assert!(!arr.is_empty());
+    assert!(arr.iter().all(|item| item["trusted"] == false));
+}
+
+struct FakeCompositor {
+    state: CompositorState,
+}
+
+impl ContextProvider for FakeCompositor {
+    fn snapshot(&self) -> Result<CompositorState, String> {
+        Ok(self.state.clone())
+    }
+}
+
+#[test]
+fn daemon_context_get_attaches_untrusted_atspi_and_passes_window_pid() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::os::unix::net::UnixStream;
+
+    struct CaptureWindowClient {
+        last_pid: Arc<std::sync::Mutex<Option<u32>>>,
+    }
+    impl AtspiClient for CaptureWindowClient {
+        fn fetch_window_nodes(
+            &self,
+            window: &AtspiWindow,
+            _deadline: Duration,
+            _cancel: &CancellationToken,
+        ) -> Result<Option<Vec<UiNode>>, AtspiError> {
+            *self.last_pid.lock().unwrap() = window.pid;
+            Ok(Some(vec![node("button", "Send")]))
+        }
+    }
+
+    let state = CompositorState::from_hyprctl_with_active(
+        r#"[{"address":"0x123","mapped":true,"hidden":false,"at":[0,0],"size":[800,600],"workspace":{"id":1,"name":"1"},"floating":false,"monitor":0,"class":"dev.skynet.fixture","title":"Fixture","fullscreen":0,"focusHistoryID":0,"pid":9876}]"#,
+        r#"[{"id":0,"name":"HEADLESS-1","width":1920,"height":1080,"x":0,"y":0,"scale":1.0,"transform":0,"focused":true,"disabled":false,"activeWorkspace":{"id":1,"name":"1"}}]"#,
+        None,
+        Some(r#"{"address":"0x123","class":"dev.skynet.fixture","title":"Fixture","workspace":{"id":1,"name":"1"}}"#),
+    )
+    .expect("parse state");
+
+    let dir = std::env::temp_dir().join(format!("skynet-atspi-svc-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("create temp dir");
+    let sock = dir.join("daemon.sock");
+    let last_pid = Arc::new(std::sync::Mutex::new(None));
+    let mut cfg = ServiceConfig::new(&sock);
+    cfg.journal_dir = Some(dir.join("journal"));
+    cfg.server = ServerConfig {
+        context_provider: Some(Arc::new(FakeCompositor { state })),
+        atspi_provider: Some(Arc::new(AtspiProvider::new(Box::new(
+            CaptureWindowClient {
+                last_pid: last_pid.clone(),
+            },
+        )))),
+        ..ServerConfig::default()
+    };
+    let service = DaemonService::start(cfg).expect("start service");
+    service.handle().authorize_session_start();
+    let serve_copy = service.clone();
+    let thread = thread::spawn(move || serve_copy.serve());
+    thread::sleep(Duration::from_millis(50));
+
+    let mut stream = UnixStream::connect(&sock).expect("connect daemon");
+    stream
+        .set_read_timeout(Some(Duration::from_secs(3)))
+        .expect("set timeout");
+    let mut reader = BufReader::new(stream.try_clone().expect("clone stream"));
+    let mut send = |id: &str, op: &str, handle: Option<&str>| -> serde_json::Value {
+        let req = json!({
+            "id": id,
+            "op": op,
+            "session_handle": handle,
+            "payload": {},
+        });
+        writeln!(stream, "{req}").expect("write request");
+        stream.flush().expect("flush request");
+        let mut line = String::new();
+        reader.read_line(&mut line).expect("read response");
+        serde_json::from_str(&line).expect("parse response")
+    };
+    let start = send("s1", "session.start", None);
+    let session_id = start["result"]["handle"]["id"]
+        .as_str()
+        .expect("session id")
+        .to_owned();
+    let ctx = send("c1", "context.get", Some(&session_id));
+    service.stop();
+    let _ = thread.join();
+    let _ = std::fs::remove_dir_all(&dir);
+
+    assert_eq!(ctx["ok"], true, "unexpected context.get error: {ctx}");
+    assert_eq!(*last_pid.lock().unwrap(), Some(9876));
+    assert_eq!(ctx["result"]["atspi"]["provenance"], "untrusted_atspi");
+    assert_eq!(ctx["result"]["atspi"]["nodes"][0]["name"], "Send");
+    assert_eq!(ctx["result"]["atspi"]["nodes"][0]["trusted"], false);
+}
+
+#[test]
+fn clip_bounds_intersects_partially_and_drops_offscreen_nodes() {
+    let viewport = NodeBounds {
+        x: 12,
+        y: 104,
+        width: 855,
+        height: 96,
+    };
+    assert_eq!(
+        clip_bounds(
+            NodeBounds {
+                x: 12,
+                y: 104,
+                width: 855,
+                height: 34,
+            },
+            viewport,
+        ),
+        Some(NodeBounds {
+            x: 12,
+            y: 104,
+            width: 855,
+            height: 34,
+        })
+    );
+    assert_eq!(
+        clip_bounds(
+            NodeBounds {
+                x: 12,
+                y: 180,
+                width: 855,
+                height: 34,
+            },
+            viewport,
+        ),
+        Some(NodeBounds {
+            x: 12,
+            y: 180,
+            width: 855,
+            height: 20,
+        })
+    );
+    assert_eq!(
+        clip_bounds(
+            NodeBounds {
+                x: 12,
+                y: 218,
+                width: 855,
+                height: 34,
+            },
+            viewport,
+        ),
+        None
+    );
+}
+
+#[test]
 #[ignore = "run inside scripts/test-session with at-spi-bus-launcher and fixture-gui"]
 fn live_fixture_gui_atspi_tree() {
     let pid: Option<u32> = std::env::var("SKYNET_TEST_FIXTURE_PID")
@@ -295,11 +502,34 @@ fn live_fixture_gui_atspi_tree() {
     assert!(nodes.iter().all(|item| !item.trusted));
     assert!(nodes.iter().any(|item| item.name == "Compose"));
     assert!(nodes.iter().any(|item| item.name == "Send"));
-    assert!(nodes.iter().any(|item| item.role == "slider"));
     assert!(
         nodes
             .iter()
-            .any(|item| item.role == "text box" && item.bounds.is_some()),
-        "GTK4 Entry nodes ('text box') must include bounds"
+            .any(|item| item.role == "scroll pane" && item.bounds.is_some_and(|b| b.height == 96))
     );
+    assert!(
+        nodes
+            .iter()
+            .any(|item| item.name == "item-1" && item.bounds.is_some())
+    );
+    assert!(
+        nodes
+            .iter()
+            .any(|item| item.name == "item-12" && item.bounds.is_none()),
+        "scrolled-out item-12 must not report clickable bounds"
+    );
+    assert!(
+        nodes
+            .iter()
+            .any(|item| item.role == "slider" && item.name == "Slider:" && item.bounds.is_some()),
+        "slider must resolve its LabelledBy relation and bounds"
+    );
+    for field_label in ["To", "Subject", "Body"] {
+        assert!(
+            nodes.iter().any(|item| item.role == "text box"
+                && item.name == field_label
+                && item.bounds.is_some()),
+            "GTK4 Entry '{field_label}' must resolve LabelledBy name and bounds"
+        );
+    }
 }

@@ -17,6 +17,7 @@ from typing import Any, Literal
 from PIL import Image, ImageChops
 
 from skynet_agent.action import MAX_TEXT_CHARS, Target
+from skynet_agent.context import fallback_to_vision, for_local_model, sanitize_nodes
 
 MAX_IMAGE_DIMENSION = 8192
 MAX_IMAGE_PIXELS = 64_000_000
@@ -568,9 +569,31 @@ class DaemonObserver:
                                 "target": frame_target,
                                 "seq": frame_seq,
                             }
+                        raw_atspi = packet_context.pop("atspi", None)
                         screen = packet_context.get("untrusted_screen")
                         if screen is None:
                             screen = packet_context.get("screen")
+                        if screen is None and isinstance(raw_atspi, Mapping):
+                            raw_nodes = raw_atspi.get("nodes")
+                            if isinstance(raw_nodes, Sequence) and not isinstance(
+                                raw_nodes, (str, bytes, bytearray)
+                            ):
+                                atspi_nodes = sanitize_nodes(raw_nodes)
+                                if not fallback_to_vision(atspi_nodes):
+                                    active = packet_context.get("active")
+                                    window_class = (
+                                        str(active.get("class", ""))
+                                        if isinstance(active, Mapping)
+                                        else ""
+                                    )
+                                    local = for_local_model(
+                                        atspi_nodes,
+                                        window_class=window_class,
+                                    )
+                                    if _json_size(local, "untrusted_screen") <= (
+                                        MAX_OBSERVATION_BYTES
+                                    ):
+                                        screen = local
                         return packet_from_daemon_frame(
                             dict(frame),
                             context=packet_context,

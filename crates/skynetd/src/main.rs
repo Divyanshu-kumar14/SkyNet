@@ -18,6 +18,7 @@ use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::net::sockopt::socket_peercred;
 use serde_json::{Value, json};
 use skynet_protocol::{SessionMode, Target, TargetKind};
+use skynetd::accessibility::{AtspiProvider, ZbusAtspiClient};
 use skynetd::context::{HyprlandContext, HyprlandEvent};
 use skynetd::input::NativeInput;
 use skynetd::server::DAEMON_DIR_NAME;
@@ -654,6 +655,9 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
     let mut config = ServiceConfig::new(&options.socket);
     config.server.mode = options.mode;
     config.server.context_provider = Some(Arc::new(context.clone()));
+    config.server.atspi_provider = Some(Arc::new(AtspiProvider::new(Box::new(
+        ZbusAtspiClient::new(),
+    ))));
     config.journal_dir = options.journal_dir;
     config.watchdog_timeout = options.watchdog_timeout;
     config.stop_socket = options.stop_socket;

@@ -14,6 +14,7 @@ from typing import Any
 
 from skynet_agent.action import ActionProposal, Target
 from skynet_agent.audit import load_daemon_records
+from skynet_agent.context import UiNode, needs_handoff, sanitize_nodes
 from skynet_agent.decide import (
     InvalidModelProposal,
     ModelDecider,
@@ -462,6 +463,26 @@ class VisualLoop:
             entry["reason"] = reason
         return entry
 
+    @staticmethod
+    def _atspi_nodes(packet: ObservationPacket) -> tuple[UiNode, ...]:
+        sources: list[Any] = []
+        if (
+            isinstance(packet.untrusted_screen, Mapping)
+            and packet.untrusted_screen.get("provenance") == "untrusted_atspi"
+        ):
+            sources.append(packet.untrusted_screen.get("nodes"))
+        raw_ctx = packet.context.get("atspi")
+        if isinstance(raw_ctx, Mapping):
+            sources.append(raw_ctx.get("nodes"))
+        for raw_nodes in sources:
+            if isinstance(raw_nodes, Sequence) and not isinstance(
+                raw_nodes, (str, bytes, bytearray)
+            ):
+                nodes = sanitize_nodes(raw_nodes)
+                if nodes:
+                    return nodes
+        return ()
+
     def run_instruction(
         self,
         instruction: str,
@@ -562,6 +583,30 @@ class VisualLoop:
                 )
 
             self._call_state("proposing")
+            atspi_nodes = self._atspi_nodes(packet)
+            handoff, handoff_reason = needs_handoff(atspi_nodes)
+            if handoff:
+                self._release(packet)
+                self._call_state("paused")
+                if self._audit is not None and hasattr(self._audit, "append_event"):
+                    self._audit.append_event(
+                        "atspi.handoff",
+                        session_id=self._session_id,
+                        reason=handoff_reason or "sensitive role requires user handoff",
+                    )
+                return LoopResult(
+                    ok=False,
+                    state="paused",
+                    model_calls=model_calls,
+                    executed_actions=executed_actions,
+                    retries=max(0, attempt),
+                    route_kind="handoff",
+                    error=handoff_reason or "sensitive role requires user handoff",
+                    needs_user=True,
+                    ask_user=True,
+                    approvals=approvals,
+                    latency_ms=self._elapsed_ms(started),
+                )
             route_kind = "visual"
             recovered_stale = False
             decision_meta: dict[str, Any] = {}

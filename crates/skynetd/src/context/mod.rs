@@ -112,6 +112,7 @@ pub struct ClientInfo {
     pub floating: bool,
     pub fullscreen: u32,
     pub focus_history_id: i64,
+    pub pid: Option<u32>,
 }
 
 /// A Hyprland monitor/output.
@@ -238,6 +239,8 @@ struct RawClient {
     fullscreen: u32,
     #[serde(default, rename = "focusHistoryID")]
     focus_history_id: i64,
+    #[serde(default)]
+    pid: Option<u32>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -344,6 +347,7 @@ impl CompositorState {
                     floating: raw.floating,
                     fullscreen: raw.fullscreen,
                     focus_history_id: raw.focus_history_id,
+                    pid: raw.pid,
                 }
             })
             .collect();
