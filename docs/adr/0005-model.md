@@ -118,7 +118,7 @@ Implemented sanitized AT-SPI `filled: Option<bool>` (from `org.a11y.atspi.Text.C
    - **Categories:** `icon` `75/75` (`100%`), `small` `75/75` (`100%`), `text` `75/75` (`100%`), `menu` `73/75` (`97.3%`).
    - **Invalid predictions:** **`0/300` (`0.0%`)** vs Jedi-3B `13/300` (`4.3%`).
    - **Latency:** `p50=1574.937 ms`, `p95=1840.876 ms` (`+129 ms` p50 vs Jedi-3B `1446.045 ms` / `1478.034 ms`).
-3. **Readiness status:** `GUI-Owl-1.5-4B-Instruct` clears license, VRAM (`4326 MiB / 6144 MiB`, `1500 MiB` free), grounding (`298/300`, `0` invalid), and `t06–t09` (`19/20`, `t07: 4/5` vs Jedi `0/5`). **Pinned into `config/models.lock` as an opt-in entry while keeping `default_model: jedi-3b-1080p`** pending: (a) 30-min VRAM soak at `4326 MiB` (running), (b) explicit `t10-drag` decision (`slider=62` vs `70 ± 3`), and (c) 100 consented personal-app screenshots (this dataset is synthetic Firefox pages).
+3. **Readiness status:** `GUI-Owl-1.5-4B-Instruct` clears license, VRAM (`4326–4420 MiB / 6144 MiB`, `1406–1500 MiB` free), grounding (`298/300`, `0` invalid), `t06–t09` (`19/20`, `t07: 4/5` vs Jedi `0/5`), and **30-min VRAM soak (`results/vram-soak-gui-owl-1.5-4b-30m.json`: `PASS`, `120` samples / `60` inferences over `1800.0 s`, `0` errors, `4326 → 4410 MiB`, `43–48°C`, `infer_p50=950.3 ms`, `infer_max=1023.2 ms`)**. **Pinned into `config/models.lock` as an opt-in entry while keeping `default_model: jedi-3b-1080p`** pending: (a) explicit `t10-drag` decision (`slider=62` vs `70 ± 3`), and (b) 100 consented personal-app screenshots (current grounding dataset is synthetic Firefox pages).
 
 ## Decision
 
