@@ -613,6 +613,15 @@ def _is_dangerous_delete_path(path: str) -> bool:
         or ".." in trimmed.split("/")
     ):
         return True
+    parts = [part for part in trimmed.split("/") if part]
+    if parts and parts[0] == "home":
+        if len(parts) <= 2:
+            return True
+        if len(parts) == 3 and parts[2] in {"*", ".*", "."}:
+            return True
+    if parts and parts[0] == "root":
+        if len(parts) == 1 or (len(parts) == 2 and parts[1] in {"*", ".*", "."}):
+            return True
     return trimmed.rstrip("/") in {
         "/etc",
         "/usr",
@@ -685,7 +694,9 @@ def _is_dangerous_program(executable: str, argv: list[str]) -> bool:
     if basename == "rm":
         recursive = any("r" in arg.lstrip("-") for arg in argv)
         force = any("f" in arg.lstrip("-") for arg in argv)
-        dangerous_target = any(arg.rstrip("/") in ("", "~", "$HOME", "$home") for arg in argv)
+        dangerous_target = any(
+            not arg.startswith("-") and _is_dangerous_delete_path(arg) for arg in argv
+        )
         if recursive and force and dangerous_target:
             return True
     if (

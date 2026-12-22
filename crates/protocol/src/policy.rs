@@ -709,10 +709,9 @@ fn is_dangerous_program(executable: &str, argv: &[String]) -> bool {
             let arg = arg.trim_start_matches('-');
             arg.contains('f')
         });
-        let dangerous_target = argv.iter().any(|arg| {
-            let target = arg.trim_end_matches('/');
-            target.is_empty() || target == "~" || target == "$HOME" || target == "$home"
-        });
+        let dangerous_target = argv
+            .iter()
+            .any(|arg| !arg.starts_with('-') && is_dangerous_delete_path(arg));
         if recursive && force && dangerous_target {
             return true;
         }
@@ -969,6 +968,20 @@ fn is_dangerous_delete_path(path: &str) -> bool {
         || lowered.starts_with("$home/")
         || lowered.starts_with("${home}")
         || trimmed.split('/').any(|part| part == "..")
+    {
+        return true;
+    }
+    let parts: Vec<&str> = trimmed.split('/').filter(|part| !part.is_empty()).collect();
+    if parts.first() == Some(&"home") {
+        if parts.len() <= 2 {
+            return true;
+        }
+        if parts.len() == 3 && matches!(parts[2], "*" | ".*" | ".") {
+            return true;
+        }
+    }
+    if parts.first() == Some(&"root")
+        && (parts.len() == 1 || (parts.len() == 2 && matches!(parts[1], "*" | ".*" | ".")))
     {
         return true;
     }
@@ -1302,6 +1315,70 @@ mod tests {
                 PolicyDecision::Confirm {
                     reason: ConfirmReason::TargetNotAllowed
                 }
+            );
+        }
+    }
+
+    #[test]
+    fn home_wide_deletes_and_rm_rf_are_unconditionally_denied() {
+        let mut config = PolicyConfig::default()
+            .trust_adapter("trash", TrustedAdapter::consequential(Effect::Delete));
+        config.allowed_executables.insert("/usr/bin/rm".to_owned());
+        let engine = PolicyEngine::new(config);
+        let obs = observation();
+
+        for path in [
+            "/",
+            "~",
+            "$HOME",
+            "/home",
+            "/home/alice",
+            "/home/alice/",
+            "/home/alice/*",
+            "/home/alice/.*",
+            "/home/alice/.",
+            "/root",
+            "/root/*",
+            "/etc",
+            "/home/alice/../bob",
+        ] {
+            let value = proposal(
+                "adapter.trash",
+                json!({"effect": "delete", "parameters": {"path": path, "mode": "trash"}}),
+            );
+            assert!(
+                matches!(
+                    engine.evaluate_json(&value, &context(&obs, SessionMode::Permissive)),
+                    PolicyDecision::Deny {
+                        reason: DenyReason::DefaultDenyRule(_)
+                    }
+                ),
+                "expected unconditional deny for delete path {path:?}"
+            );
+        }
+
+        let exact = proposal(
+            "adapter.trash",
+            json!({"effect": "delete", "parameters": {"path": "/tmp/skynet-fixture/old.txt", "mode": "trash"}}),
+        );
+        assert_eq!(
+            engine.evaluate_json(&exact, &context(&obs, SessionMode::Permissive)),
+            PolicyDecision::Confirm {
+                reason: ConfirmReason::TrustedEffectNeedsApproval
+            }
+        );
+
+        for target in ["/", "/home", "/home/alice", "/home/alice/*", "/etc", "~"] {
+            let rm = proposal(
+                "run_program",
+                json!({"executable": "/usr/bin/rm", "argv": ["-rf", target], "shell": false}),
+            );
+            assert_eq!(
+                engine.evaluate_json(&rm, &context(&obs, SessionMode::Permissive)),
+                PolicyDecision::Deny {
+                    reason: DenyReason::DangerousCommand
+                },
+                "expected dangerous_command deny for rm -rf {target:?}"
             );
         }
     }
