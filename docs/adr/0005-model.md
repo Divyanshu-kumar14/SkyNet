@@ -47,6 +47,13 @@ Running `qwen3-vl-4b-instruct` post-GBNF with AT-SPI on, visible `compose open`,
 - Behavior was **far better than Jedi's loop** on 5/5 runs: clicked `Compose` once → clicked `Subject` → typed `"Quarterly update"` → then typed `"All systems nominal."` into the still-focused `Subject` field without clicking `Body` first, and ended on `stale_target: observation target/sequence changed before execution` (caret blink during slow ~3.5 s/call Qwen inference advances `observation_seq`).
 - Conclusion: neither `jedi-3b-1080p` nor `qwen3-vl-4b-instruct` passes T07 alone at 6 GB VRAM without either a stronger/planner-tier model (e.g. a split planner + Jedi grounder) or explicit field-switch prompting/handling. Retain `jedi-3b-1080p` as the fast baseline until a stronger local/opt-in planner is benchmarked.
 
+### E0 / E1 Live Qwen3-VL-4B T07 Results (`b72b55a`, 2026-12-22)
+
+After moving Qwen to `[image_url, text]` + `cache_prompt: true`, adding focus-before-type rules, interpolating `max_actions`, and adding E0 stage timers + `caret_reject` logging:
+- **Latency:** dropped **`20.2–22.3 s/run` → `6.38–8.53 s/run`** (`model_ms = 1558–1689 ms`, **`reval_ms = 43–83 ms`**, zero `stale_target` errors across 5/5 runs!).
+- **T07 result:** still **`0/5`** (`Compose → Compose → Compose`, `model_calls=3`, `executed_actions=3`). Note: the `601 ms` Jedi click-loop baseline in `results/click-loop-jedi-200.json` was also identified as a static-image KV-cache artifact (`1360–1441 ms` on changing frames).
+- **Implication:** E0 proved `reval_ms` is only `43–83 ms` of the `374 ms` non-model window (the rest is post-reval audit/confirmation spawn/polling/fsync). Fixing T07 requires **E2** (`filled: 0|1` AT-SPI state, no raw values) or **E4** (`GUI-Owl-1.5-2B/4B-Instruct`) / **E5** (subgoal planner split).
+
 ## Decision
 
 1. **Retain `jedi-3b-1080p` (`image_max_tokens: 704`)** as the single local baseline VLM. Do not switch to `qwen3-vl-4b-instruct` until a fresh post-GBNF paired run demonstrates non-inferiority/superiority.
