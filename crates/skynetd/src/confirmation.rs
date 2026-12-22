@@ -133,122 +133,6 @@ impl fmt::Display for ConfirmationError {
 
 impl std::error::Error for ConfirmationError {}
 
-/// Immutable parameters needed to spawn a confirmation surface outside locks.
-#[derive(Debug, Clone)]
-pub struct ConfirmationSpawnSpec {
-    launcher: SurfaceLauncher,
-    proposal: ActionProposal,
-    ttl_seconds: u64,
-    timeout: Duration,
-    expected_uid: u32,
-}
-
-/// Handshaked confirmation surface awaiting installation into [`ConfirmationBroker`].
-pub struct PreparedConfirmation(ConfirmationSession);
-
-impl PreparedConfirmation {
-    /// Terminate and reap a prepared surface that will not be installed.
-    pub fn cancel(mut self) {
-        self.0.cancel();
-    }
-}
-
-/// Spawn the trusted confirmation surface and complete the PID/session-id handshake.
-pub fn spawn_confirmation(
-    spec: &ConfirmationSpawnSpec,
-) -> Result<PreparedConfirmation, ConfirmationError> {
-    let proposal = &spec.proposal;
-    let action_hash =
-        action_hash(proposal).map_err(|error| ConfirmationError::Protocol(error.to_string()))?;
-    let confirmation_id = format!(
-        "{CONFIRMATION_ID_PREFIX}{}",
-        random_hex(16).map_err(|error| ConfirmationError::Protocol(error.to_string()))?
-    );
-    let nonce = random_hex(32).map_err(|error| ConfirmationError::Protocol(error.to_string()))?;
-    let ttl = spec.ttl_seconds.max(1);
-    let expires_at = unix_now_seconds().saturating_add(ttl);
-    let summary = summarize_action(proposal);
-    let (daemon_end, surface_end) =
-        UnixStream::pair().map_err(|error| ConfirmationError::Io(error.to_string()))?;
-    let mut child = spec
-        .launcher
-        .spawn(surface_end.into())
-        .map_err(|error| ConfirmationError::Spawn(error.to_string()))?;
-    let child_pid = child.id();
-    let mut channel = match SurfaceChannel::new(daemon_end) {
-        Ok(channel) => channel,
-        Err(error) => {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(error);
-        }
-    };
-    let card = ConfirmationCard {
-        action_id: proposal.id.clone(),
-        action_hash: action_hash.clone(),
-        target: proposal.target.clone(),
-        observation_seq: proposal.target.observation_seq,
-        expires_at,
-        summary: summary.clone(),
-    };
-    let open = SurfaceMessage::Open {
-        confirmation_session_id: confirmation_id.clone(),
-        card,
-    };
-    if let Err(error) = channel.send(&open) {
-        let _ = child.kill();
-        let _ = child.wait();
-        return Err(error);
-    }
-    let ready = match channel.read_message(spec.timeout, child_pid, spec.expected_uid) {
-        Ok(message) => message,
-        Err(error) => {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(error);
-        }
-    };
-    match ready {
-        SurfaceMessage::Ready {
-            confirmation_session_id,
-            pid,
-        } => {
-            if confirmation_session_id != confirmation_id {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(ConfirmationError::SessionIdMismatch);
-            }
-            if pid != child_pid {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(ConfirmationError::UnauthorizedPid {
-                    expected: child_pid,
-                    actual: Some(pid),
-                });
-            }
-        }
-        other => {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(ConfirmationError::Protocol(format!(
-                "expected confirmation.ready, got {other:?}"
-            )));
-        }
-    }
-    Ok(PreparedConfirmation(ConfirmationSession {
-        confirmation_id,
-        action_hash,
-        target: proposal.target.clone(),
-        observation_seq: proposal.target.observation_seq,
-        expires_at,
-        nonce,
-        summary,
-        child,
-        channel,
-        resolved: false,
-    }))
-}
-
 /// Description of how to spawn the trusted surface process. Tests supply the
 /// independent test actor; production supplies the overlay binary.
 #[derive(Debug, Clone)]
@@ -579,39 +463,6 @@ impl ConfirmationBroker {
         self.pending.is_some()
     }
 
-    /// Build a spawn specification so callers can fork/exec and wait for `Ready`
-    /// without holding the daemon state mutex.
-    pub fn spawn_spec(
-        &self,
-        proposal: &ActionProposal,
-        ttl_seconds: u64,
-    ) -> Result<ConfirmationSpawnSpec, ConfirmationError> {
-        if self.pending.is_some() {
-            return Err(ConfirmationError::PendingExists);
-        }
-        Ok(ConfirmationSpawnSpec {
-            launcher: self.launcher.clone(),
-            proposal: proposal.clone(),
-            ttl_seconds,
-            timeout: self.timeout,
-            expected_uid: self.expected_uid,
-        })
-    }
-
-    /// Install a surface session prepared outside the daemon lock.
-    pub fn install_prepared(
-        &mut self,
-        prepared: PreparedConfirmation,
-    ) -> Result<ConfirmationView, ConfirmationError> {
-        if self.pending.is_some() {
-            prepared.cancel();
-            return Err(ConfirmationError::PendingExists);
-        }
-        let view = prepared.0.view();
-        self.pending = Some(prepared.0);
-        Ok(view)
-    }
-
     /// Start a confirmation session for a proposal. This spawns the trusted
     /// surface with a preconnected descriptor and completes the PID/session-id
     /// handshake.
@@ -620,9 +471,102 @@ impl ConfirmationBroker {
         proposal: &ActionProposal,
         ttl_seconds: u64,
     ) -> Result<ConfirmationView, ConfirmationError> {
-        let spec = self.spawn_spec(proposal, ttl_seconds)?;
-        let prepared = spawn_confirmation(&spec)?;
-        self.install_prepared(prepared)
+        if self.pending.is_some() {
+            return Err(ConfirmationError::PendingExists);
+        }
+        let action_hash = action_hash(proposal)
+            .map_err(|error| ConfirmationError::Protocol(error.to_string()))?;
+        let confirmation_id = format!(
+            "{CONFIRMATION_ID_PREFIX}{}",
+            random_hex(16).map_err(|error| ConfirmationError::Protocol(error.to_string()))?
+        );
+        let nonce =
+            random_hex(32).map_err(|error| ConfirmationError::Protocol(error.to_string()))?;
+        let ttl = ttl_seconds.max(1);
+        let expires_at = unix_now_seconds().saturating_add(ttl);
+        let summary = summarize_action(proposal);
+        let (daemon_end, surface_end) =
+            UnixStream::pair().map_err(|error| ConfirmationError::Io(error.to_string()))?;
+        let mut child = self
+            .launcher
+            .spawn(surface_end.into())
+            .map_err(|error| ConfirmationError::Spawn(error.to_string()))?;
+        let child_pid = child.id();
+        let mut channel = match SurfaceChannel::new(daemon_end) {
+            Ok(channel) => channel,
+            Err(error) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(error);
+            }
+        };
+        let card = ConfirmationCard {
+            action_id: proposal.id.clone(),
+            action_hash: action_hash.clone(),
+            target: proposal.target.clone(),
+            observation_seq: proposal.target.observation_seq,
+            expires_at,
+            summary: summary.clone(),
+        };
+        let open = SurfaceMessage::Open {
+            confirmation_session_id: confirmation_id.clone(),
+            card,
+        };
+        if let Err(error) = channel.send(&open) {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(error);
+        }
+        let ready = match channel.read_message(self.timeout, child_pid, self.expected_uid) {
+            Ok(message) => message,
+            Err(error) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(error);
+            }
+        };
+        match ready {
+            SurfaceMessage::Ready {
+                confirmation_session_id,
+                pid,
+            } => {
+                if confirmation_session_id != confirmation_id {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(ConfirmationError::SessionIdMismatch);
+                }
+                if pid != child_pid {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(ConfirmationError::UnauthorizedPid {
+                        expected: child_pid,
+                        actual: Some(pid),
+                    });
+                }
+            }
+            other => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(ConfirmationError::Protocol(format!(
+                    "expected confirmation.ready, got {other:?}"
+                )));
+            }
+        }
+        let session = ConfirmationSession {
+            confirmation_id,
+            action_hash,
+            target: proposal.target.clone(),
+            observation_seq: proposal.target.observation_seq,
+            expires_at,
+            nonce,
+            summary,
+            child,
+            channel,
+            resolved: false,
+        };
+        let view = session.view();
+        self.pending = Some(session);
+        Ok(view)
     }
 
     /// Cancel a pending confirmation (for example when the session ends or

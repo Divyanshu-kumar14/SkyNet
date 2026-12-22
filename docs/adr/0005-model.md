@@ -54,6 +54,16 @@ After moving Qwen to `[image_url, text]` + `cache_prompt: true`, adding focus-be
 - **T07 result:** still **`0/5`** (`Compose → Compose → Compose`, `model_calls=3`, `executed_actions=3`). Note: the `601 ms` Jedi click-loop baseline in `results/click-loop-jedi-200.json` was also identified as a static-image KV-cache artifact (`1360–1441 ms` on changing frames).
 - **Implication:** E0 proved `reval_ms` is only `43–83 ms` of the `374 ms` non-model window (the rest is post-reval audit/confirmation spawn/polling/fsync). Fixing T07 requires **E2** (`filled: 0|1` AT-SPI state, no raw values) or **E4** (`GUI-Owl-1.5-2B/4B-Instruct`) / **E5** (subgoal planner split).
 
+### E2 Live Qwen3-VL-4B T07 Results (`59e64dc` + confirm lock-drop revert, 2026-12-22)
+
+Implemented sanitized AT-SPI `filled: Option<bool>` (from `org.a11y.atspi.Text.CharacterCount > 0`, never raw text, always `None` for sensitive roles and omitted from `for_cloud`/`for_audit`), persistent session/a11y D-Bus connections in `ZbusAtspiClient`, `_wait_confirmation` poll `50 ms → 5 ms`, and skipping the redundant 3rd `probe()` when `initial_context` seq matches `fresh_observation`.
+- **Critical safety bug caught live (`59e64dc`):** Releasing `ServerState` mutex around `spawn_confirmation` allowed continuous background capture to advance `observation_seq` during the subprocess handshake, causing `confirmation_approved_not_executed: target_or_observation_changed` across **5/5 runs** (`model_ms=1398–2920 ms`, `latency_ms=1569–4392 ms`). Reverted `server.rs` and `confirmation.rs` lock-drop immediately; note this exposes a real production design flaw — exact `observation_seq` equality during confirmation invalidates any non-instant human confirmation while capture is active.
+- **Post-revert live Qwen3-VL-4B T07×5:**
+  - **`reval_ms`:** dropped `43.5–83.5 ms` → **`22.3–60.1 ms`** (~45% faster).
+  - **Run latency:** `5695.0–9821.7 ms` (3-call runs: **`5695.0–6588.8 ms`**, down from `6384.6–8533.5 ms` in E1 and `20233.9–22314.3 ms` pre-E1). `model_ms = 1536.3–1590.1 ms`.
+  - **T07 result:** still **`0/5`** (`click:Compose` 3–4×; `Subject=''`, `Body=''`). Zero `stale_target` and zero `target_or_observation_changed` after reverting the lock-drop.
+- **Implication:** Prompting, KV cache, `filled=0|1`, and revalidation speedups do not fix `qwen3-vl-4b-instruct` T07 fixation. Remaining high-leverage checks: (a) test `jedi-3b-1080p` on E2 and isolate `[text, image_url]` vs `[image_url, text]` on Qwen, (b) verify live `filled` projection from GTK4 `Entry`/`TextView`, (c) run **E4** (`GUI-Owl-1.5-2B/4B-Instruct`) or **E5** (GPU grounder + CPU-only planner).
+
 ## Decision
 
 1. **Retain `jedi-3b-1080p` (`image_max_tokens: 704`)** as the single local baseline VLM. Do not switch to `qwen3-vl-4b-instruct` until a fresh post-GBNF paired run demonstrates non-inferiority/superiority.

@@ -44,9 +44,8 @@ use skynet_protocol::{
 
 use crate::accessibility::{AtspiProvider, AtspiWindow, DEFAULT_ATSPI_DEADLINE, UiNode};
 use crate::confirmation::{
-    ConfirmationBroker, ConfirmationError, ConfirmationOutcome, ConfirmationSpawnSpec,
-    ConfirmationView, DEFAULT_CONFIRMATION_TTL_SECONDS, DEFAULT_SURFACE_TIMEOUT, SurfaceLauncher,
-    spawn_confirmation,
+    ConfirmationBroker, ConfirmationError, ConfirmationOutcome, ConfirmationView,
+    DEFAULT_CONFIRMATION_TTL_SECONDS, DEFAULT_SURFACE_TIMEOUT, SurfaceLauncher,
 };
 use crate::context::ContextProvider;
 use crate::frames::{
@@ -483,14 +482,6 @@ enum PumpOutcome {
     },
 }
 
-struct DeferredConfirmation {
-    spec: ConfirmationSpawnSpec,
-    proposal: ActionProposal,
-    reason_name: String,
-    session_id: String,
-    connection_id: u64,
-}
-
 struct ServerState {
     sessions: SessionManager,
     policy: DaemonPolicy,
@@ -498,7 +489,6 @@ struct ServerState {
     pending_frames: VecDeque<DaemonFrameLease>,
     observation: Option<skynet_protocol::ObservationState>,
     confirmation: ConfirmationBroker,
-    confirmation_starting: bool,
     confirmation_ttl_seconds: u64,
     grants: UserGrants,
     connections: HashMap<u64, ConnectionRecord>,
@@ -515,7 +505,6 @@ struct ServerState {
     guard: SessionGuard,
     paused: Option<String>,
     deferred_execution: Option<PendingActionExecution>,
-    deferred_confirmation: Option<DeferredConfirmation>,
 }
 
 type RequestResult = Result<(Value, Option<OwnedFd>), (ErrorCode, String)>;
@@ -646,7 +635,6 @@ impl ServerState {
                 allowed_uid,
                 config.surface_timeout,
             ),
-            confirmation_starting: false,
             confirmation_ttl_seconds: config.confirmation_ttl_seconds,
             grants: UserGrants::default(),
             connections: HashMap::new(),
@@ -663,7 +651,6 @@ impl ServerState {
             guard: SessionGuard::new(None, None, None),
             paused: None,
             deferred_execution: None,
-            deferred_confirmation: None,
         })
     }
 
@@ -1471,7 +1458,7 @@ impl ServerState {
                         format!("daemon is paused: {reason}"),
                     );
                 }
-                if self.confirmation.injection_suspended() || self.confirmation_starting {
+                if self.confirmation.injection_suspended() {
                     return fail(
                         ErrorCode::InjectionSuspended,
                         "pending confirmation suspends all agent-requested injection",
@@ -1553,23 +1540,48 @@ impl ServerState {
                         fail(deny_error_code(&reason), deny_reason_name(&reason))
                     }
                     skynet_protocol::PolicyDecision::Confirm { reason } => {
-                        let spec = match self
+                        let view = match self
                             .confirmation
-                            .spawn_spec(&action, self.confirmation_ttl_seconds)
+                            .request(&action, self.confirmation_ttl_seconds)
                         {
-                            Ok(spec) => spec,
+                            Ok(view) => view,
                             Err(error) => return fail(error.wire_code(), error.to_string()),
                         };
-                        let reason_name = confirm_reason_name(&reason).to_owned();
-                        self.confirmation_starting = true;
-                        self.deferred_confirmation = Some(DeferredConfirmation {
-                            spec,
+                        let reason_name = confirm_reason_name(&reason);
+                        if let Err((code, message)) = self.append_journal(
+                            "confirmation.requested",
+                            Some(&session_id),
+                            json!({
+                                "confirmation_id": view.confirmation_id,
+                                "action_id": action.id,
+                                "observation_seq": view.observation_seq,
+                                "expires_at": view.expires_at,
+                                "reason": reason_name,
+                            }),
+                        ) {
+                            self.cancel_pending_confirmation("journal_error");
+                            return fail(code, message);
+                        }
+                        self.pending_action = Some(PendingAction {
+                            view: view.clone(),
                             proposal: action,
-                            reason_name,
-                            session_id,
                             connection_id,
+                            reason_name: reason_name.to_owned(),
                         });
-                        Ok((Value::Null, None))
+                        self.last_resolution = None;
+                        Ok((
+                            json!({
+                                "decision": "confirm",
+                                "reason": confirm_reason_name(&reason),
+                                "confirmation_session_id": view.confirmation_id,
+                                "action_hash": view.action_hash,
+                                "target": view.target,
+                                "observation_seq": view.observation_seq,
+                                "expires_at": view.expires_at,
+                                "pending": true,
+                            }),
+                            None,
+                        ))
                     }
                     skynet_protocol::PolicyDecision::Ask { reason } => fail(
                         ErrorCode::PolicyDenied,
@@ -2256,104 +2268,16 @@ impl DaemonHandle {
             }
             return RequestOutcome::Reply(Ok((payload, None)));
         }
-        let (result, deferred_execution, deferred_confirmation) = {
-            let mut state = self.state.lock().expect("server state lock");
-            let result = state.handle_request(connection_id, request, validated, notify_stream);
-            if let Err((code, message)) = &result {
-                let session_id = request
-                    .session_handle
-                    .clone()
-                    .or_else(|| state.active_session_id());
-                state.journal_error_best_effort(
-                    session_id.as_deref(),
-                    Some(request),
-                    *code,
-                    message,
-                );
-            }
-            (
-                result,
-                state.deferred_execution.take(),
-                state.deferred_confirmation.take(),
-            )
-        };
-        if let Some(pending) = deferred_confirmation {
-            // Spawn the overlay surface and await its Ready handshake outside the
-            // server state lock so stop/pause, heartbeats, and frame capture keep moving.
-            let spawned = spawn_confirmation(&pending.spec);
-            let mut state = self.state.lock().expect("server state lock");
-            state.confirmation_starting = false;
-            let outcome = match spawned {
-                Err(error) => Err((error.wire_code(), error.to_string())),
-                Ok(prepared) => {
-                    if state.paused.is_some()
-                        || state.active_session_id().as_deref() != Some(pending.session_id.as_str())
-                        || state
-                            .verify_connection(pending.connection_id, Some(&pending.session_id))
-                            .is_err()
-                        || state.confirmation.injection_suspended()
-                    {
-                        prepared.cancel();
-                        Err((
-                            ErrorCode::InjectionSuspended,
-                            "confirmation cancelled because session state changed during launch"
-                                .to_owned(),
-                        ))
-                    } else {
-                        match state.confirmation.install_prepared(prepared) {
-                            Err(error) => Err((error.wire_code(), error.to_string())),
-                            Ok(view) => {
-                                if let Err((code, message)) = state.append_journal(
-                                    "confirmation.requested",
-                                    Some(&pending.session_id),
-                                    json!({
-                                        "confirmation_id": view.confirmation_id,
-                                        "action_id": pending.proposal.id,
-                                        "observation_seq": view.observation_seq,
-                                        "expires_at": view.expires_at,
-                                        "reason": pending.reason_name,
-                                    }),
-                                ) {
-                                    state.cancel_pending_confirmation("journal_error");
-                                    Err((code, message))
-                                } else {
-                                    state.pending_action = Some(PendingAction {
-                                        view: view.clone(),
-                                        proposal: pending.proposal,
-                                        connection_id: pending.connection_id,
-                                        reason_name: pending.reason_name.clone(),
-                                    });
-                                    state.last_resolution = None;
-                                    Ok((
-                                        json!({
-                                            "decision": "confirm",
-                                            "reason": pending.reason_name,
-                                            "confirmation_session_id": view.confirmation_id,
-                                            "action_hash": view.action_hash,
-                                            "target": view.target,
-                                            "observation_seq": view.observation_seq,
-                                            "expires_at": view.expires_at,
-                                            "pending": true,
-                                        }),
-                                        None,
-                                    ))
-                                }
-                            }
-                        }
-                    }
-                }
-            };
-            if let Err((code, message)) = &outcome {
-                state.journal_error_best_effort(
-                    Some(pending.session_id.as_str()),
-                    Some(request),
-                    *code,
-                    message,
-                );
-            }
-            return RequestOutcome::Reply(outcome);
+        let mut state = self.state.lock().expect("server state lock");
+        let result = state.handle_request(connection_id, request, validated, notify_stream);
+        if let Err((code, message)) = &result {
+            let session_id = request
+                .session_handle
+                .clone()
+                .or_else(|| state.active_session_id());
+            state.journal_error_best_effort(session_id.as_deref(), Some(request), *code, message);
         }
-        if let Some(execution) = deferred_execution {
+        if let Some(execution) = state.deferred_execution.take() {
             return RequestOutcome::Execute(Box::new(execution));
         }
         RequestOutcome::Reply(result)
