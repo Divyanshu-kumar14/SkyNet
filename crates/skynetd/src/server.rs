@@ -60,6 +60,7 @@ use crate::policy::{
     deny_reason_name,
 };
 use crate::session::{EndedSession, SessionError, SessionManager, SessionState, unix_now_seconds};
+use crate::session_guard::{GuardBlock, SessionGuard};
 use crate::stop::StopSource;
 use crate::watchdog::Watchdog;
 
@@ -501,6 +502,7 @@ struct ServerState {
     atspi_provider: Option<Arc<AtspiProvider>>,
     context_cancels: HashMap<u64, CancellationToken>,
     watchdog: Option<Arc<Watchdog>>,
+    guard: SessionGuard,
     paused: Option<String>,
     deferred_execution: Option<PendingActionExecution>,
 }
@@ -646,6 +648,7 @@ impl ServerState {
             atspi_provider: config.atspi_provider.clone(),
             context_cancels: HashMap::new(),
             watchdog: config.watchdog.clone(),
+            guard: SessionGuard::new(None, None, None),
             paused: None,
             deferred_execution: None,
         })
@@ -682,6 +685,34 @@ impl ServerState {
                 ErrorCode::InjectionSuspended,
                 format!("daemon is paused: {reason}"),
             ));
+        }
+        if let Err(block) = self.guard.assert_actionable() {
+            return Err(match block {
+                GuardBlock::Locked => (
+                    ErrorCode::InjectionSuspended,
+                    "session is locked".to_owned(),
+                ),
+                GuardBlock::Suspended => (
+                    ErrorCode::InjectionSuspended,
+                    "system is suspended".to_owned(),
+                ),
+                GuardBlock::VtMismatch { expected, actual } => (
+                    ErrorCode::InjectionSuspended,
+                    format!("vt mismatch: expected {expected}, got {actual:?}"),
+                ),
+                GuardBlock::SessionMismatch { expected, actual } => (
+                    ErrorCode::SessionInvalid,
+                    format!("session mismatch: expected {expected}, got {actual:?}"),
+                ),
+                GuardBlock::TargetMismatch { expected, actual } => (
+                    ErrorCode::StaleTarget,
+                    format!("target mismatch: expected {expected}, got {actual:?}"),
+                ),
+                GuardBlock::Paused(reason) => (
+                    ErrorCode::InjectionSuspended,
+                    format!("session guard paused: {reason}"),
+                ),
+            });
         }
         let Some(session) = self.sessions.active() else {
             return Err((
@@ -1242,6 +1273,7 @@ impl ServerState {
                         },
                     );
                 }
+                self.guard = SessionGuard::new(None, Some(started.handle.id.clone()), None);
                 self.journal_best_effort(
                     "session.started",
                     Some(&started.handle.id),
@@ -1345,6 +1377,7 @@ impl ServerState {
                 self.cancel_pending_confirmation("session_ended");
                 self.release_connection_leases(connection_id);
                 self.connections.remove(&connection_id);
+                self.guard = SessionGuard::new(None, None, None);
                 self.journal_best_effort(
                     "session.ended",
                     Some(&ended.session_id),
@@ -1717,8 +1750,19 @@ impl DaemonHandle {
         state.cancel_pending_confirmation(&format!("paused:{reason}"));
     }
 
+    pub fn notify_lock(&self, locked: bool) {
+        self.lock_state_recover().guard.set_locked(locked);
+    }
+
+    pub fn notify_suspend(&self) {
+        self.lock_state_recover().guard.notify_suspend();
+    }
+
     pub fn resume(&self) -> bool {
         let mut state = self.lock_state_recover();
+        if state.guard.resume_after_user_ack().is_err() {
+            return false;
+        }
         let was_paused = state.paused.take().is_some();
         drop(state);
         if was_paused {

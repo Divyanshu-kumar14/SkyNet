@@ -721,10 +721,10 @@ impl ServiceInner {
     }
 
     fn resume_after_review(&self) -> bool {
-        self.pause_flag.store(false, Ordering::SeqCst);
-        self.watchdog.heartbeat();
         let resumed = self.handle.resume();
         if resumed {
+            self.pause_flag.store(false, Ordering::SeqCst);
+            self.watchdog.heartbeat();
             let session_id = self.handle.active_session_id();
             let _ = self.handle.append_service_journal(
                 "resumed",
@@ -954,6 +954,7 @@ impl DaemonService {
     /// Lock state notification: lock pauses and cancels input; unlock does not
     /// resume automatically.
     pub fn notify_lock(&self, locked: bool) {
+        self.inner.handle.notify_lock(locked);
         if locked {
             self.inner
                 .trigger_pause("lock", StopSource::Lock, Some("session_locked"));
@@ -961,6 +962,7 @@ impl DaemonService {
     }
 
     pub fn notify_suspend(&self) {
+        self.inner.handle.notify_suspend();
         self.inner
             .trigger_pause("suspend", StopSource::Lock, Some("system_suspended"));
     }

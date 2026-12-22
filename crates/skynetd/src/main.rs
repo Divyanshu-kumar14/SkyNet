@@ -330,6 +330,8 @@ fn spawn_lock_monitor(context: HyprlandContext, service: DaemonService) {
                             if let HyprlandEvent::Other { name, .. } = event {
                                 if name.eq_ignore_ascii_case("lock") {
                                     service.notify_lock(true);
+                                } else if name.eq_ignore_ascii_case("unlock") {
+                                    service.notify_lock(false);
                                 } else if name.eq_ignore_ascii_case("suspend") {
                                     service.notify_suspend();
                                 }

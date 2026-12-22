@@ -878,6 +878,9 @@ fn lock_and_suspend_pause_and_require_explicit_resume() {
         rejected.error.expect("error").code,
         ErrorCode::InjectionSuspended
     );
+    // Resume is refused while still locked by SessionGuard.
+    assert!(!service.resume_after_user_review());
+    assert_eq!(service.is_paused().as_deref(), Some("lock"));
     // Unlock does not implicitly resume work after a lock pause.
     service.notify_lock(false);
     assert_eq!(service.is_paused().as_deref(), Some("lock"));
