@@ -64,6 +64,14 @@ Implemented sanitized AT-SPI `filled: Option<bool>` (from `org.a11y.atspi.Text.C
   - **T07 result:** still **`0/5`** (`click:Compose` 3–4×; `Subject=''`, `Body=''`). Zero `stale_target` and zero `target_or_observation_changed` after reverting the lock-drop.
 - **Implication:** Prompting, KV cache, `filled=0|1`, and revalidation speedups do not fix `qwen3-vl-4b-instruct` T07 fixation. Remaining high-leverage checks: (a) test `jedi-3b-1080p` on E2 and isolate `[text, image_url]` vs `[image_url, text]` on Qwen, (b) verify live `filled` projection from GTK4 `Entry`/`TextView`, (c) run **E4** (`GUI-Owl-1.5-2B/4B-Instruct`) or **E5** (GPU grounder + CPU-only planner).
 
+### E2 Follow-up: Jedi-3B Live, AT-SPI `filled` Proof, Qwen Order Isolation & Confirm Race Fix (2026-12-22)
+
+1. **Live GTK4 AT-SPI `filled` verified:** On `fixture-gui --scenario browser`, `org.a11y.atspi.Text` is exposed with `role='text'`: `To` reports `CharacterCount=21` (`filled=1`), `Subject` and `Body` report `CharacterCount=0` (`filled=0`).
+2. **Live E2 `jedi-3b-1080p` T07×5:** **`0/5`** (`click:Compose` 3–4×; `model_ms=649.4–681.4 ms`, `reval_ms=21.5–48.6 ms`, `latency_ms=3396.8–5613.1 ms`).
+3. **Qwen3-VL-4B `[text, image_url]` vs `[image_url, text]` isolation (T07×5):** **`0/5`** (`click:Compose` ×4; `model_ms=2325.8–2791.7 ms`, `reval_ms=23.3–43.6 ms`, `latency_ms=9674.8–12380.1 ms`). Strictly slower than `[image_url, text]` (`1536–1590 ms`, `5.7–9.8 s`) with no accuracy gain; retained `[image_url, text]`.
+4. **Confirmation lock-drop race fixed properly:** Re-applied the `59e64dc` lock-free `spawn_confirmation` handshake with both missing guards: `DaemonHandle::injection_suspended()` now includes `state.confirmation_starting`, and `publish_live_frame`/`publish_live_sealed_frame` reject under the lock with `CAPTURE_SUSPENDED_MSG` (ignored cleanly by `service.rs` without clearing the capture target). Covered by `confirmation_launch_suspends_live_capture_and_preserves_approval` (`confirmation`: `15 passed`).
+5. **Next blocker:** E0–E2 exhaust prompting, KV cache, sanitized AT-SPI `filled`, revalidation speed, and confirm-launch locking. Both `jedi-3b-1080p` and `qwen3-vl-4b-instruct` remain **`0/5` on T07**; next step is **E4** (`GUI-Owl-1.5-2B/4B-Instruct` license + SHA-256 + paired eval) or **E5** (GPU grounder + CPU-only `Qwen3-1.7B` micro-planner).
+
 ## Decision
 
 1. **Retain `jedi-3b-1080p` (`image_max_tokens: 704`)** as the single local baseline VLM. Do not switch to `qwen3-vl-4b-instruct` until a fresh post-GBNF paired run demonstrates non-inferiority/superiority.

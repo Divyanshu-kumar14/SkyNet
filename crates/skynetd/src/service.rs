@@ -1248,6 +1248,11 @@ fn capture_loop(inner: Arc<ServiceInner>, mut backend: Box<dyn ServiceCapture + 
                             history.retain(|key, _| *key >= minimum);
                         }
                     }
+                    Err(crate::frames::FrameError::InvalidFrame(msg))
+                        if msg == crate::server::CAPTURE_SUSPENDED_MSG =>
+                    {
+                        continue;
+                    }
                     Err(error) => {
                         clear_target(&inner);
                         let session_id = inner.handle.active_session_id();

@@ -1401,3 +1401,105 @@ fn t08_send_and_t15_delete_unattended_confirmations_default_deny() {
     }
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn confirmation_launch_suspends_live_capture_and_preserves_approval() {
+    let dir = fresh_dir("confirm-launch-race");
+    let decision_file = dir.join("decision.txt");
+    let ready_marker = dir.join("spawn-started");
+    fs::write(&decision_file, "approve\n").expect("write decision");
+    let actor_script = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/isolation/input_actor.py")
+        .canonicalize()
+        .expect("input_actor.py");
+    let wrapper = dir.join("slow-actor.sh");
+    fs::write(
+        &wrapper,
+        format!(
+            "#!/bin/sh\ntouch '{}'\nsleep 0.25\nexec python3 '{}' --surface-fd 3 --decision-file '{}'\n",
+            ready_marker.display(),
+            actor_script.display(),
+            decision_file.display()
+        ),
+    )
+    .expect("write wrapper");
+    let mut perms = fs::metadata(&wrapper).expect("stat").permissions();
+    std::os::unix::fs::PermissionsExt::set_mode(&mut perms, 0o700);
+    fs::set_permissions(&wrapper, perms).expect("chmod");
+
+    let config = ServerConfig {
+        surface_launcher: SurfaceLauncher::new(&wrapper),
+        surface_timeout: Duration::from_secs(3),
+        confirmation_ttl_seconds: 5,
+        mode: SessionMode::Balanced,
+        budget: SessionBudget::default(),
+        policy: PolicyConfig::default(),
+        ..ServerConfig::default()
+    };
+    let server = TestServer::start("confirm-launch-race", config, 1);
+    let mut client = TestClient::connect(&server.socket).expect("connect client");
+    let (session_id, _) = start_session(&mut client, &server.handle);
+    server
+        .handle
+        .publish_test_frame(target(), 32, 16, 0x11)
+        .expect("publish initial frame");
+
+    let handle_for_capture = server.handle.clone();
+    let marker_for_capture = ready_marker.clone();
+    let capture_thread = thread::spawn(move || {
+        assert!(wait_until(2_000, || marker_for_capture.is_file()));
+        let suspended_during_spawn = handle_for_capture.injection_suspended();
+        let mut next = target();
+        next.observation_seq = 8124;
+        let frame = skynetd::frames::BgraFrame {
+            target: next,
+            width: 32,
+            height: 16,
+            stride: 32 * 4,
+            timestamp: 1.0,
+            data: vec![0x22; 32 * 16 * 4],
+        };
+        let live_res = handle_for_capture.publish_live_frame(frame);
+        (suspended_during_spawn, live_res)
+    });
+
+    let propose = client.request(
+        "action.propose",
+        Some(&session_id),
+        json!({"action": click_action_value()}),
+    );
+    assert!(propose.ok, "action.propose failed: {:?}", propose.error);
+    let (suspended_during_spawn, live_res) = capture_thread.join().expect("join capture thread");
+    assert!(
+        suspended_during_spawn,
+        "injection_suspended() must be true while confirmation surface is launching"
+    );
+    assert!(
+        live_res.is_err(),
+        "publish_live_frame must reject while confirmation surface is launching, got {live_res:?}"
+    );
+
+    let mut outcome = None;
+    assert!(wait_until(3_000, || {
+        if let Ok(Some(resolved)) = wait_for_decision(&server.handle, Duration::from_millis(50)) {
+            outcome = Some(resolved);
+            true
+        } else {
+            false
+        }
+    }));
+    assert!(matches!(outcome, Some(ConfirmationOutcome::Approved(_))));
+    let resolution = server
+        .handle
+        .last_confirmation_resolution()
+        .expect("resolution");
+    assert!(resolution.approved);
+    assert!(
+        resolution.executed,
+        "approved action must execute when live capture was suspended during launch: {resolution:?}"
+    );
+
+    drop(client);
+    server.finish();
+    let _ = fs::remove_dir_all(&dir);
+}
