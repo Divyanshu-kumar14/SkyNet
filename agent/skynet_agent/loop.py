@@ -1559,9 +1559,10 @@ class VisualLoop:
                     proposal, packet, fresh_observation
                 )
                 after_fixture_state = self._fixture_state()
-                made_progress = made_progress or not self._images_safely_unchanged(
+                step_visual_change = not self._images_safely_unchanged(
                     packet.image, fresh_observation.image
                 )
+                made_progress = made_progress or step_visual_change
                 if task_mode:
                     action_expects: tuple[Expect, ...] = expected_list
                 else:
@@ -1602,17 +1603,23 @@ class VisualLoop:
                 )
                 newly_satisfied = set(verification.predicates) - prior_satisfied
                 prior_satisfied.update(verification.predicates)
+                step_made_progress = step_visual_change or bool(newly_satisfied)
                 made_progress = made_progress or bool(newly_satisfied)
+                history_verification = (
+                    "in_progress"
+                    if task_mode and isinstance(verification, Mismatch) and step_made_progress
+                    else "mismatch"
+                    if isinstance(verification, Mismatch)
+                    else "unknown"
+                    if isinstance(verification, Unknown)
+                    else "verified"
+                )
                 history.append(
                     self._history_entry(
                         proposal,
                         packet,
                         result_map,
-                        "mismatch"
-                        if isinstance(verification, Mismatch)
-                        else "unknown"
-                        if isinstance(verification, Unknown)
-                        else "verified",
+                        history_verification,
                         verification.reason,
                     )
                 )
@@ -1621,7 +1628,7 @@ class VisualLoop:
                     round(proposal.x, 3) if isinstance(proposal.x, (int, float)) else None,
                     round(proposal.y, 3) if isinstance(proposal.y, (int, float)) else None,
                 )
-                if made_progress:
+                if step_made_progress:
                     last_no_change_sig = None
                     repeat_no_change_count = 0
                 else:

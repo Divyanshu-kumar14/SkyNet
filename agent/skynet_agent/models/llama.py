@@ -50,6 +50,8 @@ DEFAULT_MODEL_NAME = "Jedi-3B-1080p"
 DEFAULT_PROMPT_CONVENTION = "jedi-3b-1080p"
 QWEN_PROMPT_CONVENTION = "qwen3-vl"
 JEDI_PROMPT_CONVENTION = "jedi-3b-1080p"
+GUI_OWL_PROMPT_CONVENTION = "gui-owl-1.5"
+_TOOL_CALL_CONVENTIONS = frozenset({JEDI_PROMPT_CONVENTION, GUI_OWL_PROMPT_CONVENTION})
 MAX_HISTORY_ITEMS = 32
 MAX_METADATA_BYTES = 32 * 1024
 MAX_SCHEMA_BYTES = 512 * 1024
@@ -715,7 +717,7 @@ class VLMClient:
         )
         model_history: list[dict[str, Any]] = []
         for entry in history:
-            if self._prompt_convention == JEDI_PROMPT_CONVENTION:
+            if self._prompt_convention in _TOOL_CALL_CONVENTIONS:
                 action = entry.get("action")
                 compact_action = (
                     {key: value for key, value in action.items() if key != "parameters"}
@@ -740,11 +742,12 @@ class VLMClient:
         _serialize_bounded(schema, label="schema", max_bytes=MAX_SCHEMA_BYTES)
         untrusted_screen = observation.get("untrusted_screen")
 
-        if self._prompt_convention == JEDI_PROMPT_CONVENTION:
+        if self._prompt_convention in _TOOL_CALL_CONVENTIONS:
             typed_target = observation.get("typed_target")
             if not isinstance(typed_target, dict):
                 raise ModelRequestError(
-                    "observation.typed_target is required for the jedi-3b-1080p convention"
+                    "observation.typed_target is required for the "
+                    f"{self._prompt_convention} convention"
                 )
             try:
                 target = Target.model_validate(typed_target)
@@ -754,11 +757,18 @@ class VLMClient:
                 prepared_image,
                 image_max_tokens=self._image_max_tokens,
             )
+            # GUI-Owl-1.5 is trained on a fixed 1000x1000 coordinate grid, while
+            # Jedi-3B expects resized screenshot pixel coordinates.
+            coord_width, coord_height = (
+                (1000, 1000)
+                if self._prompt_convention == GUI_OWL_PROMPT_CONVENTION
+                else (width, height)
+            )
             jedi_screen = (
                 project_atspi_for_model(
                     untrusted_screen,
-                    target_width=width,
-                    target_height=height,
+                    target_width=coord_width,
+                    target_height=coord_height,
                 )
                 if isinstance(untrusted_screen, dict)
                 and untrusted_screen.get("provenance") == "untrusted_atspi"
@@ -766,8 +776,8 @@ class VLMClient:
             )
             encoded_image = base64.b64encode(resized_bytes).decode("ascii")
             system_text = jedi_system_prompt(
-                width,
-                height,
+                coord_width,
+                coord_height,
                 plan_mode=plan_mode,
                 max_actions=max_actions,
             )
@@ -806,8 +816,8 @@ class VLMClient:
                     ),
                 },
                 jedi_target=target,
-                jedi_width=width,
-                jedi_height=height,
+                jedi_width=coord_width,
+                jedi_height=coord_height,
             )
 
         if isinstance(image, ImageBuffer):
@@ -928,7 +938,7 @@ class VLMClient:
 
         built = self._build_request(observation, instruction, history, schema)
         content = await self._complete_content(built, cancel)
-        if self._prompt_convention == JEDI_PROMPT_CONVENTION:
+        if self._prompt_convention in _TOOL_CALL_CONVENTIONS:
             if built.jedi_target is None:
                 raise ModelResponseError("model request missing typed target context")
             proposals, last_point = _parse_jedi_tool_calls_with_pointer(
@@ -972,7 +982,7 @@ class VLMClient:
             max_actions=max_actions,
         )
         content = await self._complete_content(built, cancel)
-        if self._prompt_convention == JEDI_PROMPT_CONVENTION:
+        if self._prompt_convention in _TOOL_CALL_CONVENTIONS:
             if built.jedi_target is None:
                 raise ModelResponseError("model request missing typed target context")
             proposals, last_point = _parse_jedi_tool_calls_with_pointer(

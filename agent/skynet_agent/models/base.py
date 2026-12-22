@@ -25,7 +25,7 @@ MAX_IMAGE_TOKENS = 1280
 MAX_OUTPUT_TOKENS = 120
 MAX_IMAGE_BYTES = 8 * 1024 * 1024
 MAX_RESPONSE_BYTES = 1024 * 1024
-PROMPT_CONVENTIONS = frozenset({"qwen3-vl", "jedi-3b-1080p"})
+PROMPT_CONVENTIONS = frozenset({"qwen3-vl", "jedi-3b-1080p", "gui-owl-1.5"})
 
 _REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\Z")
 _REVISION_RE = re.compile(r"^[0-9a-f]{40}\Z")

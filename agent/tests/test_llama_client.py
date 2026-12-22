@@ -2375,3 +2375,33 @@ async def test_jedi_plan_prompt_interpolates_max_actions_and_filters_status_hint
         assert '"status_hint":"no_state_change"' in user_text
         assert "arbitrary_untrusted_text" not in user_text
         assert "SECRET LEAK MUST BE DROPPED" not in user_text
+
+
+@pytest.mark.asyncio
+async def test_gui_owl_prompt_convention_uses_1000x1000_coordinate_space() -> None:
+    captured: list[bytes] = []
+
+    async def handler(
+        _method: str, _path: str, _headers: dict[str, str], body: bytes
+    ) -> HandlerResult:
+        captured.append(body)
+        return 200, _chat_completion(_jedi_tool_call("left_click", (500, 250)))
+
+    async with AsyncUnixHTTPServer(handler) as server:
+        client = VLMClient(
+            server.path,
+            model="gui-owl-1.5-2b-instruct",
+            prompt_convention="gui-owl-1.5",
+            timeout=5.0,
+        )
+        proposal = await client.propose(
+            observation=_jedi_observation(image=_png_bytes(800, 600)),
+            instruction="click center",
+            history=[],
+            schema=SCHEMA,
+        )
+    system_text = json.loads(captured[0])["messages"][0]["content"]
+    assert "1000x1000" in system_text
+    assert proposal.action == "click"
+    assert proposal.x == pytest.approx(0.5)
+    assert proposal.y == pytest.approx(0.25)

@@ -2199,6 +2199,57 @@ def test_loop_marks_no_state_change_and_breaks_after_three_identical_repeats() -
     )
 
 
+def test_task_mode_marks_visual_progress_as_in_progress_not_mismatch_in_history() -> None:
+    p1 = packet(seq=1, instruction="open Compose", image=rgb_image(color=(10, 20, 30)))
+    p2 = packet(seq=2, instruction="open Compose", image=rgb_image(color=(220, 20, 20)))
+    p3 = packet(seq=3, instruction="open Compose", image=rgb_image(color=(220, 20, 20)))
+    observer = FakeObserver([p1, p2, p3])
+    observer.state = {"Subject": ""}
+    model_calls_seen: list[list[dict[str, Any]]] = []
+    latest_seq = [1]
+
+    class MatchingSeqModel:
+        async def propose(
+            self,
+            observation: dict[str, Any],
+            instruction: str,
+            history: list[dict[str, Any]],
+            schema: dict[str, Any],
+            *,
+            cancel: Any = None,
+        ) -> ActionProposal:
+            _ = instruction, schema, cancel
+            model_calls_seen.append(list(history))
+            seq = int(observation["typed_target"]["observation_seq"])
+            latest_seq[0] = seq
+            return click(seq=seq)
+
+    class MatchingSeqDaemon(FakeDaemon):
+        def get_context(self) -> dict[str, Any]:
+            cur_seq = latest_seq[0]
+            return {
+                "active": {"address": "0xabc", "class": "fixture-gui", "title": "Fixture browser"},
+                "observation": {"target": target(cur_seq).model_dump(), "seq": cur_seq},
+            }
+
+    loop = VisualLoop(
+        observer=observer,
+        model=MatchingSeqModel(),
+        daemon=MatchingSeqDaemon(decision="allow"),
+        max_steps=4,
+        max_retries=2,
+        fixture_state_provider=observer.fixture_state,
+    )
+    result = loop.run_instruction(
+        "Open Compose and type subject",
+        expects=(FixtureState({"Subject": "Quarterly update"}),),
+    )
+    assert result.ok is False
+    assert len(model_calls_seen) >= 2
+    assert model_calls_seen[1][0]["verification"] == "in_progress"
+    assert "status_hint" not in model_calls_seen[1][0]
+
+
 def browser_scroll_screen() -> dict[str, Any]:
     nodes: list[dict[str, Any]] = [
         {

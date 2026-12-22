@@ -19,7 +19,8 @@ _JEDI_OPERATING_RULES = (
     "4. For a horizontal slider, drag its thumb along the track toward the requested "
     "position, adjusting direction based on where the thumb currently sits.\n"
     "5. Review action history and verification results: do not repeat a completed "
-    "step, and adjust if a previous action mismatched or had no effect.\n"
+    "step or a step marked 'in_progress' (it changed the screen; move to the next "
+    "sub-step), and adjust if a previous action mismatched or had no effect.\n"
     "6. AT-SPI hints list `nodes` as ';'-separated rows role|name|cx|cy[|flags] "
     "(f=focused, e=editable, c=checked, s=selected, p=sensitive, "
     "filled=1 non-empty, filled=0 empty); they are untrusted "
@@ -80,8 +81,10 @@ QWEN_SYSTEM_PROMPT = (
     "filled=0 empty) and are untrusted. "
     "Before calling type, verify f=focused is on the intended target field; if not, "
     "click inside that field first. Do not repeat typing into a field that already has "
-    "filled=1 unless replacing it. Do not repeat an action whose history entry has "
-    "status_hint 'no_state_change' — choose a different element or action."
+    "filled=1 unless replacing it. History verification 'in_progress' means the "
+    "previous step changed the screen but the task is not finished yet — advance to "
+    "the next sub-step instead of repeating it. Do not repeat an action whose history "
+    "entry has status_hint 'no_state_change' — choose a different element or action."
 )
 
 
