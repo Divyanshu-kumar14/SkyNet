@@ -48,11 +48,7 @@ fn run(
     session.flush()?;
     let negotiated = session.wait_pending(deadline, |pending| match pending {
         None => true,
-        Some(pending) => {
-            pending.failed.is_some()
-                || pending.format_error.is_some()
-                || (pending.buffer.is_some() && pending.buffer_done)
-        }
+        Some(pending) => pending.failed.is_some() || pending.buffer_done,
     })?;
     if !negotiated {
         session.cancel_pending_object();

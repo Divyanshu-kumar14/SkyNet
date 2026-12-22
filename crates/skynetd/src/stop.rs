@@ -543,7 +543,7 @@ pub fn read_bounded_line(
     if read == 0 {
         return Ok(None);
     }
-    if buffer.len() > max_bytes || !buffer.ends_with(&[b'\n']) {
+    if buffer.len() > max_bytes || !buffer.ends_with(b"\n") {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             format!("line exceeds {max_bytes} byte limit"),

@@ -472,8 +472,7 @@ fn degenerate_geometry_is_rejected() {
 
 #[test]
 fn monitor_for_client_fails_closed_when_monitor_id_is_missing() {
-    let monitors = format!(
-        r#"[{{
+    let monitors = r#"[{
             "id": 2,
             "name": "DP-1",
             "width": 1920,
@@ -484,9 +483,9 @@ fn monitor_for_client_fails_closed_when_monitor_id_is_missing() {
             "transform": 0,
             "focused": true,
             "disabled": false,
-            "activeWorkspace": {{"id": 1, "name": "1"}}
-        }}]"#
-    );
+            "activeWorkspace": {"id": 1, "name": "1"}
+        }]"#
+    .to_string();
     let clients = r#"[{
         "address": "0xabc",
         "class": "app",
