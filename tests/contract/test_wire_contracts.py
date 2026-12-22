@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import re
 from pathlib import Path
 from typing import Any
@@ -166,6 +167,8 @@ def validate_schema(
                 validate_schema(item, additional, root=root, schemas=schemas, path=f"{path}.{key}")
     elif isinstance(value, list):
         assert "prefixItems" not in schema and "contains" not in schema
+        if "minItems" in schema:
+            assert len(value) >= schema["minItems"], f"{path}: fewer than minItems"
         if "items" in schema:
             for index, item in enumerate(value):
                 validate_schema(
@@ -181,10 +184,12 @@ def validate_schema(
         if "maxLength" in schema:
             assert len(value) <= schema["maxLength"], f"{path}: longer than maxLength"
         if "pattern" in schema:
-            assert re.search(schema["pattern"], value), (
+            assert re.fullmatch(schema["pattern"], value), (
                 f"{path}: {value!r} does not match {schema['pattern']}"
             )
     elif isinstance(value, (int, float)) and not isinstance(value, bool):
+        if isinstance(value, float):
+            assert math.isfinite(value), f"{path}: non-finite number {value!r}"
         if "minimum" in schema:
             assert value >= schema["minimum"], f"{path}: below minimum"
         if "maximum" in schema:
@@ -419,3 +424,34 @@ def test_surface_message_parsing_is_strict() -> None:
         parse_surface_message(dict(ready, extra=True))
     with pytest.raises(ProtocolError):
         parse_surface_message(dict(ready, type="confirmation.unknown"))
+
+
+def test_validate_schema_enforces_min_items_finite_numbers_and_full_pattern() -> None:
+    with pytest.raises(AssertionError):
+        validate_schema([], {"type": "array", "minItems": 1})
+    validate_schema(["Return"], {"type": "array", "minItems": 1, "items": {"type": "string"}})
+
+    empty_keys_action = {
+        "v": 1,
+        "id": "k1",
+        "action": "key",
+        "target": target(),
+        "keys": [],
+        "effect": "unknown",
+        "timeout_ms": 1000,
+    }
+    with pytest.raises(AssertionError):
+        validate_against("urn:skynet:proto:v1:action", empty_keys_action)
+
+    for bad_number in (math.nan, math.inf, -math.inf):
+        with pytest.raises(AssertionError):
+            validate_schema(bad_number, {"type": "number"})
+    validate_schema(10**400, {"type": "integer"})
+
+    with pytest.raises(AssertionError):
+        validate_schema("a" * 64 + "\n", {"type": "string", "pattern": "^[0-9a-f]{64}$"})
+    with pytest.raises(AssertionError):
+        validate_against(
+            "urn:skynet:proto:v1:event",
+            {"event": "session.started", "session_id": "sess_" + "a" * 32 + "\n"},
+        )

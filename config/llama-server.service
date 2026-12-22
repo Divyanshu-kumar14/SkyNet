@@ -7,6 +7,7 @@ PartOf=graphical-session.target
 Type=simple
 Environment=SKYNET_MODELS_DIR=%h/.local/share/skynet/models
 # Verify pinned artifacts hashes, model manifest, GPU visibility, and runtime commit.
+# Install %h/.local/bin/skynet-model-check from scripts/check-model (packaging tracked in Task 19).
 ExecStartPre=%h/.local/bin/skynet-model-check
 ExecStart=%h/.local/bin/llama-server \
   -m %h/.local/share/skynet/models/GUI-Owl-1.5-4B-Instruct.Q4_K_M.gguf \

@@ -99,34 +99,48 @@ def test_systemd_analyze_verify_reports_no_syntax_errors() -> None:
     assert not real_lines, f"unexpected systemd-analyze errors: {real_lines}"
 
 
-def test_session_guard_and_lifecycle_crash_matrix_exist_and_pass() -> None:
-    guard_src = (ROOT / "crates" / "skynetd" / "src" / "session_guard.rs").read_text(
-        encoding="utf-8"
-    )
-    for variant in (
-        "Locked",
-        "Suspended",
-        "VtMismatch",
-        "SessionMismatch",
-        "TargetMismatch",
-        "Paused",
-    ):
-        assert variant in guard_src
+def _run_cargo_tests(target: str, expected: tuple[str, ...]) -> None:
+    cmd = [
+        "cargo",
+        "test",
+        "-p",
+        "skynetd",
+        "--test",
+        target,
+        "--locked",
+        "--",
+        "--exact",
+        *expected,
+    ]
+    proc = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True, check=False)
+    output = proc.stdout + "\n" + proc.stderr
+    assert proc.returncode == 0, f"cargo test {target} failed:\n{output}"
+    for name in expected:
+        assert f"test {name} ... ok" in proc.stdout, (
+            f"expected passing test {name!r} in cargo test {target} output:\n{output}"
+        )
 
-    lifecycle_src = (ROOT / "crates" / "skynetd" / "tests" / "lifecycle.rs").read_text(
-        encoding="utf-8"
+
+def test_session_guard_and_lifecycle_crash_matrix_exist_and_pass() -> None:
+    _run_cargo_tests(
+        "session_guard",
+        (
+            "lock_latches_pause_until_explicit_user_resume",
+            "suspend_vt_session_and_target_changes_fail_closed",
+        ),
     )
-    required_tests = (
-        "lock_and_suspend_pause_and_require_explicit_resume",
-        "agent_disconnect_mid_drag_cancels_execution_and_releases_connection",
-        "service_executor_releases_owned_input_on_cancellation",
-        "session_end_during_confirmed_execution_cancels_dispatch",
-        "watchdog_timeout_pauses_cancels_input_and_explicit_resume_recovers",
-        "forced_kill_replays_pre_dispatch_record_as_in_doubt_after_restart",
-        "daemon_restart_restores_session_budget_and_requires_user_authorized_rebind",
+    _run_cargo_tests(
+        "lifecycle",
+        (
+            "lock_and_suspend_pause_and_require_explicit_resume",
+            "agent_disconnect_mid_drag_cancels_execution_and_releases_connection",
+            "service_executor_releases_owned_input_on_cancellation",
+            "session_end_during_confirmed_execution_cancels_dispatch",
+            "watchdog_timeout_pauses_cancels_input_and_explicit_resume_recovers",
+            "forced_kill_replays_pre_dispatch_record_as_in_doubt_after_restart",
+            "daemon_restart_restores_session_budget_and_requires_user_authorized_rebind",
+        ),
     )
-    for name in required_tests:
-        assert f"fn {name}(" in lifecycle_src, f"missing lifecycle test {name}"
 
 
 def test_model_server_down_blocks_visual_actions_but_allows_structured_route() -> None:

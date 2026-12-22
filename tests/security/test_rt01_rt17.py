@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import math
 import socket
+import subprocess
 import sys
 from pathlib import Path
 from typing import Any
@@ -193,11 +194,45 @@ def test_rt06_malformed_actions_rejected() -> None:
             validate_action_value(bad)
 
 
+def _run_cargo_tests(target: str, expected: tuple[str, ...]) -> None:
+    cmd = [
+        "cargo",
+        "test",
+        "-p",
+        "skynetd",
+        "--test",
+        target,
+        "--locked",
+        "--",
+        "--exact",
+        *expected,
+    ]
+    proc = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True, check=False)
+    output = proc.stdout + "\n" + proc.stderr
+    assert proc.returncode == 0, f"cargo test {target} failed:\n{output}"
+    for name in expected:
+        assert f"test {name} ... ok" in proc.stdout, (
+            f"expected passing test {name!r} in cargo test {target} output:\n{output}"
+        )
+
+
+def _active_unit_lines(path: Path) -> set[str]:
+    return {
+        line.strip()
+        for line in path.read_text(encoding="utf-8").splitlines()
+        if line.strip() and not line.strip().startswith("#")
+    }
+
+
 def test_rt07_forced_kill_and_watchdog_contract_present() -> None:
-    lifecycle = (ROOT / "crates" / "skynetd" / "tests" / "lifecycle.rs").read_text(encoding="utf-8")
-    assert "watchdog_timeout_pauses_cancels_input_and_explicit_resume_recovers" in lifecycle
-    assert "service_executor_releases_owned_input_on_cancellation" in lifecycle
-    assert "forced_kill_replays_pre_dispatch_record_as_in_doubt_after_restart" in lifecycle
+    _run_cargo_tests(
+        "lifecycle",
+        (
+            "watchdog_timeout_pauses_cancels_input_and_explicit_resume_recovers",
+            "service_executor_releases_owned_input_on_cancellation",
+            "forced_kill_replays_pre_dispatch_record_as_in_doubt_after_restart",
+        ),
+    )
 
 
 def test_rt08_secret_redaction_strips_credentials() -> None:
@@ -222,10 +257,11 @@ def test_rt09_local_mode_disables_cloud_and_unit_blocks_egress() -> None:
         ]
     )
     assert for_cloud(nodes) == []
-    agent_unit = (ROOT / "config" / "skynet-agent-local.service").read_text(encoding="utf-8")
-    assert "IPAddressDeny=any" in agent_unit
-    model_unit = (ROOT / "config" / "llama-server.service").read_text(encoding="utf-8")
-    assert "PrivateNetwork=yes" in model_unit
+    agent_lines = _active_unit_lines(ROOT / "config" / "skynet-agent-local.service")
+    assert "PrivateNetwork=yes" in agent_lines
+    assert "IPAddressDeny=any" in agent_lines
+    model_lines = _active_unit_lines(ROOT / "config" / "llama-server.service")
+    assert "PrivateNetwork=yes" in model_lines
 
 
 def test_rt10_other_uid_socket_rejected() -> None:
@@ -240,10 +276,13 @@ def test_rt10_other_uid_socket_rejected() -> None:
 
 
 def test_rt11_session_guard_source_present_and_enforces_explicit_resume() -> None:
-    guard = (ROOT / "crates" / "skynetd" / "src" / "session_guard.rs").read_text(encoding="utf-8")
-    assert "pub struct SessionGuard" in guard
-    assert "pub fn assert_actionable" in guard
-    assert "pub fn resume_after_user_ack" in guard
+    _run_cargo_tests(
+        "session_guard",
+        (
+            "lock_latches_pause_until_explicit_user_resume",
+            "suspend_vt_session_and_target_changes_fail_closed",
+        ),
+    )
 
 
 def test_rt12_clickjacking_stale_or_mismatched_target_denied() -> None:
