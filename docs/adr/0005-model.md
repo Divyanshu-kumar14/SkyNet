@@ -109,6 +109,17 @@ Implemented sanitized AT-SPI `filled: Option<bool>` (from `org.a11y.atspi.Text.C
    - **Verified total: `19/25` (`76%`, and `19/20 = 95%` on `t06–t09`).**
 4. **Honest next decision:** `GUI-Owl-1.5-4B-Instruct` dominates `jedi-3b-1080p` (`0/5` on `t07`), `qwen3-vl-4b-instruct` (`0/5` on `t07`), and `GUI-Owl-1.5-2B-Instruct` (`14/25`, `0/5` on `t09`). Before swapping `default_model` in `config/models.lock`: (a) verify raw `LICENSE` file text (HF API reports `mit`, raw `LICENSE` returned 404 on 2B repo), (b) run `t10-drag` comparison + grounding 100-screenshot check (confirm `mmproj-Q8_0` doesn't regress grounding below `0.80/0.92`), and (c) run 30-min VRAM soak at `4326 MiB`.
 
+### E4b License & 100-Screenshot Grounding Verification (`results/grounding-gui-owl-1.5-4b-firefox100-t704.json`, 2026-12-22)
+
+1. **License verified:** `mPLUG/GUI-Owl-1.5-4B-Instruct` HF metadata lists `license: mit` (`tags: ['license:mit']`); official upstream repo `X-PLUG/MobileAgent` (`raw/main/LICENSE`) is **MIT License (`Copyright (c) 2022 mPLUG`)** (Qwen3-VL base is Apache-2.0). Raw `LICENSE` path inside the HF model repo itself returned 404.
+2. **Grounding benchmark (`~/skynet-grounding-100`, `image_max_tokens=704`, `mmproj-Q8_0`):**
+   - **Full screen (200):** **`200/200` (`100.0%`, `720p`: `100/100`, `1024p`: `100/100`)** vs Jedi-3B `195/200` (`97.5%`).
+   - **Crop only (100):** **`98/100` (`98.0%`, threshold `>= 0.92`)** vs Jedi-3B `92/100` (`92.0%`).
+   - **Categories:** `icon` `75/75` (`100%`), `small` `75/75` (`100%`), `text` `75/75` (`100%`), `menu` `73/75` (`97.3%`).
+   - **Invalid predictions:** **`0/300` (`0.0%`)** vs Jedi-3B `13/300` (`4.3%`).
+   - **Latency:** `p50=1574.937 ms`, `p95=1840.876 ms` (`+129 ms` p50 vs Jedi-3B `1446.045 ms` / `1478.034 ms`).
+3. **Readiness status:** `GUI-Owl-1.5-4B-Instruct` clears license, VRAM (`4326 MiB / 6144 MiB`, `1500 MiB` free), grounding (`298/300`, `0` invalid), and `t06–t09` (`19/20`, `t07: 4/5` vs Jedi `0/5`). Remaining gates before flipping `config/models.lock` and Phase 2 status: (a) 30-min VRAM soak at `4326 MiB`, (b) explicit `t10-drag` decision (`slider=62` vs `70 ± 3`), and (c) 100 consented personal-app screenshots (this dataset is synthetic Firefox pages).
+
 ## Decision
 
 1. **Retain `jedi-3b-1080p` (`image_max_tokens: 704`)** as the single local baseline VLM. Do not switch to `qwen3-vl-4b-instruct` until a fresh post-GBNF paired run demonstrates non-inferiority/superiority.

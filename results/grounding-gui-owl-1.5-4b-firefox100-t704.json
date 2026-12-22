@@ -1,0 +1,159 @@
+{
+  "aggregate": {
+    "crop_only": {
+      "accuracy": 0.98,
+      "hits": 98,
+      "threshold": 0.92,
+      "total": 100
+    },
+    "full_screen": {
+      "accuracy": 1.0,
+      "hits": 200,
+      "threshold": 0.8,
+      "total": 200
+    }
+  },
+  "categories": {
+    "icon": {
+      "accuracy": 1.0,
+      "by_mode": {
+        "1024p": {
+          "accuracy": 1.0,
+          "hits": 25,
+          "total": 25
+        },
+        "720p": {
+          "accuracy": 1.0,
+          "hits": 25,
+          "total": 25
+        },
+        "crop_only": {
+          "accuracy": 1.0,
+          "hits": 25,
+          "total": 25
+        }
+      },
+      "hits": 75,
+      "total": 75
+    },
+    "menu": {
+      "accuracy": 0.973333,
+      "by_mode": {
+        "1024p": {
+          "accuracy": 1.0,
+          "hits": 25,
+          "total": 25
+        },
+        "720p": {
+          "accuracy": 1.0,
+          "hits": 25,
+          "total": 25
+        },
+        "crop_only": {
+          "accuracy": 0.92,
+          "hits": 23,
+          "total": 25
+        }
+      },
+      "hits": 73,
+      "total": 75
+    },
+    "small": {
+      "accuracy": 1.0,
+      "by_mode": {
+        "1024p": {
+          "accuracy": 1.0,
+          "hits": 25,
+          "total": 25
+        },
+        "720p": {
+          "accuracy": 1.0,
+          "hits": 25,
+          "total": 25
+        },
+        "crop_only": {
+          "accuracy": 1.0,
+          "hits": 25,
+          "total": 25
+        }
+      },
+      "hits": 75,
+      "total": 75
+    },
+    "text": {
+      "accuracy": 1.0,
+      "by_mode": {
+        "1024p": {
+          "accuracy": 1.0,
+          "hits": 25,
+          "total": 25
+        },
+        "720p": {
+          "accuracy": 1.0,
+          "hits": 25,
+          "total": 25
+        },
+        "crop_only": {
+          "accuracy": 1.0,
+          "hits": 25,
+          "total": 25
+        }
+      },
+      "hits": 75,
+      "total": 75
+    }
+  },
+  "category_counts": {
+    "icon": 25,
+    "menu": 25,
+    "small": 25,
+    "text": 25
+  },
+  "image_max_tokens": 704,
+  "invalid_predictions": 0,
+  "latency_ms": {
+    "n": 300,
+    "p50": 1574.937,
+    "p95": 1840.876
+  },
+  "model": "gui-owl-1.5-4b-instruct",
+  "model_display_name": "gui-owl-1.5-4b-instruct",
+  "modes": {
+    "1024p": {
+      "accuracy": 1.0,
+      "hits": 100,
+      "total": 100,
+      "wilson95": [
+        0.963005,
+        1.0
+      ]
+    },
+    "720p": {
+      "accuracy": 1.0,
+      "hits": 100,
+      "total": 100,
+      "wilson95": [
+        0.963005,
+        1.0
+      ]
+    },
+    "crop_only": {
+      "accuracy": 0.98,
+      "hits": 98,
+      "total": 100,
+      "wilson95": [
+        0.929987,
+        0.994498
+      ]
+    }
+  },
+  "primary_gates": {
+    "grounding_crop_only_\u22650.92": true,
+    "grounding_full_screen_\u22650.80": true
+  },
+  "scope": "model_decision_only_not_full_loop",
+  "screen_count": 100,
+  "status": "measured",
+  "target_count": 100,
+  "thresholds_met": true
+}
