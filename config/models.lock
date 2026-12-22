@@ -35,3 +35,20 @@ models:
     ngl: 99
     max_output_tokens: 120
     prompt_convention: qwen3-vl
+  gui-owl-1.5-4b-instruct:
+    repo: mradermacher/GUI-Owl-1.5-4B-Instruct-GGUF
+    revision: f77e8a457158e773d9f3135ff0cac5811878d3b7
+    weights_file: GUI-Owl-1.5-4B-Instruct.Q4_K_M.gguf
+    weights_sha256: 8e1793b69bb4064671ab6529b43f5b943850f73a9244ad139c16e93a44709232
+    weights_size: 2497282208
+    mmproj_file: GUI-Owl-1.5-4B-Instruct.mmproj-Q8_0.gguf
+    mmproj_sha256: b705d940e9b7f212235a16c9c4b8cc9dd9053a1ccf549b99fc069a0ae694b073
+    mmproj_size: 453974336
+    license: MIT
+    runtime: llama.cpp
+    runtime_version: v1.2.0@7b923e60af99239b876f33c192b736623ab573cf
+    context: 8192
+    image_max_tokens: 704
+    ngl: 99
+    max_output_tokens: 120
+    prompt_convention: gui-owl-1.5

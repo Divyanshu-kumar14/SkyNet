@@ -66,6 +66,7 @@ _ALLOWED_MIME_TYPES = frozenset({"image/png", "image/jpeg", "image/webp"})
 _MODEL_DISPLAY_NAMES = {
     "jedi-3b-1080p": "Jedi-3B-1080p",
     "qwen3-vl-4b-instruct": "Qwen3-VL-4B-Instruct",
+    "gui-owl-1.5-4b-instruct": "GUI-Owl-1.5-4B-Instruct",
 }
 _JEDI_TOOL_CALL_RE = re.compile(r"<tool_call>(.*?)</tool_call>", re.DOTALL)
 

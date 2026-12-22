@@ -1791,8 +1791,8 @@ async def test_jedi_propose_plan_maps_native_action_sequence() -> None:
         assert "output rules" not in user_text.lower()
         assert body["max_tokens"] <= MAX_OUTPUT_TOKENS
         assert body["grammar"] == jedi_tool_call_grammar(
-        plan=True, max_actions=8, require_drag_start=True
-    )
+            plan=True, max_actions=8, require_drag_start=True
+        )
         assert "response_format" not in body
 
 
