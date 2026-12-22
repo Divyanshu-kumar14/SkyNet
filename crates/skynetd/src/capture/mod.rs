@@ -399,18 +399,26 @@ pub(crate) struct ShmBuffer {
     proxies_destroyed: bool,
 }
 
+fn validate_buffer_spec(spec: &BufferSpec) -> Result<(), CaptureError> {
+    let min_stride = u64::from(spec.width)
+        .checked_mul(4)
+        .ok_or_else(|| CaptureError::InvalidBuffer("shm row size overflows".to_owned()))?;
+    if spec.width == 0 || spec.height == 0 || u64::from(spec.stride) < min_stride {
+        return Err(CaptureError::InvalidBuffer(format!(
+            "compositor proposed an invalid buffer: {}x{} stride {}",
+            spec.width, spec.height, spec.stride
+        )));
+    }
+    Ok(())
+}
+
 impl ShmBuffer {
     pub(crate) fn new(
         shm: &wl_shm::WlShm,
         qh: &QueueHandle<WaylandState>,
         spec: &BufferSpec,
     ) -> Result<Self, CaptureError> {
-        if spec.width == 0 || spec.height == 0 || spec.stride < spec.width * 4 {
-            return Err(CaptureError::InvalidBuffer(format!(
-                "compositor proposed an invalid buffer: {}x{} stride {}",
-                spec.width, spec.height, spec.stride
-            )));
-        }
+        validate_buffer_spec(spec)?;
         let length = u64::from(spec.stride)
             .checked_mul(u64::from(spec.height))
             .ok_or_else(|| CaptureError::InvalidBuffer("shm buffer size overflows".to_owned()))?;
@@ -589,6 +597,45 @@ pub(crate) struct PendingFrame {
     pub(crate) format_error: Option<String>,
 }
 
+fn apply_buffer_event(
+    buffer: &mut Option<BufferSpec>,
+    format_error: &mut Option<String>,
+    format: WEnum<wl_shm::Format>,
+    width: u32,
+    height: u32,
+    stride: u32,
+) {
+    let parsed = match format {
+        WEnum::Value(wl_shm::Format::Argb8888) => Some(ShmFormat::Argb8888),
+        WEnum::Value(wl_shm::Format::Xrgb8888) => Some(ShmFormat::Xrgb8888),
+        WEnum::Value(_) | WEnum::Unknown(_) => None,
+    };
+    match parsed {
+        Some(format) => {
+            *format_error = None;
+            *buffer = Some(BufferSpec {
+                format,
+                width,
+                height,
+                stride,
+            });
+        }
+        None => {
+            if buffer.is_none() {
+                *format_error = Some(format!("unsupported wl_shm format {format:?}"));
+            }
+        }
+    }
+}
+
+fn screencopy_negotiated(
+    failed: Option<&str>,
+    buffer_done: bool,
+    buffer: Option<&BufferSpec>,
+) -> bool {
+    failed.is_some() || buffer_done || buffer.is_some()
+}
+
 impl PendingFrame {
     pub(crate) fn toplevel(
         frame: hyprland_toplevel_export_frame_v1::HyprlandToplevelExportFrameV1,
@@ -620,25 +667,23 @@ impl PendingFrame {
         self.object.id()
     }
 
+    pub(crate) fn screencopy_negotiated(&self) -> bool {
+        screencopy_negotiated(
+            self.failed.as_deref(),
+            self.buffer_done,
+            self.buffer.as_ref(),
+        )
+    }
+
     fn set_buffer(&mut self, format: WEnum<wl_shm::Format>, width: u32, height: u32, stride: u32) {
-        let parsed = match format {
-            WEnum::Value(wl_shm::Format::Argb8888) => Some(ShmFormat::Argb8888),
-            WEnum::Value(wl_shm::Format::Xrgb8888) => Some(ShmFormat::Xrgb8888),
-            WEnum::Value(_) | WEnum::Unknown(_) => None,
-        };
-        match parsed {
-            Some(format) => {
-                self.buffer = Some(BufferSpec {
-                    format,
-                    width,
-                    height,
-                    stride,
-                });
-            }
-            None => {
-                self.format_error = Some(format!("unsupported wl_shm format {format:?}"));
-            }
-        }
+        apply_buffer_event(
+            &mut self.buffer,
+            &mut self.format_error,
+            format,
+            width,
+            height,
+            stride,
+        );
     }
 }
 
@@ -1495,5 +1540,89 @@ mod tests {
         .expect("immediate capture");
         assert_eq!(value, 9);
         assert_eq!(calls, vec![true]);
+    }
+
+    #[test]
+    fn validate_buffer_spec_uses_checked_64bit_stride_math() {
+        let huge = BufferSpec {
+            format: ShmFormat::Xrgb8888,
+            width: 0x4000_0000,
+            height: 1,
+            stride: 4,
+        };
+        assert!(matches!(
+            validate_buffer_spec(&huge),
+            Err(CaptureError::InvalidBuffer(_))
+        ));
+        let ok = BufferSpec {
+            format: ShmFormat::Xrgb8888,
+            width: 1920,
+            height: 1080,
+            stride: 1920 * 4,
+        };
+        assert!(validate_buffer_spec(&ok).is_ok());
+    }
+
+    #[test]
+    fn multi_format_buffer_negotiation_prefers_supported_format() {
+        let mut buffer = None;
+        let mut format_error = None;
+
+        // Unsupported 10-bit format arrives first; negotiation must keep waiting.
+        apply_buffer_event(
+            &mut buffer,
+            &mut format_error,
+            WEnum::Value(wl_shm::Format::Xbgr2101010),
+            1920,
+            1080,
+            1920 * 4,
+        );
+        assert!(buffer.is_none());
+        assert!(format_error.is_some());
+        assert!(!screencopy_negotiated(None, false, buffer.as_ref()));
+
+        // Supported Xrgb8888 arrives next; clears format_error and completes negotiation.
+        apply_buffer_event(
+            &mut buffer,
+            &mut format_error,
+            WEnum::Value(wl_shm::Format::Xrgb8888),
+            1920,
+            1080,
+            1920 * 4,
+        );
+        assert_eq!(buffer.map(|spec| spec.format), Some(ShmFormat::Xrgb8888));
+        assert!(format_error.is_none());
+        assert!(screencopy_negotiated(None, false, buffer.as_ref()));
+
+        // Trailing unsupported format must not overwrite or set format_error.
+        apply_buffer_event(
+            &mut buffer,
+            &mut format_error,
+            WEnum::Value(wl_shm::Format::Xbgr2101010),
+            1920,
+            1080,
+            1920 * 4,
+        );
+        assert_eq!(buffer.map(|spec| spec.format), Some(ShmFormat::Xrgb8888));
+        assert!(format_error.is_none());
+
+        // When only unsupported formats arrive, buffer_done finishes wait with format_error.
+        let mut only_bad_buffer = None;
+        let mut only_bad_err = None;
+        apply_buffer_event(
+            &mut only_bad_buffer,
+            &mut only_bad_err,
+            WEnum::Value(wl_shm::Format::Xbgr2101010),
+            1920,
+            1080,
+            1920 * 4,
+        );
+        assert!(!screencopy_negotiated(
+            None,
+            false,
+            only_bad_buffer.as_ref()
+        ));
+        assert!(screencopy_negotiated(None, true, only_bad_buffer.as_ref()));
+        assert!(only_bad_err.is_some());
     }
 }

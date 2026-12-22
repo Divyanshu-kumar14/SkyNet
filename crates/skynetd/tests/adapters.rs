@@ -1137,3 +1137,20 @@ fn confirmation_release_revalidates_observation_and_stop_for_adapters() {
     let _ = serve_thread.join();
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn run_program_rejects_overflowing_timeout_without_panicking() {
+    let mut allowed = BTreeSet::new();
+    allowed.insert("/bin/true".to_owned());
+    let cancel = CancellationToken::new();
+    let err = skynetd::adapters::program::run_program(
+        "/bin/true",
+        &[],
+        false,
+        &allowed,
+        Duration::MAX,
+        &cancel,
+    )
+    .expect_err("Duration::MAX must not panic or succeed");
+    assert_eq!(err.code, ErrorCode::OutOfRange);
+}

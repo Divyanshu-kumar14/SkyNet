@@ -469,3 +469,41 @@ fn degenerate_geometry_is_rejected() {
     let error = map_normalized(&obs, 0.5, 0.5, &live).expect_err("degenerate geometry rejected");
     assert_eq!(error.code(), "invalid_observation");
 }
+
+#[test]
+fn monitor_for_client_fails_closed_when_monitor_id_is_missing() {
+    let monitors = format!(
+        r#"[{{
+            "id": 2,
+            "name": "DP-1",
+            "width": 1920,
+            "height": 1080,
+            "x": 0,
+            "y": 0,
+            "scale": 1.0,
+            "transform": 0,
+            "focused": true,
+            "disabled": false,
+            "activeWorkspace": {{"id": 1, "name": "1"}}
+        }}]"#
+    );
+    let clients = r#"[{
+        "address": "0xabc",
+        "class": "app",
+        "title": "App",
+        "pid": 100,
+        "at": [0, 0],
+        "size": [400, 300],
+        "workspace": {"id": 1, "name": "1"},
+        "monitor": 0,
+        "mapped": true,
+        "hidden": false,
+        "floating": false
+    }]"#;
+    let state = CompositorState::from_hyprctl(clients, &monitors, None).expect("parse state");
+    let client = state.client("0xabc").expect("client exists");
+    assert!(
+        state.monitor_for_client(client).is_none(),
+        "missing monitor id 0 must not fall back to slice index 0 (id 2)"
+    );
+}

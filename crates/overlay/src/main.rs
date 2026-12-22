@@ -27,7 +27,8 @@ use skynet_overlay::confirm::{
     ConfirmationDecision, ConfirmationSurfaceError, PreconnectedSurface,
 };
 use skynet_overlay::{
-    Annotation, DEFAULT_POINT_RADIUS, OVERLAY_NAMESPACE, OverlayCommand, OverlayState, SurfaceSpec,
+    Annotation, ConfirmationSurface, DEFAULT_POINT_RADIUS, KeyboardModeSpec, OVERLAY_NAMESPACE,
+    OverlayCommand, OverlayState, SurfaceLayer, SurfaceSpec,
 };
 
 const DEFAULT_SOCKET_FILE: &str = "skynet-overlay.sock";
@@ -649,6 +650,32 @@ fn target_fact_label(target: &skynet_overlay::confirm::ConfirmationTarget) -> St
     }
 }
 
+fn surface_layer(layer: SurfaceLayer) -> Layer {
+    match layer {
+        SurfaceLayer::Overlay => Layer::Overlay,
+        SurfaceLayer::Top => Layer::Top,
+    }
+}
+
+fn surface_keyboard_mode(mode: KeyboardModeSpec) -> KeyboardMode {
+    match mode {
+        KeyboardModeSpec::None => KeyboardMode::None,
+        KeyboardModeSpec::OnDemand => KeyboardMode::OnDemand,
+        KeyboardModeSpec::Exclusive => KeyboardMode::Exclusive,
+    }
+}
+
+fn confirmation_facts_label(card: &skynet_overlay::confirm::ConfirmationCard) -> String {
+    format!(
+        "Target: {}\naction: {}\nhash: {}\nobservation: {}\nexpires: {}",
+        target_fact_label(&card.target),
+        card.action_id,
+        card.action_hash,
+        card.observation_seq,
+        card.expires_at,
+    )
+}
+
 fn run_confirmation_surface(fd: RawFd) -> ExitCode {
     let mut surface = match PreconnectedSurface::from_raw_fd(fd) {
         Ok(surface) => surface,
@@ -672,8 +699,15 @@ fn run_confirmation_surface(fd: RawFd) -> ExitCode {
     let card_for_activate = card.clone();
     let surface_for_activate = surface.clone();
     app.connect_activate(move |app| {
+        let spec = ConfirmationSurface::surface_spec();
         let window = gtk::Window::new();
+        // Layer-shell MUST be initialized before realization.
+        window.init_layer_shell();
         window.set_title(Some("SkyNet confirmation"));
+        window.set_layer(surface_layer(spec.layer));
+        window.set_namespace(Some(spec.namespace));
+        window.set_keyboard_mode(surface_keyboard_mode(spec.keyboard_mode));
+        window.set_exclusive_zone(spec.exclusive_zone);
         window.set_default_size(460, 220);
         let content = gtk::Box::new(gtk::Orientation::Vertical, 10);
         content.set_margin_top(16);
@@ -686,13 +720,7 @@ fn run_confirmation_surface(fd: RawFd) -> ExitCode {
         summary.set_xalign(0.0);
         content.append(&summary);
 
-        let facts = gtk::Label::new(Some(&format!(
-            "Target: {}\naction: {}\nobservation: {}\nexpires: {}",
-            target_fact_label(&card_for_activate.target),
-            card_for_activate.action_id,
-            card_for_activate.observation_seq,
-            card_for_activate.expires_at,
-        )));
+        let facts = gtk::Label::new(Some(&confirmation_facts_label(&card_for_activate)));
         facts.set_wrap(true);
         facts.set_xalign(0.0);
         facts.set_selectable(false);
@@ -961,5 +989,49 @@ fn send_confirmation_decision(
         Err(error) => {
             eprintln!("skynet-overlay: confirmation {label}: {error}");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use skynet_overlay::confirm::{ConfirmationCard, ConfirmationTarget};
+
+    #[test]
+    fn confirmation_facts_include_action_hash_and_spec_maps_layer_shell() {
+        let hash = "0123456789abcdef".repeat(4);
+        let card = ConfirmationCard {
+            action_id: "act-1".to_owned(),
+            action_hash: hash.clone(),
+            target: ConfirmationTarget {
+                kind: "window".to_owned(),
+                address: Some("0xabc".to_owned()),
+                connector: None,
+                observation_seq: 42,
+            },
+            observation_seq: 42,
+            expires_at: 1_800_000_000,
+            summary: "confirm click".to_owned(),
+        };
+        let label = confirmation_facts_label(&card);
+        assert!(
+            label.contains(&hash),
+            "facts label must include action_hash"
+        );
+        assert!(label.contains("window 0xabc"));
+        assert!(label.contains("act-1"));
+        assert!(label.contains("42"));
+        assert!(label.contains("1800000000"));
+
+        let spec = ConfirmationSurface::surface_spec();
+        assert_eq!(spec.namespace, "skynet-confirmation");
+        assert_eq!(surface_layer(spec.layer), Layer::Top);
+        assert_eq!(
+            surface_keyboard_mode(spec.keyboard_mode),
+            KeyboardMode::OnDemand
+        );
+        assert_eq!(spec.exclusive_zone, 0);
+        assert!(!spec.full_output_anchors);
+        assert!(!spec.empty_input_region);
     }
 }

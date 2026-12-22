@@ -23,6 +23,8 @@ pub const DEFAULT_ATSPI_CACHE_TTL: Duration = Duration::from_millis(250);
 pub const MAX_ATSPI_NODES: usize = 256;
 /// Maximum recursion depth for accessibility tree traversal.
 pub const MAX_ATSPI_DEPTH: usize = 16;
+/// Maximum cached items validated before falling back to bounded tree walking.
+const MAX_ATSPI_CACHE_ITEMS: usize = 4096;
 
 const PER_CALL_TIMEOUT: Duration = Duration::from_millis(40);
 const MAX_APPS: i32 = 64;
@@ -838,6 +840,26 @@ fn call_connection_pid(
     msg.body().deserialize::<u32>().ok()
 }
 
+fn matches_app_with(
+    expected_pid: Option<u32>,
+    lookup_pid: impl FnOnce() -> Option<u32>,
+    lookup_name: impl FnOnce() -> String,
+    app_class: &str,
+    title: &str,
+) -> bool {
+    if let Some(expected_pid) = expected_pid {
+        return lookup_pid() == Some(expected_pid);
+    }
+    let name = lookup_name().to_ascii_lowercase();
+    if name.is_empty() {
+        return false;
+    }
+    let class_lower = app_class.to_ascii_lowercase();
+    let title_lower = title.to_ascii_lowercase();
+    (!class_lower.is_empty() && (class_lower.contains(&name) || name.contains(&class_lower)))
+        || (!title_lower.is_empty() && (title_lower.contains(&name) || name.contains(&title_lower)))
+}
+
 fn matches_app(
     conn: &Connection,
     bus_name: &str,
@@ -846,20 +868,13 @@ fn matches_app(
     end: Instant,
     cancel: &CancellationToken,
 ) -> bool {
-    if let Some(expected_pid) = window.pid
-        && call_connection_pid(conn, bus_name, end, cancel) == Some(expected_pid)
-    {
-        return true;
-    }
-    let name = call_prop_string(conn, bus_name, path, ACCESSIBLE_IFACE, "Name", end, cancel)
-        .to_ascii_lowercase();
-    if name.is_empty() {
-        return false;
-    }
-    let class_lower = window.app_class.to_ascii_lowercase();
-    let title_lower = window.title.to_ascii_lowercase();
-    (!class_lower.is_empty() && (class_lower.contains(&name) || name.contains(&class_lower)))
-        || (!title_lower.is_empty() && (title_lower.contains(&name) || name.contains(&title_lower)))
+    matches_app_with(
+        window.pid,
+        || call_connection_pid(conn, bus_name, end, cancel),
+        || call_prop_string(conn, bus_name, path, ACCESSIBLE_IFACE, "Name", end, cancel),
+        &window.app_class,
+        &window.title,
+    )
 }
 
 type CacheRef = (String, OwnedObjectPath);
@@ -915,19 +930,23 @@ fn cache_children_map(items: &[CachedItem]) -> HashMap<(String, String), Vec<usi
     map
 }
 
+fn cache_item_index(items: &[CachedItem]) -> HashMap<(&str, &str), usize> {
+    let mut index = HashMap::with_capacity(items.len());
+    for (idx, item) in items.iter().enumerate() {
+        index.insert((item.dest.as_str(), item.path.as_str()), idx);
+    }
+    index
+}
+
 fn cache_child_indices(
-    items: &[CachedItem],
+    by_ref: &HashMap<(&str, &str), usize>,
     by_parent: &HashMap<(String, String), Vec<usize>>,
     item: &CachedItem,
 ) -> Vec<usize> {
     if let Some(refs) = &item.child_refs {
         return refs
             .iter()
-            .filter_map(|(dest, path)| {
-                items
-                    .iter()
-                    .position(|other| other.dest == *dest && other.path == *path)
-            })
+            .filter_map(|(dest, path)| by_ref.get(&(dest.as_str(), path.as_str())).copied())
             .collect();
     }
     by_parent
@@ -936,21 +955,27 @@ fn cache_child_indices(
         .unwrap_or_default()
 }
 
-fn cache_tree_is_usable(items: &[CachedItem], root: &(String, String)) -> bool {
-    let Some(root_idx) = items
-        .iter()
-        .position(|item| item.dest == root.0 && item.path == root.1)
-    else {
+fn cache_tree_is_usable(
+    items: &[CachedItem],
+    root: &(String, String),
+    end: Instant,
+    cancel: &CancellationToken,
+) -> bool {
+    if items.len() > MAX_ATSPI_CACHE_ITEMS || remaining(end, cancel).is_err() {
+        return false;
+    }
+    let by_ref = cache_item_index(items);
+    let Some(&root_idx) = by_ref.get(&(root.0.as_str(), root.1.as_str())) else {
         return false;
     };
     let by_parent = cache_children_map(items);
     for item in items {
+        if remaining(end, cancel).is_err() {
+            return false;
+        }
         if let Some(ref refs) = item.child_refs {
             for (dest, path) in refs {
-                if !items
-                    .iter()
-                    .any(|other| other.dest == *dest && other.path == *path)
-                {
+                if !by_ref.contains_key(&(dest.as_str(), path.as_str())) {
                     return false;
                 }
             }
@@ -963,13 +988,16 @@ fn cache_tree_is_usable(items: &[CachedItem], root: &(String, String)) -> bool {
             }
         }
     }
-    let mut visited = std::collections::HashSet::new();
+    let mut visited = std::collections::HashSet::with_capacity(items.len());
     let mut stack = vec![root_idx];
     while let Some(idx) = stack.pop() {
+        if remaining(end, cancel).is_err() {
+            return false;
+        }
         if !visited.insert(idx) {
             continue;
         }
-        for child in cache_child_indices(items, &by_parent, &items[idx]) {
+        for child in cache_child_indices(&by_ref, &by_parent, &items[idx]) {
             stack.push(child);
         }
     }
@@ -1222,6 +1250,7 @@ fn walk_node(
 fn walk_cache_node(
     ctx: &mut WalkCtx<'_>,
     items: &[CachedItem],
+    by_ref: &HashMap<(&str, &str), usize>,
     by_parent: &HashMap<(String, String), Vec<usize>>,
     index: usize,
     clip: Option<NodeBounds>,
@@ -1261,7 +1290,7 @@ fn walk_cache_node(
     let can_descend =
         !is_leaf_role(&role_lower) && depth < MAX_ATSPI_DEPTH && ctx.out.len() < MAX_ATSPI_NODES;
     let child_indices = if can_descend {
-        cache_child_indices(items, by_parent, item)
+        cache_child_indices(by_ref, by_parent, item)
     } else {
         Vec::new()
     };
@@ -1326,7 +1355,15 @@ fn walk_cache_node(
             break;
         }
         remaining(ctx.end, ctx.cancel)?;
-        let _ = walk_cache_node(ctx, items, by_parent, child_idx, next_clip, depth + 1);
+        let _ = walk_cache_node(
+            ctx,
+            items,
+            by_ref,
+            by_parent,
+            child_idx,
+            next_clip,
+            depth + 1,
+        );
     }
     Ok(())
 }
@@ -1422,14 +1459,14 @@ impl AtspiClient for ZbusAtspiClient {
             let root_key = (app_dest.clone(), app_path.as_str().to_owned());
             let mut used_cache = false;
             if let Some(items) = call_cache_items(&a11y, &app_dest, end, cancel)
-                && cache_tree_is_usable(&items, &root_key)
-                && let Some(root_idx) = items
-                    .iter()
-                    .position(|item| item.dest == root_key.0 && item.path == root_key.1)
+                && cache_tree_is_usable(&items, &root_key, end, cancel)
             {
-                let by_parent = cache_children_map(&items);
-                walk_cache_node(&mut ctx, &items, &by_parent, root_idx, None, 0)?;
-                used_cache = !ctx.out.is_empty();
+                let by_ref = cache_item_index(&items);
+                if let Some(&root_idx) = by_ref.get(&(root_key.0.as_str(), root_key.1.as_str())) {
+                    let by_parent = cache_children_map(&items);
+                    walk_cache_node(&mut ctx, &items, &by_ref, &by_parent, root_idx, None, 0)?;
+                    used_cache = !ctx.out.is_empty();
+                }
             }
             if !used_cache {
                 walk_node(&mut ctx, &app_dest, app_path.as_str(), None, None, 0)?;
@@ -1502,19 +1539,98 @@ mod tests {
 
     #[test]
     fn cache_tree_requires_complete_children_and_root() {
+        let end = Instant::now() + Duration::from_secs(5);
+        let cancel = CancellationToken::new();
         let root = ("app".to_owned(), "/root".to_owned());
         let complete = vec![
             cached("/root", ("", ""), 1, "application"),
             cached("/window", ("app", "/root"), 1, "window"),
             cached("/button", ("app", "/window"), 0, "button"),
         ];
-        assert!(cache_tree_is_usable(&complete, &root));
+        assert!(cache_tree_is_usable(&complete, &root, end, &cancel));
 
         let lazy = vec![
             cached("/root", ("", ""), 5, "application"),
             cached("/window", ("app", "/root"), 3, "window"),
         ];
-        assert!(!cache_tree_is_usable(&lazy, &root));
-        assert!(!cache_tree_is_usable(&complete[1..], &root));
+        assert!(!cache_tree_is_usable(&lazy, &root, end, &cancel));
+        assert!(!cache_tree_is_usable(&complete[1..], &root, end, &cancel));
+    }
+
+    #[test]
+    fn cache_tree_rejects_oversized_item_lists_and_respects_cancel() {
+        let end = Instant::now() + Duration::from_secs(5);
+        let cancel = CancellationToken::new();
+        let root = ("app".to_owned(), "/root".to_owned());
+        let count = MAX_ATSPI_CACHE_ITEMS + 1;
+        let mut items = Vec::with_capacity(count);
+        items.push(cached("/root", ("", ""), (count - 1) as i32, "application"));
+        for idx in 1..count {
+            items.push(cached(&format!("/n{idx}"), ("app", "/root"), 0, "button"));
+        }
+        assert!(
+            !cache_tree_is_usable(&items, &root, end, &cancel),
+            "oversized AT-SPI cache must fall back to bounded walk"
+        );
+
+        let complete = vec![
+            cached("/root", ("", ""), 1, "application"),
+            cached("/window", ("app", "/root"), 0, "window"),
+        ];
+        let cancelled = CancellationToken::new();
+        cancelled.cancel();
+        assert!(!cache_tree_is_usable(&complete, &root, end, &cancelled));
+        let expired = Instant::now()
+            .checked_sub(Duration::from_millis(1))
+            .unwrap();
+        assert!(!cache_tree_is_usable(&complete, &root, expired, &cancel));
+    }
+
+    #[test]
+    fn matches_app_never_falls_back_to_substring_when_pid_is_present() {
+        let name_called = std::cell::Cell::new(false);
+        assert!(!matches_app_with(
+            Some(123),
+            || Some(456),
+            || {
+                name_called.set(true);
+                "firefox".to_owned()
+            },
+            "firefox",
+            "Firefox",
+        ));
+        assert!(!name_called.get());
+
+        assert!(!matches_app_with(
+            Some(123),
+            || None,
+            || {
+                name_called.set(true);
+                "firefox".to_owned()
+            },
+            "firefox",
+            "Firefox",
+        ));
+        assert!(!name_called.get());
+
+        assert!(matches_app_with(
+            Some(123),
+            || Some(123),
+            || {
+                name_called.set(true);
+                String::new()
+            },
+            "other",
+            "Other",
+        ));
+        assert!(!name_called.get());
+
+        assert!(matches_app_with(
+            None,
+            || None,
+            || "firefox".to_owned(),
+            "firefox",
+            "Window",
+        ));
     }
 }

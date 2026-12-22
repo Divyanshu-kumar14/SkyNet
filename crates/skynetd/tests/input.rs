@@ -798,3 +798,30 @@ fn input_guard_releases_only_inputs_it_pressed() {
         }
     ));
 }
+
+#[test]
+fn scroll_rejects_out_of_range_deltas_before_multiplication() {
+    let keymap = us_keymap();
+    let obs = window_observation();
+    let target = target_for(&obs);
+    let cancel = CancellationToken::new();
+    let mut sink = RecordingSink::default();
+
+    for (dx, dy) in [(1e308, 0.0), (0.0, -1e308), (100.1, 0.0), (0.0, -100.1)] {
+        let error = execute_with_sink(
+            &mut sink,
+            &keymap,
+            NativeAction::Scroll {
+                x: 0.5,
+                y: 0.5,
+                dx,
+                dy,
+            },
+            &target,
+            &cancel,
+        )
+        .expect_err("out-of-range scroll delta must be rejected");
+        assert_eq!(error.code(), "invalid_action");
+    }
+    assert!(sink.events.is_empty());
+}
