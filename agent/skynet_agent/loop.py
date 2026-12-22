@@ -653,13 +653,20 @@ class VisualLoop:
         verification_name: str,
         reason: str | None = None,
     ) -> dict[str, Any]:
+        action_info: dict[str, Any] = {
+            "id": proposal.id,
+            "action": proposal.action,
+            "target_seq": packet.target.observation_seq,
+            "effect": proposal.effect,
+        }
+        # Include non-sensitive spatial parameters so retries do not blindly
+        # repeat the same click/scroll; never include typed text or secrets.
+        for coord_key in ("x", "y", "dx", "dy"):
+            coord_val = getattr(proposal, coord_key, None)
+            if isinstance(coord_val, (int, float)) and not isinstance(coord_val, bool):
+                action_info[coord_key] = round(float(coord_val), 4)
         entry: dict[str, Any] = {
-            "action": {
-                "id": proposal.id,
-                "action": proposal.action,
-                "target_seq": packet.target.observation_seq,
-                "effect": proposal.effect,
-            },
+            "action": action_info,
             "result": {
                 "decision": result_map.get("decision"),
                 "executed": result_map.get("executed"),

@@ -1,0 +1,51 @@
+# ADR-0005: Local VLM Selection and Phase 2 Miss Record
+
+- **Status:** Accepted (Phase 2 recorded as honest **miss**; baseline retained)
+- **Date:** 2026-12-22
+- **Hardware:** NVIDIA GeForce RTX 3050 6GB Laptop GPU (`6144 MiB`)
+
+## Context
+
+`IMPLEMENTATION.md` Phase 2 (Tasks 10–11) requires:
+- One local VLM through isolated `llama-server` (`image_max_tokens: 704` pinned in `config/models.lock`).
+- Aggregate grounding accuracy `>= 80%` full-screen and `>= 92%` crop-only on **100 consented personal-app screens**.
+- Visual task suite T06–T10 `>= 3/5` per task without human recovery.
+- Model decision `p50 < 1500 ms`.
+- Complete click-loop latency `p50 < 250 ms` / `p95 < 450 ms` if achievable.
+- 30-minute VRAM high-water `< 5.5 GB`.
+
+## Measured Evidence
+
+| Gate | Target | Measured (`jedi-3b-1080p`, cap `704`) | Outcome |
+|---|---|---|---|
+| Model decision latency | `p50 < 1500 ms` | `p50 = 1356.191 ms`, `p95 = 1399.882 ms`, `0/300` invalid (`results/grounding-jedi-firefox100.json`) | **Met** |
+| 30-min VRAM soak | `< 5.5 GB` | High-water `4707 MiB` (`4.597 GiB`), steady `3982 MiB` (`1737` samples / `1800 s`, `results/vram-soak-30min.json`) | **Met** |
+| Grounding accuracy | `>= 0.80` full, `>= 0.92` crop | `200/200` (`1.000`) full, `100/100` (`1.000`) crop on local generated Firefox kiosk pages | **Met w/ caveat** (not 100 consented personal-app screens) |
+| T06–T10 suite (2026-12-22) | `>= 3/5` every task | T06 `5/5`, **T07 `0/5`**, T08 `5/5`, T09 `4/5` (`5/5` on live rerun after `963d9f9`), T10 `5/5` | **Miss** (T07 `0/5`) |
+| Complete click-loop latency | `p50 < 250 ms` / `p95 < 450 ms` | `p50 = 981.765 ms`, `p95 = 1741.370 ms`, `p99 = 1869.181 ms` (`model_only p50 = 600.878 ms`, executor `p50 = 3 ms`, `results/click-loop-jedi-200.json`) | **Miss** |
+
+### Fallback Comparison (`qwen3-vl-4b-instruct`, 2026-12-18 pre-GBNF)
+
+Under `IMPLEMENTATION.md` / `MODEL.md` non-inferiority rules (`alternative - baseline`):
+- Grounding: `149/200` (`0.745`) full-screen, `59/100` (`0.590`) crop-only, `p50 = 3349.251 ms`, `10` invalid.
+- Tasks: `4/25` (`16.0%`), `-24.0 pp` success (1-sided 95% lower `-32.00 pp` vs `> -5 pp`), `+60.71%` relative p95 latency (1-sided 95% upper `+99.13%` vs `< +10%`).
+- Peak VRAM: `4845 MiB`.
+- Verdict: inferior on both accuracy and latency; retain `jedi-3b-1080p` baseline.
+
+### T07 `0/5` Root-Cause Confirmation (2026-12-22 live rerun)
+
+After confirming AT-SPI `LabelledBy` already resolves `To`, `Subject`, `Body`, and `Slider:`, adding spatial coordinates (`x`, `y`, `dx`, `dy`) to `_history_entry` in `agent/skynet_agent/loop.py`, and making `fixture-gui` visibly update its heading to `"SkyNet fixture: browser (compose open)"` on `Compose` click:
+- **T09 (`t09-scroll`):** improved from `4/5` → **`5/5`** (`model_calls=1`, `executed_actions=6`, `scroll_offset=166.0`, `selected="item-7"`, `3337–4227 ms`, zero `stale_target` errors).
+- **T07 (`t07-draft`):** remained **`0/5`** (`model_calls=3–5`, `executed_actions=3–6`, `3932–9153 ms`). Jedi repeatedly clicked `Compose` 3–6 times in a row despite visible state change, action coordinates in history, and labeled AT-SPI nodes.
+
+Therefore T07 `0/5` is a real **`jedi-3b-1080p` multi-step planning/state-tracking limitation**, not a harness, AT-SPI, or missing-diff bug.
+
+## Decision
+
+1. **Retain `jedi-3b-1080p` (`image_max_tokens: 704`)** as the single local baseline VLM. Do not switch to `qwen3-vl-4b-instruct` until a fresh post-GBNF paired run demonstrates non-inferiority/superiority.
+2. **Keep `results/phase2-task11.json` as `status: "miss"`** — do not relax thresholds, fake T07 with fixture hacks, or count synthetic Firefox pages as consented personal-app screens.
+3. **Accept physically measured latency limits for this hardware tier:** a 3B Q4_K_M VLM averaging `600.878 ms` model-only inference on an RTX 3050 6GB cannot satisfy a `< 250 ms` complete click-loop target; fast actions must rely on structured routing (zero model calls) or a future smaller/faster model or dual-tier planner/grounder.
+4. **Future exit criteria to move Phase 2 from `miss` to `pass`:**
+   - Either test a post-GBNF alternative / planner+grounder split that clears T07 `>= 3/5` without regressing T06/T08/T09/T10, and
+   - Score 100 consented personal-app screenshots, and
+   - Re-evaluate whether the `< 250/450 ms` target applies strictly to structured/physical loops vs VLM-in-the-loop actions.

@@ -2029,6 +2029,66 @@ def test_loop_fails_closed_when_daemon_stale_target_changes_window_identity() ->
     assert len(daemon.requests) == 1
 
 
+def test_history_entry_includes_spatial_coords_and_redacts_typed_text() -> None:
+    obs = packet(seq=5, instruction="Draft email")
+    click_prop = ActionProposal.model_validate(
+        {
+            "v": 1,
+            "id": "h1",
+            "action": "click",
+            "target": obs.target.model_dump(mode="json", exclude_none=True),
+            "x": 0.123456,
+            "y": 0.654321,
+            "button": "left",
+            "count": 1,
+            "effect": "unknown",
+            "timeout_ms": 1000,
+        }
+    )
+    click_entry = VisualLoop._history_entry(
+        click_prop, obs, {"decision": "confirm", "executed": True}, "mismatch", "still empty"
+    )
+    assert click_entry["action"]["x"] == 0.1235
+    assert click_entry["action"]["y"] == 0.6543
+
+    scroll_prop = ActionProposal.model_validate(
+        {
+            "v": 1,
+            "id": "h2",
+            "action": "scroll",
+            "target": obs.target.model_dump(mode="json", exclude_none=True),
+            "x": 0.5,
+            "y": 0.4,
+            "dx": 0.0,
+            "dy": -360.0,
+            "effect": "unknown",
+            "timeout_ms": 1000,
+        }
+    )
+    scroll_entry = VisualLoop._history_entry(
+        scroll_prop, obs, {"decision": "confirm", "executed": True}, "mismatch"
+    )
+    assert scroll_entry["action"]["dy"] == -360.0
+    assert scroll_entry["action"]["x"] == 0.5
+
+    type_prop = ActionProposal.model_validate(
+        {
+            "v": 1,
+            "id": "h3",
+            "action": "type",
+            "target": obs.target.model_dump(mode="json", exclude_none=True),
+            "text": "Quarterly secret",
+            "effect": "unknown",
+            "timeout_ms": 1000,
+        }
+    )
+    type_entry = VisualLoop._history_entry(
+        type_prop, obs, {"decision": "confirm", "executed": True}, "mismatch"
+    )
+    assert "text" not in type_entry["action"]
+    assert "Quarterly secret" not in str(type_entry)
+
+
 def browser_scroll_screen() -> dict[str, Any]:
     nodes: list[dict[str, Any]] = [
         {

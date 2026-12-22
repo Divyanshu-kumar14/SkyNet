@@ -755,7 +755,9 @@ fn build_ui(
         let state_for_click = state.clone();
         let state_dir_for_click = state_dir.to_path_buf();
         let label_for_click = label.clone();
+        let heading_for_click = heading.clone();
         button.connect_clicked(move |_| {
+            let mut compose_opened = false;
             {
                 let mut current = state_for_click.borrow_mut();
                 let count = current
@@ -766,7 +768,10 @@ fn build_ui(
                 current.actions.push(format!("click:{label_for_click}"));
                 if current.scenario == "browser" {
                     match label_for_click.as_str() {
-                        "Compose" => current.compose_open = true,
+                        "Compose" => {
+                            current.compose_open = true;
+                            compose_opened = true;
+                        }
                         "Send" => current.draft_sent = true,
                         "Discard" => {
                             current.fields.insert("Subject".to_string(), String::new());
@@ -775,6 +780,9 @@ fn build_ui(
                         _ => {}
                     }
                 }
+            }
+            if compose_opened {
+                heading_for_click.set_text("SkyNet fixture: browser (compose open)");
             }
             save(&state_dir_for_click, &state_for_click);
         });
