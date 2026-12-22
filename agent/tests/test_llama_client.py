@@ -2405,3 +2405,54 @@ async def test_gui_owl_prompt_convention_uses_1000x1000_coordinate_space() -> No
     assert proposal.action == "click"
     assert proposal.x == pytest.approx(0.5)
     assert proposal.y == pytest.approx(0.25)
+
+
+@pytest.mark.asyncio
+async def test_gui_owl_action_line_is_parsed_and_replayed_with_grid_coords() -> None:
+    captured: list[bytes] = []
+
+    async def handler(
+        _method: str, _path: str, _headers: dict[str, str], body: bytes
+    ) -> HandlerResult:
+        captured.append(body)
+        return (
+            200,
+            _chat_completion(
+                "Action: Click the Compose button.\n" + _jedi_tool_call("left_click", (46, 66))
+            ),
+        )
+
+    async with AsyncUnixHTTPServer(handler) as server:
+        client = VLMClient(
+            server.path,
+            model="gui-owl-1.5-2b-instruct",
+            prompt_convention="gui-owl-1.5",
+            timeout=5.0,
+        )
+        obs = _jedi_observation(image=_png_bytes(800, 600))
+        await client.propose(observation=obs, instruction="draft email", history=[], schema=SCHEMA)
+        await client.propose(
+            observation=obs,
+            instruction="draft email",
+            history=[
+                {
+                    "action": {
+                        "id": "jedi-uuid-noise",
+                        "action": "click",
+                        "target_seq": 1,
+                        "effect": "unknown",
+                        "x": 0.046,
+                        "y": 0.066,
+                    },
+                    "result": {"decision": "allow", "executed": True},
+                    "verification": "in_progress",
+                }
+            ],
+            schema=SCHEMA,
+        )
+    req2 = json.loads(captured[1])
+    assert "action-line" in req2["grammar"]
+    user2 = req2["messages"][1]["content"][1]["text"]
+    assert '"coordinate":[46,66]' in user2
+    assert "jedi-uuid-noise" not in user2
+    assert "Step 1: Click the Compose button." in user2

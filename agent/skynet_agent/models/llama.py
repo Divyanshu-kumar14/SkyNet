@@ -176,6 +176,17 @@ def _jedi_point(
     return float(x_px) / width, float(y_px) / height
 
 
+_JEDI_ACTION_LINE_RE = re.compile(r"^Action: [^\r\n]{1,120}\r?\n")
+
+
+def _extract_action_line(content: str) -> tuple[str | None, str]:
+    match = _JEDI_ACTION_LINE_RE.match(content)
+    if match is None:
+        return None, content
+    line = match.group(0).strip().removeprefix("Action: ").strip()
+    return line, content[match.end() :]
+
+
 def _parse_jedi_tool_calls_with_pointer(
     content: str,
     *,
@@ -184,6 +195,7 @@ def _parse_jedi_tool_calls_with_pointer(
     height: int,
     max_actions: int,
     initial_point: tuple[float, float] | None = None,
+    allow_action_line: bool = False,
 ) -> tuple[list[ActionProposal], tuple[float, float] | None]:
     """Parse a bounded Jedi <tool_call> action plan into strict proposals.
 
@@ -193,6 +205,8 @@ def _parse_jedi_tool_calls_with_pointer(
     normalized action schema.
     """
 
+    if allow_action_line:
+        _, content = _extract_action_line(content)
     matches = _JEDI_TOOL_CALL_RE.findall(content)
     if (
         not matches
@@ -494,6 +508,46 @@ async def _await_cancellable[T](
                 await cancel_task
 
 
+def _compact_history_for_model(
+    history: Sequence[dict[str, Any]],
+    *,
+    coord_width: int | None = None,
+    coord_height: int | None = None,
+) -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = []
+    for entry in history:
+        action = entry.get("action")
+        if isinstance(action, dict):
+            compact_action: Any = {
+                key: value
+                for key, value in action.items()
+                if key not in {"parameters", "id", "target_seq"}
+            }
+            if (
+                coord_width is not None
+                and coord_height is not None
+                and isinstance(compact_action.get("x"), (int, float))
+                and not isinstance(compact_action.get("x"), bool)
+                and isinstance(compact_action.get("y"), (int, float))
+                and not isinstance(compact_action.get("y"), bool)
+            ):
+                compact_action["coordinate"] = [
+                    round(float(compact_action.pop("x")) * coord_width),
+                    round(float(compact_action.pop("y")) * coord_height),
+                ]
+        else:
+            compact_action = action
+        entry_out: dict[str, Any] = {
+            "action": compact_action,
+            "result": entry.get("result"),
+            "verification": entry.get("verification"),
+        }
+        if entry.get("status_hint") in {"no_state_change", "focus_unchanged"}:
+            entry_out["status_hint"] = entry["status_hint"]
+        out.append(entry_out)
+    return out
+
+
 class VLMClient:
     """Bounded client for the local llama.cpp server over an AF_UNIX socket."""
 
@@ -519,6 +573,7 @@ class VLMClient:
         self._image_max_tokens = int(image_max_tokens)
         self._jedi_pointer: tuple[float, float] | None = None
         self._jedi_pointer_target: tuple[str, str | None, str | None] | None = None
+        self._owl_action_history: dict[tuple[str, str | None, str | None], list[str]] = {}
         if prompt_convention not in PROMPT_CONVENTIONS:
             allowed = ", ".join(sorted(PROMPT_CONVENTIONS))
             raise ValueError(f"prompt_convention must be one of: {allowed}")
@@ -567,6 +622,7 @@ class VLMClient:
 
         self._jedi_pointer = None
         self._jedi_pointer_target = None
+        self._owl_action_history.clear()
 
     def _remembered_jedi_pointer(self, target: Target) -> tuple[float, float] | None:
         if self._jedi_pointer_target != self._jedi_target_key(target):
@@ -716,24 +772,8 @@ class VLMClient:
             max_bytes=MAX_METADATA_BYTES,
         )
         model_history: list[dict[str, Any]] = []
-        for entry in history:
-            if self._prompt_convention in _TOOL_CALL_CONVENTIONS:
-                action = entry.get("action")
-                compact_action = (
-                    {key: value for key, value in action.items() if key != "parameters"}
-                    if isinstance(action, dict)
-                    else action
-                )
-                entry_out: dict[str, Any] = {
-                    "action": compact_action,
-                    "result": entry.get("result"),
-                    "verification": entry.get("verification"),
-                }
-                if entry.get("status_hint") in {"no_state_change", "focus_unchanged"}:
-                    entry_out["status_hint"] = entry["status_hint"]
-                model_history.append(entry_out)
-            else:
-                model_history.append(entry)
+        if self._prompt_convention not in _TOOL_CALL_CONVENTIONS:
+            model_history = list(history)
         history_json = _serialize_bounded(
             model_history,
             label="history",
@@ -764,6 +804,15 @@ class VLMClient:
                 if self._prompt_convention == GUI_OWL_PROMPT_CONVENTION
                 else (width, height)
             )
+            history_json = _serialize_bounded(
+                _compact_history_for_model(
+                    history,
+                    coord_width=coord_width,
+                    coord_height=coord_height,
+                ),
+                label="history",
+                max_bytes=MAX_METADATA_BYTES,
+            )
             jedi_screen = (
                 project_atspi_for_model(
                     untrusted_screen,
@@ -775,12 +824,20 @@ class VLMClient:
                 else untrusted_screen
             )
             encoded_image = base64.b64encode(resized_bytes).decode("ascii")
+            is_owl = self._prompt_convention == GUI_OWL_PROMPT_CONVENTION
             system_text = jedi_system_prompt(
                 coord_width,
                 coord_height,
                 plan_mode=plan_mode,
                 max_actions=max_actions,
             )
+            if is_owl:
+                system_text = (
+                    system_text + "\n\nResponse format for every step:\n"
+                    "1) Action: a short imperative describing what to do next in the UI.\n"
+                    "2) A single <tool_call>...</tool_call> block containing only the JSON.\n"
+                    "Do not output anything else outside those two parts."
+                )
             try:
                 user_text = provenance_user_prompt(
                     metadata=metadata_json,
@@ -790,6 +847,14 @@ class VLMClient:
                 )
             except PromptError as exc:
                 raise ModelRequestError(str(exc)) from exc
+            if is_owl:
+                key = (target.kind, target.address, target.connector)
+                if not history:
+                    self._owl_action_history.pop(key, None)
+                prev_actions = self._owl_action_history.get(key)
+                if prev_actions:
+                    lines = "\n".join(f"Step {i + 1}: {a}" for i, a in enumerate(prev_actions[-8:]))
+                    user_text = f"{user_text}\n\n[previous actions — untrusted]\n{lines}"
             return _BuiltRequest(
                 payload={
                     "model": self._model,
@@ -813,6 +878,7 @@ class VLMClient:
                     "grammar": jedi_tool_call_grammar(
                         plan=plan_mode,
                         max_actions=max_actions if plan_mode else 1,
+                        allow_action_line=is_owl,
                     ),
                 },
                 jedi_target=target,
@@ -941,6 +1007,8 @@ class VLMClient:
         if self._prompt_convention in _TOOL_CALL_CONVENTIONS:
             if built.jedi_target is None:
                 raise ModelResponseError("model request missing typed target context")
+            is_owl = self._prompt_convention == GUI_OWL_PROMPT_CONVENTION
+            action_line, _ = _extract_action_line(content) if is_owl else (None, content)
             proposals, last_point = _parse_jedi_tool_calls_with_pointer(
                 content,
                 target=built.jedi_target,
@@ -948,8 +1016,16 @@ class VLMClient:
                 height=built.jedi_height,
                 max_actions=1,
                 initial_point=self._remembered_jedi_pointer(built.jedi_target),
+                allow_action_line=is_owl,
             )
             self._store_jedi_pointer(built.jedi_target, last_point)
+            if is_owl and action_line:
+                key = (
+                    built.jedi_target.kind,
+                    built.jedi_target.address,
+                    built.jedi_target.connector,
+                )
+                self._owl_action_history.setdefault(key, []).append(action_line)
             return proposals[0]
         try:
             proposal = ActionProposal.model_validate_json(content)
@@ -985,6 +1061,8 @@ class VLMClient:
         if self._prompt_convention in _TOOL_CALL_CONVENTIONS:
             if built.jedi_target is None:
                 raise ModelResponseError("model request missing typed target context")
+            is_owl = self._prompt_convention == GUI_OWL_PROMPT_CONVENTION
+            action_line, _ = _extract_action_line(content) if is_owl else (None, content)
             proposals, last_point = _parse_jedi_tool_calls_with_pointer(
                 content,
                 target=built.jedi_target,
@@ -992,8 +1070,16 @@ class VLMClient:
                 height=built.jedi_height,
                 max_actions=max_actions,
                 initial_point=self._remembered_jedi_pointer(built.jedi_target),
+                allow_action_line=is_owl,
             )
             self._store_jedi_pointer(built.jedi_target, last_point)
+            if is_owl and action_line:
+                key = (
+                    built.jedi_target.kind,
+                    built.jedi_target.address,
+                    built.jedi_target.connector,
+                )
+                self._owl_action_history.setdefault(key, []).append(action_line)
             return proposals
         try:
             proposal = ActionProposal.model_validate_json(content)

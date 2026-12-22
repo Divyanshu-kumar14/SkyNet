@@ -73,6 +73,22 @@ Implemented sanitized AT-SPI `filled: Option<bool>` (from `org.a11y.atspi.Text.C
 5. **Next blocker:** E0–E2 exhaust prompting, KV cache, sanitized AT-SPI `filled`, revalidation speed, and confirm-launch locking. Both `jedi-3b-1080p` and `qwen3-vl-4b-instruct` remain **`0/5` on T07**; next step is **E4** (`GUI-Owl-1.5-2B/4B-Instruct` license + SHA-256 + paired eval) or **E5** (GPU grounder + CPU-only `Qwen3-1.7B` micro-planner).
 6. **Task-mode `in_progress` history fix (2026-12-22):** Found and fixed `loop.py` emitting `"verification": "mismatch"` into model history on intermediate task steps even when pixels changed (e.g., after `click:Compose`). Live rerun still stayed **`0/5`** on both `jedi-3b-1080p` (`model_ms=651.4–681.3 ms`, `reval_ms=23.3–43.6 ms`, `click:Compose` 3–4×) and `qwen3-vl-4b-instruct` (`model_ms=1572.4–1684.8 ms`, `reval_ms=23.5–34.8 ms`, `click:Compose` 3–4×). A synthetic Compose-open diagnostic proved `qwen3-vl-4b-instruct` with the exact `VLMClient` GBNF request *does* advance to `type "Quarterly update"` on a clean drawn form, pointing to real `fixture-gui` visual ambiguity + small-model multi-step weakness rather than GBNF/KV corruption. Added `gui-owl-1.5` (`1000x1000` normalized `<tool_call>`) convention in `base.py`/`llama.py` for **E4** evaluation (`GUI-Owl-1.5-2B-Instruct`: `1.44 GiB` static `Q4_K_M` + `mmproj-Q8_0`, MIT card metadata, `43.5%` OSWorld-Verified).
 
+### E4 Live `GUI-Owl-1.5-2B-Instruct` Results & Harness Root Causes (2026-12-22)
+
+1. **Two real harness bugs found via wire-proxy trace (`proxy_dbg.log`):**
+   - **History coordinate mismatch:** AT-SPI hints and `<tool_call>` outputs use `1000x1000` (or resized pixel) coordinates, while `model_history` echoed normalized `0..1` (`[0.036, 0.066]`) plus 37-char UUID noise. Fixed `_compact_history_for_model` in `llama.py` to drop `id`/`target_seq` and emit `"coordinate": [px_x, px_y]` in the model's own grid.
+   - **Missing status labels in AT-SPI hints:** `is_bounds_role` in `atspi.rs` omitted `"label"`/`"heading"`, so `project_atspi_for_model` dropped `"SkyNet fixture: browser (compose open)"`. Added `"label"`/`"heading"` bounds.
+2. **Native `Action:` line unlocked multi-step `t07-draft` (`0/5` → `4/5`!):**
+   - Without its native `Action:` line, `GUI-Owl-1.5-2B-Instruct` clicked `Compose` ×3 (`0/5`, `459–490 ms/call`).
+   - Adding bounded GBNF `Action: [^\r\n]{1,120}\n` + per-target `Action:` history (`allow_action_line=True` for `gui-owl-1.5` only) jumped `t07-draft` to **`4/5` PASS** (`7.0–7.8 s/run`, `model_ms=709–984 ms`, **`2692 MiB / 6144 MiB` VRAM — `3.1 GiB` free**). Run 2 clicked `Send` (auto-approved by test actor).
+3. **Full live regression suite (`Q4_K_M` + `mmproj-Q8_0`, `image_max_tokens=704`):**
+   - **`t06-compose`:** **`5/5`** (`959–1502 ms`, `1` call)
+   - **`t07-draft`:** **`4/5`** (`7002–7849 ms` passing runs, `6` calls) — **major breakthrough vs `0/5` on Jedi-3B and Qwen3-VL-4B**
+   - **`t08-send-confirm`:** **`5/5` state** (`sent=true`, `actions=["click:Send"]`, `978–2102 ms`; checker script invocation passed `--journal-dir` instead of `--audit`, so rerun checker flag cleanly before promoting)
+   - **`t09-scroll`:** **`0/5`** (`step budget exhausted`, `calls=4–5`, `exec=9–10`, `6.4–8.4 s`) — *regression vs Jedi-3B `5/5`* (though a single trace run passed `scroll -2` → `click item-7`, `selected=item-7`).
+   - **`t10-drag`:** **`0/5`** (`slider=50`; trace showed `mouse_move [516, 478]` → `left_click_drag [516, 478]`, 0-px drag onto AT-SPI slider center).
+4. **Status:** Do **not** swap `default_model` in `config/models.lock` yet (`t09`/`t10` regressed to `0/5`, and raw `LICENSE` 404 on `mPLUG/GUI-Owl-1.5-2B-Instruct` needs verification). Next candidate: test **E4b `GUI-Owl-1.5-4B-Instruct`** (`2.75 GiB` static, `48.2%` OSWorld-Verified) or check `slider` bounds projection + `t09` scroll batching.
+
 ## Decision
 
 1. **Retain `jedi-3b-1080p` (`image_max_tokens: 704`)** as the single local baseline VLM. Do not switch to `qwen3-vl-4b-instruct` until a fresh post-GBNF paired run demonstrates non-inferiority/superiority.

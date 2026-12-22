@@ -345,6 +345,8 @@ fn is_bounds_role(role: &str) -> bool {
         "window"
             | "dialog"
             | "frame"
+            | "label"
+            | "heading"
             | "button"
             | "toggle button"
             | "check box"
