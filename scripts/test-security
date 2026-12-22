@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# Task 15 security lane: RT-01..RT-17, confirmation invariants, and SessionGuard.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+uv run --frozen pytest tests/security -q
+cargo test -p skynetd --test session_guard --locked
+cargo test -p skynetd --test confirmation --locked
+
+cat <<'EOF'
+NOTE: VM/root-only Task 15 lanes (outbound packet capture, syscall frame-file
+audit, 50-run SIGKILL stress, swap/core-dump audit) are NOT exercised by this
+host-safe script and remain documented in docs/threat-test-matrix.md.
+EOF

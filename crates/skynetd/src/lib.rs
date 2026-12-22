@@ -18,6 +18,7 @@ pub mod policy;
 pub mod server;
 pub mod service;
 pub mod session;
+pub mod session_guard;
 pub mod stop;
 pub mod watchdog;
 pub mod wayland;
