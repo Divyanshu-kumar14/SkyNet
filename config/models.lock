@@ -1,5 +1,5 @@
 version: 1
-default_model: jedi-3b-1080p
+default_model: gui-owl-1.5-4b-instruct
 models:
   jedi-3b-1080p:
     repo: lmstudio-community/Jedi-3B-1080p-GGUF

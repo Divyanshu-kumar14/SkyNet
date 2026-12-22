@@ -429,7 +429,9 @@ def run_self_test() -> dict[str, Any]:
 
     def checks_locked_models() -> None:
         lock = ROOT / "config" / "models.lock"
-        assert default_model_id(lock) == "jedi-3b-1080p"
+        assert default_model_id(lock) == "gui-owl-1.5-4b-instruct"
+        owl = load_model_manifest(lock, "gui-owl-1.5-4b-instruct")
+        assert owl.prompt_convention == "gui-owl-1.5"
         jedi = load_model_manifest(lock, "jedi-3b-1080p")
         qwen = load_model_manifest(lock, "qwen3-vl-4b-instruct")
         assert jedi.prompt_convention == "jedi-3b-1080p"

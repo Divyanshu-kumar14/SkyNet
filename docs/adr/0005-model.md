@@ -122,7 +122,7 @@ Implemented sanitized AT-SPI `filled: Option<bool>` (from `org.a11y.atspi.Text.C
 
 ## Decision
 
-1. **Retain `jedi-3b-1080p` (`image_max_tokens: 704`)** as the single local baseline VLM. Do not switch to `qwen3-vl-4b-instruct` until a fresh post-GBNF paired run demonstrates non-inferiority/superiority.
+1. **Promote `gui-owl-1.5-4b-instruct` (`Q4_K_M` + `mmproj-Q8_0`, `image_max_tokens: 704`)** as the default local VLM in `config/models.lock` and `config/llama-server.service` (retaining `jedi-3b-1080p` and `qwen3-vl-4b-instruct` as pinned entries). Basis: MIT license (`X-PLUG/MobileAgent LICENSE`), `298/300` grounding (`0` invalid vs Jedi `13`), `19/20` on `t06–t09` (`t07: 4/5` vs Jedi `0/5`), and passing 30-min VRAM soak (`4326 → 4410 MiB`, `0` errors). Known remaining gap: `t10-drag` (`slider=62` vs `70 ± 3`).
 2. **Keep `results/phase2-task11.json` as `status: "miss"`** — do not relax thresholds, fake T07 with fixture hacks, or count synthetic Firefox pages as consented personal-app screens.
 3. **Accept physically measured latency limits for this hardware tier:** a 3B Q4_K_M VLM averaging `600.878 ms` model-only inference on an RTX 3050 6GB cannot satisfy a `< 250 ms` complete click-loop target; fast actions must rely on structured routing (zero model calls) or a future smaller/faster model or dual-tier planner/grounder.
 4. **Future exit criteria to move Phase 2 from `miss` to `pass`:**

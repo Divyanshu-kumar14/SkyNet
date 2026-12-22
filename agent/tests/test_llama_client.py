@@ -311,7 +311,11 @@ def _unused_proxy() -> tuple[socket.socket, int]:
 
 
 def test_bundled_model_lock_pins_jedi_default_with_qwen_fallback() -> None:
-    assert default_model_id(MODELS_LOCK) == "jedi-3b-1080p"
+    assert default_model_id(MODELS_LOCK) == "gui-owl-1.5-4b-instruct"
+    owl = load_model_manifest(MODELS_LOCK, "gui-owl-1.5-4b-instruct")
+    assert owl.prompt_convention == "gui-owl-1.5"
+    assert owl.weights_file == "GUI-Owl-1.5-4B-Instruct.Q4_K_M.gguf"
+    assert owl.mmproj_file == "GUI-Owl-1.5-4B-Instruct.mmproj-Q8_0.gguf"
     jedi = load_model_manifest(MODELS_LOCK, "jedi-3b-1080p")
     assert jedi.repo == "lmstudio-community/Jedi-3B-1080p-GGUF"
     assert jedi.revision == "f352f5f70feb6948a9be8830a24fa0d80912627f"
@@ -1211,7 +1215,7 @@ def test_agent_service_proposes_visual_action_through_thin_ipc(
         if method == "POST" and path == "/v1/chat/completions":
             payload = json.loads(body)
             assert "response_format" not in payload
-            return 200, _chat_completion(_jedi_tool_call("left_click", (56, 84)))
+            return 200, _chat_completion(_jedi_tool_call("left_click", (500, 750)))
         return 404, {"error": "not found"}
 
     monkeypatch.delenv("SKYNET_LLAMA_SOCKET", raising=False)
@@ -1250,7 +1254,7 @@ def test_agent_service_proposes_visual_action_through_thin_ipc(
                 assert result["proposal"]["x"] == 0.5
                 assert result["proposal"]["y"] == 0.75
                 assert result["proposal"]["effect"] == "unknown"
-                assert result["model"] == "Jedi-3B-1080p"
+                assert result["model"] == "GUI-Owl-1.5-4B-Instruct"
                 assert len(llama.requests) == 1
                 assert llama.requests[0]["path"] == "/v1/chat/completions"
 
@@ -1535,8 +1539,8 @@ def test_llama_server_unit_is_uds_only_and_network_isolated() -> None:
         "ExecStartPre=%h/.local/bin/skynet-model-check",
         "--host %t/skynet/llama.sock",
         "--mmproj",
-        "Jedi-3B-1080p-Q4_K_M.gguf",
-        "mmproj-model-f16.gguf",
+        "GUI-Owl-1.5-4B-Instruct.Q4_K_M.gguf",
+        "GUI-Owl-1.5-4B-Instruct.mmproj-Q8_0.gguf",
         "-ngl 99",
         "-c 8192",
         "--image-max-tokens 704",
@@ -1607,9 +1611,9 @@ def test_fetch_model_requires_explicit_action_and_does_not_download_by_default()
         cwd=ROOT,
     )
     assert result.returncode == 0, result.stderr
-    assert "lmstudio-community/Jedi-3B-1080p-GGUF" in result.stdout
-    assert "f352f5f70feb6948a9be8830a24fa0d80912627f" in result.stdout
-    assert "Apache-2.0" in result.stdout
+    assert "mradermacher/GUI-Owl-1.5-4B-Instruct-GGUF" in result.stdout
+    assert "f77e8a457158e773d9f3135ff0cac5811878d3b7" in result.stdout
+    assert "MIT" in result.stdout
 
 
 def test_start_model_print_command_validates_and_pins_runtime(tmp_path: Path) -> None:
