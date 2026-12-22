@@ -2026,6 +2026,41 @@ def test_loop_fails_closed_when_daemon_stale_target_changes_window_identity() ->
     )
     assert result.ok is False
     assert result.error == "stale_target: stale_target"
+
+
+def test_loop_skips_redundant_third_probe_when_fresh_seq_matches_initial_probe() -> None:
+    observer = FakeObserver([packet(seq=4), packet(seq=5)])
+    observer.state = {"compose_open": True}
+    daemon = FakeDaemon()
+    daemon.seq = 5
+    probe_calls = 0
+
+    def counting_probe() -> dict[str, Any]:
+        nonlocal probe_calls
+        probe_calls += 1
+        return {
+            "observation": {
+                "target": {"kind": "window", "address": "0xabc", "observation_seq": 5},
+                "seq": 5,
+            }
+        }
+
+    model = FakeModel([click(seq=4, expect={"active_window_class": "fixture-gui"})])
+    loop = VisualLoop(
+        observer=observer,
+        model=model,
+        daemon=daemon,
+        max_retries=1,
+        fixture_state_provider=observer.fixture_state,
+    )
+    loop.set_pre_dispatch_context_probe(counting_probe)
+    result = loop.run_instruction(
+        "Click Compose",
+        expects=(FixtureState({"compose_open": True}),),
+    )
+    assert result.ok is True
+    assert probe_calls == 1
+    assert result.details["model"]["refreshed_observation_seq"] == 5
     assert len(daemon.requests) == 1
 
 

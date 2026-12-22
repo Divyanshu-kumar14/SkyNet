@@ -469,6 +469,7 @@ class VisualLoop:
         packet: ObservationPacket,
         probe: Callable[[], dict[str, Any]],
         proposal: ActionProposal,
+        initial_context: Mapping[str, Any] | None = None,
     ) -> ObservationPacket | None:
         """Rebind a proposal when a newer frame is same-target and visually stable.
 
@@ -479,6 +480,20 @@ class VisualLoop:
         node outside a spatial action target; any other change returns None
         and remains a stale rejection.
         """
+
+        initial_target = (
+            extract_observation_target(dict(initial_context))
+            if initial_context is not None
+            else None
+        )
+        if initial_target is not None:
+            init_raw, _ = initial_target
+            if (
+                init_raw.get("kind") != packet.target.kind
+                or init_raw.get("address") != packet.target.address
+                or init_raw.get("connector") != packet.target.connector
+            ):
+                return None
 
         for _ in range(8):
             try:
@@ -505,6 +520,11 @@ class VisualLoop:
                     self._release(fresh_observation)
                     return None
                 self._last_caret_reject = None
+            if (
+                initial_target is not None
+                and initial_target[1] == fresh_observation.target.observation_seq
+            ):
+                return fresh_observation
             try:
                 latest_context = probe()
                 latest_target = extract_observation_target(latest_context)
@@ -546,7 +566,12 @@ class VisualLoop:
         try:
             assert_observation_fresh(packet.target, fresh_context=fresh_context)
         except StaleObservationError:
-            refreshed = self._refresh_identical_observation(packet, probe, proposal)
+            refreshed = self._refresh_identical_observation(
+                packet,
+                probe,
+                proposal,
+                initial_context=fresh_context,
+            )
             if refreshed is None:
                 raise
             old_packet = packet
@@ -654,7 +679,7 @@ class VisualLoop:
                 match = self._match_confirmation_resolution(records, confirmation_id)
                 if match is not None:
                     return match
-                time.sleep(0.05)
+                time.sleep(0.005)
             return "timeout", {}
         finally:
             self._stop_heartbeat(heartbeat)

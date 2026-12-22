@@ -516,6 +516,77 @@ def test_project_atspi_for_model_hidpi_scale_window_extents_to_screenshot(
     assert nsubject == ["txt", "Subject", "0.4", "0.3", "fe"]
 
 
+def test_project_atspi_for_model_emits_filled_only_for_non_sensitive_local_nodes() -> None:
+    from skynet_agent.context import project_atspi_for_model
+
+    nodes = sanitize_nodes(
+        [
+            _raw_node(
+                role="window",
+                name="Fixture",
+                bounds={"x": 0, "y": 0, "width": 800, "height": 600},
+            ),
+            _raw_node(
+                role="text box",
+                name="Subject",
+                state=["editable", "focused"],
+                bounds={"x": 100, "y": 100, "width": 300, "height": 40},
+                filled=True,
+            ),
+            _raw_node(
+                role="text box",
+                name="Body",
+                state=["editable"],
+                bounds={"x": 100, "y": 160, "width": 300, "height": 80},
+                filled=False,
+            ),
+            _raw_node(
+                role="password text",
+                name="SECRET_PW_CANARY",
+                state=["editable", "focused"],
+                bounds={"x": 100, "y": 260, "width": 300, "height": 40},
+                filled=True,
+            ),
+            _raw_node(
+                role="text box",
+                name="InvalidFilled",
+                state=["editable"],
+                bounds={"x": 100, "y": 320, "width": 300, "height": 40},
+                filled="not-a-bool",
+            ),
+        ]
+    )
+    assert nodes[1].filled is True
+    assert nodes[2].filled is False
+    assert nodes[3].filled is None
+    assert nodes[4].filled is None
+
+    # Audit and cloud views must never expose filled state (or raw text).
+    assert for_cloud(nodes) == []
+    for item in for_cloud(nodes, allow_atspi_cloud=True):
+        assert "filled" not in item
+        assert "SECRET_PW_CANARY" not in str(item)
+    for item in for_audit(nodes):
+        assert "filled" not in item
+        assert "SECRET_PW_CANARY" not in str(item)
+
+    local = for_local_model(nodes, window_class="dev.skynet.fixture")
+    by_name = {n["name"]: n for n in local["nodes"]}
+    assert by_name["Subject"]["filled"] is True
+    assert by_name["Body"]["filled"] is False
+    assert "filled" not in by_name["InvalidFilled"]
+    assert all("filled" not in n for n in local["nodes"] if n["role"] == "password text")
+
+    projected = project_atspi_for_model(local, target_width=800, target_height=600)
+    rows = [row.split("|") for row in projected["nodes"].split(";") if row]
+    subj = next(row for row in rows if len(row) > 1 and row[1] == "Subject")
+    body = next(row for row in rows if len(row) > 1 and row[1] == "Body")
+    pw = next(row for row in rows if row[0] == "pw")
+    assert subj[4] == "fe,filled=1"
+    assert body[4] == "e,filled=0"
+    assert pw == ["pw", "", "250", "280", "fep"]
+
+
 def test_daemon_observer_skips_atspi_for_monitor_targets() -> None:
     from skynet_agent.observe import DaemonObserver, ImageBuffer
 

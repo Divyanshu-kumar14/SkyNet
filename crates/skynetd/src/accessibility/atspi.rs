@@ -39,6 +39,7 @@ const REGISTRY_DEST: &str = "org.a11y.atspi.Registry";
 const REGISTRY_ROOT: &str = "/org/a11y/atspi/accessible/root";
 const ACCESSIBLE_IFACE: &str = "org.a11y.atspi.Accessible";
 const COMPONENT_IFACE: &str = "org.a11y.atspi.Component";
+const TEXT_IFACE: &str = "org.a11y.atspi.Text";
 const CACHE_IFACE: &str = "org.a11y.atspi.Cache";
 const CACHE_PATH: &str = "/org/a11y/atspi/cache";
 const PROPS_IFACE: &str = "org.freedesktop.DBus.Properties";
@@ -93,6 +94,10 @@ pub struct UiNode {
     pub actions: Vec<String>,
     pub sensitive: bool,
     pub trusted: bool,
+    /// Non-empty indicator for non-sensitive editable text nodes only (`CharacterCount > 0`).
+    /// Never contains text content or character counts, and is always `None` for sensitive roles.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filled: Option<bool>,
 }
 
 /// Target window metadata used to locate and cache the matching AT-SPI tree.
@@ -235,6 +240,7 @@ pub fn sanitize_node(mut node: UiNode) -> UiNode {
     if node.sensitive {
         node.name.clear();
         node.actions.clear();
+        node.filled = None;
     } else {
         node.name = truncate_chars(&node.name, MAX_TEXT_CHARS);
         node.actions = node
@@ -258,9 +264,11 @@ pub fn sanitize_node(mut node: UiNode) -> UiNode {
     node
 }
 
-/// Live `zbus` AT-SPI client using direct `call_method` (no per-node proxy builds).
+/// Live `zbus` AT-SPI client using direct `call_method` (no per-node proxy builds)
+/// and persistent session/a11y D-Bus connections.
 pub struct ZbusAtspiClient {
     session_bus_address: Option<String>,
+    connections: Mutex<Option<(Connection, Connection)>>,
 }
 
 impl Default for ZbusAtspiClient {
@@ -273,13 +281,50 @@ impl ZbusAtspiClient {
     pub fn new() -> Self {
         Self {
             session_bus_address: None,
+            connections: Mutex::new(None),
         }
     }
 
     pub fn with_session_bus(address: Option<String>) -> Self {
         Self {
             session_bus_address: address,
+            connections: Mutex::new(None),
         }
+    }
+
+    fn connect_pair(
+        &self,
+        end: Instant,
+        cancel: &CancellationToken,
+    ) -> Result<Option<(Connection, Connection)>, AtspiError> {
+        let rem = remaining(end, cancel)?;
+        let session_builder = match &self.session_bus_address {
+            Some(addr) => Builder::address(addr.as_str())
+                .map_err(|err| AtspiError::Unavailable(err.to_string()))?,
+            None => Builder::session().map_err(|_| AtspiError::Disabled)?,
+        };
+        let session = session_builder
+            .method_timeout(rem.min(PER_CALL_TIMEOUT))
+            .build()
+            .map_err(|_| AtspiError::Disabled)?;
+        remaining(end, cancel)?;
+        let a11y_addr: String = match session
+            .call_method(Some(BUS_DEST), BUS_PATH, Some(BUS_IFACE), "GetAddress", &())
+            .and_then(|msg| msg.body().deserialize())
+        {
+            Ok(addr) => addr,
+            Err(_) => return Ok(None),
+        };
+        if a11y_addr.is_empty() {
+            return Ok(None);
+        }
+        let rem = remaining(end, cancel)?;
+        let a11y = Builder::address(a11y_addr.as_str())
+            .map_err(|err| AtspiError::Unavailable(err.to_string()))?
+            .method_timeout(rem.min(PER_CALL_TIMEOUT))
+            .build()
+            .map_err(|err| AtspiError::Unavailable(err.to_string()))?;
+        Ok(Some((session, a11y)))
     }
 }
 
@@ -378,6 +423,22 @@ fn is_interactive_role(role: &str) -> bool {
 
 fn should_read_state(role: &str, sensitive: bool) -> bool {
     sensitive || is_interactive_role(role)
+}
+
+fn should_read_filled(role: &str, sensitive: bool) -> bool {
+    !sensitive && matches!(role, "entry" | "text" | "text box" | "document text")
+}
+
+fn call_text_filled(
+    conn: &Connection,
+    dest: &str,
+    path: &str,
+    end: Instant,
+    cancel: &CancellationToken,
+) -> Option<bool> {
+    call_prop_i32(conn, dest, path, TEXT_IFACE, "CharacterCount", end, cancel)
+        .ok()
+        .map(|count| count > 0)
 }
 
 fn atspi_role_name(role_id: u32) -> String {
@@ -1096,6 +1157,11 @@ fn walk_node(
     } else {
         Vec::new()
     };
+    let filled = if should_read_filled(&role_lower, sensitive) {
+        call_text_filled(ctx.conn, dest, path, ctx.end, ctx.cancel)
+    } else {
+        None
+    };
     let actions = Vec::new();
     let emitted_role = if is_scroll_container {
         "scroll pane".to_owned()
@@ -1111,6 +1177,7 @@ fn walk_node(
             actions,
             sensitive,
             trusted: false,
+            filled,
         }));
     }
     if !can_descend || ctx.out.len() >= MAX_ATSPI_NODES {
@@ -1222,6 +1289,16 @@ fn walk_cache_node(
         clip
     };
 
+    let supports_text = item.interfaces.is_empty()
+        || item
+            .interfaces
+            .iter()
+            .any(|interface| interface == TEXT_IFACE);
+    let filled = if should_read_filled(&role_lower, sensitive) && supports_text {
+        call_text_filled(ctx.conn, &item.dest, &item.path, ctx.end, ctx.cancel)
+    } else {
+        None
+    };
     let emitted_role = if is_scroll_container {
         "scroll pane".to_owned()
     } else {
@@ -1236,6 +1313,7 @@ fn walk_cache_node(
             actions: Vec::new(),
             sensitive,
             trusted: false,
+            filled,
         }));
     }
     if !can_descend || ctx.out.len() >= MAX_ATSPI_NODES {
@@ -1259,35 +1337,26 @@ impl AtspiClient for ZbusAtspiClient {
         cancel: &CancellationToken,
     ) -> Result<Option<Vec<UiNode>>, AtspiError> {
         let end = Instant::now() + deadline;
-        let rem = remaining(end, cancel)?;
-        let session_builder = match &self.session_bus_address {
-            Some(addr) => Builder::address(addr.as_str())
-                .map_err(|err| AtspiError::Unavailable(err.to_string()))?,
-            None => Builder::session().map_err(|_| AtspiError::Disabled)?,
-        };
-        let session = session_builder
-            .method_timeout(rem.min(PER_CALL_TIMEOUT))
-            .build()
-            .map_err(|_| AtspiError::Disabled)?;
         remaining(end, cancel)?;
-        let a11y_addr: String = match session
-            .call_method(Some(BUS_DEST), BUS_PATH, Some(BUS_IFACE), "GetAddress", &())
-            .and_then(|msg| msg.body().deserialize())
-        {
-            Ok(addr) => addr,
-            Err(_) => return Ok(None),
+        let a11y = {
+            let mut guard = self
+                .connections
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if guard.is_none() {
+                match self.connect_pair(end, cancel)? {
+                    Some(pair) => *guard = Some(pair),
+                    None => return Ok(None),
+                }
+            }
+            guard
+                .as_ref()
+                .expect("connection pair initialized")
+                .1
+                .clone()
         };
-        if a11y_addr.is_empty() {
-            return Ok(None);
-        }
-        let rem = remaining(end, cancel)?;
-        let a11y = Builder::address(a11y_addr.as_str())
-            .map_err(|err| AtspiError::Unavailable(err.to_string()))?
-            .method_timeout(rem.min(PER_CALL_TIMEOUT))
-            .build()
-            .map_err(|err| AtspiError::Unavailable(err.to_string()))?;
 
-        let app_count = call_prop_i32(
+        let app_count = match call_prop_i32(
             &a11y,
             REGISTRY_DEST,
             REGISTRY_ROOT,
@@ -1295,8 +1364,42 @@ impl AtspiClient for ZbusAtspiClient {
             "ChildCount",
             end,
             cancel,
-        )?
-        .clamp(0, MAX_APPS);
+        ) {
+            Ok(count) => count.clamp(0, MAX_APPS),
+            Err(err @ AtspiError::Unavailable(_)) => {
+                // Bus may have restarted; drop cached connections and retry once if time remains.
+                let mut guard = self
+                    .connections
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                *guard = None;
+                let Some(pair) = self.connect_pair(end, cancel)? else {
+                    return Ok(None);
+                };
+                let retry_a11y = pair.1.clone();
+                *guard = Some(pair);
+                drop(guard);
+                call_prop_i32(
+                    &retry_a11y,
+                    REGISTRY_DEST,
+                    REGISTRY_ROOT,
+                    ACCESSIBLE_IFACE,
+                    "ChildCount",
+                    end,
+                    cancel,
+                )
+                .map_err(|_| err)?
+                .clamp(0, MAX_APPS)
+            }
+            Err(err) => return Err(err),
+        };
+        let a11y = self
+            .connections
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .as_ref()
+            .map(|pair| pair.1.clone())
+            .unwrap_or(a11y);
         let mut ctx = WalkCtx {
             conn: &a11y,
             end,
@@ -1381,6 +1484,18 @@ mod tests {
         assert!(!should_read_state("window", false));
         assert!(!should_read_state("panel", false));
         assert!(!should_read_state("scroll pane", false));
+    }
+
+    #[test]
+    fn filled_is_read_only_for_non_sensitive_text_roles() {
+        assert!(should_read_filled("entry", false));
+        assert!(should_read_filled("text", false));
+        assert!(should_read_filled("text box", false));
+        assert!(should_read_filled("document text", false));
+        assert!(!should_read_filled("password text", false));
+        assert!(!should_read_filled("entry", true));
+        assert!(!should_read_filled("button", false));
+        assert!(!should_read_filled("label", false));
     }
 
     #[test]

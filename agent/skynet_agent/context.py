@@ -114,6 +114,7 @@ class UiNode(BaseModel):
     actions: tuple[str, ...] = ()
     sensitive: bool = False
     trusted: bool = False
+    filled: bool | None = None
 
 
 def _is_sensitive_role(role: str) -> bool:
@@ -166,10 +167,13 @@ def sanitize_nodes(raw: Sequence[Mapping[str, Any]] | None) -> tuple[UiNode, ...
         if sensitive:
             name = ""
             actions: tuple[str, ...] = ()
+            filled: bool | None = None
         else:
             raw_name = item.get("name", "")
             name = raw_name[:_MAX_TEXT_CHARS] if isinstance(raw_name, str) else ""
             actions = _string_tuple(item.get("actions"), limit=_MAX_ACTIONS)
+            raw_filled = item.get("filled")
+            filled = raw_filled if isinstance(raw_filled, bool) else None
         cleaned.append(
             UiNode(
                 role=role,
@@ -179,6 +183,7 @@ def sanitize_nodes(raw: Sequence[Mapping[str, Any]] | None) -> tuple[UiNode, ...
                 actions=actions,
                 sensitive=sensitive,
                 trusted=False,
+                filled=filled,
             )
         )
     return tuple(cleaned)
@@ -212,7 +217,7 @@ def _serialize_node(node: UiNode, *, redact_editable: bool) -> dict[str, Any]:
     redact_name = node.sensitive or _is_sensitive_role(node.role)
     if redact_editable and node.role in _EDITABLE_ROLES:
         redact_name = True
-    return {
+    payload: dict[str, Any] = {
         "role": node.role,
         "name": "" if redact_name else node.name,
         "state": list(node.state),
@@ -221,6 +226,9 @@ def _serialize_node(node: UiNode, *, redact_editable: bool) -> dict[str, Any]:
         "sensitive": node.sensitive,
         "trusted": False,
     }
+    if not redact_editable and not redact_name and node.filled is not None:
+        payload["filled"] = node.filled
+    return payload
 
 
 def _window_size(nodes: Sequence[UiNode]) -> tuple[int, int] | None:
@@ -335,6 +343,9 @@ def project_atspi_for_model(
         )
         if sensitive:
             flags += "p"
+        elif node.filled is not None:
+            filled_flag = f"filled={1 if node.filled else 0}"
+            flags = f"{flags},{filled_flag}" if flags else filled_flag
         role = _ROLE_CODES.get(node.role, node.role)
         name = "" if sensitive else node.name
         cells = [

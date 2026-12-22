@@ -38,6 +38,7 @@ fn node(role: &str, name: &str) -> UiNode {
         actions: vec!["click".to_owned()],
         sensitive: false,
         trusted: true,
+        filled: None,
     }
 }
 
@@ -126,12 +127,14 @@ fn password_role_is_flagged_sensitive_and_strips_secret_name() {
         actions: vec!["set_text".to_owned()],
         sensitive: false,
         trusted: true,
+        filled: Some(true),
     };
     let clean = sanitize_node(raw);
     assert!(clean.sensitive);
     assert!(clean.name.is_empty());
     assert!(!clean.trusted);
     assert!(clean.actions.is_empty());
+    assert_eq!(clean.filled, None);
 }
 
 #[test]

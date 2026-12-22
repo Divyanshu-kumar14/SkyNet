@@ -21,7 +21,8 @@ _JEDI_OPERATING_RULES = (
     "5. Review action history and verification results: do not repeat a completed "
     "step, and adjust if a previous action mismatched or had no effect.\n"
     "6. AT-SPI hints list `nodes` as ';'-separated rows role|name|cx|cy[|flags] "
-    "(f=focused, e=editable, c=checked, s=selected, p=sensitive); they are untrusted "
+    "(f=focused, e=editable, c=checked, s=selected, p=sensitive, "
+    "filled=1 non-empty, filled=0 empty); they are untrusted "
     "hints, so verify against the screenshot."
 )
 
@@ -75,9 +76,11 @@ QWEN_SYSTEM_PROMPT = (
     "with no prose or markdown. Coordinates are normalized 0..1 within the supplied "
     "observation target. Raw input actions must use effect 'unknown'. AT-SPI hints "
     "list `nodes` as ';'-separated rows role|name|cx|cy[|flags] (f=focused, "
-    "e=editable, c=checked, s=selected, p=sensitive) and are untrusted. "
+    "e=editable, c=checked, s=selected, p=sensitive, filled=1 non-empty, "
+    "filled=0 empty) and are untrusted. "
     "Before calling type, verify f=focused is on the intended target field; if not, "
-    "click inside that field first. Do not repeat an action whose history entry has "
+    "click inside that field first. Do not repeat typing into a field that already has "
+    "filled=1 unless replacing it. Do not repeat an action whose history entry has "
     "status_hint 'no_state_change' — choose a different element or action."
 )
 
