@@ -1817,3 +1817,52 @@ fn failed_session_start_does_not_consume_start_grant() {
     stop_service(&service, serve_handle);
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn watchdog_does_not_cancel_pending_confirmation() {
+    let target = entity_target();
+    let (capture, _calls) = FakeCapture::new(target.clone());
+    let (executor, _started) = FakeExecutor::new();
+    let decision_dir = fresh_dir("watchdog-confirm-decision");
+    let decision_file = decision_dir.join("decision.txt");
+    let (mut config, dir) = base_config("watchdog-confirm", executor, capture, target.clone());
+    config.watchdog_timeout = Duration::from_millis(200);
+    config.server.confirmation_ttl_seconds = 5;
+    config.server.surface_launcher = actor_launcher(&decision_file, "none");
+    let service = DaemonService::start(config_clone_without_backends(&mut config)).expect("start");
+    let serving = service.clone();
+    let serve_handle = thread::spawn(move || serving.serve());
+    let socket = service.server().socket_path().to_path_buf();
+    wait_socket(&socket);
+    let mut client = LifeClient::connect(&socket).expect("connect");
+    let session_id = start_session(&mut client, &service.handle());
+    let obs = wait_for_observation(&service);
+
+    let confirm = client.request(
+        "action.propose",
+        Some(&session_id),
+        json!({"action": click_action(obs.target.observation_seq)}),
+    );
+    assert!(confirm.ok, "confirm propose: {:?}", confirm.error);
+    assert!(service.handle().injection_suspended());
+
+    // Stay completely silent well past the 200ms watchdog timeout.
+    thread::sleep(Duration::from_millis(500));
+    assert_eq!(
+        service.is_paused(),
+        None,
+        "watchdog must not pause the daemon while a confirmation card is pending"
+    );
+    assert!(
+        service.handle().injection_suspended(),
+        "pending confirmation must remain active past watchdog timeout"
+    );
+
+    fs::write(&decision_file, "deny\n").expect("deny confirmation");
+    assert!(wait_until(2_000, || !service
+        .handle()
+        .injection_suspended()));
+    stop_service(&service, serve_handle);
+    let _ = fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&decision_dir);
+}

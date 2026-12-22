@@ -1503,3 +1503,171 @@ fn confirmation_launch_suspends_live_capture_and_preserves_approval() {
     server.finish();
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn failed_rebind_and_end_preserve_grants_and_self_rebind_keeps_connection() {
+    let server = TestServer::start("rebind-end-grants", ServerConfig::default(), 2);
+    let mut client1 = server.connect();
+    let (session_id, recovery_token) = start_session(&mut client1, &server.handle);
+
+    // Failed rebind (wrong token) must not burn the rebind grant.
+    server.handle.authorize_session_rebind(&session_id);
+    let bad_rebind = client1.request(
+        "session.rebind",
+        Some(&session_id),
+        json!({"recovery_token": "0".repeat(64)}),
+    );
+    assert_error_code(&bad_rebind, ErrorCode::RecoveryRejected);
+
+    // Same-connection rebind must succeed using the preserved grant and NOT revoke itself.
+    let self_rebind = client1.request(
+        "session.rebind",
+        Some(&session_id),
+        json!({"recovery_token": recovery_token}),
+    );
+    assert!(
+        self_rebind.ok,
+        "rebind grant should survive failed rebind: {:?}",
+        self_rebind.error
+    );
+    let status_after = client1.request("session.status", Some(&session_id), json!({}));
+    assert!(
+        status_after.ok,
+        "same-connection rebind must not revoke its own connection: {:?}",
+        status_after.error
+    );
+
+    // Failed session.end from wrong handle must not burn the end grant.
+    server.handle.authorize_session_end(&session_id);
+    let wrong_handle_end = client1.request(
+        "session.end",
+        Some("sess_00000000000000000000000000000000"),
+        json!({}),
+    );
+    assert_error_code(&wrong_handle_end, ErrorCode::SessionInvalid);
+
+    // Valid session.end from owning connection must still succeed with preserved grant.
+    let ended = client1.request("session.end", Some(&session_id), json!({}));
+    assert!(
+        ended.ok,
+        "end grant should survive failed session.end: {:?}",
+        ended.error
+    );
+
+    // Also test non-owner end does not burn grant: start a new session on client1.
+    let (session_id2, _) = start_session(&mut client1, &server.handle);
+    server.handle.authorize_session_end(&session_id2);
+    let mut client2 = server.connect();
+    let other_conn_end = client2.request("session.end", Some(&session_id2), json!({}));
+    assert_error_code(&other_conn_end, ErrorCode::SessionInvalid);
+    let owner_end = client1.request("session.end", Some(&session_id2), json!({}));
+    assert!(
+        owner_end.ok,
+        "end grant should survive non-owner attempt: {:?}",
+        owner_end.error
+    );
+
+    drop(client2);
+    drop(client1);
+    server.finish();
+}
+
+#[test]
+fn frame_get_caps_outstanding_leases_per_connection() {
+    let server = TestServer::start("frame-lease-cap", ServerConfig::default(), 1);
+    let mut client = server.connect();
+    let (session_id, _) = start_session(&mut client, &server.handle);
+
+    let mut held_leases = Vec::new();
+    for seq in 1..=8 {
+        server
+            .handle
+            .publish_test_frame(target(), 16, 16, seq as u8)
+            .expect("publish frame");
+        let (resp, fds) = client.request_with_fds(
+            "frame.get",
+            Some(&session_id),
+            json!({"fresh_after_seq": 0}),
+        );
+        assert!(resp.ok, "frame.get #{seq} failed: {:?}", resp.error);
+        let result = resp.result.expect("frame result");
+        held_leases.push((
+            result["seq"].as_u64().expect("seq"),
+            result["lease"].as_str().expect("lease").to_owned(),
+        ));
+        drop(fds);
+    }
+
+    // 9th unreleased frame.get must fail with BudgetExhausted without dropping pending frame.
+    server
+        .handle
+        .publish_test_frame(target(), 16, 16, 99)
+        .expect("publish 9th frame");
+    let (capped, capped_fds) = client.request_with_fds(
+        "frame.get",
+        Some(&session_id),
+        json!({"fresh_after_seq": 0}),
+    );
+    assert!(capped_fds.is_empty());
+    assert_error_code(&capped, ErrorCode::BudgetExhausted);
+
+    // Releasing one lease frees room to fetch the pending 9th frame.
+    let (first_seq, first_lease) = held_leases.remove(0);
+    let released = client.request(
+        "frame.release",
+        Some(&session_id),
+        json!({"seq": first_seq, "lease": first_lease}),
+    );
+    assert!(released.ok, "frame.release failed: {:?}", released.error);
+    let (ninth, ninth_fds) = client.request_with_fds(
+        "frame.get",
+        Some(&session_id),
+        json!({"fresh_after_seq": 0}),
+    );
+    assert!(
+        ninth.ok,
+        "9th frame should remain available after cap rejection: {:?}",
+        ninth.error
+    );
+    assert_eq!(ninth_fds.len(), 1);
+    drop(ninth_fds);
+
+    drop(client);
+    server.finish();
+}
+
+#[test]
+fn session_start_releases_state_lock_before_journal_flush() {
+    use std::sync::{Arc, Mutex};
+    let dir = fresh_dir("journal-lock-order");
+    let journal = Arc::new(Mutex::new(
+        skynetd::journal::DaemonJournal::open(dir.join("journal"), 64 * 1024).expect("journal"),
+    ));
+    let config = ServerConfig {
+        journal: Some(journal.clone()),
+        ..ServerConfig::default()
+    };
+    let server = TestServer::start("journal-lock-order", config, 1);
+    let mut client = server.connect();
+    server.handle.authorize_session_start();
+
+    // Hold the journal mutex while session.start runs in another thread.
+    let journal_guard = journal.lock().expect("hold journal");
+    let start_thread = thread::spawn(move || {
+        let resp = client.request("session.start", None, json!({}));
+        (resp, client)
+    });
+
+    // Wait until session.start has updated ServerState (without waiting on journal lock).
+    let state_visible = wait_until(1_000, || server.handle.has_active_session());
+    drop(journal_guard);
+    let (resp, client) = start_thread.join().expect("start thread");
+    assert!(
+        state_visible,
+        "ServerState mutex must be released before journal flush blocks"
+    );
+    assert!(resp.ok, "session.start failed: {:?}", resp.error);
+    drop(client);
+    server.finish();
+    let _ = fs::remove_dir_all(&dir);
+}

@@ -69,6 +69,26 @@ use crate::watchdog::Watchdog;
 pub const DAEMON_DIR_NAME: &str = "skynet";
 /// Default daemon socket file name.
 pub const DAEMON_SOCKET_NAME: &str = "daemon.sock";
+/// Maximum simultaneous unreleased `frame.get` leases per connection.
+pub const MAX_OUTSTANDING_FRAME_LEASES: usize = 8;
+
+/// Canonical target identity string stored in `SessionGuard`.
+pub fn target_identity(target: &skynet_protocol::Target) -> String {
+    match target.kind {
+        skynet_protocol::TargetKind::Window => {
+            format!("window:{}", target.address.as_deref().unwrap_or(""))
+        }
+        skynet_protocol::TargetKind::Monitor => {
+            format!("monitor:{}", target.connector.as_deref().unwrap_or(""))
+        }
+    }
+}
+
+struct PendingJournalRecord {
+    kind: String,
+    session_id: Option<String>,
+    data: Value,
+}
 
 /// Result of dispatching one approved native side effect.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -513,6 +533,10 @@ struct ServerState {
     context_cancels: HashMap<u64, CancellationToken>,
     watchdog: Option<Arc<Watchdog>>,
     guard: SessionGuard,
+    expected_vt: Option<u32>,
+    active_vt: Option<u32>,
+    expected_target: Option<String>,
+    pending_journal: Vec<PendingJournalRecord>,
     paused: Option<String>,
     deferred_execution: Option<PendingActionExecution>,
     deferred_confirmation: Option<DeferredConfirmation>,
@@ -663,10 +687,38 @@ impl ServerState {
             context_cancels: HashMap::new(),
             watchdog: config.watchdog.clone(),
             guard: SessionGuard::new(None, None, None),
+            expected_vt: None,
+            active_vt: None,
+            expected_target: None,
+            pending_journal: Vec::new(),
             paused: None,
             deferred_execution: None,
             deferred_confirmation: None,
         })
+    }
+
+    fn rebuild_guard(&mut self, session_id: Option<String>) {
+        let was_locked = matches!(self.guard.assert_actionable(), Err(GuardBlock::Locked));
+        let was_suspended = matches!(self.guard.assert_actionable(), Err(GuardBlock::Suspended));
+        let expected_target = self.expected_target.clone().or_else(|| {
+            self.observation
+                .as_ref()
+                .map(|obs| target_identity(&obs.target))
+        });
+        let mut guard = SessionGuard::new(self.expected_vt, session_id, expected_target);
+        if was_locked {
+            guard.set_locked(true);
+        }
+        if was_suspended {
+            guard.notify_suspend();
+        }
+        if let Some(vt) = self.active_vt {
+            guard.set_active_vt(Some(vt));
+        }
+        if let Some(obs) = &self.observation {
+            guard.set_target_identity(Some(target_identity(&obs.target)));
+        }
+        self.guard = guard;
     }
 
     fn active_session_id(&self) -> Option<String> {
@@ -681,6 +733,20 @@ impl ServerState {
             .is_some_and(|session| session.is_bound())
     }
 
+    fn queue_journal(&mut self, kind: &str, session_id: Option<&str>, data: Value) {
+        if self.journal.is_some() {
+            self.pending_journal.push(PendingJournalRecord {
+                kind: kind.to_owned(),
+                session_id: session_id.map(ToOwned::to_owned),
+                data,
+            });
+        }
+    }
+
+    fn take_pending_journal(&mut self) -> Vec<PendingJournalRecord> {
+        std::mem::take(&mut self.pending_journal)
+    }
+
     fn journal_session_snapshot(&mut self) {
         let Some(session) = self.sessions.active_mut() else {
             return;
@@ -688,7 +754,7 @@ impl ServerState {
         let snapshot = session.snapshot();
         let session_id = snapshot.handle.id.clone();
         let data = serde_json::to_value(snapshot).unwrap_or(Value::Null);
-        self.journal_best_effort("session.snapshot", Some(&session_id), data);
+        self.queue_journal("session.snapshot", Some(&session_id), data);
     }
 
     fn validate_dispatch(
@@ -783,45 +849,15 @@ impl ServerState {
         Ok(())
     }
 
-    fn append_journal(
-        &self,
-        kind: &str,
-        session_id: Option<&str>,
-        data: Value,
-    ) -> Result<Option<JournalRecord>, (ErrorCode, String)> {
-        let Some(journal) = &self.journal else {
-            return Ok(None);
-        };
-        let mut guard = journal
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        guard
-            .append(kind, session_id, data)
-            .map(Some)
-            .map_err(|error| {
-                (
-                    ErrorCode::Internal,
-                    format!(
-                        "journal append failed: {}",
-                        sanitize_message(&error.to_string())
-                    ),
-                )
-            })
-    }
-
-    fn journal_best_effort(&self, kind: &str, session_id: Option<&str>, data: Value) {
-        let _ = self.append_journal(kind, session_id, data);
-    }
-
     fn journal_error_best_effort(
-        &self,
+        &mut self,
         session_id: Option<&str>,
         request: Option<&Request>,
         code: ErrorCode,
         message: &str,
     ) {
         let _ = message;
-        self.journal_best_effort(
+        self.queue_journal(
             "error",
             session_id,
             json!({
@@ -867,6 +903,8 @@ impl ServerState {
         while let Some(old) = self.pending_frames.pop_back() {
             let _ = self.frames.release(old.seq(), old.lease());
         }
+        self.guard
+            .set_target_identity(Some(target_identity(&target)));
         self.observation = Some(skynet_protocol::ObservationState::new(target));
         self.pending_frames.push_back(lease);
         Ok(seq)
@@ -887,7 +925,7 @@ impl ServerState {
         error: Option<&str>,
         session_id: Option<&str>,
     ) {
-        self.journal_best_effort(
+        self.queue_journal(
             "confirmation.resolved",
             session_id,
             json!({
@@ -906,6 +944,8 @@ impl ServerState {
         while let Some(old) = self.pending_frames.pop_back() {
             let _ = self.frames.release(old.seq(), old.lease());
         }
+        self.guard
+            .set_target_identity(Some(target_identity(&target)));
         self.observation = Some(skynet_protocol::ObservationState::new(target));
         self.pending_frames.push_back(lease);
         Ok(seq)
@@ -992,7 +1032,7 @@ impl ServerState {
         }
         self.all_connections.remove(&connection_id);
         if let Some(session_id) = active_session {
-            self.journal_best_effort(
+            self.queue_journal(
                 "stop",
                 Some(&session_id),
                 json!({"source": StopSource::AgentDisconnect.as_str()}),
@@ -1294,8 +1334,8 @@ impl ServerState {
                         },
                     );
                 }
-                self.guard = SessionGuard::new(None, Some(started.handle.id.clone()), None);
-                self.journal_best_effort(
+                self.rebuild_guard(Some(started.handle.id.clone()));
+                self.queue_journal(
                     "session.started",
                     Some(&started.handle.id),
                     json!({
@@ -1322,21 +1362,27 @@ impl ServerState {
                         "session.rebind requires a session_handle",
                     );
                 };
-                let grant = self.grants.rebind.take();
-                let authorized = grant.as_deref() == Some(handle_id.as_str());
+                let authorized = self.grants.rebind.as_deref() == Some(handle_id.as_str());
                 let rebound = match self.sessions.rebind(
                     connection_id,
                     &handle_id,
                     &recovery_token,
                     authorized,
                 ) {
-                    Ok(rebound) => rebound,
+                    Ok(rebound) => {
+                        self.grants.rebind = None;
+                        rebound
+                    }
                     Err(error) => {
                         let (code, message) = session_error(error);
                         return fail(code, message);
                     }
                 };
-                self.revoke_connection(rebound.revoked_connection_id, "connection_revoked");
+                if rebound.revoked_connection_id != 0
+                    && rebound.revoked_connection_id != connection_id
+                {
+                    self.revoke_connection(rebound.revoked_connection_id, "connection_revoked");
+                }
                 if let Some(stream) = notify_stream {
                     self.connections.insert(
                         connection_id,
@@ -1346,7 +1392,7 @@ impl ServerState {
                         },
                     );
                 }
-                self.journal_best_effort(
+                self.queue_journal(
                     "session.rebound",
                     Some(&rebound.handle.id),
                     json!({
@@ -1382,11 +1428,13 @@ impl ServerState {
                         "connection does not hold the active session lease",
                     );
                 }
-                let grant = self.grants.end.take();
-                let authorized = grant.as_deref() == Some(target_id.as_str());
+                let authorized = self.grants.end.as_deref() == Some(target_id.as_str());
                 let ended: EndedSession =
                     match self.sessions.end(connection_id, &target_id, authorized) {
-                        Ok(ended) => ended,
+                        Ok(ended) => {
+                            self.grants.end = None;
+                            ended
+                        }
                         Err(error) => {
                             let (code, message) = session_error(error);
                             return fail(code, message);
@@ -1398,8 +1446,8 @@ impl ServerState {
                 self.cancel_pending_confirmation("session_ended");
                 self.release_connection_leases(connection_id);
                 self.connections.remove(&connection_id);
-                self.guard = SessionGuard::new(None, None, None);
-                self.journal_best_effort(
+                self.rebuild_guard(None);
+                self.queue_journal(
                     "session.ended",
                     Some(&ended.session_id),
                     json!({
@@ -1485,13 +1533,11 @@ impl ServerState {
                         "pending confirmation suspends all agent-requested injection",
                     );
                 }
-                if let Err((code, message)) = self.append_journal(
+                self.queue_journal(
                     "action.proposed",
                     Some(&session_id),
                     redacted_action(&action),
-                ) {
-                    return fail(code, message);
-                }
+                );
                 let snapshot = self
                     .sessions
                     .active_mut()
@@ -1522,7 +1568,7 @@ impl ServerState {
                         ("ask", ask_reason_name(reason).to_owned())
                     }
                 };
-                if let Err((code, message)) = self.append_journal(
+                self.queue_journal(
                     "policy.decision",
                     Some(&session_id),
                     json!({
@@ -1530,9 +1576,7 @@ impl ServerState {
                         "decision": decision_name,
                         "reason": reason_name,
                     }),
-                ) {
-                    return fail(code, message);
-                }
+                );
                 match decision {
                     skynet_protocol::PolicyDecision::Allow { reason } => {
                         let recorded = self
@@ -1600,6 +1644,18 @@ impl ServerState {
                 };
                 if let Err((code, message)) = self.verify_connection(connection_id, Some(handle)) {
                     return fail(code, message);
+                }
+                if self
+                    .outstanding_leases
+                    .get(&connection_id)
+                    .is_some_and(|leases| leases.len() >= MAX_OUTSTANDING_FRAME_LEASES)
+                {
+                    return fail(
+                        ErrorCode::BudgetExhausted,
+                        format!(
+                            "too many outstanding frame leases (limit {MAX_OUTSTANDING_FRAME_LEASES})"
+                        ),
+                    );
                 }
                 let Some(index) = self.pending_frames.iter().rposition(|lease| {
                     fresh_after_seq.is_none_or(|minimum| lease.seq() > minimum)
@@ -1730,20 +1786,57 @@ impl DaemonHandle {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
+    fn flush_journal_records(&self, records: Vec<PendingJournalRecord>) {
+        let _ = self.flush_journal_records_strict(records);
+    }
+
+    fn flush_journal_records_strict(
+        &self,
+        records: Vec<PendingJournalRecord>,
+    ) -> Result<(), (ErrorCode, String)> {
+        if records.is_empty() {
+            return Ok(());
+        }
+        let Some(journal) = &self.journal else {
+            return Ok(());
+        };
+        let mut guard = journal
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        for record in records {
+            guard
+                .append(&record.kind, record.session_id.as_deref(), record.data)
+                .map_err(|error| {
+                    (
+                        ErrorCode::Internal,
+                        format!(
+                            "journal append failed: {}",
+                            sanitize_message(&error.to_string())
+                        ),
+                    )
+                })?;
+        }
+        Ok(())
+    }
+
     pub fn pause(&self, reason: impl Into<String>) {
         let reason = reason.into();
         if let Some(executor) = &self.executor {
             executor.cancel_all();
         }
-        let mut state = self.lock_state_recover();
-        for token in state.context_cancels.values() {
-            token.cancel();
-        }
-        state.context_cancels.clear();
-        if state.paused.is_none() {
-            state.paused = Some(reason.clone());
-        }
-        state.cancel_pending_confirmation(&format!("paused:{reason}"));
+        let pending_journal = {
+            let mut state = self.lock_state_recover();
+            for token in state.context_cancels.values() {
+                token.cancel();
+            }
+            state.context_cancels.clear();
+            if state.paused.is_none() {
+                state.paused = Some(reason.clone());
+            }
+            state.cancel_pending_confirmation(&format!("paused:{reason}"));
+            state.take_pending_journal()
+        };
+        self.flush_journal_records(pending_journal);
     }
 
     pub fn notify_lock(&self, locked: bool) {
@@ -1752,6 +1845,46 @@ impl DaemonHandle {
 
     pub fn notify_suspend(&self) {
         self.lock_state_recover().guard.notify_suspend();
+    }
+
+    pub fn set_expected_vt(&self, vt: Option<u32>) {
+        let mut state = self.lock_state_recover();
+        state.expected_vt = vt;
+        if state.active_vt.is_none() {
+            state.active_vt = vt;
+        }
+        let session_id = state.active_session_id();
+        state.rebuild_guard(session_id);
+    }
+
+    pub fn set_active_vt(&self, vt: Option<u32>) {
+        let mut state = self.lock_state_recover();
+        state.active_vt = vt;
+        state.guard.set_active_vt(vt);
+    }
+
+    pub fn restore_expected_vt_active(&self) {
+        let mut state = self.lock_state_recover();
+        if let Some(vt) = state.expected_vt {
+            state.active_vt = Some(vt);
+            state.guard.set_active_vt(Some(vt));
+        }
+    }
+
+    pub fn set_expected_target(&self, target: Option<String>) {
+        let mut state = self.lock_state_recover();
+        state.expected_target = target;
+        let session_id = state.active_session_id();
+        state.rebuild_guard(session_id);
+    }
+
+    pub fn set_target_identity(&self, target: Option<String>) {
+        self.lock_state_recover().guard.set_target_identity(target);
+    }
+
+    pub fn with_guard_mut<R>(&self, f: impl FnOnce(&mut SessionGuard) -> R) -> R {
+        let mut state = self.lock_state_recover();
+        f(&mut state.guard)
     }
 
     pub fn resume(&self) -> bool {
@@ -1835,21 +1968,25 @@ impl DaemonHandle {
     }
 
     pub fn shutdown_all_connections(&self) {
-        let mut state = self.lock_state_recover();
-        for token in state.context_cancels.values() {
-            token.cancel();
-        }
-        state.context_cancels.clear();
-        if let Some(executor) = &state.executor {
-            executor.cancel_all();
-        }
-        state.cancel_pending_confirmation("daemon_stopped");
-        for stream in state.all_connections.values() {
-            let _ = stream.shutdown(Shutdown::Both);
-        }
-        for record in state.connections.values() {
-            let _ = record.notify.shutdown(Shutdown::Both);
-        }
+        let pending_journal = {
+            let mut state = self.lock_state_recover();
+            for token in state.context_cancels.values() {
+                token.cancel();
+            }
+            state.context_cancels.clear();
+            if let Some(executor) = &state.executor {
+                executor.cancel_all();
+            }
+            state.cancel_pending_confirmation("daemon_stopped");
+            for stream in state.all_connections.values() {
+                let _ = stream.shutdown(Shutdown::Both);
+            }
+            for record in state.connections.values() {
+                let _ = record.notify.shutdown(Shutdown::Both);
+            }
+            state.take_pending_journal()
+        };
+        self.flush_journal_records(pending_journal);
     }
 
     pub fn append_service_journal(
@@ -1947,6 +2084,9 @@ impl DaemonHandle {
 
     pub fn set_observation(&self, target: skynet_protocol::Target) {
         let mut state = self.state.lock().expect("server state lock");
+        state
+            .guard
+            .set_target_identity(Some(target_identity(&target)));
         state.observation = Some(skynet_protocol::ObservationState::new(target));
     }
 
@@ -1964,11 +2104,14 @@ impl DaemonHandle {
         &self,
         wait: Duration,
     ) -> Result<Option<ConfirmationOutcome>, ConfirmationError> {
-        let outcome = {
+        let (outcome, pending_journal) = {
             let mut state = self.state.lock().expect("server state lock");
-            state.pump_confirmation(wait)?
+            let result = state.pump_confirmation(wait);
+            let pending_journal = state.take_pending_journal();
+            (result, pending_journal)
         };
-        match outcome {
+        self.flush_journal_records(pending_journal);
+        match outcome? {
             PumpOutcome::Idle | PumpOutcome::Pending => Ok(None),
             PumpOutcome::Complete(outcome) => Ok(outcome),
             PumpOutcome::Execute { outcome, execution } => {
@@ -2213,6 +2356,9 @@ impl DaemonHandle {
                         err.0,
                         &err.1,
                     );
+                    let pending_journal = state.take_pending_journal();
+                    drop(state);
+                    self.flush_journal_records(pending_journal);
                     return RequestOutcome::Reply(Err(err));
                 }
                 if let Err((code, message)) =
@@ -2228,6 +2374,9 @@ impl DaemonHandle {
                         code,
                         &message,
                     );
+                    let pending_journal = state.take_pending_journal();
+                    drop(state);
+                    self.flush_journal_records(pending_journal);
                     return RequestOutcome::Reply(Err((code, message)));
                 }
                 let cancel = CancellationToken::new();
@@ -2264,7 +2413,7 @@ impl DaemonHandle {
             }
             return RequestOutcome::Reply(Ok((payload, None)));
         }
-        let (result, deferred_execution, deferred_confirmation) = {
+        let (result, deferred_execution, deferred_confirmation, pending_journal) = {
             let mut state = self.state.lock().expect("server state lock");
             let result = state.handle_request(connection_id, request, validated, notify_stream);
             if let Err((code, message)) = &result {
@@ -2283,48 +2432,72 @@ impl DaemonHandle {
                 result,
                 state.deferred_execution.take(),
                 state.deferred_confirmation.take(),
+                state.take_pending_journal(),
             )
         };
+        // Release the global state lock before journal disk I/O / fsync.
+        if request.op == Op::ActionPropose && result.is_ok() {
+            if let Err((code, message)) = self.flush_journal_records_strict(pending_journal) {
+                if deferred_confirmation.is_some() {
+                    let pending_journal = {
+                        let mut state = self.state.lock().expect("server state lock");
+                        state.confirmation_starting = false;
+                        let session_id = state.active_session_id();
+                        state.journal_error_best_effort(
+                            session_id.as_deref(),
+                            Some(request),
+                            code,
+                            &message,
+                        );
+                        state.take_pending_journal()
+                    };
+                    self.flush_journal_records(pending_journal);
+                }
+                return RequestOutcome::Reply(Err((code, message)));
+            }
+        } else {
+            self.flush_journal_records(pending_journal);
+        }
         if let Some(pending) = deferred_confirmation {
             // Spawn the overlay surface and await its Ready handshake outside the
             // server state lock so stop/pause, heartbeats, and frame capture keep moving.
             let spawned = spawn_confirmation(&pending.spec);
-            let mut state = self.state.lock().expect("server state lock");
-            state.confirmation_starting = false;
-            let outcome = match spawned {
-                Err(error) => Err((error.wire_code(), error.to_string())),
-                Ok(prepared) => {
-                    if state.paused.is_some()
-                        || state.active_session_id().as_deref() != Some(pending.session_id.as_str())
-                        || state
-                            .verify_connection(pending.connection_id, Some(&pending.session_id))
-                            .is_err()
-                        || state.confirmation.injection_suspended()
-                    {
-                        prepared.cancel();
-                        Err((
-                            ErrorCode::InjectionSuspended,
-                            "confirmation cancelled because session state changed during launch"
-                                .to_owned(),
-                        ))
-                    } else {
-                        match state.confirmation.install_prepared(prepared) {
-                            Err(error) => Err((error.wire_code(), error.to_string())),
-                            Ok(view) => {
-                                if let Err((code, message)) = state.append_journal(
-                                    "confirmation.requested",
-                                    Some(&pending.session_id),
-                                    json!({
-                                        "confirmation_id": view.confirmation_id,
-                                        "action_id": pending.proposal.id,
-                                        "observation_seq": view.observation_seq,
-                                        "expires_at": view.expires_at,
-                                        "reason": pending.reason_name,
-                                    }),
-                                ) {
-                                    state.cancel_pending_confirmation("journal_error");
-                                    Err((code, message))
-                                } else {
+            let (outcome, confirm_record, pending_journal) = {
+                let mut state = self.state.lock().expect("server state lock");
+                state.confirmation_starting = false;
+                let mut confirm_record = None;
+                let outcome = match spawned {
+                    Err(error) => Err((error.wire_code(), error.to_string())),
+                    Ok(prepared) => {
+                        if state.paused.is_some()
+                            || state.active_session_id().as_deref()
+                                != Some(pending.session_id.as_str())
+                            || state
+                                .verify_connection(pending.connection_id, Some(&pending.session_id))
+                                .is_err()
+                            || state.confirmation.injection_suspended()
+                        {
+                            prepared.cancel();
+                            Err((
+                                ErrorCode::InjectionSuspended,
+                                "confirmation cancelled because session state changed during launch"
+                                    .to_owned(),
+                            ))
+                        } else {
+                            match state.confirmation.install_prepared(prepared) {
+                                Err(error) => Err((error.wire_code(), error.to_string())),
+                                Ok(view) => {
+                                    confirm_record = Some(PendingJournalRecord {
+                                        kind: "confirmation.requested".to_owned(),
+                                        session_id: Some(pending.session_id.clone()),
+                                        data: json!({
+                                            "confirmation_id": view.confirmation_id,
+                                            "action_id": pending.proposal.id,
+                                            "observation_seq": view.observation_seq,
+                                            "expires_at": view.expires_at,
+                                            "reason": pending.reason_name,
+                                        }),
+                                    });
                                     state.pending_action = Some(PendingAction {
                                         view: view.clone(),
                                         proposal: pending.proposal,
@@ -2349,15 +2522,34 @@ impl DaemonHandle {
                             }
                         }
                     }
+                };
+                if let Err((code, message)) = &outcome {
+                    state.journal_error_best_effort(
+                        Some(pending.session_id.as_str()),
+                        Some(request),
+                        *code,
+                        message,
+                    );
                 }
+                (outcome, confirm_record, state.take_pending_journal())
             };
-            if let Err((code, message)) = &outcome {
-                state.journal_error_best_effort(
-                    Some(pending.session_id.as_str()),
-                    Some(request),
-                    *code,
-                    message,
-                );
+            self.flush_journal_records(pending_journal);
+            if let Some(record) = confirm_record
+                && let Err((code, message)) = self.flush_journal_records_strict(vec![record])
+            {
+                let rollback_journal = {
+                    let mut state = self.state.lock().expect("server state lock");
+                    state.cancel_pending_confirmation("journal_error");
+                    state.journal_error_best_effort(
+                        Some(pending.session_id.as_str()),
+                        Some(request),
+                        code,
+                        &message,
+                    );
+                    state.take_pending_journal()
+                };
+                self.flush_journal_records(rollback_journal);
+                return RequestOutcome::Reply(Err((code, message)));
             }
             return RequestOutcome::Reply(outcome);
         }
@@ -2371,8 +2563,12 @@ impl DaemonHandle {
         // Cancel in-flight input before waiting for the state lock so a
         // disconnect mid-drag releases immediately.
         self.cancel_connection_execution(connection_id);
-        let mut state = self.state.lock().expect("server state lock");
-        state.cleanup_connection(connection_id);
+        let pending_journal = {
+            let mut state = self.state.lock().expect("server state lock");
+            state.cleanup_connection(connection_id);
+            state.take_pending_journal()
+        };
+        self.flush_journal_records(pending_journal);
     }
 }
 

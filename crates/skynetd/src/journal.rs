@@ -363,7 +363,7 @@ impl DaemonJournal {
     /// record in the new boot epoch. It is never converted into a success.
     pub fn recover_unresolved_intents(&mut self) -> Result<Vec<JournalRecord>, JournalError> {
         let snapshot = self.records.clone();
-        let mut resolved_dispatches = std::collections::HashSet::<u64>::new();
+        let mut resolved_dispatches = std::collections::HashSet::<(String, u64)>::new();
         let mut resolved_keys =
             std::collections::HashSet::<(String, Option<String>, String)>::new();
         for record in &snapshot {
@@ -377,29 +377,21 @@ impl DaemonJournal {
             };
             match record.kind.as_str() {
                 "action.result" | "action.in_doubt" => {
-                    if let Some(dispatch_seq) =
-                        record.data.get("dispatch_seq").and_then(Value::as_u64)
-                    {
-                        resolved_dispatches.insert(dispatch_seq);
-                    }
-                    if record.kind == "action.in_doubt"
-                        && let Some(previous) = record
+                    let epoch = if record.kind == "action.in_doubt" {
+                        record
                             .data
                             .get("previous_boot_epoch")
                             .and_then(Value::as_str)
-                    {
-                        resolved_keys.insert((
-                            previous.to_owned(),
-                            record.session_id.clone(),
-                            action_id,
-                        ));
+                            .unwrap_or(record.daemon_boot_epoch.as_str())
                     } else {
-                        resolved_keys.insert((
-                            record.daemon_boot_epoch.clone(),
-                            record.session_id.clone(),
-                            action_id,
-                        ));
+                        record.daemon_boot_epoch.as_str()
+                    };
+                    if let Some(dispatch_seq) =
+                        record.data.get("dispatch_seq").and_then(Value::as_u64)
+                    {
+                        resolved_dispatches.insert((epoch.to_owned(), dispatch_seq));
                     }
+                    resolved_keys.insert((epoch.to_owned(), record.session_id.clone(), action_id));
                 }
                 _ => {}
             }
@@ -417,12 +409,13 @@ impl DaemonJournal {
             else {
                 continue;
             };
+            let dispatch_key = (record.daemon_boot_epoch.clone(), record.seq);
             let key = (
                 record.daemon_boot_epoch.clone(),
                 record.session_id.clone(),
                 action_id.clone(),
             );
-            if resolved_dispatches.contains(&record.seq) || resolved_keys.contains(&key) {
+            if resolved_dispatches.contains(&dispatch_key) || resolved_keys.contains(&key) {
                 continue;
             }
             let mut data = serde_json::Map::new();
@@ -449,7 +442,7 @@ impl DaemonJournal {
                 Value::Object(data),
             )?;
             resolved_keys.insert(key);
-            resolved_dispatches.insert(record.seq);
+            resolved_dispatches.insert(dispatch_key);
             recovered.push(appended);
         }
         Ok(recovered)
@@ -613,6 +606,53 @@ mod tests {
             let mut journal = DaemonJournal::open(&dir, 64 * 1024).expect("reopen 2");
             let recovered = journal.recover_unresolved_intents().expect("recover 2");
             assert!(recovered.is_empty(), "in_doubt recovery must be idempotent");
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cross_boot_seq_collision_does_not_mask_previous_boot_in_doubt() {
+        let dir = temp_dir("cross-boot-seq");
+        let dispatch_seq = {
+            let mut boot_a = DaemonJournal::open(&dir, 64 * 1024).expect("boot a");
+            let record = boot_a
+                .append(
+                    "action.dispatch",
+                    Some("sess_a"),
+                    json!({"action_id": "a1", "action": "click"}),
+                )
+                .expect("boot a dispatch");
+            record.seq
+        };
+        {
+            let mut boot_b = DaemonJournal::open(&dir, 64 * 1024).expect("boot b");
+            boot_b
+                .append(
+                    "action.result",
+                    Some("sess_b"),
+                    json!({"action_id": "b1", "dispatch_seq": dispatch_seq, "ok": true}),
+                )
+                .expect("boot b unrelated result with colliding seq");
+        }
+        {
+            let mut boot_c = DaemonJournal::open(&dir, 64 * 1024).expect("boot c");
+            let recovered = boot_c.recover_unresolved_intents().expect("recover boot c");
+            assert_eq!(
+                recovered.len(),
+                1,
+                "boot b result with seq {dispatch_seq} must not mask boot a crashed dispatch"
+            );
+            assert_eq!(recovered[0].kind, "action.in_doubt");
+            assert_eq!(recovered[0].data["action_id"], "a1");
+            assert_eq!(recovered[0].data["dispatch_seq"], dispatch_seq);
+        }
+        {
+            let mut boot_d = DaemonJournal::open(&dir, 64 * 1024).expect("boot d");
+            let recovered = boot_d.recover_unresolved_intents().expect("recover boot d");
+            assert!(
+                recovered.is_empty(),
+                "boot a in_doubt must stay idempotent on subsequent boot"
+            );
         }
         let _ = fs::remove_dir_all(&dir);
     }
