@@ -88,6 +88,11 @@ Implemented sanitized AT-SPI `filled: Option<bool>` (from `org.a11y.atspi.Text.C
    - **`t09-scroll`:** **`0/5`** (`step budget exhausted`, `calls=4–5`, `exec=9–10`, `6.4–8.4 s`) — *regression vs Jedi-3B `5/5`* (though a single trace run passed `scroll -2` → `click item-7`, `selected=item-7`).
    - **`t10-drag`:** **`0/5`** (`slider=50`; trace showed `mouse_move [516, 478]` → `left_click_drag [516, 478]`, 0-px drag onto AT-SPI slider center).
 4. **Status:** Do **not** swap `default_model` in `config/models.lock` yet (`t09`/`t10` regressed to `0/5`, and raw `LICENSE` 404 on `mPLUG/GUI-Owl-1.5-2B-Instruct` needs verification). Next candidate: test **E4b `GUI-Owl-1.5-4B-Instruct`** (`2.75 GiB` static, `48.2%` OSWorld-Verified) or check `slider` bounds projection + `t09` scroll batching.
+5. **Follow-up checks (2026-12-22):**
+   - **`jedi-3b-1080p` + `39cb150` fixes on `t07-draft`×5:** Stopped looping `Compose` (clicked `Compose` once on 5/5 runs, `calls=4–12`, `exec=2–10`) but still scored **`0/5`** (`stale_target` on 3/5, `Subject=''`).
+   - **Added generic slider track span `x=x1-x2` in `context.py`/`prompts.py`** (`sld|Slider:|516|478|x=40-992`) and fixed `t08` checker `--audit` flag.
+   - **`GUI-Owl-1.5-2B-Instruct` rerun:** **`t08-send-confirm` = `5/5` PASS** (`984–1732 ms`, `1` call, journal verified!); **`t09-scroll` = `0/5`** (trace showed `item-7` visible at `[500, 164]` while the 2B model verbatim echoed its previous `Action: Scroll down...` line 4×); **`t10-drag` = `0/5`** (`slider=50`; trace showed 2B echoed `Action: Move the mouse to the slider track area...` and dragged `516 → 516` even with `x=40-992`).
+   - **Confirmed `GUI-Owl-1.5-2B-Instruct` verified total: `14/25`** (`t06: 5/5`, `t07: 4/5`, `t08: 5/5`, `t09: 0/5`, `t10: 0/5`). Downloading **`GUI-Owl-1.5-4B-Instruct`** (`2.75 GiB` static `Q4_K_M` + `mmproj-Q8_0`, `48.2%` OSWorld-Verified) for **E4b**.
 
 ## Decision
 

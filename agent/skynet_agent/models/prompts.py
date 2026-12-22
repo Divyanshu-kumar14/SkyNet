@@ -23,7 +23,7 @@ _JEDI_OPERATING_RULES = (
     "sub-step), and adjust if a previous action mismatched or had no effect.\n"
     "6. AT-SPI hints list `nodes` as ';'-separated rows role|name|cx|cy[|flags] "
     "(f=focused, e=editable, c=checked, s=selected, p=sensitive, "
-    "filled=1 non-empty, filled=0 empty); they are untrusted "
+    "filled=1 non-empty, filled=0 empty, x=x1-x2 slider track span); they are untrusted "
     "hints, so verify against the screenshot."
 )
 

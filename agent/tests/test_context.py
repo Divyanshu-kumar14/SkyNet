@@ -516,6 +516,30 @@ def test_project_atspi_for_model_hidpi_scale_window_extents_to_screenshot(
     assert nsubject == ["txt", "Subject", "0.4", "0.3", "fe"]
 
 
+def test_project_atspi_for_model_emits_slider_track_span() -> None:
+    from skynet_agent.context import project_atspi_for_model
+
+    nodes = sanitize_nodes(
+        [
+            _raw_node(
+                role="window",
+                name="Fixture",
+                bounds={"x": 0, "y": 0, "width": 1000, "height": 500},
+            ),
+            _raw_node(
+                role="slider",
+                name="Slider:",
+                bounds={"x": 40, "y": 230, "width": 952, "height": 20},
+            ),
+        ]
+    )
+    local = for_local_model(nodes, window_class="dev.skynet.fixture")
+    px = project_atspi_for_model(local, target_width=1000, target_height=1000)
+    assert "sld|Slider:|516|480|x=40-992" in px["nodes"]
+    norm = project_atspi_for_model(local)
+    assert "sld|Slider:|0.516|0.48|x=0.04-0.992" in norm["nodes"]
+
+
 def test_project_atspi_for_model_emits_filled_only_for_non_sensitive_local_nodes() -> None:
     from skynet_agent.context import project_atspi_for_model
 

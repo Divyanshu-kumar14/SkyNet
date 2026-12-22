@@ -314,6 +314,7 @@ def project_atspi_for_model(
     for _, _, node, sensitive in selected:
         cx: int | float | None = None
         cy: int | float | None = None
+        span_flag: str | None = None
         if node.bounds is not None and win_size is not None:
             win_w, win_h = win_size
             x1 = max(0.0, min(1.0, node.bounds.x / win_w))
@@ -328,9 +329,13 @@ def project_atspi_for_model(
                 py2 = round(y2 * target_height)
                 cx = round((px1 + px2) / 2)
                 cy = round((py1 + py2) / 2)
+                if node.role == "slider":
+                    span_flag = f"x={px1}-{px2}"
             else:
                 cx = round((x1 + x2) / 2, 4)
                 cy = round((y1 + y2) / 2, 4)
+                if node.role == "slider":
+                    span_flag = f"x={round(x1, 4)}-{round(x2, 4)}"
         flags = "".join(
             letter
             for state, letter in (
@@ -346,6 +351,8 @@ def project_atspi_for_model(
         elif node.filled is not None:
             filled_flag = f"filled={1 if node.filled else 0}"
             flags = f"{flags},{filled_flag}" if flags else filled_flag
+        if span_flag is not None:
+            flags = f"{flags},{span_flag}" if flags else span_flag
         role = _ROLE_CODES.get(node.role, node.role)
         name = "" if sensitive else node.name
         cells = [
