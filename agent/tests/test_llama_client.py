@@ -1790,7 +1790,9 @@ async def test_jedi_propose_plan_maps_native_action_sequence() -> None:
         assert "exactly one computer_use tool call" not in system_text.lower()
         assert "output rules" not in user_text.lower()
         assert body["max_tokens"] <= MAX_OUTPUT_TOKENS
-        assert body["grammar"] == jedi_tool_call_grammar(plan=True, max_actions=8)
+        assert body["grammar"] == jedi_tool_call_grammar(
+        plan=True, max_actions=8, require_drag_start=True
+    )
         assert "response_format" not in body
 
 
@@ -2036,7 +2038,9 @@ async def test_jedi_propose_plan_grammar_bounds_max_actions() -> None:
         assert len(plan) == 1
         body = json.loads(server.requests[0]["body"])
         assert "tool-call{1,3}" in body["grammar"]
-        assert body["grammar"] == jedi_tool_call_grammar(plan=True, max_actions=3)
+        assert body["grammar"] == jedi_tool_call_grammar(
+            plan=True, max_actions=3, require_drag_start=True
+        )
 
 
 @pytest.mark.asyncio
@@ -2456,3 +2460,12 @@ async def test_gui_owl_action_line_is_parsed_and_replayed_with_grid_coords() -> 
     assert '"coordinate":[46,66]' in user2
     assert "jedi-uuid-noise" not in user2
     assert "Step 1: Click the Compose button." in user2
+
+
+def test_jedi_drag_prefix_includes_comma_and_can_require_start() -> None:
+    from skynet_agent.models.gbnf import jedi_tool_call_grammar
+
+    grammar = jedi_tool_call_grammar(plan=True, max_actions=6, require_drag_start=True)
+    drag_line = next(line for line in grammar.splitlines() if line.startswith("drag-args ::= "))
+    assert 'drag-prefix ws "," ws' in drag_line
+    assert ")?" not in drag_line

@@ -48,10 +48,15 @@ def _json_string(value: str) -> str:
     return _literal(json.dumps(value, ensure_ascii=False))
 
 
-def _jedi_rules(*, plan: bool, max_actions: int, allow_action_line: bool = False) -> dict[str, str]:
+def _jedi_rules(
+    *,
+    plan: bool,
+    max_actions: int,
+    allow_action_line: bool = False,
+    require_drag_start: bool = False,
+) -> dict[str, str]:
     call_expr = f"tool-call{{1,{max_actions}}}" if plan else "tool-call"
     root = f"action-line {call_expr}" if allow_action_line else call_expr
-    drag_start = "drag-prefix? " if plan else "drag-prefix "
     lbrace = _literal("{")
     rbrace = _literal("}")
     lbracket = _literal("[")
@@ -59,6 +64,11 @@ def _jedi_rules(*, plan: bool, max_actions: int, allow_action_line: bool = False
     comma = _literal(",")
     colon = _literal(":")
     ws = "ws"
+    drag_start = (
+        f"( drag-prefix {ws} {comma} {ws} )"
+        if (not plan or require_drag_start)
+        else f"( drag-prefix {ws} {comma} {ws} )?"
+    )
 
     def member(name: str, value_expr: str) -> str:
         return f"{_json_string(name)} {ws} {colon} {ws} {value_expr}"
@@ -156,6 +166,7 @@ def jedi_tool_call_grammar(
     plan: bool = False,
     max_actions: int = 1,
     allow_action_line: bool = False,
+    require_drag_start: bool = False,
 ) -> str:
     """Build compact GBNF for Jedi `<tool_call>` payloads.
 
@@ -166,7 +177,12 @@ def jedi_tool_call_grammar(
 
     if type(max_actions) is not int or not 1 <= max_actions <= _MAX_PLAN_ACTIONS:
         raise ValueError(f"max_actions must be between 1 and {_MAX_PLAN_ACTIONS}")
-    rules = _jedi_rules(plan=plan, max_actions=max_actions, allow_action_line=allow_action_line)
+    rules = _jedi_rules(
+        plan=plan,
+        max_actions=max_actions,
+        allow_action_line=allow_action_line,
+        require_drag_start=require_drag_start,
+    )
     return "".join(f"{name} ::= {body}\n" for name, body in rules.items())
 
 

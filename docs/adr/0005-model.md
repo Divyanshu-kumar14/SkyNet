@@ -94,6 +94,21 @@ Implemented sanitized AT-SPI `filled: Option<bool>` (from `org.a11y.atspi.Text.C
    - **`GUI-Owl-1.5-2B-Instruct` rerun:** **`t08-send-confirm` = `5/5` PASS** (`984–1732 ms`, `1` call, journal verified!); **`t09-scroll` = `0/5`** (trace showed `item-7` visible at `[500, 164]` while the 2B model verbatim echoed its previous `Action: Scroll down...` line 4×); **`t10-drag` = `0/5`** (`slider=50`; trace showed 2B echoed `Action: Move the mouse to the slider track area...` and dragged `516 → 516` even with `x=40-992`).
    - **Confirmed `GUI-Owl-1.5-2B-Instruct` verified total: `14/25`** (`t06: 5/5`, `t07: 4/5`, `t08: 5/5`, `t09: 0/5`, `t10: 0/5`). Downloading **`GUI-Owl-1.5-4B-Instruct`** (`2.75 GiB` static `Q4_K_M` + `mmproj-Q8_0`, `48.2%` OSWorld-Verified) for **E4b**.
 
+### E4b Live `GUI-Owl-1.5-4B-Instruct` Results & `drag-prefix` GBNF Bug (2026-12-22)
+
+1. **Runtime & VRAM:** `GUI-Owl-1.5-4B-Instruct` (`Q4_K_M` + `mmproj-Q8_0`, `ctx=8192`, `image_max_tokens=704`) loaded in **`4326 MiB / 6144 MiB`** (`1500 MiB` free), SHA-256 verified against `mradermacher/GUI-Owl-1.5-4B-Instruct-GGUF@f77e8a457158e773d9f3135ff0cac5811878d3b7`.
+2. **Real GBNF bug found & fixed (`gbnf.py`, `llama.py`):**
+   - `drag-prefix` in `jedi_tool_call_grammar` was missing the `,` separator before `"coordinate"`, causing any `left_click_drag` with `start_coordinate` to emit invalid JSON (`Expecting ',' delimiter: char 98`).
+   - Also added `require_drag_start=True` when no prior pointer exists in `plan_mode`, fixing `4/5` `t10-drag` failures (`left_click_drag requires start_coordinate or prior pointer position`).
+3. **Full 25-run live suite (`e4b_gui_owl_4b_suite.log` + `e4b_t10_drag_fix3.log`):**
+   - **`t06-compose`:** **`5/5`** (`1580–2715 ms`, `1` call, `model_ms=1151–2310 ms`)
+   - **`t07-draft`:** **`4/5`** (`8545–9842 ms`, `5` calls, `model_ms=1363–1773 ms`; run 3 typed `Subject='Quarterly update'` then hit `stale_target`)
+   - **`t08-send-confirm`:** **`5/5`** (`1450–2123 ms`, `1` call, `--audit journal.jsonl` verified)
+   - **`t09-scroll`:** **`5/5`** (`4862–8335 ms`, `2–3` calls, `selected='item-7'`)
+   - **`t10-drag`:** **`0/5`** (after GBNF fix, all 5/5 runs dragged smoothly to `slider=62` on step 1 then drifted `62 → 61 → 60 → 59 → 58`; trace showed `[500, 478] → [625, 478]`, missing `70 ± 3` by `~8%`)
+   - **Verified total: `19/25` (`76%`, and `19/20 = 95%` on `t06–t09`).**
+4. **Honest next decision:** `GUI-Owl-1.5-4B-Instruct` dominates `jedi-3b-1080p` (`0/5` on `t07`), `qwen3-vl-4b-instruct` (`0/5` on `t07`), and `GUI-Owl-1.5-2B-Instruct` (`14/25`, `0/5` on `t09`). Before swapping `default_model` in `config/models.lock`: (a) verify raw `LICENSE` file text (HF API reports `mit`, raw `LICENSE` returned 404 on 2B repo), (b) run `t10-drag` comparison + grounding 100-screenshot check (confirm `mmproj-Q8_0` doesn't regress grounding below `0.80/0.92`), and (c) run 30-min VRAM soak at `4326 MiB`.
+
 ## Decision
 
 1. **Retain `jedi-3b-1080p` (`image_max_tokens: 704`)** as the single local baseline VLM. Do not switch to `qwen3-vl-4b-instruct` until a fresh post-GBNF paired run demonstrates non-inferiority/superiority.

@@ -879,6 +879,7 @@ class VLMClient:
                         plan=plan_mode,
                         max_actions=max_actions if plan_mode else 1,
                         allow_action_line=is_owl,
+                        require_drag_start=self._remembered_jedi_pointer(target) is None,
                     ),
                 },
                 jedi_target=target,
