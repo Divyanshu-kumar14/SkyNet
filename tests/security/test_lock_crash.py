@@ -89,12 +89,17 @@ def test_systemd_analyze_verify_reports_no_syntax_errors() -> None:
         check=False,
     )
     # Uninstalled ExecStart binaries are expected in a source checkout; reject
-    # any real unit-syntax or unknown-directive diagnostics.
+    # any real unit-syntax or unknown-directive diagnostics. systemd-analyze
+    # may also warn about dependency units installed on the host (for example,
+    # distribution units with deprecated options), so ignore diagnostics that
+    # do not refer to the repository's units.
     noise = "is not executable: No such file or directory"
+    units = (SKYN_UNIT, AGENT_UNIT, LLAMA_UNIT)
+    prefixes = (*map(str, units), *(f"{path.name}:" for path in units))
     real_lines = [
         line.strip()
         for line in (proc.stdout + "\n" + proc.stderr).splitlines()
-        if line.strip() and noise not in line
+        if line.strip() and noise not in line and line.strip().startswith(prefixes)
     ]
     assert not real_lines, f"unexpected systemd-analyze errors: {real_lines}"
 

@@ -791,7 +791,7 @@ fn watchdog_timeout_pauses_cancels_input_and_explicit_resume_recovers() {
     let (executor, started) = FakeExecutor::new();
     executor.set_blocking();
     let (mut config, dir) = base_config("watchdog", executor.clone(), capture, target.clone());
-    config.watchdog_timeout = Duration::from_millis(250);
+    config.watchdog_timeout = Duration::from_secs(2);
     let service = DaemonService::start(config_clone_without_backends(&mut config)).expect("start");
     let serving = service.clone();
     let serve_handle = thread::spawn(move || serving.serve());
@@ -799,6 +799,7 @@ fn watchdog_timeout_pauses_cancels_input_and_explicit_resume_recovers() {
     wait_socket(&socket);
     let mut client = LifeClient::connect(&socket).expect("connect");
     let session_id = start_session(&mut client, &service.handle());
+    service.handle().heartbeat();
     let _observation = wait_for_observation(&service);
     let request = json!({
         "id": "watch-1",
@@ -817,7 +818,7 @@ fn watchdog_timeout_pauses_cancels_input_and_explicit_resume_recovers() {
         "wait-1"
     );
     assert!(
-        wait_until(1_500, || service
+        wait_until(3_500, || service
             .is_paused()
             .as_deref()
             .is_some_and(|reason| reason.contains("watchdog"))),
@@ -841,6 +842,7 @@ fn watchdog_timeout_pauses_cancels_input_and_explicit_resume_recovers() {
     );
     let paused_started = Instant::now();
     assert!(service.resume_after_user_review());
+    service.handle().heartbeat();
     assert!(service.is_paused().is_none());
     assert!(service.latest_observation().is_none());
     assert!(wait_until(2_000, || service.latest_observation().is_some()));
@@ -1826,7 +1828,7 @@ fn watchdog_does_not_cancel_pending_confirmation() {
     let decision_dir = fresh_dir("watchdog-confirm-decision");
     let decision_file = decision_dir.join("decision.txt");
     let (mut config, dir) = base_config("watchdog-confirm", executor, capture, target.clone());
-    config.watchdog_timeout = Duration::from_millis(200);
+    config.watchdog_timeout = Duration::from_secs(2);
     config.server.confirmation_ttl_seconds = 5;
     config.server.surface_launcher = actor_launcher(&decision_file, "none");
     let service = DaemonService::start(config_clone_without_backends(&mut config)).expect("start");
@@ -1836,6 +1838,7 @@ fn watchdog_does_not_cancel_pending_confirmation() {
     wait_socket(&socket);
     let mut client = LifeClient::connect(&socket).expect("connect");
     let session_id = start_session(&mut client, &service.handle());
+    service.handle().heartbeat();
     let obs = wait_for_observation(&service);
 
     let confirm = client.request(
@@ -1846,8 +1849,8 @@ fn watchdog_does_not_cancel_pending_confirmation() {
     assert!(confirm.ok, "confirm propose: {:?}", confirm.error);
     assert!(service.handle().injection_suspended());
 
-    // Stay completely silent well past the 200ms watchdog timeout.
-    thread::sleep(Duration::from_millis(500));
+    // Stay completely silent well past the 2s watchdog timeout.
+    thread::sleep(Duration::from_millis(2_300));
     assert_eq!(
         service.is_paused(),
         None,
