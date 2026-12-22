@@ -2089,6 +2089,81 @@ def test_history_entry_includes_spatial_coords_and_redacts_typed_text() -> None:
     assert "Quarterly secret" not in str(type_entry)
 
 
+def test_caret_reject_reason_reports_specific_branch() -> None:
+    base_pil = Image.new("RGB", (200, 100), (255, 255, 255))
+    base_img = ImageBuffer.from_rgb(base_pil.tobytes(), base_pil.width, base_pil.height)
+    big_img = Image.new("RGB", (200, 100), (255, 255, 255))
+    for x in range(10, 40):
+        for y in range(10, 40):
+            big_img.putpixel((x, y), (0, 0, 0))
+    big_buf = ImageBuffer.from_rgb(big_img.tobytes(), big_img.width, big_img.height)
+    p1 = packet(seq=1, instruction="type", image=base_img)
+    p2 = packet(seq=2, instruction="type", image=big_buf)
+    prop = click(seq=1)
+    assert VisualLoop._caret_only_reject_reason(p1, p2, prop) == "diff_too_large"
+
+    small_img = Image.new("RGB", (200, 100), (255, 255, 255))
+    for y in range(20, 32):
+        small_img.putpixel((50, y), (0, 0, 0))
+    small_buf = ImageBuffer.from_rgb(small_img.tobytes(), small_img.width, small_img.height)
+    p3 = packet(seq=3, instruction="type", image=small_buf)
+    assert VisualLoop._caret_only_reject_reason(p1, p3, prop) == "atspi_empty"
+
+
+def test_loop_marks_no_state_change_and_breaks_after_three_identical_repeats() -> None:
+    static_pil = Image.new("RGB", (200, 100), (255, 255, 255))
+    static_img = ImageBuffer.from_rgb(static_pil.tobytes(), static_pil.width, static_pil.height)
+    packets = [packet(seq=i, instruction="open Compose", image=static_img) for i in range(1, 10)]
+    observer = FakeObserver(packets)
+    observer.state = {"compose_open": False}
+    model_calls_seen: list[dict[str, Any]] = []
+    latest_seq = [1]
+
+    class MatchingSeqModel:
+        async def propose(
+            self,
+            observation: dict[str, Any],
+            instruction: str,
+            history: list[dict[str, Any]],
+            schema: dict[str, Any],
+            *,
+            cancel: Any = None,
+        ) -> ActionProposal:
+            model_calls_seen.append({"observation": observation, "history": history})
+            seq = int(observation["typed_target"]["observation_seq"])
+            latest_seq[0] = seq
+            return click(seq=seq)
+
+    class MatchingSeqDaemon(FakeDaemon):
+        def get_context(self) -> dict[str, Any]:
+            cur_seq = latest_seq[0]
+            return {
+                "active": {"address": "0xabc", "class": "fixture-gui", "title": "Fixture browser"},
+                "observation": {"target": target(cur_seq).model_dump(), "seq": cur_seq},
+            }
+
+    model = MatchingSeqModel()
+    daemon = MatchingSeqDaemon(decision="allow")
+    loop = VisualLoop(
+        observer=observer,
+        model=model,
+        daemon=daemon,
+        max_steps=8,
+        max_retries=5,
+        fixture_state_provider=observer.fixture_state,
+    )
+    result = loop.run_instruction(
+        "open Compose",
+        expects=(FixtureState({"compose_open": True}),),
+    )
+    assert result.ok is False
+    assert "repeated_no_state_change" in (result.error or "")
+    assert result.executed_actions == 3
+    assert any(
+        entry.get("status_hint") == "no_state_change" for entry in model_calls_seen[-1]["history"]
+    )
+
+
 def browser_scroll_screen() -> dict[str, Any]:
     nodes: list[dict[str, Any]] = [
         {

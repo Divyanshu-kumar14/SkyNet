@@ -153,6 +153,7 @@ class VisualLoop:
         self._decider = ModelDecider(model)
         self.model_calls = 0
         self._action_seq = 0
+        self._last_caret_reject: str | None = None
 
     @property
     def decider(self) -> ModelDecider:
@@ -344,36 +345,36 @@ class VisualLoop:
         return None
 
     @classmethod
-    def _caret_only_change_allowed(
+    def _caret_only_reject_reason(
         cls,
         packet: ObservationPacket,
         fresh_observation: ObservationPacket,
         proposal: ActionProposal,
-    ) -> bool:
-        """Return True only for a tiny caret blink inside the focused editable node."""
+    ) -> str | None:
+        """Return None only for a tiny caret blink inside the focused editable node."""
 
         if not cls._same_target_identity(packet.target, fresh_observation.target):
-            return False
+            return "target_identity_changed"
         diff = cls._image_diff_summary(packet.image, fresh_observation.image)
         if diff is None:
-            return False
+            return "diff_unavailable"
         (image_width, image_height), summary = diff
         bbox = summary.get("bbox")
         changed_px = summary.get("changed_px")
         if not isinstance(bbox, tuple) or len(bbox) != 4:
-            return False
+            return "invalid_bbox"
         if type(changed_px) is not int or changed_px <= 0:
-            return False
+            return "zero_changed_px"
         x1, y1, x2, y2 = bbox
         if x2 - x1 > 4 or y2 - y1 > 40 or changed_px > 160:
-            return False
+            return "diff_too_large"
 
         nodes = cls._atspi_nodes(fresh_observation)
         if not nodes:
-            return False
+            return "atspi_empty"
         win_size = cls._atspi_window_size(nodes, fresh_observation.untrusted_screen)
         if win_size is None or image_width <= 0 or image_height <= 0:
-            return False
+            return "window_size_missing"
         win_w, win_h = win_size
         focused_rects: list[tuple[int, int, int, int]] = []
         for node in nodes:
@@ -394,32 +395,43 @@ class VisualLoop:
                 )
             )
         if not focused_rects:
-            return False
+            return "missing_focused_node"
         if not any(
             rx1 <= x1 and ry1 <= y1 and x2 <= rx2 and y2 <= ry2
             for rx1, ry1, rx2, ry2 in focused_rects
         ):
-            return False
+            return "outside_focused_rect"
         if proposal.action in _SPATIAL_PLAN_ACTIONS:
             points: tuple[tuple[float, float], ...]
             if proposal.action == "drag":
                 if proposal.from_ is None or proposal.to is None:
-                    return False
+                    return "drag_coords_missing"
                 points = (
                     (proposal.from_.x, proposal.from_.y),
                     (proposal.to.x, proposal.to.y),
                 )
             else:
                 if proposal.x is None or proposal.y is None:
-                    return False
+                    return "spatial_coords_missing"
                 points = ((proposal.x, proposal.y),)
             for norm_x, norm_y in points:
                 point_x = norm_x * image_width
                 point_y = norm_y * image_height
                 for rx1, ry1, rx2, ry2 in focused_rects:
                     if rx1 <= point_x <= rx2 and ry1 <= point_y <= ry2:
-                        return False
-        return True
+                        return "click_inside_focused_field"
+        return None
+
+    @classmethod
+    def _caret_only_change_allowed(
+        cls,
+        packet: ObservationPacket,
+        fresh_observation: ObservationPacket,
+        proposal: ActionProposal,
+    ) -> bool:
+        """Return True only for a tiny caret blink inside the focused editable node."""
+
+        return cls._caret_only_reject_reason(packet, fresh_observation, proposal) is None
 
     @staticmethod
     def _same_target_identity(first: Target, second: Target) -> bool:
@@ -486,11 +498,13 @@ class VisualLoop:
             ):
                 self._release(fresh_observation)
                 return None
-            if not self._images_safely_unchanged(
-                packet.image, fresh_observation.image
-            ) and not self._caret_only_change_allowed(packet, fresh_observation, proposal):
-                self._release(fresh_observation)
-                return None
+            if not self._images_safely_unchanged(packet.image, fresh_observation.image):
+                caret_reject = self._caret_only_reject_reason(packet, fresh_observation, proposal)
+                if caret_reject is not None:
+                    self._last_caret_reject = caret_reject
+                    self._release(fresh_observation)
+                    return None
+                self._last_caret_reject = None
             try:
                 latest_context = probe()
                 latest_target = extract_observation_target(latest_context)
@@ -849,6 +863,8 @@ class VisualLoop:
         route_kind = "visual"
         baseline_seeded = False
         prior_satisfied: set[str] = set()
+        last_no_change_sig: tuple[str, float | None, float | None] | None = None
+        repeat_no_change_count = 0
 
         for step in range(self._max_steps):
             attempt = error_retries
@@ -990,11 +1006,15 @@ class VisualLoop:
             if not plan:
                 try:
                     model_calls += 1
+                    t_model_start = time.monotonic()
                     decisions, decision_meta = self._model_plan(
                         packet,
                         instruction=instruction,
                         history=history,
                         attempt=attempt,
+                    )
+                    decision_meta["model_ms"] = round(
+                        (time.monotonic() - t_model_start) * 1000.0, 3
                     )
                     plan = [decision.proposal for decision in decisions]
                 except ModelDecisionCancelled, ModelCancelledError:
@@ -1120,6 +1140,7 @@ class VisualLoop:
                         latency_ms=self._elapsed_ms(started),
                     )
                 probe = self._pre_dispatch_probe or self._daemon.get_context
+                t_reval_start = time.monotonic()
                 try:
                     packet, proposal = self._revalidate_before_dispatch(
                         packet,
@@ -1127,7 +1148,17 @@ class VisualLoop:
                         probe,
                         decision_meta,
                     )
+                    decision_meta["reval_ms"] = round(
+                        (time.monotonic() - t_reval_start) * 1000.0, 3
+                    )
+                    if self._last_caret_reject is not None:
+                        decision_meta["caret_reject"] = self._last_caret_reject
                 except StaleObservationError as exc:
+                    decision_meta["reval_ms"] = round(
+                        (time.monotonic() - t_reval_start) * 1000.0, 3
+                    )
+                    if self._last_caret_reject is not None:
+                        decision_meta["caret_reject"] = self._last_caret_reject
                     same_identity = self._same_target_identity(proposal.target, packet.target)
                     can_retry = (
                         same_identity
@@ -1560,8 +1591,45 @@ class VisualLoop:
                         verification.reason,
                     )
                 )
+                repeat_sig = (
+                    proposal.action,
+                    round(proposal.x, 3) if isinstance(proposal.x, (int, float)) else None,
+                    round(proposal.y, 3) if isinstance(proposal.y, (int, float)) else None,
+                )
+                if made_progress:
+                    last_no_change_sig = None
+                    repeat_no_change_count = 0
+                else:
+                    history[-1]["status_hint"] = "no_state_change"
+                    if repeat_sig == last_no_change_sig:
+                        repeat_no_change_count += 1
+                    else:
+                        last_no_change_sig = repeat_sig
+                        repeat_no_change_count = 1
                 self._release(packet)
                 packet = fresh_observation
+                if repeat_no_change_count >= 3 and not isinstance(verification, Verified):
+                    self._release(packet)
+                    self._call_state("idle")
+                    return LoopResult(
+                        ok=False,
+                        state="idle",
+                        model_calls=model_calls,
+                        executed_actions=executed_actions,
+                        retries=max(0, attempt),
+                        route_kind=route_kind,
+                        error="ask_user: repeated_no_state_change",
+                        verification="mismatch",
+                        needs_user=True,
+                        ask_user=True,
+                        approvals=approvals,
+                        latency_ms=self._elapsed_ms(started),
+                        details={
+                            "daemon": result_map,
+                            "model": decision_meta,
+                            "repeat_no_change_count": repeat_no_change_count,
+                        },
+                    )
                 if isinstance(verification, Verified):
                     self._release(packet)
                     self._call_state("idle")

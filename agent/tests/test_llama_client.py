@@ -2305,3 +2305,73 @@ def test_jedi_tool_descriptions_match_parser_properties() -> None:
     assert params["required"] == ["action"]
     for action_name in props["action"]["enum"]:
         assert f"`{action_name}`" in props["action"]["description"]
+
+
+@pytest.mark.asyncio
+async def test_qwen_puts_image_before_text_sets_cache_prompt_and_focus_rule() -> None:
+    async def handler(
+        _method: str, _path: str, _headers: dict[str, str], _body: bytes
+    ) -> HandlerResult:
+        return 200, _chat_completion(json.dumps(_proposal_payload()))
+
+    async with AsyncUnixHTTPServer(handler) as server:
+        client = VLMClient(
+            server.path,
+            model="Qwen3-VL-4B-Instruct",
+            prompt_convention="qwen3-vl",
+            timeout=5.0,
+        )
+        await client.propose(
+            observation={"image": _png_bytes(64, 64), "mime_type": "image/png"},
+            instruction="type body text",
+            history=[],
+            schema=SCHEMA,
+        )
+        body = json.loads(server.requests[0]["body"])
+        assert body["cache_prompt"] is True
+        user_content = body["messages"][1]["content"]
+        assert user_content[0]["type"] == "image_url"
+        assert user_content[1]["type"] == "text"
+        system_prompt = body["messages"][0]["content"]
+        assert "f=focused" in system_prompt
+        assert "click" in system_prompt.lower()
+
+
+@pytest.mark.asyncio
+async def test_jedi_plan_prompt_interpolates_max_actions_and_filters_status_hint() -> None:
+    async def handler(
+        _method: str, _path: str, _headers: dict[str, str], _body: bytes
+    ) -> HandlerResult:
+        return 200, _chat_completion(_jedi_tool_call("left_click", (28, 28)))
+
+    async with AsyncUnixHTTPServer(handler) as server:
+        client = VLMClient(server.path, timeout=5.0)
+        await client.propose_plan(
+            observation=_jedi_observation(image=_png_bytes(112, 112)),
+            instruction="click",
+            history=[
+                {
+                    "action": {"id": "a1", "action": "click", "target_seq": 1, "effect": "unknown"},
+                    "result": {"decision": "confirm", "executed": True},
+                    "verification": "mismatch",
+                    "status_hint": "no_state_change",
+                    "reason": "SECRET LEAK MUST BE DROPPED",
+                },
+                {
+                    "action": {"id": "a2", "action": "click", "target_seq": 2, "effect": "unknown"},
+                    "result": {"decision": "confirm", "executed": True},
+                    "verification": "mismatch",
+                    "status_hint": "arbitrary_untrusted_text",
+                },
+            ],
+            schema=SCHEMA,
+            max_actions=3,
+        )
+        body = json.loads(server.requests[0]["body"])
+        assert body["cache_prompt"] is True
+        system_prompt = body["messages"][0]["content"]
+        assert "1 to 3" in system_prompt
+        user_text = body["messages"][1]["content"][1]["text"]
+        assert '"status_hint":"no_state_change"' in user_text
+        assert "arbitrary_untrusted_text" not in user_text
+        assert "SECRET LEAK MUST BE DROPPED" not in user_text

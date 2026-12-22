@@ -722,13 +722,14 @@ class VLMClient:
                     if isinstance(action, dict)
                     else action
                 )
-                model_history.append(
-                    {
-                        "action": compact_action,
-                        "result": entry.get("result"),
-                        "verification": entry.get("verification"),
-                    }
-                )
+                entry_out: dict[str, Any] = {
+                    "action": compact_action,
+                    "result": entry.get("result"),
+                    "verification": entry.get("verification"),
+                }
+                if entry.get("status_hint") in {"no_state_change", "focus_unchanged"}:
+                    entry_out["status_hint"] = entry["status_hint"]
+                model_history.append(entry_out)
             else:
                 model_history.append(entry)
         history_json = _serialize_bounded(
@@ -798,6 +799,7 @@ class VLMClient:
                     "temperature": 0,
                     "max_tokens": self._max_output_tokens,
                     "stream": False,
+                    "cache_prompt": True,
                     "grammar": jedi_tool_call_grammar(
                         plan=plan_mode,
                         max_actions=max_actions if plan_mode else 1,
@@ -846,17 +848,18 @@ class VLMClient:
                     {
                         "role": "user",
                         "content": [
-                            {"type": "text", "text": user_text},
                             {
                                 "type": "image_url",
                                 "image_url": {"url": f"data:{mime_type};base64,{encoded_image}"},
                             },
+                            {"type": "text", "text": user_text},
                         ],
                     },
                 ],
                 "temperature": 0,
                 "max_tokens": self._max_output_tokens,
                 "stream": False,
+                "cache_prompt": True,
                 "grammar": grammar,
             },
         )
