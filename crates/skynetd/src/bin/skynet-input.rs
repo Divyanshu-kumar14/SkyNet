@@ -17,7 +17,6 @@
 
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
-use std::os::unix::fs::{FileTypeExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
 use std::process::ExitCode;
@@ -34,7 +33,10 @@ use skynetd::coordinates::CurrentTarget;
 use skynetd::input::{
     CancellationToken, InputBackend, InputError, Keymap, NativeAction, NativeInput, ReleasedInput,
 };
-use skynetd::stop::{StopSource, StopSubscription, unix_now_ns};
+use skynetd::stop::{
+    MAX_CONTROL_LINE_BYTES, StopSource, StopSubscription, bind_private_unix_listener,
+    check_peer_uid, effective_uid, read_bounded_line, unix_now_ns,
+};
 
 #[derive(Debug, Deserialize)]
 struct GeometryJson {
@@ -689,37 +691,7 @@ struct ActiveAction {
 }
 
 fn bind_supervisor_listener(path: &Path) -> Result<UnixListener, InputError> {
-    if let Some(parent) = path.parent()
-        && !parent.as_os_str().is_empty()
-        && !parent.exists()
-    {
-        fs::create_dir_all(parent).map_err(|error| InputError::Io(error.to_string()))?;
-        fs::set_permissions(parent, fs::Permissions::from_mode(0o700))
-            .map_err(|error| InputError::Io(error.to_string()))?;
-    }
-    if let Ok(metadata) = fs::symlink_metadata(path) {
-        if !metadata.file_type().is_socket() {
-            return Err(InputError::Io(format!(
-                "supervisor socket path {} exists and is not a socket",
-                path.display()
-            )));
-        }
-        match UnixStream::connect(path) {
-            Ok(_) => {
-                return Err(InputError::Io(format!(
-                    "supervisor socket {} is already served",
-                    path.display()
-                )));
-            }
-            Err(_) => {
-                fs::remove_file(path).map_err(|error| InputError::Io(error.to_string()))?;
-            }
-        }
-    }
-    let listener = UnixListener::bind(path).map_err(|error| InputError::Io(error.to_string()))?;
-    fs::set_permissions(path, fs::Permissions::from_mode(0o600))
-        .map_err(|error| InputError::Io(error.to_string()))?;
-    Ok(listener)
+    bind_private_unix_listener(path).map_err(|error| InputError::Io(error.to_string()))
 }
 
 fn append_event_log(path: &Option<String>, value: &Value) {
@@ -837,6 +809,14 @@ fn run_supervisor(options: Options) -> Result<Value, RunFailure> {
         let (mut stream, _address) = listener
             .accept()
             .map_err(|error| RunFailure::early(started, InputError::Io(error.to_string())))?;
+        if let Err(error) = check_peer_uid(&stream, effective_uid()) {
+            let _ = write_supervisor_line(
+                &mut stream,
+                &json!({"ok": false, "code": "unauthorized_peer", "error": error.to_string()}),
+            );
+            continue;
+        }
+        let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
         let mut reader = match stream.try_clone() {
             Ok(clone) => BufReader::new(clone),
             Err(error) => {
@@ -847,21 +827,20 @@ fn run_supervisor(options: Options) -> Result<Value, RunFailure> {
                 continue;
             }
         };
-        let mut line = String::new();
-        let read = match reader.read_line(&mut line) {
-            Ok(read) => read,
+        let line = match read_bounded_line(&mut reader, MAX_CONTROL_LINE_BYTES) {
+            Ok(Some(line)) => line,
+            Ok(None) => continue,
             Err(error) => {
                 let _ = write_supervisor_line(
                     &mut stream,
-                    &json!({"ok": false, "code": "io_error", "error": error.to_string()}),
+                    &json!({"ok": false, "code": "invalid_action", "error": error.to_string()}),
                 );
                 continue;
             }
         };
         drop(reader);
-        if read == 0 {
-            continue;
-        }
+        // Clear read timeout before spawning the blocking EOF watcher thread.
+        let _ = stream.set_read_timeout(None);
         sequence += 1;
         let request_started = Instant::now();
         let request: SupervisorRequest = match serde_json::from_str(line.trim()) {

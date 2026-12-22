@@ -1,11 +1,11 @@
 //! `skynetd` entry point: native-only daemon lifecycle, systemd notification,
 //! explicit user control socket, and thin control CLI.
 
+use std::collections::HashMap;
 use std::fs;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::os::fd::AsFd;
 use std::os::linux::net::SocketAddrExt;
-use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, PermissionsExt};
 use std::os::unix::net::{UnixDatagram, UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -19,15 +19,19 @@ use rustix::net::sockopt::socket_peercred;
 use serde_json::{Value, json};
 use skynet_protocol::{SessionMode, Target, TargetKind};
 use skynetd::accessibility::{AtspiProvider, ZbusAtspiClient};
-use skynetd::context::{HyprlandContext, HyprlandEvent};
+use skynetd::context::HyprlandContext;
 use skynetd::input::NativeInput;
 use skynetd::server::DAEMON_DIR_NAME;
 use skynetd::service::{
-    DEFAULT_CAPTURE_MAX_WIDTH, DaemonService, HyprlandTargetResolver, ServiceConfig,
+    DEFAULT_CAPTURE_MAX_WIDTH, DaemonService, HyprlandTargetResolver, LogindEvent, ServiceConfig,
     WaylandServiceCapture,
 };
 use skynetd::stop;
-use skynetd::stop::StopSource;
+use skynetd::stop::{StopSource, bind_private_unix_listener, effective_uid};
+use zbus::MatchRule;
+use zbus::blocking::{Connection, MessageIterator};
+use zbus::message::Type as MessageType;
+use zbus::zvariant::{OwnedObjectPath, OwnedValue};
 
 const DEFAULT_CONTROL_SOCKET_FILE: &str = "control.sock";
 
@@ -87,12 +91,6 @@ fn sd_notify(state: &str) {
     }
 }
 
-fn effective_uid() -> u32 {
-    fs::metadata("/proc/self")
-        .map(|metadata| metadata.uid())
-        .unwrap_or(u32::MAX)
-}
-
 fn runtime_dir() -> Result<PathBuf, String> {
     std::env::var_os("XDG_RUNTIME_DIR")
         .filter(|value| !value.is_empty())
@@ -111,45 +109,8 @@ fn default_control_socket_path() -> Result<PathBuf, String> {
 }
 
 fn bind_control_listener(path: &Path) -> Result<UnixListener, String> {
-    if let Some(parent) = path.parent()
-        && !parent.as_os_str().is_empty()
-        && !parent.exists()
-    {
-        let mut builder = fs::DirBuilder::new();
-        builder.recursive(true).mode(0o700);
-        builder
-            .create(parent)
-            .map_err(|error| format!("create control directory: {error}"))?;
-        let _ = fs::set_permissions(parent, fs::Permissions::from_mode(0o700));
-    }
-    if let Ok(metadata) = fs::symlink_metadata(path) {
-        if !metadata.file_type().is_socket() {
-            return Err(format!(
-                "control socket path {} exists and is not a socket",
-                path.display()
-            ));
-        }
-        if metadata.uid() != effective_uid() {
-            return Err(format!(
-                "control socket {} is owned by another uid",
-                path.display()
-            ));
-        }
-        match UnixStream::connect(path) {
-            Ok(_) => {
-                return Err(format!(
-                    "control socket {} is already served",
-                    path.display()
-                ));
-            }
-            Err(_) => {
-                fs::remove_file(path).map_err(|error| format!("remove stale socket: {error}"))?;
-            }
-        }
-    }
-    let listener = UnixListener::bind(path).map_err(|error| format!("bind control: {error}"))?;
-    fs::set_permissions(path, fs::Permissions::from_mode(0o600))
-        .map_err(|error| format!("control socket permissions: {error}"))?;
+    let listener =
+        bind_private_unix_listener(path).map_err(|error| format!("bind control: {error}"))?;
     listener
         .set_nonblocking(true)
         .map_err(|error| format!("control nonblocking: {error}"))?;
@@ -313,34 +274,172 @@ fn spawn_signal_monitor(service: DaemonService) {
     });
 }
 
-fn spawn_lock_monitor(context: HyprlandContext, service: DaemonService) {
+const LOGIND_DEST: &str = "org.freedesktop.login1";
+const LOGIND_MANAGER_PATH: &str = "/org/freedesktop/login1";
+const LOGIND_MANAGER_IFACE: &str = "org.freedesktop.login1.Manager";
+const LOGIND_SESSION_IFACE: &str = "org.freedesktop.login1.Session";
+const LOGIND_SEAT_IFACE: &str = "org.freedesktop.login1.Seat";
+const DBUS_PROPS_IFACE: &str = "org.freedesktop.DBus.Properties";
+
+fn get_dbus_property(
+    conn: &Connection,
+    path: &str,
+    interface: &str,
+    property: &str,
+) -> Result<OwnedValue, String> {
+    let reply = conn
+        .call_method(
+            Some(LOGIND_DEST),
+            path,
+            Some(DBUS_PROPS_IFACE),
+            "Get",
+            &(interface, property),
+        )
+        .map_err(|error| format!("logind Get {interface}.{property}: {error}"))?;
+    reply
+        .body()
+        .deserialize::<OwnedValue>()
+        .map_err(|error| format!("logind decode {interface}.{property}: {error}"))
+}
+
+fn resolve_logind_session(conn: &Connection) -> Result<(String, String), String> {
+    let reply = if let Some(session_id) = std::env::var("XDG_SESSION_ID")
+        .ok()
+        .filter(|value| !value.is_empty())
+    {
+        conn.call_method(
+            Some(LOGIND_DEST),
+            LOGIND_MANAGER_PATH,
+            Some(LOGIND_MANAGER_IFACE),
+            "GetSession",
+            &(session_id.as_str(),),
+        )
+    } else {
+        conn.call_method(
+            Some(LOGIND_DEST),
+            LOGIND_MANAGER_PATH,
+            Some(LOGIND_MANAGER_IFACE),
+            "GetSessionByPID",
+            &(std::process::id(),),
+        )
+    }
+    .map_err(|error| format!("logind resolve session: {error}"))?;
+    let path: OwnedObjectPath = reply
+        .body()
+        .deserialize()
+        .map_err(|error| format!("logind session path: {error}"))?;
+    let path_str = path.to_string();
+    let id_value = get_dbus_property(conn, &path_str, LOGIND_SESSION_IFACE, "Id")?;
+    let id = String::try_from(id_value).map_err(|error| format!("logind session Id: {error}"))?;
+    Ok((id, path_str))
+}
+
+fn run_logind_session(service: &DaemonService) -> Result<(), String> {
+    let conn = Connection::system().map_err(|error| format!("logind system bus: {error}"))?;
+    let (session_id, session_path) = resolve_logind_session(&conn)?;
+    let seat_path = get_dbus_property(&conn, &session_path, LOGIND_SESSION_IFACE, "Seat")
+        .ok()
+        .and_then(|value| <(String, OwnedObjectPath)>::try_from(value).ok())
+        .map(|(_, path)| path.to_string());
+    let vtnr = get_dbus_property(&conn, &session_path, LOGIND_SESSION_IFACE, "VTNr")
+        .ok()
+        .and_then(|value| u32::try_from(value).ok());
+    service.set_expected_vt(vtnr);
+
+    // Subscribe before reading initial state so no transition slips between read and watch.
+    let rule = MatchRule::builder()
+        .msg_type(MessageType::Signal)
+        .sender(LOGIND_DEST)
+        .map_err(|error| format!("logind match sender: {error}"))?
+        .build();
+    let iterator = MessageIterator::for_match_rule(rule, &conn, Some(64))
+        .map_err(|error| format!("logind match rule: {error}"))?;
+
+    let initial_locked = bool::try_from(get_dbus_property(
+        &conn,
+        &session_path,
+        LOGIND_SESSION_IFACE,
+        "LockedHint",
+    )?)
+    .map_err(|error| format!("logind LockedHint: {error}"))?;
+    service.apply_logind_event(LogindEvent::LockChanged(initial_locked));
+
+    let initial_active = bool::try_from(get_dbus_property(
+        &conn,
+        &session_path,
+        LOGIND_SESSION_IFACE,
+        "Active",
+    )?)
+    .map_err(|error| format!("logind Active: {error}"))?;
+    if !initial_active {
+        service.apply_logind_event(LogindEvent::SessionActive(false));
+    }
+
+    for message in iterator {
+        if service.is_stopped() {
+            return Ok(());
+        }
+        let message = message.map_err(|error| format!("logind signal error: {error}"))?;
+        let header = message.header();
+        let path = header.path().map(|p| p.as_str()).unwrap_or("");
+        let iface = header.interface().map(|i| i.as_str()).unwrap_or("");
+        let member = header.member().map(|m| m.as_str()).unwrap_or("");
+        match (iface, member) {
+            (LOGIND_MANAGER_IFACE, "PrepareForSleep") => {
+                if let Ok(starting) = message.body().deserialize::<bool>() {
+                    service.apply_logind_event(LogindEvent::PrepareForSleep(starting));
+                }
+            }
+            (LOGIND_SESSION_IFACE, "Lock") if path == session_path => {
+                service.apply_logind_event(LogindEvent::LockChanged(true));
+            }
+            (LOGIND_SESSION_IFACE, "Unlock") if path == session_path => {
+                service.apply_logind_event(LogindEvent::LockChanged(false));
+            }
+            (DBUS_PROPS_IFACE, "PropertiesChanged") => {
+                if let Ok((changed_iface, changed, _invalidated)) =
+                    message
+                        .body()
+                        .deserialize::<(String, HashMap<String, OwnedValue>, Vec<String>)>()
+                {
+                    if path == session_path && changed_iface == LOGIND_SESSION_IFACE {
+                        if let Some(value) = changed.get("LockedHint")
+                            && let Ok(locked) = bool::try_from(value.clone())
+                        {
+                            service.apply_logind_event(LogindEvent::LockChanged(locked));
+                        }
+                        if let Some(value) = changed.get("Active")
+                            && let Ok(active) = bool::try_from(value.clone())
+                        {
+                            service.apply_logind_event(LogindEvent::SessionActive(active));
+                        }
+                    } else if seat_path.as_deref() == Some(path)
+                        && changed_iface == LOGIND_SEAT_IFACE
+                        && let Some(value) = changed.get("ActiveSession")
+                        && let Ok((active_id, _)) =
+                            <(String, OwnedObjectPath)>::try_from(value.clone())
+                    {
+                        service.apply_logind_event(LogindEvent::SessionActive(
+                            active_id == session_id,
+                        ));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    Err("logind signal stream closed".to_owned())
+}
+
+fn spawn_logind_monitor(service: DaemonService) {
     thread::spawn(move || {
         while !service.is_stopped() {
-            let Ok(mut stream) = context.subscribe() else {
-                thread::sleep(Duration::from_millis(200));
-                continue;
-            };
-            loop {
+            if let Err(reason) = run_logind_session(&service) {
                 if service.is_stopped() {
                     return;
                 }
-                match stream.read_available() {
-                    Ok(events) => {
-                        for event in events {
-                            if let HyprlandEvent::Other { name, .. } = event {
-                                if name.eq_ignore_ascii_case("lock") {
-                                    service.notify_lock(true);
-                                } else if name.eq_ignore_ascii_case("unlock") {
-                                    service.notify_lock(false);
-                                } else if name.eq_ignore_ascii_case("suspend") {
-                                    service.notify_suspend();
-                                }
-                            }
-                        }
-                    }
-                    Err(_) => break,
-                }
-                thread::sleep(Duration::from_millis(50));
+                service.apply_logind_event(LogindEvent::Unavailable(reason));
+                thread::sleep(Duration::from_millis(500));
             }
         }
     });
@@ -638,7 +737,6 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
     let target = resolve_target(&options, &context)?;
     let capture = WaylandServiceCapture::connect(context.clone())
         .map_err(|error| format!("native capture unavailable: {error}"))?;
-    let lock_context = context.clone();
     let resolver = Arc::new(HyprlandTargetResolver::new(context.clone()));
     let mut adapter_config =
         skynetd::adapters::AdapterConfig::from_environment(Some(context.clone()));
@@ -682,7 +780,7 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
     );
 
     spawn_signal_monitor(service.clone());
-    spawn_lock_monitor(lock_context, service.clone());
+    spawn_logind_monitor(service.clone());
 
     if let Some(ready_file) = &options.ready_file {
         write_ready_file(

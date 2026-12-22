@@ -545,6 +545,17 @@ fn prepare_action(
                     "scroll delta must be finite".to_owned(),
                 ));
             }
+            if !(-skynet_protocol::MAX_SCROLL_DELTA..=skynet_protocol::MAX_SCROLL_DELTA)
+                .contains(&dx)
+                || !(-skynet_protocol::MAX_SCROLL_DELTA..=skynet_protocol::MAX_SCROLL_DELTA)
+                    .contains(&dy)
+            {
+                return Err(InputError::InvalidAction(format!(
+                    "scroll delta must be within -{}..={}",
+                    skynet_protocol::MAX_SCROLL_DELTA,
+                    skynet_protocol::MAX_SCROLL_DELTA
+                )));
+            }
             if dx == 0.0 && dy == 0.0 {
                 return Err(InputError::InvalidAction(
                     "scroll delta must not be zero".to_owned(),

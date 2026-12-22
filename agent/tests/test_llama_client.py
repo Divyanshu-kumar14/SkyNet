@@ -735,7 +735,12 @@ async def test_propose_uses_jedi_tool_call_prompt_and_smart_resize() -> None:
         return 200, _chat_completion(_jedi_tool_call("left_click", (630, 392)))
 
     async with AsyncUnixHTTPServer(handler) as server:
-        client = VLMClient(server.path, timeout=5.0)
+        client = VLMClient(
+            server.path,
+            model="Jedi-3B-1080p",
+            prompt_convention="jedi-3b-1080p",
+            timeout=5.0,
+        )
         assert client.model_name == "Jedi-3B-1080p"
         proposal = await client.propose(
             observation=_jedi_observation(
@@ -843,7 +848,12 @@ async def test_propose_maps_jedi_actions_to_strict_action_proposal(
         return 200, _chat_completion(_jedi_tool_call(jedi_action, coordinate))
 
     async with AsyncUnixHTTPServer(handler) as server:
-        client = VLMClient(server.path, timeout=5.0)
+        client = VLMClient(
+            server.path,
+            model="Jedi-3B-1080p",
+            prompt_convention="jedi-3b-1080p",
+            timeout=5.0,
+        )
         proposal = await client.propose(
             observation=_jedi_observation(image=_png_bytes(112, 112)),
             instruction="interact",
@@ -926,7 +936,12 @@ async def test_propose_rejects_invalid_jedi_tool_calls(content: str) -> None:
         return 200, _chat_completion(content)
 
     async with AsyncUnixHTTPServer(handler) as server:
-        client = VLMClient(server.path, timeout=5.0)
+        client = VLMClient(
+            server.path,
+            model="Jedi-3B-1080p",
+            prompt_convention="jedi-3b-1080p",
+            timeout=5.0,
+        )
         with pytest.raises(ModelResponseError):
             await client.propose(
                 observation=_jedi_observation(image=_png_bytes(112, 112)),
@@ -1762,7 +1777,12 @@ async def test_jedi_propose_plan_maps_native_action_sequence() -> None:
         return 200, _chat_completion(content)
 
     async with AsyncUnixHTTPServer(handler) as server:
-        client = VLMClient(server.path, timeout=5.0)
+        client = VLMClient(
+            server.path,
+            model="Jedi-3B-1080p",
+            prompt_convention="jedi-3b-1080p",
+            timeout=5.0,
+        )
         plan = await client.propose_plan(
             observation=_jedi_observation(image=_png_bytes(112, 112)),
             instruction="complete the form",
@@ -1824,7 +1844,12 @@ async def test_jedi_pointer_persists_across_proposals_for_scroll_and_drag() -> N
         return 200, _chat_completion(contents.pop(0))
 
     async with AsyncUnixHTTPServer(handler) as server:
-        client = VLMClient(server.path, timeout=5.0)
+        client = VLMClient(
+            server.path,
+            model="Jedi-3B-1080p",
+            prompt_convention="jedi-3b-1080p",
+            timeout=5.0,
+        )
         observation = _jedi_observation(image=_png_bytes(112, 112))
         moved = await client.propose(
             observation=observation,
@@ -1832,6 +1857,7 @@ async def test_jedi_pointer_persists_across_proposals_for_scroll_and_drag() -> N
             history=[],
             schema=SCHEMA,
         )
+        client.commit_jedi_state()
         assert moved.action == "move"
         assert moved.x == 0.25 and moved.y == 0.75
 
@@ -1841,6 +1867,7 @@ async def test_jedi_pointer_persists_across_proposals_for_scroll_and_drag() -> N
             history=[],
             schema=SCHEMA,
         )
+        client.commit_jedi_state()
         assert scrolled.action == "scroll"
         assert scrolled.x == 0.25 and scrolled.y == 0.75
         assert scrolled.dy is not None and scrolled.dy > 0
@@ -1851,6 +1878,7 @@ async def test_jedi_pointer_persists_across_proposals_for_scroll_and_drag() -> N
             history=[],
             schema=SCHEMA,
         )
+        client.commit_jedi_state()
         assert dragged.action == "drag"
         assert dragged.from_ is not None
         assert dragged.from_.x == 0.25 and dragged.from_.y == 0.75
@@ -1960,7 +1988,12 @@ async def test_jedi_pointer_reset_clears_remembered_position() -> None:
         return 200, _chat_completion(contents.pop(0))
 
     async with AsyncUnixHTTPServer(handler) as server:
-        client = VLMClient(server.path, timeout=5.0)
+        client = VLMClient(
+            server.path,
+            model="Jedi-3B-1080p",
+            prompt_convention="jedi-3b-1080p",
+            timeout=5.0,
+        )
         observation = _jedi_observation(image=_png_bytes(112, 112))
         await client.propose(
             observation=observation,
@@ -1968,6 +2001,7 @@ async def test_jedi_pointer_reset_clears_remembered_position() -> None:
             history=[],
             schema=SCHEMA,
         )
+        client.commit_jedi_state()
         client.reset_jedi_pointer()
         with pytest.raises(ModelResponseError, match="coordinate or prior pointer"):
             await client.propose(
@@ -2031,7 +2065,12 @@ async def test_jedi_propose_plan_grammar_bounds_max_actions() -> None:
         return 200, _chat_completion(_jedi_tool_call("left_click", (28, 84)))
 
     async with AsyncUnixHTTPServer(handler) as server:
-        client = VLMClient(server.path, timeout=5.0)
+        client = VLMClient(
+            server.path,
+            model="Jedi-3B-1080p",
+            prompt_convention="jedi-3b-1080p",
+            timeout=5.0,
+        )
         plan = await client.propose_plan(
             observation=_jedi_observation(image=_png_bytes(112, 112)),
             instruction="click the filter button",
@@ -2229,7 +2268,12 @@ async def test_jedi_drag_start_coordinate_and_rejects_ambiguous_start() -> None:
         return 200, _chat_completion(good)
 
     async with AsyncUnixHTTPServer(good_handler) as server:
-        client = VLMClient(server.path, timeout=5.0)
+        client = VLMClient(
+            server.path,
+            model="Jedi-3B-1080p",
+            prompt_convention="jedi-3b-1080p",
+            timeout=5.0,
+        )
         plan = await client.propose_plan(
             observation=_jedi_observation(image=_png_bytes(112, 112)),
             instruction="drag slider",
@@ -2439,6 +2483,7 @@ async def test_gui_owl_action_line_is_parsed_and_replayed_with_grid_coords() -> 
         )
         obs = _jedi_observation(image=_png_bytes(800, 600))
         await client.propose(observation=obs, instruction="draft email", history=[], schema=SCHEMA)
+        client.commit_jedi_state()
         await client.propose(
             observation=obs,
             instruction="draft email",
@@ -2473,3 +2518,138 @@ def test_jedi_drag_prefix_includes_comma_and_can_require_start() -> None:
     drag_line = next(line for line in grammar.splitlines() if line.startswith("drag-args ::= "))
     assert 'drag-prefix ws "," ws' in drag_line
     assert ")?" not in drag_line
+
+
+def test_default_model_id_rejects_missing_invalid_or_unknown(tmp_path: Path) -> None:
+    base_entry = {
+        "repo": "Qwen/Qwen3-VL-4B-Instruct-GGUF",
+        "revision": "1cd86afb9a95c410a6038ab3b40d8b578c892266",
+        "weights_file": "Qwen3VL-4B-Instruct-Q4_K_M.gguf",
+        "weights_sha256": "6" * 64,
+        "mmproj_file": "mmproj-Qwen3VL-4B-Instruct-F16.gguf",
+        "mmproj_sha256": "2" * 64,
+        "license": "Apache-2.0",
+        "runtime_version": "v1.2.0@7b923e60af99239b876f33c192b736623ab573cf",
+    }
+    for label, extra in (
+        ("missing", {}),
+        ("empty", {"default_model": ""}),
+        ("non-string", {"default_model": 123}),
+        ("unknown", {"default_model": "not-pinned"}),
+    ):
+        lock = tmp_path / f"{label}.lock"
+        doc: dict[str, Any] = {"version": 1, "models": {"qwen": base_entry}}
+        doc.update(extra)
+        lock.write_text(json.dumps(doc), encoding="utf-8")
+        with pytest.raises(ModelManifestError):
+            default_model_id(lock)
+
+
+def test_resolve_models_lock_and_gui_owl_defaults(tmp_path: Path, monkeypatch: Any) -> None:
+    from skynet_agent.models.base import ModelManifest, resolve_models_lock
+    from skynet_agent.models.llama import DEFAULT_MODEL_NAME, DEFAULT_PROMPT_CONVENTION
+
+    custom = tmp_path / "models.lock"
+    custom.write_text("version: 1\n", encoding="utf-8")
+    monkeypatch.setenv("SKYNET_MODELS_LOCK", str(custom))
+    assert resolve_models_lock() == custom
+
+    monkeypatch.setenv("SKYNET_MODELS_LOCK", str(tmp_path / "missing.lock"))
+    with pytest.raises(FileNotFoundError, match="models.lock"):
+        resolve_models_lock()
+
+    monkeypatch.delenv("SKYNET_MODELS_LOCK", raising=False)
+    assert resolve_models_lock() == MODELS_LOCK
+
+    manifest = ModelManifest(
+        repo="mradermacher/GUI-Owl-1.5-4B-Instruct-GGUF",
+        revision="f" * 40,
+        weights_file="model.gguf",
+        weights_sha256="a" * 64,
+        mmproj_file="mmproj.gguf",
+        mmproj_sha256="b" * 64,
+        license="MIT",
+        runtime_version="v1.2.0@7b923e60af99239b876f33c192b736623ab573cf",
+    )
+    assert manifest.prompt_convention == "gui-owl-1.5"
+    assert DEFAULT_MODEL_NAME == "GUI-Owl-1.5-4B-Instruct"
+    assert DEFAULT_PROMPT_CONVENTION == "gui-owl-1.5"
+
+
+@pytest.mark.asyncio
+async def test_vlm_client_defers_pointer_and_owl_history_until_commit_and_redacts() -> None:
+    from skynet_agent.models.prompts import MAX_PROMPT_BYTES
+
+    captured: list[bytes] = []
+    secret_line = "Action: Type Bearer eyJhbGciOiJIUzI1NiJ9.secret123 into token box."
+    contents = [
+        secret_line + "\n" + _jedi_tool_call("mouse_move", (200, 400)),
+        "Action: Click submit.\n"
+        + _raw_tool_call({"name": "computer_use", "arguments": {"action": "scroll", "pixels": -5}}),
+    ]
+    call_idx = 0
+
+    async def handler(
+        _method: str, _path: str, _headers: dict[str, str], body: bytes
+    ) -> HandlerResult:
+        nonlocal call_idx
+        captured.append(body)
+        reply = contents[min(call_idx, len(contents) - 1)]
+        call_idx += 1
+        return 200, _chat_completion(reply)
+
+    async with AsyncUnixHTTPServer(handler) as server:
+        client = VLMClient(
+            server.path,
+            model="GUI-Owl-1.5-4B-Instruct",
+            prompt_convention="gui-owl-1.5",
+            timeout=5.0,
+        )
+        obs = _jedi_observation(image=_png_bytes(800, 600))
+        await client.propose(observation=obs, instruction="step one", history=[], schema=SCHEMA)
+        # Before commit, neither pointer nor action-line history is mutated.
+        assert client._owl_action_history == {}
+        assert client._jedi_pointer is None
+        with pytest.raises(ModelResponseError, match="coordinate or prior pointer"):
+            await client.propose(
+                observation=obs,
+                instruction="scroll without committed pointer",
+                history=[],
+                schema=SCHEMA,
+            )
+
+        # Now run a proposal and explicitly commit after execution succeeds.
+        call_idx = 0
+        await client.propose(observation=obs, instruction="step one", history=[], schema=SCHEMA)
+        client.commit_jedi_state()
+        key = ("window", JEDI_TYPED_TARGET["address"], JEDI_TYPED_TARGET.get("connector"))
+        assert key in client._owl_action_history
+        stored = client._owl_action_history[key]
+        assert len(stored) == 1
+        assert "secret123" not in stored[0]
+        assert "<redacted-secret>" in stored[0]
+
+        # Calling commit repeatedly caps history to 8 entries.
+        for i in range(12):
+            client.commit_jedi_state(
+                target=Target.model_validate(JEDI_TYPED_TARGET),
+                action_line=f"entry-{i}",
+            )
+        assert len(client._owl_action_history[key]) == 8
+        assert client._owl_action_history[key][-1] == "entry-11"
+
+        # Oversized prompt after appending previous actions raises ModelRequestError.
+        client._owl_action_history[key] = ["x" * (MAX_PROMPT_BYTES // 2)] * 3
+        with pytest.raises(ModelRequestError, match="prompt exceeds"):
+            await client.propose(
+                observation=obs,
+                instruction="next",
+                history=[
+                    {
+                        "action": {"id": "a1", "action": "wait"},
+                        "result": {},
+                        "verification": "in_progress",
+                    }
+                ],
+                schema=SCHEMA,
+            )

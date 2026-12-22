@@ -127,7 +127,7 @@ class VisualLoop:
         fixture_state_provider: Callable[[], Any] | None = None,
         state_callback: Callable[[str], None] | None = None,
         stop_event: threading.Event | None = None,
-        confirmation_timeout_s: float = 10.0,
+        confirmation_timeout_s: float = 20.0,
     ) -> None:
         if type(max_retries) is not int or max_retries < 0:
             raise ValueError("max_retries must be a non-negative integer")
@@ -171,6 +171,49 @@ class VisualLoop:
                 session_id=self._session_id,
                 source=source,
             )
+
+    def _maybe_handoff(
+        self,
+        packet: ObservationPacket,
+        *,
+        model_calls: int,
+        executed_actions: int,
+        retries: int,
+        approvals: int,
+        started: float,
+    ) -> LoopResult | None:
+        handoff, handoff_reason = needs_handoff(self._atspi_nodes(packet))
+        if not handoff:
+            return None
+        self._release(packet)
+        self._call_state("paused")
+        if self._audit is not None and hasattr(self._audit, "append_event"):
+            self._audit.append_event(
+                "atspi.handoff",
+                session_id=self._session_id,
+                reason=handoff_reason or "sensitive role requires user handoff",
+            )
+        return LoopResult(
+            ok=False,
+            state="paused",
+            model_calls=model_calls,
+            executed_actions=executed_actions,
+            retries=retries,
+            route_kind="handoff",
+            error=handoff_reason or "sensitive role requires user handoff",
+            needs_user=True,
+            ask_user=True,
+            approvals=approvals,
+            latency_ms=self._elapsed_ms(started),
+        )
+
+    @staticmethod
+    def _proposal_pointer(proposal: ActionProposal) -> tuple[float, float] | None:
+        if proposal.action == "drag" and proposal.to is not None:
+            return (proposal.to.x, proposal.to.y)
+        if proposal.x is not None and proposal.y is not None:
+            return (proposal.x, proposal.y)
+        return None
 
     def _call_state(self, state: str) -> None:
         if self._state_callback is not None:
@@ -285,20 +328,33 @@ class VisualLoop:
         return None
 
     @classmethod
-    def _images_safely_unchanged(cls, first: Any, second: Any) -> bool:
-        """Return True only when both observations have identical RGB pixels."""
+    def _images_safely_unchanged(
+        cls,
+        first: Any,
+        second: Any,
+        *,
+        before_packet: ObservationPacket | None = None,
+        after_packet: ObservationPacket | None = None,
+    ) -> bool:
+        """Return True when pixels are identical or differ only by a caret blink."""
 
         if first is None or second is None:
             return False
         if first is second:
             return isinstance(first, (ImageBuffer, bytes))
         if isinstance(first, ImageBuffer) and isinstance(second, ImageBuffer):
-            return first.identical(second)
-        if isinstance(first, bytes) and isinstance(second, bytes) and first == second:
+            if first.identical(second):
+                return True
+        elif isinstance(first, bytes) and isinstance(second, bytes) and first == second:
             return True
-        first_sig = cls._image_rgb_signature(first)
-        second_sig = cls._image_rgb_signature(second)
-        return first_sig is not None and first_sig == second_sig
+        else:
+            first_sig = cls._image_rgb_signature(first)
+            second_sig = cls._image_rgb_signature(second)
+            if first_sig is not None and first_sig == second_sig:
+                return True
+        if before_packet is not None and after_packet is not None:
+            return cls._caret_only_reject_reason(before_packet, after_packet, None) is None
+        return False
 
     @staticmethod
     def _image_rgb_buffer(image: Any) -> ImageBuffer | None:
@@ -349,7 +405,7 @@ class VisualLoop:
         cls,
         packet: ObservationPacket,
         fresh_observation: ObservationPacket,
-        proposal: ActionProposal,
+        proposal: ActionProposal | None = None,
     ) -> str | None:
         """Return None only for a tiny caret blink inside the focused editable node."""
 
@@ -401,7 +457,7 @@ class VisualLoop:
             for rx1, ry1, rx2, ry2 in focused_rects
         ):
             return "outside_focused_rect"
-        if proposal.action in _SPATIAL_PLAN_ACTIONS:
+        if proposal is not None and proposal.action in _SPATIAL_PLAN_ACTIONS:
             points: tuple[tuple[float, float], ...]
             if proposal.action == "drag":
                 if proposal.from_ is None or proposal.to is None:
@@ -950,30 +1006,16 @@ class VisualLoop:
                 )
 
             self._call_state("proposing")
-            atspi_nodes = self._atspi_nodes(packet)
-            handoff, handoff_reason = needs_handoff(atspi_nodes)
-            if handoff:
-                self._release(packet)
-                self._call_state("paused")
-                if self._audit is not None and hasattr(self._audit, "append_event"):
-                    self._audit.append_event(
-                        "atspi.handoff",
-                        session_id=self._session_id,
-                        reason=handoff_reason or "sensitive role requires user handoff",
-                    )
-                return LoopResult(
-                    ok=False,
-                    state="paused",
-                    model_calls=model_calls,
-                    executed_actions=executed_actions,
-                    retries=max(0, attempt),
-                    route_kind="handoff",
-                    error=handoff_reason or "sensitive role requires user handoff",
-                    needs_user=True,
-                    ask_user=True,
-                    approvals=approvals,
-                    latency_ms=self._elapsed_ms(started),
-                )
+            handoff_result = self._maybe_handoff(
+                packet,
+                model_calls=model_calls,
+                executed_actions=executed_actions,
+                retries=max(0, attempt),
+                approvals=approvals,
+                started=started,
+            )
+            if handoff_result is not None:
+                return handoff_result
             route_kind = "visual"
             recovered_stale = False
             decision_meta: dict[str, Any] = {}
@@ -1136,7 +1178,19 @@ class VisualLoop:
             plan_failure: Mismatch | Unknown | None = None
             last_result_map: dict[str, Any] = {}
             made_progress = False
+            action_line_committed = False
             for plan_index, original_proposal in enumerate(plan):
+                if plan_index > 0:
+                    handoff_result = self._maybe_handoff(
+                        packet,
+                        model_calls=model_calls,
+                        executed_actions=executed_actions,
+                        retries=max(0, attempt),
+                        approvals=approvals,
+                        started=started,
+                    )
+                    if handoff_result is not None:
+                        return handoff_result
                 try:
                     proposal = self._rebind_proposal_target(original_proposal, packet.target)
                 except StaleObservationError as exc:
@@ -1524,6 +1578,20 @@ class VisualLoop:
                 last_result_map = result_map
                 stale_retries = 0
                 executed_actions += 1
+                commit_state = getattr(self._model, "commit_jedi_state", None)
+                if (
+                    callable(commit_state)
+                    and route_kind in {"visual", "fallback_vision"}
+                    and decision_meta.get("controller") != "atspi_scroll_fallback"
+                ):
+                    commit_kwargs: dict[str, Any] = {
+                        "target": proposal.target,
+                        "pointer": self._proposal_pointer(proposal),
+                    }
+                    if action_line_committed:
+                        commit_kwargs["action_line"] = ""
+                    commit_state(**commit_kwargs)
+                    action_line_committed = True
                 if proposal.action in _MUTATING_PLAN_ACTIONS:
                     self._settle_after_mutation()
                 if self._stopped():
@@ -1560,7 +1628,10 @@ class VisualLoop:
                 )
                 after_fixture_state = self._fixture_state()
                 step_visual_change = not self._images_safely_unchanged(
-                    packet.image, fresh_observation.image
+                    packet.image,
+                    fresh_observation.image,
+                    before_packet=None if proposal.action == "type" else packet,
+                    after_packet=None if proposal.action == "type" else fresh_observation,
                 )
                 made_progress = made_progress or step_visual_change
                 if task_mode:

@@ -751,3 +751,95 @@ def test_doctor_checks_installed_agent_unit_private_network(tmp_path: Path) -> N
         hardened = _check_isolation()
         assert hardened["status"] == "pass"
         assert hardened["systemd_private_network"] == "yes"
+
+
+def test_default_timeouts_align_with_daemon_ttl_and_max_seconds(tmp_path: Path) -> None:
+    import inspect
+
+    from skynet_agent.cli import build_parser
+    from skynet_agent.loop import VisualLoop
+    from skynet_agent.service import AgentService, send_agent_request
+
+    loop_sig = inspect.signature(VisualLoop.__init__)
+    assert loop_sig.parameters["confirmation_timeout_s"].default >= 20.0
+
+    service_sig = inspect.signature(AgentService.__init__)
+    assert service_sig.parameters["request_timeout"].default >= 330.0
+
+    send_sig = inspect.signature(send_agent_request)
+    assert send_sig.parameters["timeout"].default >= 330.0
+
+    parser = build_parser()
+    assert parser.parse_args(["do", "hello"]).timeout >= 330.0
+    assert parser.parse_args(["serve"]).timeout >= 330.0
+
+
+def test_agent_service_make_vlm_client_uses_models_lock_override(tmp_path: Path) -> None:
+    import unittest.mock
+
+    import pytest
+
+    from skynet_agent.service import AgentService
+
+    missing_lock = tmp_path / "missing.lock"
+    service = AgentService(
+        agent_socket=tmp_path / "agent.sock",
+        daemon_socket=tmp_path / "daemon.sock",
+        model_socket=tmp_path / "llama.sock",
+        audit=AgentAudit(path=tmp_path / "audit.jsonl", journal_dir=tmp_path / "journal"),
+    )
+    with (
+        unittest.mock.patch.dict("os.environ", {"SKYNET_MODELS_LOCK": str(missing_lock)}),
+        pytest.raises(FileNotFoundError, match="models.lock"),
+    ):
+        service._make_vlm_client()
+
+
+def test_jsonl_connection_closes_all_fds_on_cumulative_fd_overflow() -> None:
+    import array
+    import os
+    import socket
+
+    import pytest
+
+    from skynet_agent.protocol import MAX_FDS_PER_FRAME, ProtocolError
+
+    left, right = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
+    try:
+        receiver = JsonlConnection(right)
+        read_fds: list[int] = []
+        write_fds: list[int] = []
+        for _ in range(MAX_FDS_PER_FRAME + 1):
+            r_fd, w_fd = os.pipe()
+            read_fds.append(r_fd)
+            write_fds.append(w_fd)
+        try:
+            first_batch = array.array("i", read_fds[:MAX_FDS_PER_FRAME])
+            second_batch = array.array("i", read_fds[MAX_FDS_PER_FRAME:])
+            # Send two split chunks without newline so pending_fds accumulates across recvmsg.
+            left.sendmsg([b'{"ok":'], [(socket.SOL_SOCKET, socket.SCM_RIGHTS, first_batch)])
+            left.sendmsg([b"true}\n"], [(socket.SOL_SOCKET, socket.SCM_RIGHTS, second_batch)])
+            captured_pending: list[int] = []
+            orig_close_pending = receiver.close_pending
+
+            def spy_close_pending() -> None:
+                captured_pending.extend(receiver._pending_fds)
+                orig_close_pending()
+
+            receiver.close_pending = spy_close_pending  # type: ignore[method-assign]
+            with pytest.raises(ProtocolError) as exc_info:
+                receiver.recv_frame()
+            assert exc_info.value.code == "unsupported_descriptor"
+            assert receiver._pending_fds == []
+            for fd in captured_pending:
+                with pytest.raises(OSError):
+                    os.fstat(fd)
+        finally:
+            for fd in read_fds + write_fds:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+    finally:
+        left.close()
+        right.close()

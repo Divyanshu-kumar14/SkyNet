@@ -32,7 +32,7 @@ from skynet_agent.models.base import (
     default_socket_path,
     load_action_schema,
     load_model_manifest,
-    repo_root,
+    resolve_models_lock,
 )
 from skynet_agent.models.llama import VLMClient, model_display_name
 from skynet_agent.router import Router
@@ -52,6 +52,9 @@ CONTROL_SOCKET_FILE = "control.sock"
 STOP_SOCKET_FILE = "skynet-stop.sock"
 MAX_INSTRUCTION_CHARS = 2000
 MAX_CONCURRENT_CLIENTS = 32
+DEFAULT_MAX_SECONDS = 300
+REQUEST_TIMEOUT_MARGIN_S = 30.0
+DEFAULT_REQUEST_TIMEOUT_S = DEFAULT_MAX_SECONDS + REQUEST_TIMEOUT_MARGIN_S
 AGENT_MAX_FRAME_BYTES = 4 * ((MAX_IMAGE_BYTES + 2) // 3) + 1024 * 1024
 
 
@@ -214,7 +217,7 @@ def send_agent_request(
     op: str,
     payload: dict[str, Any] | None = None,
     *,
-    timeout: float = 15.0,
+    timeout: float = DEFAULT_REQUEST_TIMEOUT_S,
 ) -> dict[str, Any]:
     """Send one JSONL request to the constrained agent socket and return its reply."""
 
@@ -259,7 +262,7 @@ class AgentService:
         router: Router | None = None,
         audit: AgentAudit | None = None,
         ready_file: Path | None = None,
-        request_timeout: float = 15.0,
+        request_timeout: float = DEFAULT_REQUEST_TIMEOUT_S,
     ) -> None:
         self._agent_socket = agent_socket or default_agent_socket_path()
         self._daemon_socket = daemon_socket or default_daemon_socket_path()
@@ -321,7 +324,7 @@ class AgentService:
         socket_path = (
             self._model_socket if self._model_socket is not None else default_socket_path()
         )
-        lock_path = repo_root() / "config" / "models.lock"
+        lock_path = resolve_models_lock()
         model_id = os.environ.get("SKYNET_MODEL_ID", "").strip() or default_model_id(lock_path)
         manifest = load_model_manifest(lock_path, model_id)
         return VLMClient(
@@ -767,7 +770,7 @@ class AgentService:
                 },
             }
         max_steps = payload.get("max_steps", 12)
-        max_seconds = payload.get("max_seconds", 300)
+        max_seconds = payload.get("max_seconds", DEFAULT_MAX_SECONDS)
         if type(max_steps) is not int or not 1 <= max_steps <= 12:
             return {
                 "id": req_id,

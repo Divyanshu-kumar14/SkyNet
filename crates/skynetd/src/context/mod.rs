@@ -440,11 +440,9 @@ impl CompositorState {
     }
 
     pub fn monitor_for_client(&self, client: &ClientInfo) -> Option<&MonitorInfo> {
-        let index = usize::try_from(client.monitor).ok()?;
         self.monitors
             .iter()
             .find(|monitor| monitor.id == client.monitor)
-            .or_else(|| self.monitors.get(index))
     }
 
     /// Resolve a protocol target against this snapshot.
@@ -797,9 +795,13 @@ impl TargetTracker {
             return false;
         }
         let is_window = matches!(self.target.kind, TargetKind::Window);
-        let address = self.target.address.as_deref();
-        let matches_target_window =
-            |event_address: &str| is_window && address == Some(event_address);
+        let address = self.target.address.as_deref().map(strip_hex_prefix);
+        let matches_target_window = |event_address: &str| {
+            is_window
+                && address.is_some_and(|target| {
+                    target.eq_ignore_ascii_case(strip_hex_prefix(event_address))
+                })
+        };
         let reason = match event {
             HyprlandEvent::CloseWindow {
                 address: event_address,
@@ -874,6 +876,13 @@ pub fn target_kind_name(kind: TargetKind) -> &'static str {
         TargetKind::Window => "window",
         TargetKind::Monitor => "monitor",
     }
+}
+
+fn strip_hex_prefix(value: &str) -> &str {
+    value
+        .strip_prefix("0x")
+        .or_else(|| value.strip_prefix("0X"))
+        .unwrap_or(value)
 }
 
 impl CompositorState {

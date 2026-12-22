@@ -164,6 +164,9 @@ pub(crate) fn execute_sanitized_blocking(
             "cancelled before command execution",
         ));
     }
+    let deadline = Instant::now().checked_add(timeout).ok_or_else(|| {
+        ProgramError::new(ErrorCode::OutOfRange, "program timeout overflows clock")
+    })?;
     let mut cmd = build_sanitized_command(exe_path, argv);
     cmd.stdin(Stdio::null());
     cmd.stdout(Stdio::piped());
@@ -180,7 +183,6 @@ pub(crate) fn execute_sanitized_blocking(
 
     let stdout_handle = read_bounded(child.stdout.take());
     let stderr_handle = read_bounded(child.stderr.take());
-    let deadline = Instant::now() + timeout;
 
     let status = loop {
         if cancel.is_cancelled() {

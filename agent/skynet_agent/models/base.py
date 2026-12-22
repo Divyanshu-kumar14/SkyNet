@@ -100,7 +100,7 @@ class ModelManifest:
     image_max_tokens: int = MAX_IMAGE_TOKENS
     ngl: int = 99
     max_output_tokens: int = MAX_OUTPUT_TOKENS
-    prompt_convention: str = "jedi-3b-1080p"
+    prompt_convention: str = "gui-owl-1.5"
     model_id: str = ""
 
     def __post_init__(self) -> None:
@@ -367,12 +367,29 @@ def default_model_id(lock_path: Path) -> str:
     if not isinstance(models, dict) or not models:
         raise ModelManifestError("lockfile must define a non-empty models mapping")
     default = document.get("default_model")
-    if isinstance(default, str) and default in models:
-        return default
-    first = next(iter(models))
-    if not isinstance(first, str):
-        raise ModelManifestError("model identifiers must be strings")
-    return first
+    if not isinstance(default, str) or not default.strip():
+        raise ModelManifestError("lockfile must define a non-empty string default_model")
+    if default not in models:
+        raise ModelManifestError(f"default_model {default!r} is not pinned in {lock_path}")
+    return default
+
+
+def resolve_models_lock() -> Path:
+    """Resolve `config/models.lock` from env override, checkout, or installed path."""
+
+    override = os.environ.get("SKYNET_MODELS_LOCK", "").strip()
+    if override:
+        explicit = Path(override).expanduser()
+        if explicit.is_file():
+            return explicit
+        raise FileNotFoundError(f"models.lock not found at SKYNET_MODELS_LOCK={explicit}")
+    for candidate in (
+        repo_root() / "config" / "models.lock",
+        Path("/usr/share/skynet/config/models.lock"),
+    ):
+        if candidate.is_file():
+            return candidate
+    raise FileNotFoundError("models.lock not found; set SKYNET_MODELS_LOCK")
 
 
 def load_action_schema() -> dict[str, Any]:

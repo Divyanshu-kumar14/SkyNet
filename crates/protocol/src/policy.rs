@@ -650,6 +650,7 @@ fn contains_credential_pattern(text: &str) -> bool {
         || normalized.contains("ghp_")
         || normalized.contains("password=")
         || normalized.contains("api_key=")
+        || normalized.contains("bearer ")
 }
 
 /// Programs denied by basename for both `launch` commands and `run_program` executables.
@@ -955,23 +956,44 @@ fn is_safe_package_name(value: &str) -> bool {
         })
 }
 
+fn collapse_slashes(path: &str) -> String {
+    let mut out = String::with_capacity(path.len());
+    let mut prev_slash = false;
+    for ch in path.chars() {
+        if ch == '/' {
+            if !prev_slash {
+                out.push('/');
+            }
+            prev_slash = true;
+        } else {
+            out.push(ch);
+            prev_slash = false;
+        }
+    }
+    out
+}
+
 fn is_dangerous_delete_path(path: &str) -> bool {
     let trimmed = path.trim();
-    let lowered = trimmed.to_ascii_lowercase();
-    if trimmed.is_empty()
-        || trimmed == "/"
-        || trimmed == "."
-        || trimmed == ".."
-        || trimmed == "~"
-        || trimmed.starts_with("~/")
+    let collapsed = collapse_slashes(trimmed);
+    let lowered = collapsed.to_ascii_lowercase();
+    if collapsed.is_empty()
+        || collapsed == "/"
+        || collapsed == "."
+        || collapsed == ".."
+        || collapsed == "~"
+        || collapsed.starts_with("~/")
         || lowered == "$home"
         || lowered.starts_with("$home/")
         || lowered.starts_with("${home}")
-        || trimmed.split('/').any(|part| part == "..")
+        || collapsed.split('/').any(|part| part == "..")
     {
         return true;
     }
-    let parts: Vec<&str> = trimmed.split('/').filter(|part| !part.is_empty()).collect();
+    let parts: Vec<&str> = collapsed
+        .split('/')
+        .filter(|part| !part.is_empty())
+        .collect();
     if parts.first() == Some(&"home") {
         if parts.len() <= 2 {
             return true;
@@ -986,7 +1008,7 @@ fn is_dangerous_delete_path(path: &str) -> bool {
         return true;
     }
     matches!(
-        trimmed.trim_end_matches('/'),
+        collapsed.trim_end_matches('/'),
         "/etc"
             | "/usr"
             | "/bin"
@@ -1162,6 +1184,8 @@ mod tests {
             "key=sk-secret-token",
             "SK-PROJ-123456",
             "use sk-live_abc123",
+            "Bearer eyJhbGciOiJIUzI1NiJ9",
+            "Authorization: bearer secret",
         ] {
             let secret = proposal("type", json!({"text": value}));
             assert!(
@@ -1329,17 +1353,24 @@ mod tests {
 
         for path in [
             "/",
+            "//",
+            "///",
             "~",
+            "~//sub",
             "$HOME",
+            "$HOME//sub",
             "/home",
             "/home/alice",
             "/home/alice/",
             "/home/alice/*",
             "/home/alice/.*",
             "/home/alice/.",
+            "//home//alice",
             "/root",
             "/root/*",
             "/etc",
+            "//etc",
+            "///etc//",
             "/home/alice/../bob",
         ] {
             let value = proposal(

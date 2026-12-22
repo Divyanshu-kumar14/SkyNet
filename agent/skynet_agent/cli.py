@@ -19,6 +19,7 @@ from typing import Any, NoReturn
 from skynet_agent import __version__
 from skynet_agent.doctor import run_doctor
 from skynet_agent.service import (
+    DEFAULT_REQUEST_TIMEOUT_S,
     AgentService,
     default_agent_socket_path,
     default_control_socket_path,
@@ -195,7 +196,12 @@ def build_parser() -> argparse.ArgumentParser:
     do_parser = subparsers.add_parser("do", help="Execute a user instruction via agent.sock")
     do_parser.add_argument("instruction", nargs="+", help="Natural-language instruction")
     do_parser.add_argument("--agent-socket", help="Override agent.sock path")
-    do_parser.add_argument("--timeout", type=float, default=15.0, help="IPC timeout in seconds")
+    do_parser.add_argument(
+        "--timeout",
+        type=float,
+        default=DEFAULT_REQUEST_TIMEOUT_S,
+        help="IPC timeout in seconds",
+    )
     do_parser.add_argument("--json", action="store_true", help="Emit JSON output")
     do_parser.set_defaults(func=_cmd_do)
 
@@ -246,7 +252,7 @@ def build_parser() -> argparse.ArgumentParser:
     serve_parser.add_argument(
         "--timeout",
         type=float,
-        default=15.0,
+        default=DEFAULT_REQUEST_TIMEOUT_S,
         help="Request timeout in seconds",
     )
     serve_parser.set_defaults(func=_cmd_serve)

@@ -432,6 +432,23 @@ fn capture_target_invalidation_rejects_stale_after_compositor_events() {
         address: "0x0a1b2c3d".to_owned()
     }));
 
+    // Hyprland .socket2.sock emits bare hex addresses without "0x" prefix.
+    for bare_or_prefixed in ["0a1b2c3d", "0A1B2C3D", "0X0A1B2C3D"] {
+        let mut tracker = resolved.tracker();
+        assert!(
+            tracker.observe(&HyprlandEvent::CloseWindow {
+                address: bare_or_prefixed.to_owned(),
+            }),
+            "closewindow with {bare_or_prefixed} must invalidate 0x0a1b2c3d target"
+        );
+        assert!(!tracker.is_valid());
+    }
+    let mut tracker = resolved.tracker();
+    assert!(!tracker.observe(&HyprlandEvent::CloseWindow {
+        address: "0a1b2c3e".to_owned(),
+    }));
+    assert!(tracker.is_valid());
+
     for event in [
         HyprlandEvent::MoveWindowV2 {
             address: "0x0a1b2c3d".to_owned(),

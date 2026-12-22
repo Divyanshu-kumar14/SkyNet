@@ -288,7 +288,7 @@ impl Response {
 
 /// Server-pushed events.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "event")]
+#[serde(tag = "event", deny_unknown_fields)]
 pub enum Event {
     #[serde(rename = "session.started")]
     SessionStarted { session_id: String },
@@ -467,7 +467,7 @@ impl ApprovalCapability {
 /// preconnected FD. There is no path or listening socket for the agent to
 /// discover.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "type")]
+#[serde(tag = "type", deny_unknown_fields)]
 pub enum SurfaceMessage {
     #[serde(rename = "confirmation.open")]
     Open {
@@ -1031,13 +1031,19 @@ fn check_raw_ranges(object: &serde_json::Map<String, Value>) -> Result<(), WireE
             }
         }
     }
-    if let Some(timeout) = object.get("timeout_ms").and_then(Value::as_u64)
-        && timeout == 0
-    {
-        return Err(WireError::new(
-            ErrorCode::OutOfRange,
-            "timeout_ms must be at least 1",
-        ));
+    if let Some(timeout) = object.get("timeout_ms").and_then(Value::as_u64) {
+        if timeout == 0 {
+            return Err(WireError::new(
+                ErrorCode::OutOfRange,
+                "timeout_ms must be at least 1",
+            ));
+        }
+        if timeout > crate::MAX_TIMEOUT_MS {
+            return Err(WireError::new(
+                ErrorCode::OutOfRange,
+                format!("timeout_ms must be at most {}", crate::MAX_TIMEOUT_MS),
+            ));
+        }
     }
     Ok(())
 }
@@ -1059,4 +1065,29 @@ pub fn encode_frame<T: Serialize>(value: &T) -> Result<String, WireError> {
         ));
     }
     Ok(encoded)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn event_and_surface_message_reject_unknown_fields() {
+        let extra_event = r#"{"event":"session.started","session_id":"sess_0123456789abcdef0123456789abcdef","extra":true}"#;
+        assert!(
+            serde_json::from_str::<Event>(extra_event).is_err(),
+            "Event must reject unknown fields"
+        );
+        let valid_event =
+            r#"{"event":"session.started","session_id":"sess_0123456789abcdef0123456789abcdef"}"#;
+        assert!(serde_json::from_str::<Event>(valid_event).is_ok());
+
+        let extra_surface = r#"{"type":"confirmation.ready","confirmation_session_id":"conf_0123456789abcdef0123456789abcdef","pid":123,"extra":1}"#;
+        assert!(
+            serde_json::from_str::<SurfaceMessage>(extra_surface).is_err(),
+            "SurfaceMessage must reject unknown fields"
+        );
+        let valid_surface = r#"{"type":"confirmation.ready","confirmation_session_id":"conf_0123456789abcdef0123456789abcdef","pid":123}"#;
+        assert!(serde_json::from_str::<SurfaceMessage>(valid_surface).is_ok());
+    }
 }

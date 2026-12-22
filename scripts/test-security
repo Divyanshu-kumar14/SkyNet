@@ -6,6 +6,7 @@ cd "$(dirname "$0")/.."
 uv run --frozen pytest tests/security -q
 cargo test -p skynetd --test session_guard --locked
 cargo test -p skynetd --test confirmation --locked
+cargo test -p skynetd --test lifecycle --locked
 
 cat <<'EOF'
 NOTE: VM/root-only Task 15 lanes (outbound packet capture, syscall frame-file

@@ -30,8 +30,10 @@ use crate::journal::{
 };
 use crate::server::{
     ActionExecutor, DaemonHandle, DaemonServer, ExecutionOutcome, ServerConfig, ServerError,
+    target_identity,
 };
 use crate::session::SessionSnapshot;
+use crate::session_guard::{GuardBlock, SessionGuard};
 use crate::stop::{StopSource, StopSubscription};
 use crate::watchdog::{DEFAULT_WATCHDOG_TIMEOUT, Watchdog};
 
@@ -41,6 +43,63 @@ pub const DEFAULT_CAPTURE_MAX_WIDTH: u32 = 1280;
 pub const CAPTURE_REQUEST_DEADLINE: Duration = Duration::from_millis(500);
 /// Poll interval for idle capture/confirmation loops.
 pub const SERVICE_POLL_INTERVAL: Duration = Duration::from_millis(25);
+
+/// State transitions emitted by `org.freedesktop.login1` D-Bus monitoring.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LogindEvent {
+    /// Session `LockedHint` changed or `Lock`/`Unlock` fired.
+    LockChanged(bool),
+    /// Manager `PrepareForSleep(start)` fired (`true` = entering sleep).
+    PrepareForSleep(bool),
+    /// Session active state changed (for example, VT switch moved away).
+    SessionActive(bool),
+    /// Active VT reported by logind changed (`None` when unknown).
+    ActiveVt(Option<u32>),
+    /// The logind bus or session object is unavailable; fail closed.
+    Unavailable(String),
+}
+
+/// Apply one `org.freedesktop.login1` event to `guard` and return any sticky
+/// daemon pause `(reason, detail)`. Unlock, wake, and VT return never clear a
+/// latched pause; explicit user review is always required.
+pub fn handle_logind_event(
+    guard: &mut SessionGuard,
+    event: LogindEvent,
+) -> Option<(&'static str, String)> {
+    match event {
+        LogindEvent::LockChanged(true) => {
+            guard.set_locked(true);
+            Some(("lock", "session_locked".to_owned()))
+        }
+        LogindEvent::LockChanged(false) => {
+            guard.set_locked(false);
+            None
+        }
+        LogindEvent::PrepareForSleep(true) => {
+            guard.notify_suspend();
+            Some(("suspend", "system_suspended".to_owned()))
+        }
+        LogindEvent::PrepareForSleep(false) => None,
+        LogindEvent::SessionActive(false) => {
+            guard.set_active_vt(None);
+            Some(("vt_changed", "session_inactive".to_owned()))
+        }
+        LogindEvent::SessionActive(true) => None,
+        LogindEvent::ActiveVt(vt) => {
+            guard.set_active_vt(vt);
+            match guard.assert_actionable() {
+                Err(GuardBlock::VtMismatch { .. }) | Err(GuardBlock::Paused(_)) => {
+                    Some(("vt_changed", format!("active_vt:{vt:?}")))
+                }
+                _ => None,
+            }
+        }
+        LogindEvent::Unavailable(reason) => {
+            guard.set_locked(true);
+            Some(("logind_unavailable", sanitize_message(&reason)))
+        }
+    }
+}
 
 /// Captured pixels handed from a capture backend to the daemon registry.
 pub enum CapturedFrameData {
@@ -872,6 +931,9 @@ impl DaemonService {
         server.executor = executor;
         let server = Arc::new(DaemonServer::bind(&socket_path, server)?);
         let handle = server.handle();
+        if let Some(ref target) = capture_target {
+            handle.set_expected_target(Some(target_identity(target)));
+        }
         if let Some(snapshot) = restored_session {
             handle
                 .restore_session(snapshot)
@@ -931,6 +993,9 @@ impl DaemonService {
     }
 
     pub fn set_capture_target(&self, target: Option<Target>) {
+        self.inner
+            .handle
+            .set_expected_target(target.as_ref().map(target_identity));
         *self
             .inner
             .capture_target
@@ -965,6 +1030,29 @@ impl DaemonService {
         self.inner.handle.notify_suspend();
         self.inner
             .trigger_pause("suspend", StopSource::Lock, Some("system_suspended"));
+    }
+
+    pub fn set_expected_vt(&self, vt: Option<u32>) {
+        self.inner.handle.set_expected_vt(vt);
+    }
+
+    /// Apply a `org.freedesktop.login1` event fail-closed to the daemon guard
+    /// and pause state. Never auto-resumes on unlock, wake, or VT return.
+    pub fn apply_logind_event(&self, event: LogindEvent) {
+        let pause = match event {
+            LogindEvent::SessionActive(true) => {
+                self.inner.handle.restore_expected_vt_active();
+                None
+            }
+            other => self
+                .inner
+                .handle
+                .with_guard_mut(|guard| handle_logind_event(guard, other)),
+        };
+        if let Some((reason, detail)) = pause {
+            self.inner
+                .trigger_pause(reason, StopSource::Lock, Some(&detail));
+        }
     }
 
     /// Explicit user action to clear a watchdog/lock/stop pause.
@@ -1110,6 +1198,11 @@ fn watchdog_loop(inner: Arc<ServiceInner>) {
             continue;
         }
         if inner.handle.is_paused().is_some() {
+            continue;
+        }
+        if inner.handle.injection_suspended() {
+            // Do not expire a quiet client while the user is reviewing a confirmation card.
+            inner.watchdog.heartbeat();
             continue;
         }
         if inner.watchdog.expired() {

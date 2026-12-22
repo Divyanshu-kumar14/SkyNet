@@ -32,6 +32,12 @@ pub const MAX_TEXT_CHARS: usize = 4000;
 /// Maximum `wait` duration in milliseconds.
 pub const MAX_WAIT_MS: u64 = 5000;
 
+/// Maximum action `timeout_ms` accepted in a v1 proposal.
+pub const MAX_TIMEOUT_MS: u64 = 60_000;
+
+/// Maximum absolute scroll delta accepted in a v1 proposal.
+pub const MAX_SCROLL_DELTA: f64 = 100.0;
+
 /// Maximum workspace identifier accepted in an expectation predicate.
 pub const MAX_WORKSPACE: u32 = u32::MAX;
 
@@ -515,11 +521,21 @@ impl ActionProposal {
         if self.timeout_ms == 0 {
             return Err(ValidationError::new("timeout_ms must be at least 1"));
         }
+        if self.timeout_ms > MAX_TIMEOUT_MS {
+            return Err(ValidationError::new(format!(
+                "timeout_ms must be at most {MAX_TIMEOUT_MS}"
+            )));
+        }
         for (name, value) in [("dx", self.dx), ("dy", self.dy)] {
-            if let Some(value) = value
-                && !value.is_finite()
-            {
-                return Err(ValidationError::new(format!("{name} must be finite")));
+            if let Some(value) = value {
+                if !value.is_finite() {
+                    return Err(ValidationError::new(format!("{name} must be finite")));
+                }
+                if !(-MAX_SCROLL_DELTA..=MAX_SCROLL_DELTA).contains(&value) {
+                    return Err(ValidationError::new(format!(
+                        "{name} must be at most {MAX_SCROLL_DELTA} in magnitude"
+                    )));
+                }
             }
         }
 
@@ -816,5 +832,47 @@ mod tests {
             schema["$schema"],
             "https://json-schema.org/draft/2020-12/schema"
         );
+    }
+
+    #[test]
+    fn timeout_ms_and_scroll_deltas_are_bounded() {
+        let huge_timeout = click_with(|value| value["timeout_ms"] = json!(u64::MAX));
+        assert!(parse_and_validate(&huge_timeout).is_err());
+        let over_cap_timeout = click_with(|value| value["timeout_ms"] = json!(60_001));
+        assert!(parse_and_validate(&over_cap_timeout).is_err());
+        let at_cap_timeout = click_with(|value| value["timeout_ms"] = json!(60_000));
+        assert!(parse_and_validate(&at_cap_timeout).is_ok());
+
+        for (dx, dy) in [(1e308, 0.0), (0.0, -1e308), (100.1, 0.0), (0.0, -100.1)] {
+            let scroll = json!({
+                "v": 1,
+                "id": "s1",
+                "action": "scroll",
+                "target": {"kind": "window", "address": "0xabc", "observation_seq": 1},
+                "x": 0.5,
+                "y": 0.5,
+                "dx": dx,
+                "dy": dy,
+                "effect": "unknown",
+                "timeout_ms": 1000
+            });
+            assert!(
+                parse_and_validate(&scroll.to_string()).is_err(),
+                "expected scroll ({dx}, {dy}) to be rejected"
+            );
+        }
+        let valid_scroll = json!({
+            "v": 1,
+            "id": "s2",
+            "action": "scroll",
+            "target": {"kind": "window", "address": "0xabc", "observation_seq": 1},
+            "x": 0.5,
+            "y": 0.5,
+            "dx": -100.0,
+            "dy": 100.0,
+            "effect": "unknown",
+            "timeout_ms": 1000
+        });
+        assert!(parse_and_validate(&valid_scroll.to_string()).is_ok());
     }
 }

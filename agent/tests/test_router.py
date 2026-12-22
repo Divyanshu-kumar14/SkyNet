@@ -471,3 +471,62 @@ def test_terminal_command_rejects_control_chars_empty_and_substitutions() -> Non
         policy_engine().evaluate_proposal(quoted_terminal, policy_context("permissive")).kind
         is DecisionKind.DENY
     )
+
+
+def test_policy_hardening_double_slash_bearer_and_rm_uppercase_r() -> None:
+    from skynet_agent.policy import _contains_credential, _is_dangerous_delete_path
+
+    assert _is_dangerous_delete_path("//") is True
+    assert _is_dangerous_delete_path("//etc") is True
+    assert _is_dangerous_delete_path("///etc///") is True
+    assert _contains_credential("Authorization: Bearer eyJhbGciOiJIUzI1NiJ9") is True
+
+    engine = PolicyEngine(PolicyConfig(allowed_executables=frozenset({"/usr/bin/rm"})))
+    rm_upper = validate_action_value(
+        {
+            "v": 1,
+            "id": "rm-upper",
+            "action": "run_program",
+            "target": window_target(),
+            "executable": "/usr/bin/rm",
+            "argv": ["-Rf", "/"],
+            "shell": False,
+            "effect": "unknown",
+            "timeout_ms": 1000,
+        }
+    )
+    assert engine.evaluate_proposal(rm_upper, policy_context("permissive")).kind is (
+        DecisionKind.DENY
+    )
+
+    rm_double_slash = validate_action_value(
+        {
+            "v": 1,
+            "id": "rm-double",
+            "action": "run_program",
+            "target": window_target(),
+            "executable": "/usr/bin/rm",
+            "argv": ["-rf", "//etc"],
+            "shell": False,
+            "effect": "unknown",
+            "timeout_ms": 1000,
+        }
+    )
+    assert engine.evaluate_proposal(rm_double_slash, policy_context("permissive")).kind is (
+        DecisionKind.DENY
+    )
+
+    bearer_type = ActionProposal.model_validate(
+        {
+            "v": 1,
+            "id": "type-bearer",
+            "action": "type",
+            "target": window_target(),
+            "text": "Authorization: Bearer tok_1234567890",
+            "effect": "unknown",
+            "timeout_ms": 1000,
+        }
+    )
+    assert engine.evaluate_proposal(bearer_type, policy_context("permissive")).kind is (
+        DecisionKind.DENY
+    )

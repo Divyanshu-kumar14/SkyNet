@@ -22,6 +22,7 @@ from skynet_agent.models.base import (  # noqa: E402
     ModelRuntimeError,
     default_model_id,
     default_models_dir,
+    load_lock_document,
     load_model_manifest,
     verify_model_files,
 )
@@ -226,9 +227,42 @@ def run_self_test() -> dict[str, Any]:
             else:
                 raise AssertionError("oversize context command was accepted")
 
+    def rejects_corrupted_fallback_entry() -> None:
+        with tempfile.TemporaryDirectory(prefix="skynet-lock-selftest-") as raw:
+            directory = Path(raw)
+            lock_path = directory / "models.lock"
+            valid_entry = _valid_kwargs()
+            bad_entry = {**valid_entry, "revision": "main"}
+            lock_path.write_text(
+                json.dumps(
+                    {
+                        "version": 1,
+                        "default_model": "primary",
+                        "models": {
+                            "primary": valid_entry,
+                            "broken-fallback": bad_entry,
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            args = argparse.Namespace(
+                manifest=str(lock_path),
+                model="primary",
+                models_dir=str(directory),
+                llama_server=str(directory / "missing-llama-server"),
+            )
+            report = run_checks(args)
+            manifest_check = next(c for c in report["checks"] if c["name"] == "manifest")
+            if manifest_check["ok"]:
+                raise AssertionError("corrupted fallback entry passed manifest check")
+            if "broken-fallback" not in manifest_check.get("error", ""):
+                raise AssertionError(f"unexpected manifest error: {manifest_check}")
+
     check("manifest_rejects_bad_revision", rejects_bad_revision)
     check("manifest_rejects_missing_mmproj", rejects_missing_mmproj)
     check("manifest_rejects_oversize_context", rejects_oversize_context)
+    check("manifest_rejects_corrupted_fallback_entry", rejects_corrupted_fallback_entry)
     check("artifact_hashes_and_missing_files", verifies_hashes_and_missing_files)
     check("gpu_availability", rejects_unavailable_gpu)
     check("runtime_version_and_bounded_command", checks_pinned_runtime_and_command)
@@ -250,6 +284,20 @@ def _find_llama_server(explicit: str | None) -> Path | None:
     return candidate if candidate.is_file() else None
 
 
+def _validate_all_manifests(manifest_path: Path) -> list[str]:
+    document = load_lock_document(manifest_path)
+    validated: list[str] = []
+    for entry_id in document["models"]:
+        if not isinstance(entry_id, str):
+            raise ModelManifestError("model identifiers must be strings")
+        try:
+            load_model_manifest(manifest_path, entry_id)
+        except ModelManifestError as exc:
+            raise ModelManifestError(f"invalid manifest for {entry_id!r}: {exc}") from exc
+        validated.append(entry_id)
+    return validated
+
+
 def run_checks(args: argparse.Namespace) -> dict[str, Any]:
     manifest_path = Path(args.manifest)
     model_id = args.model or default_model_id(manifest_path)
@@ -268,7 +316,15 @@ def run_checks(args: argparse.Namespace) -> dict[str, Any]:
         else:
             checks.append({"name": name, "ok": True, "detail": detail})
 
-    record("manifest", lambda: {"model": model_id, "revision": manifest.revision})
+    def check_manifest() -> dict[str, Any]:
+        validated_models = _validate_all_manifests(manifest_path)
+        return {
+            "model": model_id,
+            "revision": manifest.revision,
+            "validated_models": validated_models,
+        }
+
+    record("manifest", check_manifest)
 
     def check_artifacts() -> dict[str, Any]:
         paths = verify_model_files(manifest, models_dir)

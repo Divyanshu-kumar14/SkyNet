@@ -273,6 +273,14 @@ class JsonlConnection:
             except ProtocolError:
                 self.close_pending()
                 raise
+            if len(self._pending_fds) + len(received) > MAX_FDS_PER_FRAME:
+                close_fds(received)
+                self.close_pending()
+                raise ProtocolError(
+                    "unsupported_descriptor",
+                    f"more than {MAX_FDS_PER_FRAME} descriptors received",
+                    fatal=True,
+                )
             for fd in received:
                 try:
                     os.set_inheritable(fd, False)
