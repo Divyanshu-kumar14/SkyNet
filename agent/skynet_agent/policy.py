@@ -602,18 +602,19 @@ def _is_safe_package_name(value: str) -> bool:
 
 def _is_dangerous_delete_path(path: str) -> bool:
     trimmed = path.strip()
-    lowered = trimmed.lower()
+    collapsed = re.sub(r"/+", "/", trimmed)
+    lowered = collapsed.lower()
     if (
-        not trimmed
-        or trimmed in {"/", ".", "..", "~"}
-        or trimmed.startswith("~/")
+        not collapsed
+        or collapsed in {"/", ".", "..", "~"}
+        or collapsed.startswith("~/")
         or lowered == "$home"
         or lowered.startswith("$home/")
         or lowered.startswith("${home}")
-        or ".." in trimmed.split("/")
+        or ".." in collapsed.split("/")
     ):
         return True
-    parts = [part for part in trimmed.split("/") if part]
+    parts = [part for part in collapsed.split("/") if part]
     if parts and parts[0] == "home":
         if len(parts) <= 2:
             return True
@@ -622,7 +623,7 @@ def _is_dangerous_delete_path(path: str) -> bool:
     if parts and parts[0] == "root":
         if len(parts) == 1 or (len(parts) == 2 and parts[1] in {"*", ".*", "."}):
             return True
-    return trimmed.rstrip("/") in {
+    return collapsed.rstrip("/") in {
         "/etc",
         "/usr",
         "/bin",
@@ -662,6 +663,7 @@ def _contains_credential(text: str) -> bool:
         ("-----begin" in normalized and "private key" in normalized)
         or bool(_SK_KEY_RE.search(normalized))
         or "ghp_" in normalized
+        or "bearer " in normalized
         or "password=" in normalized
         or "api_key=" in normalized
     )
@@ -692,8 +694,15 @@ def _is_dangerous_program(executable: str, argv: list[str]) -> bool:
         return True
     joined = " ".join(argv).lower()
     if basename == "rm":
-        recursive = any("r" in arg.lstrip("-") for arg in argv)
-        force = any("f" in arg.lstrip("-") for arg in argv)
+        recursive = any(
+            arg == "--recursive"
+            or (arg.startswith("-") and not arg.startswith("--") and ("r" in arg or "R" in arg))
+            for arg in argv
+        )
+        force = any(
+            arg == "--force" or (arg.startswith("-") and not arg.startswith("--") and "f" in arg)
+            for arg in argv
+        )
         dangerous_target = any(
             not arg.startswith("-") and _is_dangerous_delete_path(arg) for arg in argv
         )

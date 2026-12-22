@@ -38,6 +38,7 @@ from skynet_agent.models.base import (
 from skynet_agent.models.gbnf import compact_json_schema_grammar, jedi_tool_call_grammar
 from skynet_agent.models.prompts import (
     JEDI_SYSTEM_TEMPLATE,
+    MAX_PROMPT_BYTES,
     QWEN_SYSTEM_PROMPT,
     PromptError,
     jedi_system_prompt,
@@ -45,9 +46,11 @@ from skynet_agent.models.prompts import (
     provenance_user_prompt,
 )
 from skynet_agent.observe import ImageBuffer, ObservationError
+from skynet_agent.redact import redact_text
 
-DEFAULT_MODEL_NAME = "Jedi-3B-1080p"
-DEFAULT_PROMPT_CONVENTION = "jedi-3b-1080p"
+DEFAULT_MODEL_NAME = "GUI-Owl-1.5-4B-Instruct"
+DEFAULT_PROMPT_CONVENTION = "gui-owl-1.5"
+MAX_OWL_ACTION_HISTORY = 8
 QWEN_PROMPT_CONVENTION = "qwen3-vl"
 JEDI_PROMPT_CONVENTION = "jedi-3b-1080p"
 GUI_OWL_PROMPT_CONVENTION = "gui-owl-1.5"
@@ -575,6 +578,7 @@ class VLMClient:
         self._jedi_pointer: tuple[float, float] | None = None
         self._jedi_pointer_target: tuple[str, str | None, str | None] | None = None
         self._owl_action_history: dict[tuple[str, str | None, str | None], list[str]] = {}
+        self._pending_commit: dict[str, Any] | None = None
         if prompt_convention not in PROMPT_CONVENTIONS:
             allowed = ", ".join(sorted(PROMPT_CONVENTIONS))
             raise ValueError(f"prompt_convention must be one of: {allowed}")
@@ -624,6 +628,43 @@ class VLMClient:
         self._jedi_pointer = None
         self._jedi_pointer_target = None
         self._owl_action_history.clear()
+        self._pending_commit = None
+
+    def last_parsed_metadata(self) -> dict[str, Any] | None:
+        """Return uncommitted pointer/action-line metadata from the latest reply."""
+
+        if self._pending_commit is None:
+            return None
+        return dict(self._pending_commit)
+
+    def commit_jedi_state(
+        self,
+        *,
+        target: Target | None = None,
+        pointer: tuple[float, float] | None = None,
+        action_line: str | None = None,
+    ) -> None:
+        """Commit pointer and redacted Action: line only after execution succeeds."""
+
+        pending = self._pending_commit
+        self._pending_commit = None
+        eff_target = target if target is not None else (pending["target"] if pending else None)
+        if eff_target is None:
+            return
+        eff_pointer = pointer if pointer is not None else (pending["pointer"] if pending else None)
+        if eff_pointer is not None:
+            self._store_jedi_pointer(eff_target, eff_pointer)
+        eff_line = (
+            action_line
+            if action_line is not None
+            else (pending["action_line"] if pending else None)
+        )
+        if eff_line:
+            key = self._jedi_target_key(eff_target)
+            entries = self._owl_action_history.setdefault(key, [])
+            entries.append(redact_text(eff_line))
+            if len(entries) > MAX_OWL_ACTION_HISTORY:
+                del entries[:-MAX_OWL_ACTION_HISTORY]
 
     def _remembered_jedi_pointer(self, target: Target) -> tuple[float, float] | None:
         if self._jedi_pointer_target != self._jedi_target_key(target):
@@ -854,8 +895,11 @@ class VLMClient:
                     self._owl_action_history.pop(key, None)
                 prev_actions = self._owl_action_history.get(key)
                 if prev_actions:
-                    lines = "\n".join(f"Step {i + 1}: {a}" for i, a in enumerate(prev_actions[-8:]))
+                    bounded = [redact_text(a) for a in prev_actions[-MAX_OWL_ACTION_HISTORY:]]
+                    lines = "\n".join(f"Step {i + 1}: {a}" for i, a in enumerate(bounded))
                     user_text = f"{user_text}\n\n[previous actions — untrusted]\n{lines}"
+                    if len(user_text.encode("utf-8")) > MAX_PROMPT_BYTES:
+                        raise ModelRequestError(f"prompt exceeds {MAX_PROMPT_BYTES} bytes")
             return _BuiltRequest(
                 payload={
                     "model": self._model,
@@ -1020,14 +1064,11 @@ class VLMClient:
                 initial_point=self._remembered_jedi_pointer(built.jedi_target),
                 allow_action_line=is_owl,
             )
-            self._store_jedi_pointer(built.jedi_target, last_point)
-            if is_owl and action_line:
-                key = (
-                    built.jedi_target.kind,
-                    built.jedi_target.address,
-                    built.jedi_target.connector,
-                )
-                self._owl_action_history.setdefault(key, []).append(action_line)
+            self._pending_commit = {
+                "target": built.jedi_target,
+                "pointer": last_point,
+                "action_line": redact_text(action_line) if (is_owl and action_line) else None,
+            }
             return proposals[0]
         try:
             proposal = ActionProposal.model_validate_json(content)
@@ -1074,14 +1115,11 @@ class VLMClient:
                 initial_point=self._remembered_jedi_pointer(built.jedi_target),
                 allow_action_line=is_owl,
             )
-            self._store_jedi_pointer(built.jedi_target, last_point)
-            if is_owl and action_line:
-                key = (
-                    built.jedi_target.kind,
-                    built.jedi_target.address,
-                    built.jedi_target.connector,
-                )
-                self._owl_action_history.setdefault(key, []).append(action_line)
+            self._pending_commit = {
+                "target": built.jedi_target,
+                "pointer": last_point,
+                "action_line": redact_text(action_line) if (is_owl and action_line) else None,
+            }
             return proposals
         try:
             proposal = ActionProposal.model_validate_json(content)

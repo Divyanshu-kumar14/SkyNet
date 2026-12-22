@@ -491,7 +491,7 @@ class AgentAudit:
 
             for epoch in epochs:
                 epoch_records = by_epoch[epoch]
-                expected = 1
+                expected = int(epoch_records[0]["seq"])
                 for record in epoch_records:
                     seq = int(record["seq"])
                     data = record.get("data")

@@ -527,3 +527,35 @@ def test_replay_sequence_gaps_and_dispatches_preserve_distinct_seq_keys(tmp_path
     unknowns = [item for item in second.in_doubt if item.reason == "unknown_outcome"]
     assert len(unknowns) == 1
     assert unknowns[0].seq == 5
+
+
+def test_replay_rotated_journal_starts_expected_at_first_retained_seq(tmp_path: Path) -> None:
+    journal_dir = tmp_path / "rotated-journal"
+    epoch_ok = "boot_" + "a" * 32
+    epoch_gap = "boot_" + "b" * 32
+    _write_lines(
+        journal_dir / "journal.jsonl",
+        [
+            _journal_record(epoch=epoch_ok, seq=5000, kind="daemon.started", session_id=None),
+            _journal_record(epoch=epoch_ok, seq=5001, kind="session.start", session_id="sess-1"),
+        ],
+    )
+    audit = AgentAudit(path=tmp_path / "audit-ok.jsonl", journal_dir=journal_dir)
+    ok_outcome = audit.replay()
+    assert ok_outcome.blocked is False
+    assert ok_outcome.in_doubt == ()
+    assert ok_outcome.last_seq_by_epoch[epoch_ok] == 5001
+
+    _write_lines(
+        journal_dir / "journal.jsonl",
+        [
+            _journal_record(epoch=epoch_gap, seq=5000, kind="daemon.started", session_id=None),
+            _journal_record(epoch=epoch_gap, seq=5002, kind="session.start", session_id="sess-2"),
+        ],
+    )
+    audit_gap = AgentAudit(path=tmp_path / "audit-gap.jsonl", journal_dir=journal_dir)
+    gap_outcome = audit_gap.replay()
+    assert gap_outcome.blocked is True
+    assert len(gap_outcome.in_doubt) == 1
+    assert gap_outcome.in_doubt[0].reason == "sequence_gap"
+    assert gap_outcome.in_doubt[0].seq == 5002

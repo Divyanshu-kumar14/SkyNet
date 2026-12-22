@@ -2410,3 +2410,222 @@ def test_loop_settles_briefly_after_mutating_dispatch_before_next_observation() 
     elapsed = observer.fresh_times[0] - daemon.proposed_at
     assert elapsed >= 0.15
     assert elapsed < 1.0
+
+
+def test_loop_handoff_runs_between_multi_action_plan_steps() -> None:
+    normal_screen = {
+        "provenance": "untrusted_atspi",
+        "window_size": [100, 100],
+        "nodes": [
+            {
+                "role": "push button",
+                "name": "Continue",
+                "bounds": {"x": 10, "y": 10, "width": 40, "height": 20},
+                "state": ["showing"],
+            }
+        ],
+    }
+    password_screen = {
+        "provenance": "untrusted_atspi",
+        "window_size": [100, 100],
+        "nodes": [
+            {
+                "role": "password text",
+                "name": "Password",
+                "bounds": {"x": 10, "y": 40, "width": 80, "height": 20},
+                "state": ["focused", "editable"],
+            }
+        ],
+    }
+    first = make_observation_packet(
+        image=rgb_image(),
+        typed_target=target(4).model_dump(),
+        context={
+            "active": {"address": "0xabc"},
+            "observation": {"target": target(4).model_dump(), "seq": 4},
+        },
+        user_instruction="Continue then type",
+        untrusted_screen=normal_screen,
+    )
+    second = make_observation_packet(
+        image=rgb_image(color=(10, 20, 30)),
+        typed_target=target(5).model_dump(),
+        context={
+            "active": {"address": "0xabc"},
+            "observation": {"target": target(5).model_dump(), "seq": 5},
+        },
+        user_instruction="Continue then type",
+        untrusted_screen=password_screen,
+    )
+    observer = FakeObserver([first, second])
+    observer.state = {"done": False}
+    daemon = FakeDaemon()
+    model = PlanModel(
+        [
+            [
+                move_action(4, action_id="step-1-wait"),
+                ActionProposal.model_validate(
+                    {
+                        "v": 1,
+                        "id": "step-2-type",
+                        "action": "type",
+                        "target": target(4).model_dump(),
+                        "text": "should-not-run",
+                        "effect": "unknown",
+                        "timeout_ms": 1500,
+                    }
+                ),
+            ]
+        ]
+    )
+    loop = VisualLoop(
+        observer=observer,
+        model=model,
+        daemon=daemon,
+        max_retries=0,
+        fixture_state_provider=observer.fixture_state,
+    )
+    result = loop.run_instruction(
+        "Continue then type",
+        expects=(FixtureState({"done": True}),),
+    )
+    assert result.ok is False
+    assert result.state == "paused"
+    assert result.route_kind == "handoff"
+    assert result.needs_user is True
+    assert [req["id"] for req in daemon.requests] == ["step-1-wait"]
+
+
+def test_loop_ignores_caret_only_blink_for_no_state_change_tracking() -> None:
+    base, blinked = caret_pair((15, 12, 1, 15))
+    screen = {
+        "provenance": "untrusted_atspi",
+        "window_size": [80, 60],
+        "nodes": [
+            {
+                "role": "text",
+                "name": "Subject",
+                "bounds": {"x": 10, "y": 10, "width": 50, "height": 30},
+                "state": ["focused", "editable"],
+            }
+        ],
+    }
+    frames = [base, blinked, base, blinked, base, blinked]
+    packets = [
+        make_observation_packet(
+            image=img,
+            typed_target=target(4 + idx).model_dump(),
+            context={
+                "active": {"address": "0xabc"},
+                "observation": {"target": target(4 + idx).model_dump(), "seq": 4 + idx},
+            },
+            user_instruction="Open compose",
+            untrusted_screen=screen,
+        )
+        for idx, img in enumerate(frames)
+    ]
+    observer = FakeObserver(packets)
+    observer.state = {"compose_open": False}
+    daemon = FakeDaemon()
+    seen_histories: list[list[dict[str, Any]]] = []
+
+    class RecordingModel:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def propose(
+            self,
+            *,
+            observation: dict[str, Any],
+            instruction: str,
+            history: list[dict[str, Any]],
+            schema: dict[str, Any],
+            cancel: Any = None,
+        ) -> ActionProposal:
+            del instruction, schema, cancel
+            seen_histories.append([dict(item) for item in history])
+            self.calls += 1
+            seq = observation["typed_target"]["observation_seq"]
+            return click(seq=seq, action_id=f"c-{self.calls}", x=0.8, y=0.8)
+
+    loop = VisualLoop(
+        observer=observer,
+        model=RecordingModel(),
+        daemon=daemon,
+        max_retries=2,
+        max_steps=5,
+        fixture_state_provider=observer.fixture_state,
+    )
+    result = loop.run_instruction(
+        "Open compose",
+        expects=(FixtureState({"compose_open": True}),),
+    )
+    assert result.ok is False
+    assert "repeated_no_state_change" in (result.error or "")
+    assert any(entry.get("status_hint") == "no_state_change" for entry in seen_histories[-1])
+    assert all(entry.get("verification") != "in_progress" for entry in seen_histories[-1])
+
+
+def test_loop_commits_model_state_only_after_execution_succeeds() -> None:
+    events: list[str] = []
+
+    class CommittingModel:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def propose(
+            self,
+            *,
+            observation: dict[str, Any],
+            instruction: str,
+            history: list[dict[str, Any]],
+            schema: dict[str, Any],
+            cancel: Any = None,
+        ) -> ActionProposal:
+            del instruction, history, schema, cancel
+            self.calls += 1
+            seq = observation["typed_target"]["observation_seq"]
+            return click(seq=seq, action_id=f"commit-{self.calls}", x=0.4, y=0.6)
+
+        def commit_jedi_state(self, **kwargs: Any) -> None:
+            events.append(f"commit:{kwargs.get('pointer')}")
+
+    class RecordingDaemon(FakeDaemon):
+        def __init__(self, reject: bool) -> None:
+            super().__init__()
+            self.reject = reject
+
+        def propose(self, action: dict[str, Any]) -> dict[str, Any]:
+            if self.reject:
+                events.append("rejected")
+                return {
+                    "ok": False,
+                    "error": {"code": "policy_denied", "message": "blocked"},
+                }
+            events.append("executed")
+            return super().propose(action)
+
+    observer_reject = FakeObserver([packet(seq=4)])
+    loop_reject = VisualLoop(
+        observer=observer_reject,
+        model=CommittingModel(),
+        daemon=RecordingDaemon(reject=True),
+        max_retries=0,
+    )
+    res_reject = loop_reject.run_instruction("Click")
+    assert res_reject.ok is False
+    assert events == ["rejected"]
+
+    events.clear()
+    observer_ok = FakeObserver([packet(seq=4), packet(seq=5)])
+    observer_ok.state = {"compose_open": True}
+    loop_ok = VisualLoop(
+        observer=observer_ok,
+        model=CommittingModel(),
+        daemon=RecordingDaemon(reject=False),
+        max_retries=0,
+        fixture_state_provider=observer_ok.fixture_state,
+    )
+    res_ok = loop_ok.run_instruction("Click", expects=(FixtureState({"compose_open": True}),))
+    assert res_ok.ok is True
+    assert events == ["executed", "commit:(0.4, 0.6)"]
