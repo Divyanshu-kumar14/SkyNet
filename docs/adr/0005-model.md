@@ -40,6 +40,13 @@ After confirming AT-SPI `LabelledBy` already resolves `To`, `Subject`, `Body`, a
 
 Therefore T07 `0/5` is a real **`jedi-3b-1080p` multi-step planning/state-tracking limitation**, not a harness, AT-SPI, or missing-diff bug.
 
+### Post-GBNF `qwen3-vl-4b-instruct` T07 Rerun (2026-12-22)
+
+Running `qwen3-vl-4b-instruct` post-GBNF with AT-SPI on, visible `compose open`, and history coords (`scripts/test-session`, `HEADLESS-1`, `1920x1080@60` scale `1.25`):
+- **T07 (`t07-draft`):** **`0/5`** (`model_calls=6`, `executed_actions=4`, `20.2–22.3 s/run`).
+- Behavior was **far better than Jedi's loop** on 5/5 runs: clicked `Compose` once → clicked `Subject` → typed `"Quarterly update"` → then typed `"All systems nominal."` into the still-focused `Subject` field without clicking `Body` first, and ended on `stale_target: observation target/sequence changed before execution` (caret blink during slow ~3.5 s/call Qwen inference advances `observation_seq`).
+- Conclusion: neither `jedi-3b-1080p` nor `qwen3-vl-4b-instruct` passes T07 alone at 6 GB VRAM without either a stronger/planner-tier model (e.g. a split planner + Jedi grounder) or explicit field-switch prompting/handling. Retain `jedi-3b-1080p` as the fast baseline until a stronger local/opt-in planner is benchmarked.
+
 ## Decision
 
 1. **Retain `jedi-3b-1080p` (`image_max_tokens: 704`)** as the single local baseline VLM. Do not switch to `qwen3-vl-4b-instruct` until a fresh post-GBNF paired run demonstrates non-inferiority/superiority.
