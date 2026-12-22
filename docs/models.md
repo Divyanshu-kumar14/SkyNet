@@ -288,8 +288,10 @@ separately):
 - T06 `5/5`, T08 `5/5`, T09 `4/5`, and T10 `5/5` passed; T07 `0/5` (Jedi
   repeatedly clicked `Compose` twice instead of typing `Subject="Quarterly
   update"`, matching the prior baseline limitation).
-- T09 run 2 failed `stale_target` before dispatch (`selected=""`, expected
-  `item-7`); the other four runs passed with the settle/scroll fallback.
+- T09 run 2 executed 2 scroll-fallback actions (`approvals=2`,
+  `executed_actions=2`, `scroll_offset=55.91`, `model_calls=0`) before hitting
+  `stale_target: stale_target` on step 3 (`selected=""`, expected `item-7`);
+  the other four runs passed with the settle/scroll fallback.
 - Overall `19/25`, 25-run `p50 = 2850.359 ms`, `p95 = 5903.435 ms`
   (T06 `1113–1328 ms`, T07 `2804–2926 ms`, T08 `1089–1993 ms`, T09
   `885–5903 ms`, T10 `5378–9138 ms`).

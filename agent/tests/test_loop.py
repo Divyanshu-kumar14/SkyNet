@@ -1921,6 +1921,114 @@ def test_wait_confirmation_tails_journal_without_reparsing_and_handles_rotation(
     assert calls >= 3, f"expected rotation refresh, got {calls}"
 
 
+def test_loop_recovers_once_when_daemon_rejects_with_stale_target_for_same_window() -> None:
+    first = packet(seq=10, instruction="Click Compose")
+    second = packet(seq=11, instruction="Click Compose")
+    observer = FakeObserver([first, second])
+    model = FakeModel([click(seq=10), click(seq=11)])
+
+    class StaleOnceDaemon(FakeDaemon):
+        def __init__(self) -> None:
+            super().__init__(decision="allow")
+            self.attempts = 0
+
+        def get_context(self) -> dict[str, Any]:
+            seq = 10 if self.attempts == 0 else 11
+            return {
+                "active": {"address": "0xabc", "class": "fixture-gui", "title": "Fixture browser"},
+                "observation": {"target": target(seq).model_dump(), "seq": seq},
+            }
+
+        def propose(self, action: dict[str, Any]) -> dict[str, Any]:
+            self.attempts += 1
+            self.requests.append(action)
+            if self.attempts == 1:
+                return {
+                    "ok": False,
+                    "error": {"code": "stale_target", "message": "stale_target"},
+                }
+            observer.state = {"compose_open": True}
+            return {
+                "ok": True,
+                "result": {
+                    "decision": "allow",
+                    "executed": True,
+                    "action_id": action["id"],
+                },
+            }
+
+    daemon = StaleOnceDaemon()
+    loop = VisualLoop(
+        observer=observer,
+        model=model,
+        daemon=daemon,
+        max_retries=1,
+        fixture_state_provider=observer.fixture_state,
+    )
+    result = loop.run_instruction(
+        "Click Compose",
+        expects=(FixtureState({"compose_open": True}),),
+    )
+    assert result.ok is True, f"expected retry after daemon stale_target, got {result.error}"
+    assert daemon.attempts == 2
+    assert len(model.calls) == 2
+
+
+def test_loop_fails_closed_when_daemon_stale_target_changes_window_identity() -> None:
+    first = packet(seq=10, instruction="Click Compose")
+    observer = FakeObserver([first])
+    model = FakeModel([click(seq=10)])
+
+    class IdentityShiftDaemon(FakeDaemon):
+        def __init__(self) -> None:
+            super().__init__(decision="allow")
+            self.context_calls = 0
+
+        def get_context(self) -> dict[str, Any]:
+            self.context_calls += 1
+            if self.context_calls == 1:
+                return {
+                    "active": {
+                        "address": "0xabc",
+                        "class": "fixture-gui",
+                        "title": "Fixture browser",
+                    },
+                    "observation": {"target": target(10).model_dump(), "seq": 10},
+                }
+            other = Target(kind="window", address="0xother", observation_seq=12)
+            return {
+                "active": {
+                    "address": "0xother",
+                    "class": "fixture-gui",
+                    "title": "Other window",
+                },
+                "observation": {"target": other.model_dump(), "seq": 12},
+            }
+
+        def propose(self, action: dict[str, Any]) -> dict[str, Any]:
+            self.requests.append(action)
+            return {
+                "ok": False,
+                "error": {"code": "stale_target", "message": "stale_target"},
+            }
+
+    daemon = IdentityShiftDaemon()
+    loop = VisualLoop(
+        observer=observer,
+        model=model,
+        daemon=daemon,
+        max_retries=2,
+        fixture_state_provider=observer.fixture_state,
+    )
+    result = loop.run_instruction(
+        "Click Compose",
+        expects=(FixtureState({"compose_open": True}),),
+    )
+    assert result.ok is False
+    assert result.error == "stale_target: stale_target"
+    assert len(daemon.requests) == 1
+
+
 def browser_scroll_screen() -> dict[str, Any]:
     nodes: list[dict[str, Any]] = [
         {

@@ -799,9 +799,11 @@ and client `--image-max-tokens`:
   - T07 remains `0/5`: Jedi repeatedly clicked `Compose` twice instead of typing
     `Subject="Quarterly update"` (2 model calls per run), matching the prior
     baseline; this is a grounding-model limitation, not an AT-SPI regression.
-  - T09 run 2 failed with `stale_target: stale_target` before any action
-    dispatched (`model_calls=0`, checker selected `''` vs expected `item-7`);
-    the other four runs succeeded. This residual race is recorded rather than
+  - T09 run 2 executed 2 scroll-fallback actions (`approvals=2`,
+    `executed_actions=2`, `scroll_offset=55.91`, `model_calls=0`) before hitting
+    `stale_target: stale_target` on step 3 (checker selected `''` vs expected
+    `item-7`); the other four runs succeeded. This residual race between
+    pre-dispatch revalidation and `action.propose` is recorded rather than
     hidden.
   - Earlier 2026-12-21 visual-only diagnostics (historical): `10/25` at 704
     `--target-window` (`T06 5/5, T07 0/5, T08 5/5, T09 0/5, T10 0/5`, peak

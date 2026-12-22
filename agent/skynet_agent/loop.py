@@ -1278,6 +1278,57 @@ class VisualLoop:
                             )
                         except Exception:
                             pass
+                    if (
+                        code == "stale_target"
+                        and stale_retries < self._max_retries
+                        and step + 1 < self._max_steps
+                    ):
+                        try:
+                            fresh_context = probe()
+                            latest_target = extract_observation_target(fresh_context)
+                        except Exception:
+                            latest_target = None
+                        same_identity = latest_target is not None and (
+                            latest_target[0].get("kind") == packet.target.kind
+                            and latest_target[0].get("address") == packet.target.address
+                            and latest_target[0].get("connector") == packet.target.connector
+                        )
+                        if same_identity:
+                            self._release(packet)
+                            try:
+                                current_observation = self._observer.capture(
+                                    instruction, [dict(item) for item in history]
+                                )
+                            except Exception as fresh_exc:
+                                return LoopResult(
+                                    ok=False,
+                                    model_calls=model_calls,
+                                    executed_actions=executed_actions,
+                                    retries=error_retries + 1,
+                                    route_kind=route_kind,
+                                    error=f"fresh_observation_failed: {fresh_exc}",
+                                    approvals=approvals,
+                                    latency_ms=self._elapsed_ms(started),
+                                )
+                            if self._same_target_identity(
+                                current_observation.target, proposal.target
+                            ):
+                                stale_retries += 1
+                                recovered_stale = True
+                                break
+                            self._release(current_observation)
+                            current_observation = None
+                            return LoopResult(
+                                ok=False,
+                                state=state,
+                                model_calls=model_calls,
+                                executed_actions=executed_actions,
+                                retries=max(0, attempt),
+                                route_kind=route_kind,
+                                error=f"{code}: {message}",
+                                approvals=approvals,
+                                latency_ms=self._elapsed_ms(started),
+                            )
                     self._release(packet)
                     return LoopResult(
                         ok=False,
