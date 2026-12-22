@@ -39,7 +39,8 @@ const REGISTRY_DEST: &str = "org.a11y.atspi.Registry";
 const REGISTRY_ROOT: &str = "/org/a11y/atspi/accessible/root";
 const ACCESSIBLE_IFACE: &str = "org.a11y.atspi.Accessible";
 const COMPONENT_IFACE: &str = "org.a11y.atspi.Component";
-const ACTION_IFACE: &str = "org.a11y.atspi.Action";
+const CACHE_IFACE: &str = "org.a11y.atspi.Cache";
+const CACHE_PATH: &str = "/org/a11y/atspi/cache";
 const PROPS_IFACE: &str = "org.freedesktop.DBus.Properties";
 const DBUS_DEST: &str = "org.freedesktop.DBus";
 const DBUS_PATH: &str = "/org/freedesktop/DBus";
@@ -346,10 +347,11 @@ fn is_leaf_role(role: &str) -> bool {
     )
 }
 
-fn should_read_actions(role: &str) -> bool {
+fn is_interactive_role(role: &str) -> bool {
     matches!(
         role,
         "button"
+            | "push button"
             | "toggle button"
             | "check box"
             | "radio button"
@@ -357,13 +359,165 @@ fn should_read_actions(role: &str) -> bool {
             | "entry"
             | "text"
             | "text box"
+            | "password text"
             | "slider"
             | "spin button"
             | "menu"
             | "menu item"
+            | "check menu item"
+            | "radio menu item"
             | "list item"
             | "link"
+            | "page tab"
+            | "tree item"
+            | "table cell"
+            | "list box"
+            | "switch"
     )
+}
+
+fn should_read_state(role: &str, sensitive: bool) -> bool {
+    sensitive || is_interactive_role(role)
+}
+
+fn atspi_role_name(role_id: u32) -> String {
+    let name = match role_id {
+        0 => "invalid",
+        1 => "accelerator label",
+        2 => "alert",
+        3 => "animation",
+        4 => "arrow",
+        5 => "calendar",
+        6 => "canvas",
+        7 => "check box",
+        8 => "check menu item",
+        9 => "color chooser",
+        10 => "column header",
+        11 => "combo box",
+        12 => "date editor",
+        13 => "desktop icon",
+        14 => "desktop frame",
+        15 => "dial",
+        16 => "dialog",
+        17 => "directory pane",
+        18 => "drawing area",
+        19 => "file chooser",
+        20 => "filler",
+        21 => "focus traversable",
+        22 => "font chooser",
+        23 => "frame",
+        24 => "glass pane",
+        25 => "html container",
+        26 => "icon",
+        27 => "image",
+        28 => "internal frame",
+        29 => "label",
+        30 => "layered pane",
+        31 => "list",
+        32 => "list item",
+        33 => "menu",
+        34 => "menu bar",
+        35 => "menu item",
+        36 => "option pane",
+        37 => "page tab",
+        38 => "page tab list",
+        39 => "panel",
+        40 => "password text",
+        41 => "popup menu",
+        42 => "progress bar",
+        43 => "button",
+        44 => "radio button",
+        45 => "radio menu item",
+        46 => "root pane",
+        47 => "row header",
+        48 => "scroll bar",
+        49 => "scroll pane",
+        50 => "separator",
+        51 => "slider",
+        52 => "spin button",
+        53 => "split pane",
+        54 => "status bar",
+        55 => "table",
+        56 => "table cell",
+        57 => "table column header",
+        58 => "table row header",
+        59 => "tearoff menu item",
+        60 => "terminal",
+        61 => "text",
+        62 => "toggle button",
+        63 => "tool bar",
+        64 => "tool tip",
+        65 => "tree",
+        66 => "tree table",
+        67 => "unknown",
+        68 => "viewport",
+        69 => "window",
+        70 => "extended",
+        71 => "header",
+        72 => "footer",
+        73 => "paragraph",
+        74 => "ruler",
+        75 => "application",
+        76 => "autocomplete",
+        77 => "editbar",
+        78 => "embedded",
+        79 => "entry",
+        80 => "chart",
+        81 => "caption",
+        82 => "document frame",
+        83 => "heading",
+        84 => "page",
+        85 => "section",
+        86 => "redundant object",
+        87 => "form",
+        88 => "link",
+        89 => "input method window",
+        90 => "table row",
+        91 => "tree item",
+        92 => "document spreadsheet",
+        93 => "document presentation",
+        94 => "document text",
+        95 => "document web",
+        96 => "document email",
+        97 => "comment",
+        98 => "list box",
+        99 => "grouping",
+        100 => "image map",
+        101 => "notification",
+        102 => "info bar",
+        103 => "level bar",
+        104 => "title bar",
+        105 => "block quote",
+        106 => "audio",
+        107 => "video",
+        108 => "definition",
+        109 => "article",
+        110 => "landmark",
+        111 => "log",
+        112 => "marquee",
+        113 => "math",
+        114 => "rating",
+        115 => "timer",
+        116 => "static",
+        117 => "math fraction",
+        118 => "math root",
+        119 => "subscript",
+        120 => "superscript",
+        121 => "description list",
+        122 => "description term",
+        123 => "description value",
+        124 => "footnote",
+        125 => "content deletion",
+        126 => "content insertion",
+        127 => "mark",
+        128 => "suggestion",
+        129 => "push button menu",
+        130 => "switch",
+        131 => "last defined",
+        132 => "button",
+        _ => "unknown",
+    };
+    name.to_owned()
 }
 
 fn needs_label_relation(role: &str) -> bool {
@@ -545,25 +699,6 @@ fn call_extents(
     })
 }
 
-fn call_actions(
-    conn: &Connection,
-    dest: &str,
-    path: &str,
-    end: Instant,
-    cancel: &CancellationToken,
-) -> Vec<String> {
-    if remaining(end, cancel).is_err() {
-        return Vec::new();
-    }
-    let Ok(msg) = conn.call_method(Some(dest), path, Some(ACTION_IFACE), "GetActions", &()) else {
-        return Vec::new();
-    };
-    msg.body()
-        .deserialize::<Vec<(String, String, String)>>()
-        .map(|items| items.into_iter().map(|(name, _, _)| name).collect())
-        .unwrap_or_default()
-}
-
 fn call_labelled_by(
     conn: &Connection,
     dest: &str,
@@ -662,6 +797,199 @@ fn matches_app(
     let title_lower = window.title.to_ascii_lowercase();
     (!class_lower.is_empty() && (class_lower.contains(&name) || name.contains(&class_lower)))
         || (!title_lower.is_empty() && (title_lower.contains(&name) || name.contains(&title_lower)))
+}
+
+type CacheRef = (String, OwnedObjectPath);
+type CacheItemNew = (
+    CacheRef,
+    CacheRef,
+    CacheRef,
+    i32,
+    i32,
+    Vec<String>,
+    String,
+    u32,
+    String,
+    Vec<u32>,
+);
+type CacheItemOld = (
+    CacheRef,
+    CacheRef,
+    CacheRef,
+    Vec<CacheRef>,
+    Vec<String>,
+    String,
+    u32,
+    String,
+    Vec<u32>,
+);
+
+#[derive(Debug, Clone)]
+struct CachedItem {
+    dest: String,
+    path: String,
+    parent_dest: String,
+    parent_path: String,
+    index: i32,
+    child_count: i32,
+    interfaces: Vec<String>,
+    name: String,
+    role: String,
+    states: Vec<String>,
+    child_refs: Option<Vec<(String, String)>>,
+}
+
+fn cache_children_map(items: &[CachedItem]) -> HashMap<(String, String), Vec<usize>> {
+    let mut map: HashMap<(String, String), Vec<usize>> = HashMap::new();
+    for (idx, item) in items.iter().enumerate() {
+        map.entry((item.parent_dest.clone(), item.parent_path.clone()))
+            .or_default()
+            .push(idx);
+    }
+    for children in map.values_mut() {
+        children.sort_by_key(|&idx| (items[idx].index.max(-1), idx));
+    }
+    map
+}
+
+fn cache_child_indices(
+    items: &[CachedItem],
+    by_parent: &HashMap<(String, String), Vec<usize>>,
+    item: &CachedItem,
+) -> Vec<usize> {
+    if let Some(refs) = &item.child_refs {
+        return refs
+            .iter()
+            .filter_map(|(dest, path)| {
+                items
+                    .iter()
+                    .position(|other| other.dest == *dest && other.path == *path)
+            })
+            .collect();
+    }
+    by_parent
+        .get(&(item.dest.clone(), item.path.clone()))
+        .cloned()
+        .unwrap_or_default()
+}
+
+fn cache_tree_is_usable(items: &[CachedItem], root: &(String, String)) -> bool {
+    let Some(root_idx) = items
+        .iter()
+        .position(|item| item.dest == root.0 && item.path == root.1)
+    else {
+        return false;
+    };
+    let by_parent = cache_children_map(items);
+    for item in items {
+        if let Some(ref refs) = item.child_refs {
+            for (dest, path) in refs {
+                if !items
+                    .iter()
+                    .any(|other| other.dest == *dest && other.path == *path)
+                {
+                    return false;
+                }
+            }
+        } else if item.child_count >= 0 {
+            let count = by_parent
+                .get(&(item.dest.clone(), item.path.clone()))
+                .map_or(0, Vec::len);
+            if count != item.child_count as usize {
+                return false;
+            }
+        }
+    }
+    let mut visited = std::collections::HashSet::new();
+    let mut stack = vec![root_idx];
+    while let Some(idx) = stack.pop() {
+        if !visited.insert(idx) {
+            continue;
+        }
+        for child in cache_child_indices(items, &by_parent, &items[idx]) {
+            stack.push(child);
+        }
+    }
+    visited.len() == items.len()
+}
+
+fn cache_item_from_new(item: CacheItemNew) -> CachedItem {
+    let (
+        accessible,
+        _application,
+        parent,
+        index,
+        child_count,
+        interfaces,
+        name,
+        role_id,
+        _description,
+        states,
+    ) = item;
+    CachedItem {
+        dest: accessible.0,
+        path: accessible.1.as_str().to_owned(),
+        parent_dest: parent.0,
+        parent_path: parent.1.as_str().to_owned(),
+        index,
+        child_count,
+        interfaces,
+        name,
+        role: atspi_role_name(role_id),
+        states: decode_states(&states),
+        child_refs: None,
+    }
+}
+
+fn cache_item_from_old(item: CacheItemOld) -> CachedItem {
+    let (
+        accessible,
+        _application,
+        parent,
+        children,
+        interfaces,
+        name,
+        role_id,
+        _description,
+        states,
+    ) = item;
+    let child_refs: Vec<(String, String)> = children
+        .into_iter()
+        .map(|(dest, path)| (dest, path.as_str().to_owned()))
+        .collect();
+    CachedItem {
+        dest: accessible.0,
+        path: accessible.1.as_str().to_owned(),
+        parent_dest: parent.0,
+        parent_path: parent.1.as_str().to_owned(),
+        index: -1,
+        child_count: child_refs.len() as i32,
+        interfaces,
+        name,
+        role: atspi_role_name(role_id),
+        states: decode_states(&states),
+        child_refs: Some(child_refs),
+    }
+}
+
+fn call_cache_items(
+    conn: &Connection,
+    dest: &str,
+    end: Instant,
+    cancel: &CancellationToken,
+) -> Option<Vec<CachedItem>> {
+    remaining(end, cancel).ok()?;
+    let msg = conn
+        .call_method(Some(dest), CACHE_PATH, Some(CACHE_IFACE), "GetItems", &())
+        .ok()?;
+    let body = msg.body();
+    if let Ok(items) = body.deserialize::<Vec<CacheItemNew>>() {
+        return Some(items.into_iter().map(cache_item_from_new).collect());
+    }
+    if let Ok(items) = body.deserialize::<Vec<CacheItemOld>>() {
+        return Some(items.into_iter().map(cache_item_from_old).collect());
+    }
+    None
 }
 
 struct WalkCtx<'a> {
@@ -763,16 +1091,12 @@ fn walk_node(
         clip
     };
 
-    let state = if sensitive || is_bounds_role(&role_lower) || is_scroll_container {
+    let state = if should_read_state(&role_lower, sensitive) {
         call_state(ctx.conn, dest, path, ctx.end, ctx.cancel)
     } else {
         Vec::new()
     };
-    let actions = if !sensitive && should_read_actions(&role_lower) {
-        call_actions(ctx.conn, dest, path, ctx.end, ctx.cancel)
-    } else {
-        Vec::new()
-    };
+    let actions = Vec::new();
     let emitted_role = if is_scroll_container {
         "scroll pane".to_owned()
     } else {
@@ -822,6 +1146,107 @@ fn walk_node(
                 depth + 1,
             );
         }
+    }
+    Ok(())
+}
+
+fn walk_cache_node(
+    ctx: &mut WalkCtx<'_>,
+    items: &[CachedItem],
+    by_parent: &HashMap<(String, String), Vec<usize>>,
+    index: usize,
+    clip: Option<NodeBounds>,
+    depth: usize,
+) -> Result<(), AtspiError> {
+    if depth > MAX_ATSPI_DEPTH || ctx.out.len() >= MAX_ATSPI_NODES {
+        return Ok(());
+    }
+    remaining(ctx.end, ctx.cancel)?;
+    let item = &items[index];
+    let role_lower = item.role.clone();
+    let sensitive = is_sensitive_role(&role_lower);
+    let is_structural = matches!(role_lower.as_str(), "generic" | "panel" | "filler");
+
+    let mut name = if sensitive || is_structural {
+        String::new()
+    } else {
+        item.name.clone()
+    };
+    if !sensitive && role_lower == "label" && !name.is_empty() {
+        ctx.label_names.insert(
+            (item.dest.clone(), item.path.clone()),
+            name.trim().to_owned(),
+        );
+    }
+    if !sensitive && name.is_empty() && needs_label_relation(&role_lower) {
+        name = call_labelled_by(
+            ctx.conn,
+            &item.dest,
+            &item.path,
+            &mut ctx.label_names,
+            ctx.end,
+            ctx.cancel,
+        );
+    }
+
+    let can_descend =
+        !is_leaf_role(&role_lower) && depth < MAX_ATSPI_DEPTH && ctx.out.len() < MAX_ATSPI_NODES;
+    let child_indices = if can_descend {
+        cache_child_indices(items, by_parent, item)
+    } else {
+        Vec::new()
+    };
+    let is_scroll_container = is_structural
+        && child_indices
+            .iter()
+            .any(|&child_idx| items[child_idx].role == "scroll bar");
+
+    let supports_component = item.interfaces.is_empty()
+        || item
+            .interfaces
+            .iter()
+            .any(|interface| interface == COMPONENT_IFACE);
+    let raw_bounds = if (is_bounds_role(&role_lower) || is_scroll_container) && supports_component {
+        call_extents(ctx.conn, &item.dest, &item.path, ctx.end, ctx.cancel)
+    } else {
+        None
+    };
+    let bounds = match (raw_bounds, clip) {
+        (Some(b), Some(c)) => clip_bounds(b, c),
+        (Some(b), None) => Some(b),
+        (None, _) => None,
+    };
+    let next_clip = if is_clip_role(&role_lower) || is_scroll_container {
+        bounds.or(clip)
+    } else {
+        clip
+    };
+
+    let emitted_role = if is_scroll_container {
+        "scroll pane".to_owned()
+    } else {
+        role_lower.clone()
+    };
+    if !is_structural || is_scroll_container || !name.is_empty() {
+        ctx.out.push(sanitize_node(UiNode {
+            role: emitted_role,
+            name,
+            state: item.states.clone(),
+            bounds,
+            actions: Vec::new(),
+            sensitive,
+            trusted: false,
+        }));
+    }
+    if !can_descend || ctx.out.len() >= MAX_ATSPI_NODES {
+        return Ok(());
+    }
+    for child_idx in child_indices {
+        if ctx.out.len() >= MAX_ATSPI_NODES {
+            break;
+        }
+        remaining(ctx.end, ctx.cancel)?;
+        let _ = walk_cache_node(ctx, items, by_parent, child_idx, next_clip, depth + 1);
     }
     Ok(())
 }
@@ -889,7 +1314,21 @@ impl AtspiClient for ZbusAtspiClient {
             if !matches_app(&a11y, &app_dest, app_path.as_str(), window, end, cancel) {
                 continue;
             }
-            walk_node(&mut ctx, &app_dest, app_path.as_str(), None, None, 0)?;
+            let root_key = (app_dest.clone(), app_path.as_str().to_owned());
+            let mut used_cache = false;
+            if let Some(items) = call_cache_items(&a11y, &app_dest, end, cancel)
+                && cache_tree_is_usable(&items, &root_key)
+                && let Some(root_idx) = items
+                    .iter()
+                    .position(|item| item.dest == root_key.0 && item.path == root_key.1)
+            {
+                let by_parent = cache_children_map(&items);
+                walk_cache_node(&mut ctx, &items, &by_parent, root_idx, None, 0)?;
+                used_cache = !ctx.out.is_empty();
+            }
+            if !used_cache {
+                walk_node(&mut ctx, &app_dest, app_path.as_str(), None, None, 0)?;
+            }
             if !ctx.out.is_empty() {
                 break;
             }
@@ -898,5 +1337,67 @@ impl AtspiClient for ZbusAtspiClient {
             return Ok(None);
         }
         Ok(Some(ctx.out))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cached(path: &str, parent: (&str, &str), child_count: i32, role: &str) -> CachedItem {
+        CachedItem {
+            dest: "app".to_owned(),
+            path: path.to_owned(),
+            parent_dest: parent.0.to_owned(),
+            parent_path: parent.1.to_owned(),
+            index: 0,
+            child_count,
+            interfaces: Vec::new(),
+            name: String::new(),
+            role: role.to_owned(),
+            states: Vec::new(),
+            child_refs: None,
+        }
+    }
+
+    #[test]
+    fn atspi_role_names_map_numeric_roles() {
+        assert_eq!(atspi_role_name(43), "button");
+        assert_eq!(atspi_role_name(32), "list item");
+        assert_eq!(atspi_role_name(79), "entry");
+        assert_eq!(atspi_role_name(49), "scroll pane");
+        assert_eq!(atspi_role_name(69), "window");
+        assert_eq!(atspi_role_name(132), "button");
+        assert_eq!(atspi_role_name(999), "unknown");
+    }
+
+    #[test]
+    fn state_is_read_only_for_interactive_or_sensitive_nodes() {
+        assert!(should_read_state("button", false));
+        assert!(should_read_state("text box", false));
+        assert!(should_read_state("list item", false));
+        assert!(should_read_state("label", true));
+        assert!(!should_read_state("label", false));
+        assert!(!should_read_state("window", false));
+        assert!(!should_read_state("panel", false));
+        assert!(!should_read_state("scroll pane", false));
+    }
+
+    #[test]
+    fn cache_tree_requires_complete_children_and_root() {
+        let root = ("app".to_owned(), "/root".to_owned());
+        let complete = vec![
+            cached("/root", ("", ""), 1, "application"),
+            cached("/window", ("app", "/root"), 1, "window"),
+            cached("/button", ("app", "/window"), 0, "button"),
+        ];
+        assert!(cache_tree_is_usable(&complete, &root));
+
+        let lazy = vec![
+            cached("/root", ("", ""), 5, "application"),
+            cached("/window", ("app", "/root"), 3, "window"),
+        ];
+        assert!(!cache_tree_is_usable(&lazy, &root));
+        assert!(!cache_tree_is_usable(&complete[1..], &root));
     }
 }

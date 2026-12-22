@@ -6,6 +6,7 @@ explain decisions with the same fixed evaluation order and typed reasons.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Any, Literal, Self, cast
@@ -643,11 +644,14 @@ def _target_identity(proposal: ActionProposal) -> str:
     return target.connector or ""
 
 
+_SK_KEY_RE = re.compile(r"(?<![a-z0-9])sk-[a-z0-9_-]{6,}")
+
+
 def _contains_credential(text: str) -> bool:
     normalized = text.lower()
     return (
         ("-----begin" in normalized and "private key" in normalized)
-        or "sk-" in normalized
+        or bool(_SK_KEY_RE.search(normalized))
         or "ghp_" in normalized
         or "password=" in normalized
         or "api_key=" in normalized

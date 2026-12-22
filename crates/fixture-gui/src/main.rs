@@ -722,7 +722,12 @@ fn open_dialog(parent: &ApplicationWindow, state_dir: &Path, state: &Rc<RefCell<
     dialog.present();
 }
 
-fn build_ui(app: &Application, state_dir: &Path, state: Rc<RefCell<FixtureState>>) {
+fn build_ui(
+    app: &Application,
+    state_dir: &Path,
+    state: Rc<RefCell<FixtureState>>,
+    initial_scroll_offset: Option<f64>,
+) {
     let window = ApplicationWindow::builder()
         .application(app)
         .title(&state.borrow().window_title)
@@ -808,6 +813,18 @@ fn build_ui(app: &Application, state_dir: &Path, state: Rc<RefCell<FixtureState>
         let state_for_scroll = state.clone();
         let state_dir_for_scroll = state_dir.to_path_buf();
         let adjustment = scrolled.vadjustment();
+        if let Some(offset) = initial_scroll_offset {
+            let adjustment_for_initial = adjustment.clone();
+            gtk::glib::timeout_add_local(std::time::Duration::from_millis(50), move || {
+                let upper = adjustment_for_initial.upper();
+                let page = adjustment_for_initial.page_size();
+                if upper > page + 0.5 {
+                    adjustment_for_initial.set_value(offset.clamp(0.0, (upper - page).max(0.0)));
+                    return gtk::glib::ControlFlow::Break;
+                }
+                gtk::glib::ControlFlow::Continue
+            });
+        }
         adjustment.connect_value_changed(move |adjustment| {
             {
                 let mut current = state_for_scroll.borrow_mut();
@@ -990,9 +1007,10 @@ fn build_ui(app: &Application, state_dir: &Path, state: Rc<RefCell<FixtureState>
     }
 }
 
-fn parse_scenario() -> Result<(String, bool), String> {
+fn parse_scenario() -> Result<(String, bool, Option<f64>), String> {
     let mut scenario = "basic".to_string();
     let mut non_unique = false;
+    let mut scroll_offset: Option<f64> = None;
     let mut args = env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -1002,9 +1020,21 @@ fn parse_scenario() -> Result<(String, bool), String> {
                     .ok_or_else(|| "--scenario requires a value".to_string())?;
             }
             "--non-unique" => non_unique = true,
+            "--scroll-offset" => {
+                let raw = args
+                    .next()
+                    .ok_or_else(|| "--scroll-offset requires a value".to_string())?;
+                let value: f64 = raw
+                    .parse()
+                    .map_err(|_| format!("invalid --scroll-offset value: {raw}"))?;
+                if !value.is_finite() || value < 0.0 {
+                    return Err("--scroll-offset must be a non-negative finite number".to_string());
+                }
+                scroll_offset = Some(value);
+            }
             "--help" | "-h" => {
                 return Err(format!(
-                    "usage: fixture-gui --scenario <{}> [--non-unique]",
+                    "usage: fixture-gui --scenario <{}> [--non-unique] [--scroll-offset PIXELS]",
                     SCENARIOS.join("|")
                 ));
             }
@@ -1017,11 +1047,11 @@ fn parse_scenario() -> Result<(String, bool), String> {
             SCENARIOS.join(", ")
         ));
     }
-    Ok((scenario, non_unique))
+    Ok((scenario, non_unique, scroll_offset))
 }
 
 fn main() -> ExitCode {
-    let (scenario, non_unique) = match parse_scenario() {
+    let (scenario, non_unique, initial_scroll_offset) = match parse_scenario() {
         Ok(value) => value,
         Err(message) => {
             eprintln!("fixture-gui: {message}");
@@ -1045,7 +1075,12 @@ fn main() -> ExitCode {
     let state_for_activate = state.clone();
     let state_dir_for_activate = state_dir.clone();
     app.connect_activate(move |app| {
-        build_ui(app, &state_dir_for_activate, state_for_activate.clone());
+        build_ui(
+            app,
+            &state_dir_for_activate,
+            state_for_activate.clone(),
+            initial_scroll_offset,
+        );
     });
     app.run_with_args(&["fixture-gui"]);
     ExitCode::SUCCESS

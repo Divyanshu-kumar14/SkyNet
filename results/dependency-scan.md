@@ -96,3 +96,34 @@ End status: 0 dirs visited, 2 inodes visited, 2 Extract calls, 3.522368ms elapse
 
 No issues found
 ```
+
+## Task 13 / P3 (AT-SPI provider `zbus` dependencies scanned; 2026-12-22)
+
+- Date: 2026-12-22
+- Tool: `osv-scanner` 2.7.1 (osv-scalibr 0.5.3)
+- Command: `/home/rtx/go/bin/osv-scanner scan source -L Cargo.lock -L uv.lock -f table`
+- Result: **exit 1 — 4 advisories reported (0 Critical, 0 High, 1 Medium, 0 Low, 3 Unknown); 0 fixed versions available**
+- Scanned packages: 152 from `Cargo.lock` (includes the AT-SPI `zbus` 5.x dependency chain), 29 from `uv.lock`
+- Findings and review:
+  - `GHSA-rr9w-vmjp-9cg9` (`pillow` 13.0.0, PyPI, CVSS 5.7): integer division/modulo in `ImageMath` can trap on `INT32_MIN / -1` from a crafted TIFF. No fixed release is listed yet. This project does not call `ImageMath` division/modulo; Pillow is used for screenshot decode/diff/crop/resize. Track for upgrade when a patched release is available.
+  - `RUSTSEC-2026-0371` (`zbus_names` 4.3.5), `RUSTSEC-2026-0370` (`zvariant` 5.15.1), `RUSTSEC-2026-0372` (`zvariant_derive` 5.15.1): informational "unmaintained standalone crate" advisories; the crates were merged into `zbus` 6.0.0 (`names`/`wire` modules and derive macros). These are not runtime vulnerabilities. The AT-SPI provider currently compiles against `zbus` 5.19.0; migrating to `zbus` 6 is a separate follow-up.
+- Output:
+
+```text
+Starting filesystem walk for root: /
+Scanned /home/rtx/github/SkyNet/Cargo.lock file and found 152 packages
+Scanned /home/rtx/github/SkyNet/uv.lock file and found 29 packages
+End status: 0 dirs visited, 2 inodes visited, 2 Extract calls, 5.676296ms elapsed, 5.676364ms wall time
+
+Total 4 packages affected by 4 known vulnerabilities (0 Critical, 0 High, 1 Medium, 0 Low, 3 Unknown) from 2 ecosystems.
+0 vulnerabilities can be fixed.
+
++-------------------------------------+------+-----------+-----------------+---------+---------------+------------+
+| OSV URL                             | CVSS | ECOSYSTEM | PACKAGE         | VERSION | FIXED VERSION | SOURCE     |
++-------------------------------------+------+-----------+-----------------+---------+---------------+------------+
+| https://osv.dev/GHSA-rr9w-vmjp-9cg9 | 5.7  | PyPI      | pillow          | 13.0.0  | --            | uv.lock    |
+| https://osv.dev/RUSTSEC-2026-0371   |      | crates.io | zbus_names      | 4.3.5   | --            | Cargo.lock |
+| https://osv.dev/RUSTSEC-2026-0370   |      | crates.io | zvariant        | 5.15.1  | --            | Cargo.lock |
+| https://osv.dev/RUSTSEC-2026-0372   |      | crates.io | zvariant_derive | 5.15.1  | --            | Cargo.lock |
++-------------------------------------+------+-----------+-----------------+---------+---------------+------------+
+```

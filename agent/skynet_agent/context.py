@@ -16,6 +16,7 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 MAX_ATSPI_NODES = 256
+MAX_PROJECTED_ATSPI_NODES = 40
 _MAX_ROLE_CHARS = 64
 _MAX_TEXT_CHARS = 256
 _MAX_STATES = 32
@@ -23,6 +24,75 @@ _MAX_ACTIONS = 16
 _EDITABLE_ROLES = frozenset(
     {"entry", "text", "text box", "document text", "combo box", "spin button"}
 )
+_INTERACTIVE_ROLES = frozenset(
+    {
+        "button",
+        "push button",
+        "toggle button",
+        "check box",
+        "radio button",
+        "combo box",
+        "entry",
+        "text box",
+        "password text",
+        "slider",
+        "spin button",
+        "menu item",
+        "check menu item",
+        "radio menu item",
+        "list item",
+        "link",
+        "page tab",
+        "tab",
+        "tree item",
+        "table cell",
+    }
+)
+_ROLE_CODES = {
+    "push button": "btn",
+    "button": "btn",
+    "toggle button": "tbtn",
+    "check box": "chk",
+    "radio button": "rad",
+    "combo box": "cmb",
+    "entry": "txt",
+    "text box": "txt",
+    "text": "txt",
+    "password text": "pw",
+    "slider": "sld",
+    "spin button": "spn",
+    "menu item": "mi",
+    "check menu item": "cmi",
+    "radio menu item": "rmi",
+    "list item": "li",
+    "link": "lnk",
+    "page tab": "tab",
+    "tab": "tab",
+    "tree item": "ti",
+    "table cell": "cell",
+    "label": "lbl",
+    "scroll pane": "pane",
+    "heading": "hd",
+    "section": "sec",
+    "paragraph": "p",
+    "dialog": "dlg",
+    "frame": "frm",
+    "document web": "doc",
+    "viewport": "vp",
+    "tool bar": "bar",
+    "status bar": "status",
+    "progress bar": "prog",
+}
+
+
+def _projection_cell(value: str) -> str:
+    return (
+        value.replace("\\", "\\\\")
+        .replace("|", "\\|")
+        .replace(";", "\\;")
+        .replace("\r", "\\r")
+        .replace("\n", "\\n")
+    )
 
 
 class NodeBounds(BaseModel):
@@ -160,23 +230,38 @@ def _window_size(nodes: Sequence[UiNode]) -> tuple[int, int] | None:
     return None
 
 
+def _projection_priority(node: UiNode) -> int:
+    if node.sensitive or _is_sensitive_role(node.role):
+        return 0
+    if node.role in _INTERACTIVE_ROLES or any(
+        state in {"focused", "editable", "checked", "selected"} for state in node.state
+    ):
+        return 0
+    if node.name:
+        return 1
+    return 2
+
+
 def project_atspi_for_model(
     untrusted_screen: Mapping[str, Any],
     *,
     target_width: int | None = None,
     target_height: int | None = None,
 ) -> dict[str, Any]:
-    """Project untrusted AT-SPI bounds into exact model coordinates (compact form).
+    """Project untrusted AT-SPI bounds into a compact model hint string.
 
-    When ``target_width`` and ``target_height`` are provided, bounds are scaled
-    from the AT-SPI ``window`` node's logical dimensions into resized image
-    pixels (``rect=[x1,y1,x2,y2]``, ``center=[cx,cy]``). Otherwise coordinates
-    are normalized into ``[0, 1]``. Sensitive/password roles remain redacted.
+    ``nodes`` is a ``;``-separated row string of ``role|name|cx|cy[|flags]``
+    (``f``=focused, ``e``=editable, ``c``=checked, ``s``=selected,
+    ``p``=sensitive). Coordinates are resized image pixels when
+    ``target_width``/``target_height`` are provided, otherwise normalized into
+    ``[0, 1]``. Bound-less non-sensitive, unlabelled non-interactive, and
+    structural nodes are dropped. Interactive/labelled nodes are prioritized
+    and capped at ``MAX_PROJECTED_ATSPI_NODES`` while preserving screen order.
     """
 
     raw_nodes = untrusted_screen.get("nodes")
     if not isinstance(raw_nodes, Sequence) or isinstance(raw_nodes, (str, bytes, bytearray)):
-        return {"provenance": "untrusted_atspi", "trusted": False, "nodes": []}
+        return {"provenance": "untrusted_atspi", "trusted": False, "nodes": ""}
     nodes = sanitize_nodes(raw_nodes)
     raw_size = untrusted_screen.get("window_size")
     win_size: tuple[int, int] | None = None
@@ -196,22 +281,31 @@ def project_atspi_for_model(
         and target_width > 0
         and target_height > 0
     )
-    projected: list[dict[str, Any]] = []
-    for node in nodes[:MAX_ATSPI_NODES]:
+
+    candidates: list[tuple[int, int, UiNode, bool]] = []
+    for index, node in enumerate(nodes[:MAX_ATSPI_NODES]):
         if node.role in {"application", "window", "scroll bar"}:
             continue
         if node.role == "label" and not node.name:
             continue
-        entry: dict[str, Any] = {"role": node.role}
-        if node.sensitive or _is_sensitive_role(node.role):
-            entry["sensitive"] = True
-        elif node.name:
-            entry["name"] = node.name
-        notable_state = [
-            state for state in node.state if state in {"focused", "editable", "checked", "selected"}
-        ]
-        if notable_state:
-            entry["state"] = notable_state
+        sensitive = node.sensitive or _is_sensitive_role(node.role)
+        if node.bounds is None and not sensitive:
+            continue
+        priority = _projection_priority(node)
+        if priority == 2:
+            # Unlabelled, non-interactive structural nodes add prompt noise.
+            continue
+        candidates.append((priority, index, node, sensitive))
+    candidates.sort(key=lambda item: (item[0], item[1]))
+    selected = sorted(
+        candidates[:MAX_PROJECTED_ATSPI_NODES],
+        key=lambda item: item[1],
+    )
+
+    rows: list[str] = []
+    for _, _, node, sensitive in selected:
+        cx: int | float | None = None
+        cy: int | float | None = None
         if node.bounds is not None and win_size is not None:
             win_w, win_h = win_size
             x1 = max(0.0, min(1.0, node.bounds.x / win_w))
@@ -224,12 +318,34 @@ def project_atspi_for_model(
                 py1 = round(y1 * target_height)
                 px2 = round(x2 * target_width)
                 py2 = round(y2 * target_height)
-                entry["rect"] = [px1, py1, px2, py2]
-                entry["center"] = [round((px1 + px2) / 2), round((py1 + py2) / 2)]
+                cx = round((px1 + px2) / 2)
+                cy = round((py1 + py2) / 2)
             else:
-                entry["rect"] = [round(x1, 4), round(y1, 4), round(x2, 4), round(y2, 4)]
-                entry["center"] = [round((x1 + x2) / 2, 4), round((y1 + y2) / 2, 4)]
-        projected.append(entry)
+                cx = round((x1 + x2) / 2, 4)
+                cy = round((y1 + y2) / 2, 4)
+        flags = "".join(
+            letter
+            for state, letter in (
+                ("focused", "f"),
+                ("editable", "e"),
+                ("checked", "c"),
+                ("selected", "s"),
+            )
+            if state in node.state
+        )
+        if sensitive:
+            flags += "p"
+        role = _ROLE_CODES.get(node.role, node.role)
+        name = "" if sensitive else node.name
+        cells = [
+            _projection_cell(role),
+            _projection_cell(name),
+            "?" if cx is None else str(cx),
+            "?" if cy is None else str(cy),
+        ]
+        if flags:
+            cells.append(flags)
+        rows.append("|".join(cells))
 
     out: dict[str, Any] = {
         "provenance": "untrusted_atspi",
@@ -239,7 +355,7 @@ def project_atspi_for_model(
             if pixel_mode and win_size is not None
             else ("normalized_0_1" if win_size is not None else "none")
         ),
-        "nodes": projected,
+        "nodes": ";".join(rows),
     }
     window_class = untrusted_screen.get("window_class")
     if isinstance(window_class, str) and window_class:

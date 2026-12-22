@@ -622,10 +622,31 @@ fn target_identity(target: &Target) -> &str {
         .unwrap_or("")
 }
 
+fn contains_sk_key_pattern(normalized: &str) -> bool {
+    let bytes = normalized.as_bytes();
+    let mut idx = 0;
+    while idx + 3 <= bytes.len() {
+        let Some(rel) = normalized[idx..].find("sk-") else {
+            break;
+        };
+        let pos = idx + rel;
+        let left_ok = pos == 0 || !bytes[pos - 1].is_ascii_alphanumeric();
+        let tail_len = bytes[pos + 3..]
+            .iter()
+            .take_while(|b| b.is_ascii_alphanumeric() || **b == b'_' || **b == b'-')
+            .count();
+        if left_ok && tail_len >= 6 {
+            return true;
+        }
+        idx = pos + 3;
+    }
+    false
+}
+
 fn contains_credential_pattern(text: &str) -> bool {
     let normalized = text.to_ascii_lowercase();
     normalized.contains("-----begin") && normalized.contains("private key")
-        || normalized.contains("sk-")
+        || contains_sk_key_pattern(&normalized)
         || normalized.contains("ghp_")
         || normalized.contains("password=")
         || normalized.contains("api_key=")
@@ -1123,13 +1144,41 @@ mod tests {
                 reason: DenyReason::TerminalCommandDenied
             }
         ));
-        let secret = proposal("type", json!({"text": "sk-secret"}));
-        assert!(matches!(
-            engine.evaluate_json(&secret, &context(&observation, SessionMode::Balanced)),
-            PolicyDecision::Deny {
-                reason: DenyReason::CredentialExport
-            }
-        ));
+        for value in [
+            "sk-secret",
+            "key=sk-secret-token",
+            "SK-PROJ-123456",
+            "use sk-live_abc123",
+        ] {
+            let secret = proposal("type", json!({"text": value}));
+            assert!(
+                matches!(
+                    engine.evaluate_json(&secret, &context(&observation, SessionMode::Balanced)),
+                    PolicyDecision::Deny {
+                        reason: DenyReason::CredentialExport
+                    }
+                ),
+                "expected credential deny for {value:?}"
+            );
+        }
+        for value in [
+            "task-manager",
+            "risk-assessment",
+            "desk-lamp",
+            "disk-usage",
+            "sk-12",
+        ] {
+            let benign = proposal("type", json!({"text": value}));
+            assert!(
+                !matches!(
+                    engine.evaluate_json(&benign, &context(&observation, SessionMode::Balanced)),
+                    PolicyDecision::Deny {
+                        reason: DenyReason::CredentialExport
+                    }
+                ),
+                "unexpected credential deny for benign text {value:?}"
+            );
+        }
     }
 
     #[test]

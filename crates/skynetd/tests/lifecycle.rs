@@ -1776,3 +1776,41 @@ fn daemon_typed_chars_budget_blocks_oversized_types_before_confirmation() {
     stop_service(&service, serve_handle);
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn failed_session_start_does_not_consume_start_grant() {
+    let target = entity_target();
+    let (capture, _calls) = FakeCapture::new(target.clone());
+    let (executor, _started) = FakeExecutor::new();
+    let (mut config, dir) = base_config("grant-retry", executor, capture, target);
+    let service = DaemonService::start(config_clone_without_backends(&mut config)).expect("start");
+    let serving = service.clone();
+    let serve_handle = thread::spawn(move || serving.serve());
+    let socket = service.server().socket_path().to_path_buf();
+    wait_socket(&socket);
+    let mut client = LifeClient::connect(&socket).expect("connect");
+
+    let first_session = start_session(&mut client, &service.handle());
+
+    service.handle().authorize_session_start();
+    let conflict = client.request("session.start", None, json!({}));
+    assert!(!conflict.ok, "expected conflict while session is active");
+    assert_eq!(
+        conflict.error.expect("conflict error").code,
+        ErrorCode::SessionExists
+    );
+
+    service.handle().authorize_session_end(&first_session);
+    let ended = client.request("session.end", Some(&first_session), json!({}));
+    assert!(ended.ok, "session.end failed: {:?}", ended.error);
+
+    let retried = client.request("session.start", None, json!({}));
+    assert!(
+        retried.ok,
+        "pending start grant should survive failed session.start: {:?}",
+        retried.error
+    );
+
+    stop_service(&service, serve_handle);
+    let _ = fs::remove_dir_all(&dir);
+}

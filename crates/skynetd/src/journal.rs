@@ -520,3 +520,100 @@ pub fn read_records(dir: &Path) -> Result<Vec<JournalRecord>, JournalError> {
     }
     Ok(records)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_dir(label: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "skynet-journal-{label}-{}-{}",
+            std::process::id(),
+            random_hex(4).unwrap_or_else(|_| "0000".to_owned())
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        dir
+    }
+
+    #[test]
+    fn sanitize_message_redacts_secrets_strips_controls_and_caps_length() {
+        assert_eq!(sanitize_message("leak sk-secret-value"), "<redacted>");
+        assert_eq!(sanitize_message("token ghp_abc123"), "<redacted>");
+        assert_eq!(sanitize_message("Bearer eyJhbGciOi"), "<redacted>");
+        let cleaned = sanitize_message(&format!("hi\n\t{}", "x".repeat(200)));
+        assert!(!cleaned.contains('\n'));
+        assert!(!cleaned.contains('\t'));
+        assert_eq!(cleaned.chars().count(), 160);
+    }
+
+    #[test]
+    fn redact_text_summary_omits_plaintext() {
+        let summary = redact_text_summary("super-secret");
+        assert_eq!(summary["type"], "redacted");
+        assert_eq!(summary["chars"], 12);
+        assert_eq!(summary["sha256_prefix"].as_str().map(str::len), Some(16));
+        assert!(!summary.to_string().contains("super-secret"));
+    }
+
+    #[test]
+    fn resolve_journal_dir_from_prefers_state_directory_then_xdg_then_home() {
+        let home = Path::new("/tmp/h");
+        let xdg = Path::new("/tmp/x");
+        let state = Path::new("/tmp/s1:/tmp/s2");
+        assert_eq!(
+            resolve_journal_dir_from(Some(home), Some(xdg), Some(state)).expect("state"),
+            PathBuf::from("/tmp/s1")
+        );
+        assert_eq!(
+            resolve_journal_dir_from(Some(home), Some(xdg), None).expect("xdg"),
+            PathBuf::from("/tmp/x/skynet/daemon-journal")
+        );
+        assert_eq!(
+            resolve_journal_dir_from(Some(home), None, None).expect("home"),
+            PathBuf::from("/tmp/h/.local/state/skynet/daemon-journal")
+        );
+        assert!(resolve_journal_dir_from(None, None, None).is_err());
+    }
+
+    #[test]
+    fn recover_unresolved_intents_marks_dispatch_in_doubt_once() {
+        let dir = temp_dir("recover");
+        {
+            let mut journal = DaemonJournal::open(&dir, 64 * 1024).expect("open");
+            journal
+                .append(
+                    "action.dispatch",
+                    Some("sess_1"),
+                    json!({"action_id": "a1", "action": "click"}),
+                )
+                .expect("dispatch");
+            journal
+                .append(
+                    "action.dispatch",
+                    Some("sess_1"),
+                    json!({"action_id": "a2", "action": "click"}),
+                )
+                .expect("dispatch 2");
+            journal
+                .append(
+                    "action.result",
+                    Some("sess_1"),
+                    json!({"action_id": "a2", "ok": true}),
+                )
+                .expect("result 2");
+        }
+        {
+            let mut journal = DaemonJournal::open(&dir, 64 * 1024).expect("reopen 1");
+            let recovered = journal.recover_unresolved_intents().expect("recover 1");
+            assert_eq!(recovered.len(), 1);
+            assert_eq!(recovered[0].kind, "action.in_doubt");
+            assert_eq!(recovered[0].data["action_id"], "a1");
+        }
+        {
+            let mut journal = DaemonJournal::open(&dir, 64 * 1024).expect("reopen 2");
+            let recovered = journal.recover_unresolved_intents().expect("recover 2");
+            assert!(recovered.is_empty(), "in_doubt recovery must be idempotent");
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+}

@@ -7,12 +7,8 @@
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use crate::input::CancellationToken;
-
 /// Default agent-heartbeat timeout from SAFETY.md.
 pub const DEFAULT_WATCHDOG_TIMEOUT: Duration = Duration::from_secs(2);
-/// Poll interval for the watchdog monitor thread.
-pub const WATCHDOG_POLL_INTERVAL: Duration = Duration::from_millis(25);
 
 /// Shared heartbeat clock. Uses a monotonic instant, never wall-clock time.
 #[derive(Debug, Clone)]
@@ -55,28 +51,6 @@ impl Watchdog {
     }
 }
 
-/// Wait for cancellation or a watchdog timeout.
-///
-/// Returns `true` once when the configured timeout has elapsed since the last
-/// heartbeat, then resets the timer so callers do not spin. Returns `false`
-/// when cancelled.
-pub fn wait_for_timeout(watchdog: &Watchdog, cancel: &CancellationToken) -> bool {
-    loop {
-        if cancel.is_cancelled() {
-            return false;
-        }
-        if watchdog.expired() {
-            watchdog.heartbeat();
-            return true;
-        }
-        let remaining = watchdog.timeout().saturating_sub(watchdog.elapsed());
-        let poll = remaining.min(WATCHDOG_POLL_INTERVAL);
-        if cancel.wait_timeout(poll) {
-            return false;
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -94,18 +68,5 @@ mod tests {
         );
         std::thread::sleep(Duration::from_millis(40));
         assert!(watchdog.expired());
-    }
-
-    #[test]
-    fn monitor_wait_wakes_on_cancellation() {
-        let watchdog = Watchdog::new(Duration::from_secs(30));
-        let cancel = CancellationToken::new();
-        let worker = cancel.clone();
-        let started = Instant::now();
-        let handle = std::thread::spawn(move || wait_for_timeout(&watchdog, &cancel));
-        std::thread::sleep(Duration::from_millis(40));
-        worker.cancel();
-        assert!(!handle.join().expect("monitor join"));
-        assert!(started.elapsed() < Duration::from_millis(500));
     }
 }

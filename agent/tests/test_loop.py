@@ -54,7 +54,7 @@ def packet(
     *,
     seq: int,
     instruction: str = "Click Compose",
-    screen: str = "Fixture browser",
+    screen: str | dict[str, Any] = "Fixture browser",
     image: ImageBuffer | None = None,
     state: dict[str, Any] | None = None,
 ) -> ObservationPacket:
@@ -1446,3 +1446,638 @@ def test_loop_does_not_bleed_approvals_across_subsequent_steps(tmp_path: Any) ->
     assert result.approvals == 1
     assert [receipt.approval for receipt in verifier.receipts] == [True, False]
     assert result.details["approval"] is False
+
+
+def atspi_screen(
+    *,
+    subject_state: tuple[str, ...] = ("focused", "editable"),
+    include_subject: bool = True,
+) -> dict[str, Any]:
+    nodes: list[dict[str, Any]] = [
+        {
+            "role": "window",
+            "name": "Fixture browser",
+            "state": ["active"],
+            "bounds": {"x": 0, "y": 0, "width": 80, "height": 60},
+            "actions": [],
+            "sensitive": False,
+            "trusted": False,
+        },
+        {
+            "role": "entry",
+            "name": "Body",
+            "state": ["editable"],
+            "bounds": {"x": 45, "y": 10, "width": 30, "height": 20},
+            "actions": [],
+            "sensitive": False,
+            "trusted": False,
+        },
+        {
+            "role": "push button",
+            "name": "Compose",
+            "state": ["sensitive"],
+            "bounds": {"x": 50, "y": 34, "width": 20, "height": 18},
+            "actions": ["click"],
+            "sensitive": False,
+            "trusted": False,
+        },
+    ]
+    if include_subject:
+        nodes.insert(
+            1,
+            {
+                "role": "entry",
+                "name": "Subject",
+                "state": list(subject_state),
+                "bounds": {"x": 10, "y": 10, "width": 30, "height": 20},
+                "actions": [],
+                "sensitive": False,
+                "trusted": False,
+            },
+        )
+    return {
+        "provenance": "untrusted_atspi",
+        "window_class": "fixture-gui",
+        "window_size": [80, 60],
+        "nodes": nodes,
+    }
+
+
+def caret_pair(patch: tuple[int, int, int, int]) -> tuple[ImageBuffer, ImageBuffer]:
+    width, height = 80, 60
+    base = rgb_image(width=width, height=height)
+    x, y, w, h = patch
+    data = bytearray(base.data)
+    for row in range(y, y + h):
+        for col in range(x, x + w):
+            start = (row * width + col) * 3
+            data[start : start + 3] = bytes((240, 240, 240))
+    blinked = ImageBuffer(
+        data=bytes(data),
+        width=width,
+        height=height,
+        stride=width * 3,
+        format="RGB",
+    )
+    return base, blinked
+
+
+def run_caret_case(
+    patch: tuple[int, int, int, int],
+    *,
+    click_x: float = 0.7,
+    click_y: float = 0.4,
+    screen: str | dict[str, Any] | None = None,
+) -> tuple[LoopResult, FakeDaemon, FakeObserver]:
+    base, blinked = caret_pair(patch)
+    screen_payload: str | dict[str, Any] = atspi_screen() if screen is None else screen
+    observer = FakeObserver(
+        [
+            packet(seq=4, image=base, screen=screen_payload),
+            packet(seq=5, image=blinked, screen=screen_payload),
+        ]
+    )
+    observer.state = {"compose_open": True}
+    daemon = FakeDaemon()
+    daemon.seq = 5
+    model = FakeModel(
+        [
+            click(
+                seq=4,
+                x=click_x,
+                y=click_y,
+                expect={"active_window_class": "fixture-gui"},
+            )
+        ]
+    )
+    loop = VisualLoop(
+        observer=observer,
+        model=model,
+        daemon=daemon,
+        max_retries=1,
+        fixture_state_provider=observer.fixture_state,
+    )
+    result = loop.run_instruction(
+        "Click Body",
+        expects=(FixtureState({"compose_open": True}),),
+    )
+    return result, daemon, observer
+
+
+def scroll_screen(
+    *,
+    include_pane: bool = True,
+    target_bounds: dict[str, int] | None = None,
+    target_first: bool = False,
+) -> dict[str, Any]:
+    nodes: list[dict[str, Any]] = [
+        {
+            "role": "window",
+            "name": "Fixture browser",
+            "state": ["active"],
+            "bounds": {"x": 0, "y": 0, "width": 200, "height": 150},
+            "actions": [],
+            "sensitive": False,
+            "trusted": False,
+        }
+    ]
+    if include_pane:
+        nodes.append(
+            {
+                "role": "scroll pane",
+                "name": "",
+                "state": ["visible"],
+                "bounds": {"x": 10, "y": 40, "width": 120, "height": 60},
+                "actions": [],
+                "sensitive": False,
+                "trusted": False,
+            }
+        )
+    visible = {
+        "role": "list item",
+        "name": "Visible-1",
+        "state": ["visible"],
+        "bounds": {"x": 20, "y": 45, "width": 80, "height": 20},
+        "actions": ["click"],
+        "sensitive": False,
+        "trusted": False,
+    }
+    offscreen = {
+        "role": "list item",
+        "name": "Widget-7",
+        "state": [],
+        "bounds": target_bounds,
+        "actions": ["click"],
+        "sensitive": False,
+        "trusted": False,
+    }
+    if target_first:
+        nodes.extend([offscreen, visible])
+    else:
+        nodes.extend([visible, offscreen])
+    return {
+        "provenance": "untrusted_atspi",
+        "window_class": "fixture-gui",
+        "window_size": [200, 150],
+        "nodes": nodes,
+    }
+
+
+def test_image_buffer_diff_summary_reports_patch_bbox_and_keeps_identical_strict() -> None:
+    base, blinked = caret_pair((2, 1, 3, 4))
+    summary = base.diff_summary(blinked)
+    assert summary is not None
+    assert summary["changed_px"] == 12
+    assert summary["bbox"] == (2, 1, 5, 5)
+    unchanged = base.diff_summary(base)
+    assert unchanged is not None
+    assert unchanged["changed_px"] == 0
+    assert unchanged["bbox"] is None
+    assert base.identical(base) is True
+    assert base.identical(blinked) is False
+    assert base.diff_summary(rgb_image(width=4, height=4)) is None
+
+
+def test_caret_blink_in_focused_subject_allows_clicking_body_and_rebinds() -> None:
+    result, daemon, observer = run_caret_case((15, 12, 1, 15))
+    assert result.ok is True
+    assert daemon.requests[0]["target"]["observation_seq"] == 5
+    assert result.details["model"]["refreshed_observation_seq"] == 5
+
+
+def test_caret_rejects_blink_inside_non_editable_button() -> None:
+    result, daemon, _ = run_caret_case((55, 35, 1, 15))
+    assert result.ok is False
+    assert result.executed_actions == 0
+    assert "stale" in (result.error or "").lower()
+    assert daemon.requests == []
+
+
+def test_caret_rejects_blink_outside_focused_subject() -> None:
+    result, daemon, _ = run_caret_case((5, 2, 1, 15))
+    assert result.ok is False
+    assert result.executed_actions == 0
+    assert "stale" in (result.error or "").lower()
+    assert daemon.requests == []
+
+
+def test_caret_rejects_ten_by_ten_change_inside_focused_subject() -> None:
+    result, daemon, _ = run_caret_case((15, 12, 10, 10))
+    assert result.ok is False
+    assert result.executed_actions == 0
+    assert "stale" in (result.error or "").lower()
+    assert daemon.requests == []
+
+
+def test_caret_rejects_blink_when_clicking_inside_focused_subject() -> None:
+    result, daemon, _ = run_caret_case((15, 12, 1, 15), click_x=0.3, click_y=0.3)
+    assert result.ok is False
+    assert result.executed_actions == 0
+    assert "stale" in (result.error or "").lower()
+    assert daemon.requests == []
+
+
+@pytest.mark.parametrize(
+    "screen",
+    [
+        "Fixture browser",
+        atspi_screen(include_subject=False),
+        atspi_screen(subject_state=("editable",)),
+        atspi_screen(subject_state=("focused",)),
+    ],
+)
+def test_caret_fails_closed_without_focused_editable_atspi_node(
+    screen: str | dict[str, Any],
+) -> None:
+    result, daemon, _ = run_caret_case((15, 12, 1, 15), screen=screen)
+    assert result.ok is False
+    assert result.executed_actions == 0
+    assert "stale" in (result.error or "").lower()
+    assert daemon.requests == []
+
+
+def test_atspi_scroll_fallback_scrolls_pane_center_for_offscreen_item() -> None:
+    screen = scroll_screen()
+    instruction = "Scroll the list and click Widget-7"
+    observer = FakeObserver([packet(seq=4, instruction=instruction, screen=screen)])
+    observer.state = {"scroll_offset": 2}
+    daemon = FakeDaemon()
+    model = FakeModel([click(seq=4)])
+    loop = VisualLoop(
+        observer=observer,
+        model=model,
+        daemon=daemon,
+        max_retries=1,
+        fixture_state_provider=observer.fixture_state,
+    )
+    result = loop.run_instruction(
+        instruction,
+        expects=(FixtureState({"scroll_offset": 2}),),
+    )
+    assert result.ok is True
+    assert model.calls == []
+    assert len(daemon.requests) == 1
+    request = daemon.requests[0]
+    assert request["action"] == "scroll"
+    assert request["effect"] == "unknown"
+    assert request["x"] == pytest.approx(0.35)
+    assert request["y"] == pytest.approx(70 / 150, abs=1e-4)
+    assert request["dx"] == 0.0
+    assert request["dy"] > 0
+    assert request["target"]["observation_seq"] == 4
+    assert result.details["model"]["controller"] == "atspi_scroll_fallback"
+
+
+def test_atspi_scroll_fallback_scrolls_up_for_earlier_offscreen_item() -> None:
+    screen = scroll_screen(target_first=True)
+    instruction = "Scroll to Widget-7"
+    observer = FakeObserver([packet(seq=4, instruction=instruction, screen=screen)])
+    observer.state = {"scroll_offset": 2}
+    daemon = FakeDaemon()
+    model = FakeModel([click(seq=4)])
+    loop = VisualLoop(
+        observer=observer,
+        model=model,
+        daemon=daemon,
+        max_retries=1,
+        fixture_state_provider=observer.fixture_state,
+    )
+    result = loop.run_instruction(
+        instruction,
+        expects=(FixtureState({"scroll_offset": 2}),),
+    )
+    assert result.ok is True
+    assert model.calls == []
+    assert daemon.requests[0]["action"] == "scroll"
+    assert daemon.requests[0]["dy"] < 0
+
+
+@pytest.mark.parametrize("instruction", ["Describe Widget-7", "Click Compose"])
+def test_atspi_scroll_fallback_requires_explicit_scroll_or_select_action(
+    instruction: str,
+) -> None:
+    screen = scroll_screen()
+    observer = FakeObserver([packet(seq=4, instruction=instruction, screen=screen)])
+    observer.state = {"compose_open": True}
+    daemon = FakeDaemon()
+    model = FakeModel([click(seq=4)])
+    loop = VisualLoop(
+        observer=observer,
+        model=model,
+        daemon=daemon,
+        max_retries=1,
+        fixture_state_provider=observer.fixture_state,
+    )
+    result = loop.run_instruction(
+        instruction,
+        expects=(FixtureState({"compose_open": True}),),
+    )
+    assert result.ok is True
+    assert len(model.calls) == 1
+    assert daemon.requests[0]["action"] == "click"
+
+
+@pytest.mark.parametrize(
+    "screen",
+    [
+        scroll_screen(target_bounds={"x": 20, "y": 45, "width": 40, "height": 20}),
+        scroll_screen(include_pane=False),
+    ],
+)
+def test_atspi_scroll_fallback_requires_offscreen_item_in_known_scroll_pane(
+    screen: dict[str, Any],
+) -> None:
+    instruction = "Scroll the list and click Widget-7"
+    observer = FakeObserver([packet(seq=4, instruction=instruction, screen=screen)])
+    observer.state = {"compose_open": True}
+    daemon = FakeDaemon()
+    model = FakeModel([click(seq=4)])
+    loop = VisualLoop(
+        observer=observer,
+        model=model,
+        daemon=daemon,
+        max_retries=1,
+        fixture_state_provider=observer.fixture_state,
+    )
+    result = loop.run_instruction(
+        instruction,
+        expects=(FixtureState({"compose_open": True}),),
+    )
+    assert result.ok is True
+    assert len(model.calls) == 1
+    assert daemon.requests[0]["action"] == "click"
+
+
+def test_atspi_scroll_fallback_stays_confirmation_gated_by_daemon() -> None:
+    screen = scroll_screen()
+    instruction = "Scroll the list and click Widget-7"
+    observer = FakeObserver([packet(seq=4, instruction=instruction, screen=screen)])
+    daemon = FakeDaemon(decision="confirm")
+    model = FakeModel([click(seq=4)])
+    loop = VisualLoop(
+        observer=observer,
+        model=model,
+        daemon=daemon,
+        max_retries=1,
+        fixture_state_provider=observer.fixture_state,
+    )
+    result = loop.run_instruction(
+        instruction,
+        expects=(FixtureState({"compose_open": True}),),
+    )
+    assert result.ok is False
+    assert result.confirmation_pending is True
+    assert result.executed_actions == 0
+    assert model.calls == []
+    assert daemon.requests[0]["action"] == "scroll"
+    assert daemon.requests[0]["effect"] == "unknown"
+
+
+def test_wait_confirmation_tails_journal_without_reparsing_and_handles_rotation(
+    tmp_path: Any, monkeypatch: Any
+) -> None:
+    import json as _json
+    from types import SimpleNamespace
+
+    import skynet_agent.loop as loop_mod
+
+    journal_dir = tmp_path / "daemon-journal"
+    journal_dir.mkdir()
+    current = journal_dir / "journal.jsonl"
+    current.write_text(
+        _json.dumps({"v": 1, "daemon_boot_epoch": "b1", "seq": 1, "kind": "daemon.started"}) + "\n",
+        encoding="utf-8",
+    )
+    confirmation_id = "conf_" + "c" * 32
+    calls = 0
+    real_loader = loop_mod.load_daemon_records
+
+    def counting_loader(path: Any) -> list[dict[str, Any]]:
+        nonlocal calls
+        calls += 1
+        return real_loader(path)
+
+    monkeypatch.setattr(loop_mod, "load_daemon_records", counting_loader)
+    loop = VisualLoop(
+        observer=FakeObserver([]),
+        model=FakeModel([]),
+        daemon=FakeDaemon(),
+        audit=SimpleNamespace(journal_dir=journal_dir),
+        confirmation_timeout_s=2.0,
+    )
+
+    def writer_append() -> None:
+        time.sleep(0.08)
+        payload = _json.dumps(
+            {
+                "v": 1,
+                "daemon_boot_epoch": "b1",
+                "seq": 2,
+                "kind": "confirmation.resolved",
+                "data": {"confirmation_id": confirmation_id, "approved": True, "executed": True},
+            }
+        )
+        with current.open("a", encoding="utf-8") as handle:
+            handle.write(payload[:20])
+            handle.flush()
+        time.sleep(0.08)
+        with current.open("a", encoding="utf-8") as handle:
+            handle.write(payload[20:] + "\n")
+            handle.flush()
+
+    thread = threading.Thread(target=writer_append, daemon=True)
+    thread.start()
+    outcome = loop._wait_confirmation(confirmation_id)
+    thread.join(timeout=1.0)
+    assert outcome is not None and outcome[0] == "approved"
+    assert calls == 1, f"expected single initial full load, got {calls}"
+
+    rotated_id = "conf_" + "d" * 32
+
+    def writer_rotate() -> None:
+        time.sleep(0.08)
+        rotated = journal_dir / "journal.jsonl.1"
+        current.rename(rotated)
+        replacement = journal_dir / "journal.jsonl"
+        replacement.write_text(
+            _json.dumps(
+                {
+                    "v": 1,
+                    "daemon_boot_epoch": "b1",
+                    "seq": 3,
+                    "kind": "confirmation.resolved",
+                    "data": {"confirmation_id": rotated_id, "approved": False, "executed": False},
+                }
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+
+    thread2 = threading.Thread(target=writer_rotate, daemon=True)
+    thread2.start()
+    outcome2 = loop._wait_confirmation(rotated_id)
+    thread2.join(timeout=1.0)
+    assert outcome2 is not None and outcome2[0] == "denied"
+    assert calls >= 3, f"expected rotation refresh, got {calls}"
+
+
+def browser_scroll_screen() -> dict[str, Any]:
+    nodes: list[dict[str, Any]] = [
+        {
+            "role": "window",
+            "name": "Fixture browser",
+            "state": [],
+            "bounds": {"x": 0, "y": 0, "width": 200, "height": 150},
+            "actions": [],
+            "sensitive": False,
+            "trusted": False,
+        },
+        {
+            "role": "button",
+            "name": "Compose",
+            "state": ["showing", "visible"],
+            "bounds": {"x": 20, "y": 5, "width": 60, "height": 25},
+            "actions": [],
+            "sensitive": False,
+            "trusted": False,
+        },
+        {
+            "role": "scroll pane",
+            "name": "",
+            "state": [],
+            "bounds": {"x": 10, "y": 40, "width": 120, "height": 60},
+            "actions": [],
+            "sensitive": False,
+            "trusted": False,
+        },
+        {
+            "role": "button",
+            "name": "item-1",
+            "state": ["showing", "visible"],
+            "bounds": {"x": 20, "y": 45, "width": 80, "height": 20},
+            "actions": [],
+            "sensitive": False,
+            "trusted": False,
+        },
+        {
+            "role": "button",
+            "name": "item-7",
+            "state": ["showing", "visible"],
+            "bounds": None,
+            "actions": [],
+            "sensitive": False,
+            "trusted": False,
+        },
+        {
+            "role": "label",
+            "name": "Body",
+            "state": [],
+            "bounds": None,
+            "actions": [],
+            "sensitive": False,
+            "trusted": False,
+        },
+    ]
+    return {
+        "provenance": "untrusted_atspi",
+        "window_class": "fixture-gui",
+        "window_size": [200, 150],
+        "nodes": nodes,
+    }
+
+
+@pytest.mark.parametrize(
+    "instruction",
+    [
+        "In the fixture browser, click Compose.",
+        "In the fixture browser, scroll the item list and click Compose.",
+        "In the fixture browser, scroll the list and select Body.",
+    ],
+)
+def test_atspi_scroll_fallback_ignores_visible_or_unrelated_nodes(
+    instruction: str,
+) -> None:
+    screen = browser_scroll_screen()
+    observer = FakeObserver([packet(seq=4, instruction=instruction, screen=screen)])
+    observer.state = {"compose_open": True}
+    daemon = FakeDaemon()
+    model = FakeModel([click(seq=4)])
+    loop = VisualLoop(
+        observer=observer,
+        model=model,
+        daemon=daemon,
+        max_retries=1,
+        fixture_state_provider=observer.fixture_state,
+    )
+    result = loop.run_instruction(
+        instruction,
+        expects=(FixtureState({"compose_open": True}),),
+    )
+    assert result.ok is True
+    assert len(model.calls) == 1
+    assert daemon.requests[0]["action"] == "click"
+
+
+def test_atspi_scroll_fallback_matches_browser_style_offscreen_item() -> None:
+    screen = browser_scroll_screen()
+    instruction = "In the fixture browser, scroll the item list and click item-7."
+    observer = FakeObserver([packet(seq=4, instruction=instruction, screen=screen)])
+    observer.state = {"scroll_offset": 2}
+    daemon = FakeDaemon()
+    model = FakeModel([click(seq=4)])
+    loop = VisualLoop(
+        observer=observer,
+        model=model,
+        daemon=daemon,
+        max_retries=1,
+        fixture_state_provider=observer.fixture_state,
+    )
+    result = loop.run_instruction(
+        instruction,
+        expects=(FixtureState({"scroll_offset": 2}),),
+    )
+    assert result.ok is True
+    assert model.calls == []
+    assert daemon.requests[0]["action"] == "scroll"
+    assert daemon.requests[0]["effect"] == "unknown"
+    assert daemon.requests[0]["dy"] > 0
+
+
+def test_loop_settles_briefly_after_mutating_dispatch_before_next_observation() -> None:
+    class TimingDaemon(FakeDaemon):
+        proposed_at: float = 0.0
+
+        def propose(self, action: dict[str, Any]) -> dict[str, Any]:
+            response = super().propose(action)
+            self.proposed_at = time.monotonic()
+            return response
+
+    class TimingObserver(FakeObserver):
+        def __init__(self, observations: list[ObservationPacket]) -> None:
+            super().__init__(observations)
+            self.fresh_times: list[float] = []
+
+        def fresh(self, previous: ObservationPacket) -> ObservationPacket:
+            self.fresh_times.append(time.monotonic())
+            return super().fresh(previous)
+
+    observer = TimingObserver([packet(seq=4)])
+    observer.state = {"compose_open": True}
+    daemon = TimingDaemon()
+    model = FakeModel([click(seq=4)])
+    loop = VisualLoop(
+        observer=observer,
+        model=model,
+        daemon=daemon,
+        max_retries=1,
+        fixture_state_provider=observer.fixture_state,
+    )
+    result = loop.run_instruction(
+        "Click Compose",
+        expects=(FixtureState({"compose_open": True}),),
+    )
+    assert result.ok is True
+    assert observer.fresh_times
+    elapsed = observer.fresh_times[0] - daemon.proposed_at
+    assert elapsed >= 0.15
+    assert elapsed < 1.0

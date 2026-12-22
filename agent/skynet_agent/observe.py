@@ -243,6 +243,37 @@ class ImageBuffer:
             return True
         return self._to_pil().convert("RGB").tobytes() == other._to_pil().convert("RGB").tobytes()
 
+    def diff_summary(self, other: ImageBuffer) -> dict[str, Any] | None:
+        """Summarize differing RGB pixels for narrow caret-blink checks.
+
+        Returns None when dimensions differ. Otherwise returns the number of
+        differing pixels and the ``(x1, y1, x2, y2)`` bounding box (exclusive
+        end) of differences, or ``bbox=None`` when every pixel matches.
+        ``identical()`` remains the strict equality check.
+        """
+
+        if (self.width, self.height) != (other.width, other.height):
+            return None
+        if self.identical(other):
+            return {
+                "width": self.width,
+                "height": self.height,
+                "changed_px": 0,
+                "bbox": None,
+            }
+        first = self._to_pil().convert("RGB")
+        second = other._to_pil().convert("RGB")
+        difference = ImageChops.difference(first, second)
+        red, green, blue = difference.split()
+        mask = ImageChops.lighter(ImageChops.lighter(red, green), blue)
+        histogram = mask.histogram()
+        return {
+            "width": self.width,
+            "height": self.height,
+            "changed_px": self.width * self.height - histogram[0],
+            "bbox": mask.getbbox(),
+        }
+
 
 @dataclass(frozen=True)
 class ObservationPacket:

@@ -13,7 +13,6 @@ use std::os::unix::net::UnixStream;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 
 /// Maximum surface frame size mirrors the agent protocol bound.
 pub const MAX_SURFACE_FRAME_BYTES: usize = 64 * 1024;
@@ -265,10 +264,6 @@ fn unix_now_seconds() -> u64 {
         .duration_since(UNIX_EPOCH)
         .map(|duration| duration.as_secs())
         .unwrap_or(0)
-}
-
-fn _assert_value_serializable(value: &Value) -> String {
-    value.to_string()
 }
 
 #[cfg(test)]

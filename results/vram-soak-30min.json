@@ -1,0 +1,27 @@
+{
+  "below_target": true,
+  "context": "1 Hz sampler loop over pinned Jedi llama-server + grounding/click-loop benchmark activity (1737 samples over 1800 s); steady 3982 MiB after the initial 4707 MiB peak during model/benchmark activity.",
+  "duration_s": 1800,
+  "end_epoch_s": 1797917907,
+  "end_utc": "2026-12-22T05:38:27+00:00",
+  "gpu": "NVIDIA GeForce RTX 3050 6GB Laptop GPU (6144 MiB)",
+  "high_water_gib": 4.597,
+  "measured": "2026-12-22",
+  "memory_total_mib": 6144,
+  "memory_used_mib": {
+    "max": 4707,
+    "mean": 4055.877,
+    "min": 3982,
+    "p50": 3982,
+    "p95": 4707
+  },
+  "memory_value_counts": {
+    "3982": 1560,
+    "4707": 177
+  },
+  "sample_interval_s": 1,
+  "samples": 1737,
+  "start_epoch_s": 1797916107,
+  "start_utc": "2026-12-22T05:08:27+00:00",
+  "target_gb": 5.5
+}

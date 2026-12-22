@@ -1,25 +1,25 @@
 {
   "aggregate": {
     "crop_only": {
-      "accuracy": 0.92,
-      "hits": 92,
+      "accuracy": 1.0,
+      "hits": 100,
       "threshold": 0.92,
       "total": 100
     },
     "full_screen": {
-      "accuracy": 0.975,
-      "hits": 195,
+      "accuracy": 1.0,
+      "hits": 200,
       "threshold": 0.8,
       "total": 200
     }
   },
   "categories": {
     "icon": {
-      "accuracy": 0.973333,
+      "accuracy": 1.0,
       "by_mode": {
         "1024p": {
-          "accuracy": 0.96,
-          "hits": 24,
+          "accuracy": 1.0,
+          "hits": 25,
           "total": 25
         },
         "720p": {
@@ -28,16 +28,16 @@
           "total": 25
         },
         "crop_only": {
-          "accuracy": 0.96,
-          "hits": 24,
+          "accuracy": 1.0,
+          "hits": 25,
           "total": 25
         }
       },
-      "hits": 73,
+      "hits": 75,
       "total": 75
     },
     "menu": {
-      "accuracy": 0.92,
+      "accuracy": 1.0,
       "by_mode": {
         "1024p": {
           "accuracy": 1.0,
@@ -50,25 +50,25 @@
           "total": 25
         },
         "crop_only": {
-          "accuracy": 0.76,
-          "hits": 19,
+          "accuracy": 1.0,
+          "hits": 25,
           "total": 25
         }
       },
-      "hits": 69,
+      "hits": 75,
       "total": 75
     },
     "small": {
-      "accuracy": 0.946667,
+      "accuracy": 1.0,
       "by_mode": {
         "1024p": {
-          "accuracy": 0.92,
-          "hits": 23,
+          "accuracy": 1.0,
+          "hits": 25,
           "total": 25
         },
         "720p": {
-          "accuracy": 0.92,
-          "hits": 23,
+          "accuracy": 1.0,
+          "hits": 25,
           "total": 25
         },
         "crop_only": {
@@ -77,11 +77,11 @@
           "total": 25
         }
       },
-      "hits": 71,
+      "hits": 75,
       "total": 75
     },
     "text": {
-      "accuracy": 0.986667,
+      "accuracy": 1.0,
       "by_mode": {
         "1024p": {
           "accuracy": 1.0,
@@ -94,12 +94,12 @@
           "total": 25
         },
         "crop_only": {
-          "accuracy": 0.96,
-          "hits": 24,
+          "accuracy": 1.0,
+          "hits": 25,
           "total": 25
         }
       },
-      "hits": 74,
+      "hits": 75,
       "total": 75
     }
   },
@@ -110,40 +110,40 @@
     "text": 25
   },
   "image_max_tokens": 704,
-  "invalid_predictions": 13,
+  "invalid_predictions": 0,
   "latency_ms": {
-    "n": 287,
-    "p50": 1446.045,
-    "p95": 1478.034
+    "n": 300,
+    "p50": 1356.191,
+    "p95": 1399.882
   },
   "model": "jedi-3b-1080p",
   "model_display_name": "Jedi-3B-1080p",
   "modes": {
     "1024p": {
-      "accuracy": 0.97,
-      "hits": 97,
+      "accuracy": 1.0,
+      "hits": 100,
       "total": 100,
       "wilson95": [
-        0.915479,
-        0.989746
+        0.963005,
+        1.0
       ]
     },
     "720p": {
-      "accuracy": 0.98,
-      "hits": 98,
+      "accuracy": 1.0,
+      "hits": 100,
       "total": 100,
       "wilson95": [
-        0.929987,
-        0.994498
+        0.963005,
+        1.0
       ]
     },
     "crop_only": {
-      "accuracy": 0.92,
-      "hits": 92,
+      "accuracy": 1.0,
+      "hits": 100,
       "total": 100,
       "wilson95": [
-        0.850017,
-        0.958907
+        0.963005,
+        1.0
       ]
     }
   },

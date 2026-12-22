@@ -101,10 +101,28 @@ def test_terminal_command_and_credentials_are_denied() -> None:
     assert decision.kind is DecisionKind.DENY
     assert decision.reason == DenyReason.TERMINAL_COMMAND_DENIED.value
 
-    secret = proposal("type", text="sk-secret-token")
-    decision = engine.evaluate_proposal(secret, context())
-    assert decision.kind is DecisionKind.DENY
-    assert decision.reason == DenyReason.CREDENTIAL_EXPORT.value
+    for value in (
+        "sk-secret",
+        "sk-secret-token",
+        "key=sk-secret-token",
+        "SK-PROJ-123456",
+        "use sk-live_abc123",
+    ):
+        secret = proposal("type", text=value)
+        decision = engine.evaluate_proposal(secret, context())
+        assert decision.kind is DecisionKind.DENY
+        assert decision.reason == DenyReason.CREDENTIAL_EXPORT.value
+
+    for value in (
+        "task-manager",
+        "risk-assessment",
+        "desk-lamp",
+        "disk-usage",
+        "sk-12",
+    ):
+        benign = proposal("type", text=value)
+        decision = engine.evaluate_proposal(benign, context())
+        assert decision.reason != DenyReason.CREDENTIAL_EXPORT.value
 
 
 def test_malicious_adapter_effect_label_is_rejected() -> None:

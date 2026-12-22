@@ -51,6 +51,7 @@ use crate::context::ContextProvider;
 use crate::frames::{
     BgraFrame, Frame, FrameError, FrameLease as DaemonFrameLease, FrameRegistry, LeaseId,
 };
+use crate::input::CancellationToken;
 use crate::journal::{
     JournalHandle, JournalRecord, redacted_action, redacted_target, sanitize_message,
 };
@@ -498,6 +499,7 @@ struct ServerState {
     executor: Option<Arc<dyn ActionExecutor>>,
     context_provider: Option<Arc<dyn ContextProvider>>,
     atspi_provider: Option<Arc<AtspiProvider>>,
+    context_cancels: HashMap<u64, CancellationToken>,
     watchdog: Option<Arc<Watchdog>>,
     paused: Option<String>,
     deferred_execution: Option<PendingActionExecution>,
@@ -574,6 +576,7 @@ fn assemble_context_payload(
     observation: Option<Value>,
     context_provider: Option<&Arc<dyn ContextProvider>>,
     atspi_provider: Option<&Arc<AtspiProvider>>,
+    cancel: Option<&CancellationToken>,
 ) -> Value {
     let snapshot = context_provider.and_then(|provider| provider.snapshot().ok());
     let atspi_value = snapshot.as_ref().and_then(|snap| {
@@ -586,7 +589,12 @@ fn assemble_context_payload(
             title: active.title.clone(),
             pid,
         };
-        let nodes = provider.focused_nodes(&window, DEFAULT_ATSPI_DEADLINE)?;
+        let nodes = match cancel {
+            Some(token) => {
+                provider.focused_nodes_cancellable(&window, DEFAULT_ATSPI_DEADLINE, token)?
+            }
+            None => provider.focused_nodes(&window, DEFAULT_ATSPI_DEADLINE)?,
+        };
         if nodes.is_empty() {
             return None;
         }
@@ -636,6 +644,7 @@ impl ServerState {
             executor: config.executor.clone(),
             context_provider: config.context_provider.clone(),
             atspi_provider: config.atspi_provider.clone(),
+            context_cancels: HashMap::new(),
             watchdog: config.watchdog.clone(),
             paused: None,
             deferred_execution: None,
@@ -900,6 +909,9 @@ impl ServerState {
     }
 
     fn cleanup_connection(&mut self, connection_id: u64) {
+        if let Some(token) = self.context_cancels.remove(&connection_id) {
+            token.cancel();
+        }
         if let Some(executor) = &self.executor {
             executor.cancel_connection(connection_id);
         }
@@ -937,6 +949,9 @@ impl ServerState {
     }
 
     fn revoke_connection(&mut self, connection_id: u64, reason: &str) {
+        if let Some(token) = self.context_cancels.remove(&connection_id) {
+            token.cancel();
+        }
         if let Some(executor) = &self.executor {
             executor.cancel_connection(connection_id);
         }
@@ -1208,9 +1223,11 @@ impl ServerState {
                     );
                 }
                 let authorized = self.grants.start;
-                self.grants.start = false;
                 let started = match self.sessions.start(connection_id, authorized) {
-                    Ok(started) => started,
+                    Ok(started) => {
+                        self.grants.start = false;
+                        started
+                    }
                     Err(error) => {
                         let (code, message) = session_error(error);
                         return fail(code, message);
@@ -1386,6 +1403,7 @@ impl ServerState {
                     observation,
                     self.context_provider.as_ref(),
                     self.atspi_provider.as_ref(),
+                    None,
                 );
                 Ok((payload, None))
             }
@@ -1677,12 +1695,22 @@ impl DaemonHandle {
         }
     }
 
+    fn lock_state_recover(&self) -> std::sync::MutexGuard<'_, ServerState> {
+        self.state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
     pub fn pause(&self, reason: impl Into<String>) {
         let reason = reason.into();
         if let Some(executor) = &self.executor {
             executor.cancel_all();
         }
-        let mut state = self.state.lock().expect("server state lock");
+        let mut state = self.lock_state_recover();
+        for token in state.context_cancels.values() {
+            token.cancel();
+        }
+        state.context_cancels.clear();
         if state.paused.is_none() {
             state.paused = Some(reason.clone());
         }
@@ -1690,7 +1718,7 @@ impl DaemonHandle {
     }
 
     pub fn resume(&self) -> bool {
-        let mut state = self.state.lock().expect("server state lock");
+        let mut state = self.lock_state_recover();
         let was_paused = state.paused.take().is_some();
         drop(state);
         if was_paused {
@@ -1700,7 +1728,7 @@ impl DaemonHandle {
     }
 
     pub fn is_paused(&self) -> Option<String> {
-        let state = self.state.lock().expect("server state lock");
+        let state = self.lock_state_recover();
         state.paused.clone()
     }
 
@@ -1749,9 +1777,9 @@ impl DaemonHandle {
     }
 
     pub fn record_stop_with_detail(&self, source: StopSource, detail: Option<&str>) {
-        let state = self.state.lock().expect("server state lock");
-        let session_id = state.active_session_id();
-        state.journal_best_effort(
+        // Recover on poison and release state lock before journal disk I/O.
+        let session_id = self.lock_state_recover().active_session_id();
+        let _ = self.append_service_journal(
             "stop",
             session_id.as_deref(),
             json!({
@@ -1767,7 +1795,11 @@ impl DaemonHandle {
     }
 
     pub fn shutdown_all_connections(&self) {
-        let mut state = self.state.lock().expect("server state lock");
+        let mut state = self.lock_state_recover();
+        for token in state.context_cancels.values() {
+            token.cancel();
+        }
+        state.context_cancels.clear();
         if let Some(executor) = &state.executor {
             executor.cancel_all();
         }
@@ -1961,12 +1993,24 @@ impl DaemonHandle {
 
     fn execute_pending(&self, pending: Box<PendingActionExecution>) -> RequestResult {
         let mut pending = pending;
-        let dispatch_result: Result<Option<u64>, (ErrorCode, String)> = {
+        let journal = {
             let state = self.state.lock().expect("server state lock");
-            state.validate_dispatch(&pending).and_then(|()| {
-                let Some(journal) = &state.journal else {
-                    return Ok(None);
-                };
+            match state.validate_dispatch(&pending) {
+                Ok(()) => state.journal.clone(),
+                Err((code, message)) => {
+                    drop(state);
+                    let _ = self.complete_action(
+                        &pending,
+                        ExecutionOutcome::failure(0, code, message.clone()),
+                    );
+                    return fail(code, message);
+                }
+            }
+        };
+        // Release the global state lock before journal disk I/O / fsync.
+        let dispatch_result: Result<Option<u64>, (ErrorCode, String)> = match journal {
+            None => Ok(None),
+            Some(journal) => {
                 let mut guard = journal
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -1989,7 +2033,7 @@ impl DaemonHandle {
                             ),
                         )
                     })
-            })
+            }
         };
         match dispatch_result {
             Ok(dispatch_seq) => pending.dispatch_seq = dispatch_seq,
@@ -2016,35 +2060,21 @@ impl DaemonHandle {
         let ok = outcome.ok && outcome.error.is_none();
         let error_message = outcome.error.as_ref().map(|(_, message)| message.clone());
         let error_code = outcome.error.as_ref().map(|(code, _)| *code);
-        {
+        let (snapshot_event, resolution_event) = {
             let mut state = self.state.lock().expect("server state lock");
-            if let Some(session) = state.sessions.active_mut()
-                && session.handle().id == pending.session_id
-            {
-                session.record_outcome(ok);
-            }
-            state.journal_session_snapshot();
-            let result_data = json!({
-                "action_id": pending.proposal.id,
-                "action": pending.proposal.action.wire_name(),
-                "target": redacted_target(&pending.proposal.target),
-                "dispatch_seq": pending.dispatch_seq,
-                "ok": ok,
-                "duration_ms": outcome.duration_ms,
-                "event_count": outcome.event_count,
-                "error_code": error_code.map(error_code_name),
-                "error": error_message.as_deref().map(sanitize_message),
-            });
-            state.journal_best_effort("action.result", Some(&pending.session_id), result_data);
-            if let Some(code) = error_code {
-                state.journal_error_best_effort(
-                    Some(&pending.session_id),
-                    None,
-                    code,
-                    error_message.as_deref().unwrap_or("execution failed"),
-                );
-            }
-            if let Some(confirmation_id) = pending.confirmation_id.as_deref() {
+            let snapshot_event = state
+                .sessions
+                .active_mut()
+                .filter(|session| session.handle().id == pending.session_id)
+                .map(|session| {
+                    session.record_outcome(ok);
+                    let snapshot = session.snapshot();
+                    (
+                        snapshot.handle.id.clone(),
+                        serde_json::to_value(snapshot).unwrap_or(Value::Null),
+                    )
+                });
+            let resolution_event = pending.confirmation_id.as_deref().map(|confirmation_id| {
                 state.last_resolution = Some(ConfirmationResolution {
                     confirmation_id: confirmation_id.to_owned(),
                     approved: true,
@@ -2053,14 +2083,49 @@ impl DaemonHandle {
                         .as_ref()
                         .map(|message| sanitize_message(message)),
                 });
-                state.record_confirmation_resolution(
-                    confirmation_id,
-                    true,
-                    ok,
-                    error_message.as_deref(),
-                    Some(&pending.session_id),
-                );
-            }
+                confirmation_id.to_owned()
+            });
+            (snapshot_event, resolution_event)
+        };
+        // Release the global state lock before journal disk I/O / fsync.
+        if let Some((session_id, data)) = snapshot_event {
+            let _ = self.append_service_journal("session.snapshot", Some(&session_id), data);
+        }
+        let result_data = json!({
+            "action_id": pending.proposal.id,
+            "action": pending.proposal.action.wire_name(),
+            "target": redacted_target(&pending.proposal.target),
+            "dispatch_seq": pending.dispatch_seq,
+            "ok": ok,
+            "duration_ms": outcome.duration_ms,
+            "event_count": outcome.event_count,
+            "error_code": error_code.map(error_code_name),
+            "error": error_message.as_deref().map(sanitize_message),
+        });
+        let _ =
+            self.append_service_journal("action.result", Some(&pending.session_id), result_data);
+        if let Some(code) = error_code {
+            let _ = self.append_service_journal(
+                "error",
+                Some(&pending.session_id),
+                json!({
+                    "code": error_code_name(code),
+                    "op": Value::Null,
+                    "request_id": Value::Null,
+                }),
+            );
+        }
+        if let Some(confirmation_id) = resolution_event {
+            let _ = self.append_service_journal(
+                "confirmation.resolved",
+                Some(&pending.session_id),
+                json!({
+                    "confirmation_id": confirmation_id,
+                    "approved": true,
+                    "executed": ok,
+                    "error": error_message.as_deref().map(sanitize_message),
+                }),
+            );
         }
         match outcome.error {
             Some((code, message)) => Err((code, sanitize_message(&message))),
@@ -2093,8 +2158,8 @@ impl DaemonHandle {
         self.heartbeat();
         let _ = self.poll_confirmation(Duration::from_millis(1));
         if request.op == Op::ContextGet && matches!(validated, ValidatedPayload::Empty) {
-            let (observation, context_provider, atspi_provider) = {
-                let state = self.state.lock().expect("server state lock");
+            let (context_provider, atspi_provider, cancel) = {
+                let mut state = self.state.lock().expect("server state lock");
                 let op_decision = state.policy.engine().evaluate_op(request.op);
                 if !op_decision.is_allow() {
                     let err = (ErrorCode::PolicyDenied, "op_not_allowed".to_owned());
@@ -2125,24 +2190,38 @@ impl DaemonHandle {
                     );
                     return RequestOutcome::Reply(Err((code, message)));
                 }
+                let cancel = CancellationToken::new();
+                state.context_cancels.insert(connection_id, cancel.clone());
                 (
-                    state.observation.as_ref().map(|observation| {
-                        json!({
-                            "target": observation.target,
-                            "seq": observation.seq,
-                        })
-                    }),
                     state.context_provider.clone(),
                     state.atspi_provider.clone(),
+                    cancel,
                 )
             };
             // Run compositor and AT-SPI queries outside the server state lock so
             // stop/pause preemption never waits on D-Bus or hyprctl latency.
-            let payload = assemble_context_payload(
-                observation,
+            let mut payload = assemble_context_payload(
+                None,
                 context_provider.as_ref(),
                 atspi_provider.as_ref(),
+                Some(&cancel),
             );
+            let observation = {
+                let mut state = self.state.lock().expect("server state lock");
+                state.context_cancels.remove(&connection_id);
+                state.observation.as_ref().map(|observation| {
+                    json!({
+                        "target": observation.target,
+                        "seq": observation.seq,
+                    })
+                })
+            };
+            if let Some(obj) = payload.as_object_mut() {
+                // Attach the observation after the slow external queries so the
+                // sequence is fresh when the reply reaches the agent. The
+                // capture loop can keep publishing frames outside the lock.
+                obj.insert("observation".to_owned(), observation.unwrap_or(Value::Null));
+            }
             return RequestOutcome::Reply(Ok((payload, None)));
         }
         let mut state = self.state.lock().expect("server state lock");
@@ -2562,6 +2641,32 @@ mod tests {
         let second_stream = UnixStream::connect(&socket).expect("connect 2");
         drop(second_stream);
         server_thread.join().expect("server thread");
+        let _ = fs::remove_dir_all(&temp);
+    }
+
+    #[test]
+    fn stop_and_pause_paths_survive_poisoned_state_lock() {
+        let temp =
+            std::env::temp_dir().join(format!("skynet-server-poison-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&temp);
+        let socket = temp.join("daemon.sock");
+        let server = DaemonServer::bind(&socket, ServerConfig::default()).expect("bind");
+        let handle = server.handle();
+
+        let state_to_poison = Arc::clone(&handle.state);
+        let _ = thread::spawn(move || {
+            let _guard = state_to_poison.lock().expect("lock before panic");
+            panic!("simulated panic holding state lock");
+        })
+        .join();
+        assert!(handle.state.is_poisoned());
+
+        handle.pause("kill_switch");
+        assert_eq!(handle.is_paused().as_deref(), Some("kill_switch"));
+        handle.record_stop_with_detail(StopSource::Cli, Some("after_poison"));
+        handle.shutdown_all_connections();
+        assert!(handle.resume());
+        assert_eq!(handle.is_paused(), None);
         let _ = fs::remove_dir_all(&temp);
     }
 }

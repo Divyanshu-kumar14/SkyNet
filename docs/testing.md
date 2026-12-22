@@ -640,13 +640,15 @@ labelled Sign-in button: cold client latency 2630.5 ms (server prompt eval
 1916.6 ms, decode 72.3 tok/s), warm client latency 603.6 ms (prompt eval cache
 14.3 ms, decode 73.3 tok/s), baseline/peak sampled GPU memory 3941/4011 MiB.
 The raw record is in `results/model-smoke.json`; KV/CUDA memory is not
-separately exposed by these logs, and no 30-minute soak was run.
+separately exposed by these logs. A 30-minute VRAM soak was later run on
+2026-12-22 (see measured status below).
 
 ## Observation, verification, and visual task checks (Task 11)
 
 ```bash
-uv run --frozen pytest agent/tests/test_decide.py agent/tests/test_verify.py agent/tests/test_loop.py -q
+uv run --frozen pytest agent/tests/test_decide.py agent/tests/test_verify.py agent/tests/test_loop.py agent/tests/test_context.py -q
 cargo test -p skynetd image:: --locked
+cargo test -p skynetd --test atspi --locked
 ./scripts/label-grounding --self-test
 ./scripts/bench-models --self-test
 ```
@@ -668,6 +670,36 @@ The visual path keeps routine observations in memory:
   normalized proposals with `max_tokens <= 120`, constrained by compact GBNF
   over the wire) or the Qwen schema-compiled compact GBNF fallback, and only
   encodes once at the HTTP boundary.
+- `observe.py` `ImageBuffer.identical()` is strict RGB equality over every
+  pixel; `diff_summary()` separately reports changed-pixel count and a bounding
+  box for the narrow caret-blink check.
+- `loop.py` uses a stop-aware 200 ms settle wait after mutating actions before
+  fresh re-observation. A refreshed observation whose pixels differ is accepted
+  only when every caret-fallback invariant holds: the target identity is
+  unchanged, the change bbox is a tiny vertical strip at most 4 px wide by
+  40 px high with at most 160 changed pixels, that strip lies inside a
+  focused+editable AT-SPI node, any spatial click/drag/scroll point lies outside
+  that node, and AT-SPI data is present (missing AT-SPI fails closed). Strict
+  pixel changes still trigger re-observation/retry.
+- `context.py` `project_atspi_for_model()` keeps `for_local_model()` unchanged,
+  drops bound-less non-sensitive and unlabelled non-interactive nodes, projects
+  bounds into resized image pixels or normalized coordinates, and emits compact
+  `;`-separated `role|name|cx|cy[|flags]` rows prioritized and capped at 40
+  nodes. Live projection checks passed at scales 1.25 and 1.5.
+- `loop.py` `_atspi_scroll_fallback()` is a deterministic fallback (Jedi remains
+  the visual grounder): only when the instruction explicitly asks to
+  scroll/select/choose/pick a named offscreen clipped or bound-less AT-SPI node
+  in a known scroll pane does it propose a plain `scroll` at the pane center
+  with `effect="unknown"`. It uses no fixture-specific names and still flows
+  through `skynetd` policy confirmation/denial.
+- `crates/skynetd/src/accessibility/atspi.rs` omits `GetActions`, skips
+  `GetState` for non-interactive/non-sensitive nodes, and uses
+  `org.a11y.atspi.Cache.GetItems` only for a complete rooted cache tree with
+  GTK4 lazy `GetChildren` traversal as fallback. `server.rs` propagates a
+  per-request `CancellationToken` into `focused_nodes_cancellable` and fixes
+  `context.get` observation sequencing by querying outside the lock and
+  attaching the current observation sequence after the slow AT-SPI lookup.
+  `fixture-gui --scroll-offset` exercises live scrolled bounds.
 - `decide.py` (`ModelDecider`) validates every proposal against the strict
   `ActionProposal` schema, exact `typed_target`/observation sequence and fresh
   context before daemon dispatch. Model `confidence` is preserved only as
@@ -733,49 +765,62 @@ and client `--image-max-tokens`:
   `config/llama-server.service`: it meets both generated-screen grounding
   thresholds (`full_screen >= 0.80`, `crop_only >= 0.92`) and the `< 1500 ms`
   p50 target while retaining stronger quality than 640 (`icon 73/75 = 0.973`
-  vs `64/75 = 0.853`, 13 vs 16 invalid predictions). At 704 the canonical
-  report `results/grounding-jedi-firefox100.json` records full-screen
-  `195/200` (`0.975`; 720p `98/100`, 1024p `97/100`), crop-only `92/100`
-  (`0.920`, Wilson95 `[0.87523, 0.972214]`), categories `text=74/75`,
-  `icon=73/75`, `menu=69/75`, `small=71/75`, `13` invalid predictions
-  (`n=287` valid latency samples), `p50 = 1446.045 ms`, `p95 = 1478.034 ms`.
-  Per-cap reports are `results/grounding-jedi-firefox100-t{512,640,704,768,1280}.json`.
+  vs `64/75 = 0.853`, 13 vs 16 invalid predictions). After the 2026-12-21
+  prompt/GBNF cleanup, the canonical 704 report
+  `results/grounding-jedi-firefox100.json` was rerun and overwritten on
+  2026-12-22: all 300 predictions were valid; `720p` `100/100`, `1024p`
+  `100/100`, crop-only `100/100`; aggregate full-screen `200/200` (`1.000`),
+  crop-only `100/100` (`1.000`); categories `text`, `icon`, `menu`, `small`
+  each `75/75` (`1.000`); `p50 = 1356.191 ms`, `p95 = 1399.882 ms`; peak
+  sampled VRAM `3982 MiB`. The historical 2026-12-19 704 row above
+  (`195/200`, `92/100`, `1446.045 ms`, `13` invalid) remains recorded in the
+  per-cap reports `results/grounding-jedi-firefox100-t{512,640,704,768,1280}.json`.
   The dataset contains locally generated Firefox kiosk pages rather than 100
   consented personal-app screens, so the Phase 2 personal-app grounding gate
   remains unverified.
-- **Five-run T06-T10 fixture batches (2026-12-21, zero hardcoded slider hints)**
+- **Five-run T06-T10 fixture suite with AT-SPI enabled (2026-12-22)**
   (`scripts/test-session` disposable nested Hyprland `HEADLESS-1` `1920x1080@60`
   scale `1.25`, `fixture-gui --scenario browser`, real `skynetd`, constrained
-  `AgentService`, isolated per-run state, `tests/isolation/input_actor.py`
-  approvals reported separately):
+  `AgentService`, `at-spi-bus-launcher --launch-immediately`, isolated per-run
+  state, test-only `tests/isolation/input_actor.py` approvals reported
+  separately; P0 200 ms settle/caret fallback, P1 compact projection, P2-B
+  deterministic scroll fallback, P3 AT-SPI `Cache.GetItems`/cancellation):
 
-  | Run | Capture target | Cap | T06 | T07 | T08 | T09 | T10 | Total | Peak VRAM |
-  |---|---|---:|---|---|---|---|---|---|---:|
-  | Canonical (`phase2-task11-runs.json`) | `--target-window` (`1494×822`) | 704 | 5/5 | 0/5 | 5/5 | 0/5 | 0/5 | 10/25 | 3990 MiB |
-  | Earlier probe | `--target-monitor` (`1280×720`) | 704 | 3/5 | 0/5 | 5/5 | 0/5 | 4/5 | 12/25 | 4021 MiB |
-  | Diagnostic | `--target-window` (`1494×822`) | 1024 | 5/5 | 0/5 | 5/5 | 0/5 | 4/5 | 14/25 | 4085 MiB |
+  | Config | T06 | T07 | T08 | T09 | T10 | Total | p50 / p95 ms | Peak VRAM |
+  |---|---|---|---|---|---|---:|---|---:|
+  | AT-SPI on canonical (`phase2-task11-runs.json`) | 5/5 | 0/5 | 5/5 | 4/5 | 5/5 | 19/25 | 2850.359 / 5903.435 | 4707 MiB |
 
-  Key findings:
-  - At `704 --target-window`, T06 (`746–2128 ms`) and T08 (`784–1624 ms`) passed
-    `5/5`; T07 typed `Subject="Quarterly update"` `5/5` then hit focused-entry
-    blinking-caret `stale_target` / `Body` label click; T09 emitted zero
-    `scroll` calls (clicked visible items / `Save Draft`); T10 clicked the thumb
-    twice (`0/5`) instead of dragging.
-  - At `704 --target-monitor`, Hyprland's top-right notification toast timer bar
-    (`y=24..26`) caused `stale_target` on T06 `r1–r2`; T09 emitted `hscroll +10`
-    nine times (since removed from Jedi GBNF); T10 passed `4/5` via closed-loop
-    drags (`0.690–0.730`).
-  - At diagnostic `1024 --target-window`, uncached decisions slowed to
-    `~1.8–2.3 s` (`> 1500 ms` target), T10 jumped back to `4/5`, T07 still
-    clicked `Compose` `3–4×` (`0/5`), and T09 emitted `left_click + scroll
-    pixels=-19` on `r1` (spatial follow-up dropped, then `stale_target` stopped
-    `r1–r5`). `llama-server` still logged that Qwen-VL requires `>= 1024`
-    minimum image tokens for grounding.
-  - Decision: record Phase 2 honestly as a **miss** rather than prompt-hacking
-    `fixture-gui`, and pull forward Task 13 AT-SPI structured widget enrichment
-    (verified `at-spi2-core` + `fixture-gui` registers with zero accessibility
-    flags once `at-spi-bus-launcher --launch-immediately` runs in the test
-    session).
+  Per-task latency ranges: T06 `1113–1328 ms`, T07 `2804–2926 ms`, T08
+  `1089–1993 ms`, T09 `885–5903 ms`, T10 `5378–9138 ms`. Key findings:
+  - T06 and T08 passed `5/5`; T10 passed `5/5` via closed-loop drags with the
+    hardcoded slider hints removed, and T09 passed `4/5` (the 200 ms settle wait
+    and P2-B pane-center scroll fallback eliminated the prior zero-scroll
+    failure mode, leaving one residual `stale_target`).
+  - T07 remains `0/5`: Jedi repeatedly clicked `Compose` twice instead of typing
+    `Subject="Quarterly update"` (2 model calls per run), matching the prior
+    baseline; this is a grounding-model limitation, not an AT-SPI regression.
+  - T09 run 2 failed with `stale_target: stale_target` before any action
+    dispatched (`model_calls=0`, checker selected `''` vs expected `item-7`);
+    the other four runs succeeded. This residual race is recorded rather than
+    hidden.
+  - Earlier 2026-12-21 visual-only diagnostics (historical): `10/25` at 704
+    `--target-window` (`T06 5/5, T07 0/5, T08 5/5, T09 0/5, T10 0/5`, peak
+    `3990 MiB`), `12/25` at 704 `--target-monitor` (`T06 3/5, T07 0/5,
+    T08 5/5, T09 0/5, T10 4/5`, peak `4021 MiB`), and `14/25` at diagnostic
+    1024 `--target-window` (`T06 5/5, T07 0/5, T08 5/5, T09 0/5, T10 4/5`,
+    peak `4085 MiB`). Those runs predate the AT-SPI reliability backlog.
+  - Decision: record Phase 2 honestly as a **miss** because T07 still misses the
+    per-task `>= 3/5` gate; the complete visual path already landed with AT-SPI
+    enrichment instead of prompt-hacking `fixture-gui`.
+- **Live AT-SPI and HiDPI checks (2026-12-22):** `cargo test -p skynetd --test
+  atspi` includes the ignored live multi-monitor/negative-origin and
+  `fixture-gui --scroll-offset` integration test; it passed inside
+  `scripts/test-session` with `fixture-gui` registering with zero accessibility
+  flags. Live projection probes at scales `1.25` and `1.5` matched every
+  checked projected center: scale 1.25 produced logical `1494×822` / pixels
+  `1868×1028`, 34 AT-SPI nodes, `401` chars; scale 1.5 produced logical
+  `1238×678` / pixels `1857×1017`, 34 nodes, `402` chars. `context.get` uses the
+  observation sequence sampled after the slow AT-SPI lookup.
 - **Live GBNF validation:** Jedi `propose`/`propose_plan` against the pinned
   server produce whitespace-tolerant `<tool_call>` payloads within the 120-token
   cap (`scroll` only — undeclared `vscroll`/`hscroll` removed from grammar,
@@ -783,6 +828,37 @@ and client `--image-max-tokens`:
   compact JSON within the 120-token cap parsed as `ActionProposal`, and
   malformed grammar was rejected HTTP 400. `agent/tests/test_gbnf.py` and
   `agent/tests/test_llama_client.py` cover the grammars.
+- **Dependency vulnerability scan (2026-12-22):** `osv-scanner` 2.7.1 scanned
+  `152` `Cargo.lock` packages and `29` `uv.lock` packages (exit `1`, four
+  advisories, none auto-fixed): Pillow `13.0.0` `GHSA-rr9w-vmjp-9cg9` and
+  `zbus_names` `4.3.5`, `zvariant` `5.15.1`, `zvariant_derive` `5.15.1`
+  (`RUSTSEC-2026-0371/0370/0372`, informational unmaintained/merged into zbus
+  6). Findings and scope are recorded in `results/dependency-scan.md`; zbus 6
+  migration remains a follow-up.
+- **Complete click loop over 200 actions (2026-12-22):** repeated T06 Compose
+  clicks through the real constrained `AgentService`, pinned Jedi VLM,
+  `skynetd`, and `fixture-gui` in `scripts/test-session` with AT-SPI
+  on. Because the daemon `SessionBudget` caps a session at 40 steps, samples
+  came from five fresh 40-action sessions plus one fresh single-action session
+  replacing a failed attempt (`201` attempts, `200` successfully injected
+  clicks, `1` `stale_target` failure with no dispatch; fixture
+  `click_counts.Compose = 200`). Evidence: `results/click-loop-jedi-200.json`.
+  `click_loop_ms` is original observed frame capture timestamp (`frame.get
+  ts`) through daemon `action.result` after native input executor returned:
+  model inference, validation, policy/confirmation and injection included;
+  post-action settle/verification and `agent.do` IPC excluded; no successful
+  sample dropped or trimmed.
+
+  | Metric | n | p50 ms | p95 ms | p99 ms | min / max ms |
+  |---|---:|---:|---:|---:|---:|
+  | Complete click loop | 200 | 981.765 | 1741.370 | 1869.181 | 946.950 / 1888.264 |
+  | Model-only | 200 | 600.878 | 1360.161 | 1441.124 | 594.519 / 1444.430 |
+  | `agent.do` elapsed | 200 | 1331.649 | 2030.333 | 2247.193 | 1232.731 / 2254.638 |
+  | Dispatch to result | 200 | 3.000 | 17.000 | 18.000 | 1.000 / 20.000 |
+
+  The complete click loop misses the p50 `<250 ms` / p95 `<450 ms` targets
+  (dispatch-to-result executor latency is `p50 3 ms` / `p95 17 ms`; model
+  inference dominates the rest). Model-only latency is reported separately.
 - **Historical fallback comparison (`qwen3-vl-4b-instruct`, 2026-12-18
   pre-GBNF):** after `./scripts/fetch-model --model qwen3-vl-4b-instruct
   --models-dir ~/skynet-vlm-bench/models --yes` downloaded pinned
@@ -804,9 +880,19 @@ and client `--image-max-tokens`:
     rework and were not rerun; retain the `jedi-3b-1080p` baseline pending a
     fresh paired run.
 
-Click-loop p50/p95 over 200 actions and the 30-minute VRAM high-water soak are
-also not measured (`3849 MiB` peak sampled during T06-T10). Phase 2 therefore
-remains explicitly recorded as a **miss** in `results/phase2-task11.json`.
+- **30-minute VRAM soak (2026-12-22):** a 1 Hz `nvidia-smi` sampler ran for
+  30 minutes on the RTX 3050 6GB while the pinned Jedi `llama-server` and
+  grounding/click-loop workloads were active. High-water memory was `4707 MiB`
+  (`4.597 GiB`), below the `5.5 GB` target (`3982 MiB` steady after the
+  initial peak; 1737 samples over 1800 s). See `results/phase2-task11.json`
+  `gates.vram_high_water_30_min`.
+
+The 200-action complete click loop is now measured and misses (`p50 981.765 ms`
+vs `<250 ms`, `p95 1741.370 ms` vs `<450 ms`; model-only `p50 600.878 ms`),
+while the 30-minute VRAM soak high-water `4707 MiB` is below the `5.5 GB`
+target. Phase 2 remains explicitly recorded as a **miss** in
+`results/phase2-task11.json` because T07 is still `0/5`, the click-loop target
+is missed, and the personal-app grounding dataset is unverified.
 `scripts/bench-models` and `scripts/label-grounding` refuse to claim gate
 results without those inputs (`--consent` is required before invoking a local
 model).

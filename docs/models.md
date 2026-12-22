@@ -264,34 +264,49 @@ run was a clean single pass):
 `image_max_tokens: 704`: it is the tested cap with both generated-screen
 grounding gates met (`>= 0.80` full-screen, `>= 0.92` crop-only) and
 `p50 < 1500 ms`, while retaining stronger full-screen/category quality than 640
-(whose icon accuracy was 64/75 = 0.853 with 16 invalid predictions). At 704:
-720p `98/100`, 1024p `97/100`, crop-only `92/100`; categories `text 74/75`
-(0.987), `icon 73/75` (0.973), `menu 69/75` (0.920), `small 71/75` (0.947);
-13/300 predictions invalid and excluded from the latency percentile
-(`n=287`). The canonical report is `results/grounding-jedi-firefox100.json`;
-per-cap reports are `results/grounding-jedi-firefox100-t{512,640,704,768,1280}.json`.
-All runs used `~/skynet-grounding-100`, whose screens are real Firefox kiosk
-captures of locally generated pages rather than 100 consented personal-app
-screens, so this caveat still applies.
+(whose icon accuracy was 64/75 = 0.853 with 16 invalid predictions). The
+canonical report `results/grounding-jedi-firefox100.json` was rerun and
+overwritten on 2026-12-22 after the 2026-12-21 prompt/GBNF cleanup: all 300
+predictions were valid, `720p` `100/100`, `1024p` `100/100`, crop-only
+`100/100`, aggregate full-screen `200/200` (`1.000`), crop-only `100/100`
+(`1.000`), categories `text`/`icon`/`menu`/`small` each `75/75` (`1.000`),
+`p50 = 1356.191 ms`, `p95 = 1399.882 ms`, peak sampled VRAM `3982 MiB`.
+Historical 2026-12-19 ablation reports remain in
+`results/grounding-jedi-firefox100-t{512,640,704,768,1280}.json` (at 704:
+full-screen `195/200`, crop-only `92/100`, `13` invalid predictions, `p50 =
+1446.045 ms`). All runs used `~/skynet-grounding-100`, whose screens are real
+Firefox kiosk captures of locally generated pages rather than 100 consented
+personal-app screens, so this caveat still applies.
 
-Five-run T06-T10 fixture batch on 2026-12-19 at cap 704 (`results/phase2-task11-runs.json`,
-peak sampled VRAM `3849 MiB`, fresh isolated fixture/daemon/agent state per run;
-required raw confirmations supplied by the test-only `input_actor.py` and
-reported separately):
+Five-run T06-T10 fixture suite on 2026-12-22 at cap 704 with AT-SPI enabled
+(`results/phase2-task11-runs.json`, peak sampled VRAM `4707 MiB`, fresh
+isolated fixture/daemon/agent state per run; P0 settle/caret fallback, P1
+compact projection, P2-B scroll fallback, P3 AT-SPI cache/cancellation; required
+raw confirmations supplied by the test-only `input_actor.py` and reported
+separately):
 
-- T06 `5/5` and T08 `5/5` passed.
-- T07 `0/5` (step budget exhausted after 12 model calls; draft subject/body
-  never changed).
-- T09 `0/5` (`ask_user: model response must contain a <tool_call> block` after
-  retries).
-- T10 `1/5` (one success with slider `70`; failures included `stale_target`,
-  `left_click_drag requires start_coordinate or prior pointer position`, and
-  unsupported key token `mouse_move`).
-- Overall `11/25`; `results/phase2-task11.json` remains `status: "miss"` because
-  the per-task `>= 3/5` gate fails, the personal-app grounding dataset remains
-  unverified, and the 200-action click-loop latency and 30-minute VRAM soak
-  remain unmeasured (peak sampled during T06-T10 was `3849 MiB`, below the
-  `5.5 GB` target).
+- T06 `5/5`, T08 `5/5`, T09 `4/5`, and T10 `5/5` passed; T07 `0/5` (Jedi
+  repeatedly clicked `Compose` twice instead of typing `Subject="Quarterly
+  update"`, matching the prior baseline limitation).
+- T09 run 2 failed `stale_target` before dispatch (`selected=""`, expected
+  `item-7`); the other four runs passed with the settle/scroll fallback.
+- Overall `19/25`, 25-run `p50 = 2850.359 ms`, `p95 = 5903.435 ms`
+  (T06 `1113–1328 ms`, T07 `2804–2926 ms`, T08 `1089–1993 ms`, T09
+  `885–5903 ms`, T10 `5378–9138 ms`).
+- Complete 200-action click loop (observed frame timestamp -> injected click,
+  `results/click-loop-jedi-200.json`, `200` injected clicks across `201`
+  attempts with one non-dispatching `stale_target` failure): `p50 = 981.765 ms`,
+  `p95 = 1741.370 ms`, `p99 = 1869.181 ms`; model-only `p50 = 600.878 ms`,
+  `p95 = 1360.161 ms`; dispatch-to-result `p50 = 3 ms`, `p95 = 17 ms`. Misses
+  the `p50 < 250 ms` / `p95 < 450 ms` complete-loop target.
+- 30-minute VRAM soak (2026-12-22, 1 Hz): high-water `4707 MiB` (`4.597 GiB`),
+  below the `5.5 GB` target (steady `3982 MiB` after the initial peak).
+- `results/phase2-task11.json` remains `status: "miss"` because the per-task
+  `>= 3/5` gate fails on T07, the click-loop latency target is missed, and the
+  personal-app grounding dataset remains unverified.
+- Historical visual-only batch (2026-12-19, cap 704, peak `3849 MiB`): T06
+  `5/5`, T08 `5/5`, T07 `0/5`, T09 `0/5`, T10 `1/5` (`11/25`); superseded by
+  the 2026-12-22 AT-SPI-on run above.
 
 Historical fallback comparison (`qwen3-vl-4b-instruct`, measured 2026-12-18
 before the compact GBNF rework): after `./scripts/fetch-model --model

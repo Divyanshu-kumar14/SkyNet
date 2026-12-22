@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+import json
+
+import pytest
+
 from skynet_agent.context import (
     MAX_ATSPI_NODES,
     UiNode,
@@ -253,24 +257,263 @@ def test_project_atspi_for_model_scales_to_image_pixels_and_normalized() -> None
     assert jedi["provenance"] == "untrusted_atspi"
     assert jedi["trusted"] is False
     assert jedi["coord_space"] == "image_px_1008x560"
-    assert all(n["role"] not in {"application", "window", "scroll bar"} for n in jedi["nodes"])
-    body = next(n for n in jedi["nodes"] if n.get("name") == "Body")
-    assert body["rect"] == [
-        round(130 / 879 * 1008),
-        round(208 / 677 * 560),
-        round((130 + 737) / 879 * 1008),
-        round((208 + 34) / 677 * 560),
+    assert jedi["window_class"] == "dev.skynet.fixture"
+    assert isinstance(jedi["nodes"], str)
+    rows = [row.split("|") for row in jedi["nodes"].split(";") if row]
+    assert all(row[0] not in {"application", "window", "scroll bar"} for row in rows)
+    body = next(row for row in rows if len(row) > 1 and row[1] == "Body")
+    px1 = round(130 / 879 * 1008)
+    py1 = round(208 / 677 * 560)
+    px2 = round((130 + 737) / 879 * 1008)
+    py2 = round((208 + 34) / 677 * 560)
+    assert body == [
+        "txt",
+        "Body",
+        str(round((px1 + px2) / 2)),
+        str(round((py1 + py2) / 2)),
+        "e",
     ]
-    assert body["state"] == ["editable"]
-    assert "actions" not in body
-    item12 = next(n for n in jedi["nodes"] if n.get("name") == "item-12")
-    assert "rect" not in item12
+    # Bound-less non-sensitive nodes are omitted from the model projection.
+    assert all(len(row) < 2 or row[1] != "item-12" for row in rows)
+    encoded_jedi = json.dumps(jedi, ensure_ascii=False, separators=(",", ":"))
+    assert encoded_jedi.count('"window_class"') == 1
+    assert '"role"' not in encoded_jedi
+    assert '"rect"' not in encoded_jedi
+    assert '"state"' not in encoded_jedi
 
     qwen = project_atspi_for_model(local)
     assert qwen["coord_space"] == "normalized_0_1"
-    qbody = next(n for n in qwen["nodes"] if n.get("name") == "Body")
-    assert 0.0 <= qbody["center"][0] <= 1.0
-    assert 0.0 <= qbody["center"][1] <= 1.0
+    qrows = [row.split("|") for row in qwen["nodes"].split(";") if row]
+    qbody = next(row for row in qrows if len(row) > 1 and row[1] == "Body")
+    x1 = 130 / 879
+    x2 = (130 + 737) / 879
+    y1 = 208 / 677
+    y2 = (208 + 34) / 677
+    assert qbody == [
+        "txt",
+        "Body",
+        str(round((x1 + x2) / 2, 4)),
+        str(round((y1 + y2) / 2, 4)),
+        "e",
+    ]
+
+
+def test_project_atspi_for_model_drops_offscreen_but_keeps_redacted_sensitive() -> None:
+    from skynet_agent.context import project_atspi_for_model
+
+    nodes = sanitize_nodes(
+        [
+            _raw_node(
+                role="window",
+                name="Fixture",
+                bounds={"x": 0, "y": 0, "width": 1000, "height": 600},
+            ),
+            _raw_node(
+                role="push button",
+                name="Compose",
+                bounds={"x": 100, "y": 100, "width": 200, "height": 80},
+            ),
+            _raw_node(role="button", name="item-12", bounds=None),
+            _raw_node(role="button", name="item-13", bounds=None, state=["showing"]),
+            _raw_node(
+                role="password text",
+                name="CANARY_SECRET",
+                bounds=None,
+                sensitive=True,
+            ),
+        ]
+    )
+    local = for_local_model(nodes, window_class="dev.skynet.fixture")
+    # Handoff input (`for_local_model`) remains untouched and keeps all nodes.
+    assert any(n["name"] == "item-12" for n in local["nodes"])
+    assert any(n["role"] == "password text" for n in local["nodes"])
+
+    jedi = project_atspi_for_model(local, target_width=1000, target_height=600)
+    rows = [row.split("|") for row in jedi["nodes"].split(";") if row]
+    names = [row[1] for row in rows]
+    assert "item-12" not in names
+    assert "item-13" not in names
+    assert "CANARY_SECRET" not in str(jedi)
+    sensitive = next(row for row in rows if row[0] == "pw")
+    assert sensitive == ["pw", "", "?", "?", "p"]
+    compose = next(row for row in rows if len(row) > 1 and row[1] == "Compose")
+    assert compose == ["btn", "Compose", "200", "140"]
+
+
+def test_project_atspi_for_model_prioritizes_interactive_and_caps_40() -> None:
+    from skynet_agent.context import MAX_PROJECTED_ATSPI_NODES, project_atspi_for_model
+
+    assert MAX_PROJECTED_ATSPI_NODES == 40
+    raw = [
+        _raw_node(
+            role="window",
+            name="Fixture",
+            bounds={"x": 0, "y": 0, "width": 1000, "height": 600},
+        )
+    ]
+    raw.extend(
+        _raw_node(
+            role="label",
+            name=f"Label-{i}",
+            bounds={"x": 0, "y": i, "width": 1000, "height": 10},
+        )
+        for i in range(60)
+    )
+    raw.extend(
+        _raw_node(
+            role="section",
+            name="",
+            bounds={"x": 0, "y": 0, "width": 1000, "height": 10},
+        )
+        for _ in range(5)
+    )
+    raw.extend(
+        _raw_node(
+            role="push button",
+            name=f"Button-{i}",
+            bounds={"x": 10, "y": 10, "width": 100, "height": 30},
+        )
+        for i in range(6)
+    )
+    projected = project_atspi_for_model(
+        for_local_model(sanitize_nodes(raw), window_class="dev.skynet.fixture"),
+        target_width=1000,
+        target_height=600,
+    )
+    rows = [row.split("|") for row in projected["nodes"].split(";") if row]
+    assert len(rows) == 40
+    names = {row[1] for row in rows}
+    assert {f"Button-{i}" for i in range(6)} <= names
+    assert all(row[1] != "" for row in rows)
+    # Document order is preserved among the selected nodes.
+    order = [row[1] for row in rows]
+    assert order[-6:] == [f"Button-{i}" for i in range(6)]
+
+
+def _browser_like_screen() -> dict[str, object]:
+    raw = [
+        _raw_node(
+            role="window",
+            name="Fixture",
+            bounds={"x": 0, "y": 0, "width": 760, "height": 600},
+        ),
+        _raw_node(
+            role="label",
+            name="SkyNet fixture: browser",
+            bounds={"x": 12, "y": 12, "width": 300, "height": 24},
+        ),
+    ]
+    for i, name in enumerate(("Compose", "Send", "Save Draft", "Discard")):
+        raw.append(
+            _raw_node(
+                role="push button",
+                name=name,
+                bounds={"x": 12 + i * 110, "y": 44, "width": 100, "height": 32},
+            )
+        )
+    for i, name in enumerate(("To", "Subject", "Body")):
+        raw.append(
+            _raw_node(
+                role="text box",
+                name=name,
+                state=["editable", "showing", "visible"],
+                bounds={"x": 12, "y": 88 + i * 44, "width": 736, "height": 36},
+            )
+        )
+    raw.append(
+        _raw_node(
+            role="list item",
+            name="Normal",
+            bounds={"x": 12, "y": 220, "width": 120, "height": 30},
+        )
+    )
+    raw.append(
+        _raw_node(
+            role="list item",
+            name="High Priority",
+            bounds={"x": 140, "y": 220, "width": 140, "height": 30},
+        )
+    )
+    raw.append(
+        _raw_node(
+            role="slider",
+            name="",
+            bounds={"x": 12, "y": 258, "width": 300, "height": 24},
+        )
+    )
+    raw.append(
+        _raw_node(
+            role="scroll pane",
+            name="",
+            bounds={"x": 12, "y": 292, "width": 736, "height": 290},
+        )
+    )
+    for index in range(12):
+        raw.append(
+            _raw_node(
+                role="list item",
+                name=f"item-{index + 1}",
+                bounds={"x": 20, "y": 300 + index * 22, "width": 700, "height": 20},
+            )
+        )
+    return for_local_model(sanitize_nodes(raw), window_class="dev.skynet.fixture")
+
+
+def test_project_atspi_for_model_compact_prompt_budget() -> None:
+    from skynet_agent.context import project_atspi_for_model
+
+    projected = project_atspi_for_model(
+        _browser_like_screen(),
+        target_width=1008,
+        target_height=560,
+    )
+    encoded = json.dumps(projected, ensure_ascii=False, separators=(",", ":"))
+    assert len(encoded) < 600, f"projected screen is {len(encoded)} chars: {encoded}"
+
+
+@pytest.mark.parametrize("scale", [1.25, 1.5])
+def test_project_atspi_for_model_hidpi_scale_window_extents_to_screenshot(
+    scale: float,
+) -> None:
+    from skynet_agent.context import project_atspi_for_model
+
+    logical_w, logical_h = 800, 600
+    pixel_w, pixel_h = round(logical_w * scale), round(logical_h * scale)
+    nodes = sanitize_nodes(
+        [
+            _raw_node(
+                role="window",
+                name="Fixture",
+                bounds={"x": 0, "y": 0, "width": logical_w, "height": logical_h},
+            ),
+            _raw_node(
+                role="text box",
+                name="Subject",
+                state=["editable", "focused"],
+                bounds={"x": 160, "y": 120, "width": 320, "height": 120},
+            ),
+        ]
+    )
+    local = for_local_model(nodes, window_class="dev.skynet.fixture")
+    assert local["window_size"] == [logical_w, logical_h]
+
+    pixel = project_atspi_for_model(
+        local,
+        target_width=pixel_w,
+        target_height=pixel_h,
+    )
+    assert pixel["coord_space"] == f"image_px_{pixel_w}x{pixel_h}"
+    prow = [row.split("|") for row in pixel["nodes"].split(";") if row]
+    subject = next(row for row in prow if len(row) > 1 and row[1] == "Subject")
+    assert subject[0:2] == ["txt", "Subject"]
+    assert subject[2] == str(round(0.4 * pixel_w))
+    assert subject[3] == str(round(0.3 * pixel_h))
+    assert subject[4] == "fe"
+
+    normalized = project_atspi_for_model(local)
+    nrows = [row.split("|") for row in normalized["nodes"].split(";") if row]
+    nsubject = next(row for row in nrows if len(row) > 1 and row[1] == "Subject")
+    assert nsubject == ["txt", "Subject", "0.4", "0.3", "fe"]
 
 
 def test_daemon_observer_skips_atspi_for_monitor_targets() -> None:

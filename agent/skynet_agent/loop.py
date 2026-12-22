@@ -5,6 +5,8 @@ from __future__ import annotations
 import asyncio
 import inspect
 import io
+import json
+import re
 import threading
 import time
 from collections.abc import Callable, Mapping, Sequence
@@ -14,7 +16,7 @@ from typing import Any
 
 from skynet_agent.action import ActionProposal, Target
 from skynet_agent.audit import load_daemon_records
-from skynet_agent.context import UiNode, needs_handoff, sanitize_nodes
+from skynet_agent.context import NodeBounds, UiNode, needs_handoff, sanitize_nodes
 from skynet_agent.decide import (
     InvalidModelProposal,
     ModelDecider,
@@ -73,7 +75,14 @@ class _LoopStopped(RuntimeError):
 
 _MUTATING_PLAN_ACTIONS = frozenset({"click", "drag", "type", "key", "scroll"})
 _NON_SPATIAL_PLAN_ACTIONS = frozenset({"type", "key", "wait"})
+_SPATIAL_PLAN_ACTIONS = frozenset({"click", "drag", "move", "scroll"})
 _PLAN_MAX_ACTIONS = 2
+_MUTATION_SETTLE_SECONDS = 0.2
+_ATSPI_SCROLL_NOTCHES = 2.0
+_ATSPI_SCROLL_INTENT = re.compile(
+    r"\b(scroll(?:ing)?|select|choose|pick)\b",
+    re.IGNORECASE,
+)
 
 
 def _run_awaitable(awaitable: Any) -> Any:
@@ -168,6 +177,11 @@ class VisualLoop:
 
     def _stopped(self) -> bool:
         return self._stop_event.is_set()
+
+    def _settle_after_mutation(self) -> None:
+        """Pause briefly for focus-ring/hover transitions before re-observing."""
+
+        self._stop_event.wait(_MUTATION_SETTLE_SECONDS)
 
     def _elapsed_ms(self, started: float) -> float:
         return round((time.monotonic() - started) * 1000.0, 3)
@@ -286,6 +300,128 @@ class VisualLoop:
         return first_sig is not None and first_sig == second_sig
 
     @staticmethod
+    def _image_rgb_buffer(image: Any) -> ImageBuffer | None:
+        if isinstance(image, ImageBuffer):
+            return image.to_rgb()
+        if isinstance(image, bytes):
+            from PIL import Image, UnidentifiedImageError
+
+            try:
+                with Image.open(io.BytesIO(image)) as decoded:
+                    rgb = decoded.convert("RGB")
+                    return ImageBuffer.from_rgb(rgb.tobytes(), rgb.width, rgb.height)
+            except OSError, UnidentifiedImageError, ValueError, EOFError:
+                return None
+        return None
+
+    @classmethod
+    def _image_diff_summary(
+        cls, first: Any, second: Any
+    ) -> tuple[tuple[int, int], dict[str, Any]] | None:
+        first_buffer = cls._image_rgb_buffer(first)
+        second_buffer = cls._image_rgb_buffer(second)
+        if first_buffer is None or second_buffer is None:
+            return None
+        summary = first_buffer.diff_summary(second_buffer)
+        if summary is None:
+            return None
+        return (first_buffer.width, first_buffer.height), summary
+
+    @staticmethod
+    def _atspi_window_size(nodes: Sequence[UiNode], screen: Any) -> tuple[int, int] | None:
+        if isinstance(screen, Mapping):
+            raw = screen.get("window_size")
+            if (
+                isinstance(raw, Sequence)
+                and not isinstance(raw, (str, bytes, bytearray))
+                and len(raw) == 2
+                and all(type(value) is int and value > 0 for value in raw)
+            ):
+                return int(raw[0]), int(raw[1])
+        for node in nodes:
+            if node.role == "window" and node.bounds is not None:
+                return node.bounds.width, node.bounds.height
+        return None
+
+    @classmethod
+    def _caret_only_change_allowed(
+        cls,
+        packet: ObservationPacket,
+        fresh_observation: ObservationPacket,
+        proposal: ActionProposal,
+    ) -> bool:
+        """Return True only for a tiny caret blink inside the focused editable node."""
+
+        if not cls._same_target_identity(packet.target, fresh_observation.target):
+            return False
+        diff = cls._image_diff_summary(packet.image, fresh_observation.image)
+        if diff is None:
+            return False
+        (image_width, image_height), summary = diff
+        bbox = summary.get("bbox")
+        changed_px = summary.get("changed_px")
+        if not isinstance(bbox, tuple) or len(bbox) != 4:
+            return False
+        if type(changed_px) is not int or changed_px <= 0:
+            return False
+        x1, y1, x2, y2 = bbox
+        if x2 - x1 > 4 or y2 - y1 > 40 or changed_px > 160:
+            return False
+
+        nodes = cls._atspi_nodes(fresh_observation)
+        if not nodes:
+            return False
+        win_size = cls._atspi_window_size(nodes, fresh_observation.untrusted_screen)
+        if win_size is None or image_width <= 0 or image_height <= 0:
+            return False
+        win_w, win_h = win_size
+        focused_rects: list[tuple[int, int, int, int]] = []
+        for node in nodes:
+            if "editable" not in node.state or "focused" not in node.state:
+                continue
+            if node.bounds is None:
+                continue
+            nx1 = max(0.0, min(1.0, node.bounds.x / win_w))
+            ny1 = max(0.0, min(1.0, node.bounds.y / win_h))
+            nx2 = max(nx1, min(1.0, (node.bounds.x + node.bounds.width) / win_w))
+            ny2 = max(ny1, min(1.0, (node.bounds.y + node.bounds.height) / win_h))
+            focused_rects.append(
+                (
+                    round(nx1 * image_width),
+                    round(ny1 * image_height),
+                    round(nx2 * image_width),
+                    round(ny2 * image_height),
+                )
+            )
+        if not focused_rects:
+            return False
+        if not any(
+            rx1 <= x1 and ry1 <= y1 and x2 <= rx2 and y2 <= ry2
+            for rx1, ry1, rx2, ry2 in focused_rects
+        ):
+            return False
+        if proposal.action in _SPATIAL_PLAN_ACTIONS:
+            points: tuple[tuple[float, float], ...]
+            if proposal.action == "drag":
+                if proposal.from_ is None or proposal.to is None:
+                    return False
+                points = (
+                    (proposal.from_.x, proposal.from_.y),
+                    (proposal.to.x, proposal.to.y),
+                )
+            else:
+                if proposal.x is None or proposal.y is None:
+                    return False
+                points = ((proposal.x, proposal.y),)
+            for norm_x, norm_y in points:
+                point_x = norm_x * image_width
+                point_y = norm_y * image_height
+                for rx1, ry1, rx2, ry2 in focused_rects:
+                    if rx1 <= point_x <= rx2 and ry1 <= point_y <= ry2:
+                        return False
+        return True
+
+    @staticmethod
     def _same_target_identity(first: Target, second: Target) -> bool:
         return (
             first.kind == second.kind
@@ -320,13 +456,16 @@ class VisualLoop:
         self,
         packet: ObservationPacket,
         probe: Callable[[], dict[str, Any]],
+        proposal: ActionProposal,
     ) -> ObservationPacket | None:
-        """Rebind a proposal only when a newer frame is pixel-identical and same target.
+        """Rebind a proposal when a newer frame is same-target and visually stable.
 
         Continuous capture advances observation sequence numbers even while the
-        screen is unchanged. Refreshing the target sequence is only safe after
-        proving the newer frame has the same target identity and exact pixels;
-        any real change returns None and remains a stale rejection.
+        screen is unchanged. Refreshing the target sequence is safe after
+        proving the newer frame has the same target identity and either exact
+        pixels or a caret-only blink confined to the focused editable AT-SPI
+        node outside a spatial action target; any other change returns None
+        and remains a stale rejection.
         """
 
         for _ in range(8):
@@ -347,7 +486,9 @@ class VisualLoop:
             ):
                 self._release(fresh_observation)
                 return None
-            if not self._images_safely_unchanged(packet.image, fresh_observation.image):
+            if not self._images_safely_unchanged(
+                packet.image, fresh_observation.image
+            ) and not self._caret_only_change_allowed(packet, fresh_observation, proposal):
                 self._release(fresh_observation)
                 return None
             try:
@@ -391,7 +532,7 @@ class VisualLoop:
         try:
             assert_observation_fresh(packet.target, fresh_context=fresh_context)
         except StaleObservationError:
-            refreshed = self._refresh_identical_observation(packet, probe)
+            refreshed = self._refresh_identical_observation(packet, probe, proposal)
             if refreshed is None:
                 raise
             old_packet = packet
@@ -400,6 +541,26 @@ class VisualLoop:
             proposal = self._rebind_proposal_target(proposal, packet.target)
             decision_meta["refreshed_observation_seq"] = packet.target.observation_seq
         return packet, proposal
+
+    @staticmethod
+    def _match_confirmation_resolution(
+        records: Sequence[Mapping[str, Any]],
+        confirmation_id: str,
+    ) -> tuple[str, Mapping[str, Any]] | None:
+        for record in reversed(records):
+            if record.get("kind") != "confirmation.resolved":
+                continue
+            data = record.get("data")
+            if not isinstance(data, Mapping):
+                continue
+            if data.get("confirmation_id") != confirmation_id:
+                continue
+            if data.get("approved") is True:
+                if data.get("executed") is True:
+                    return "approved", data
+                return "approved_failed", data
+            return "denied", data
+        return None
 
     def _wait_confirmation(
         self,
@@ -410,29 +571,75 @@ class VisualLoop:
         journal_dir = getattr(self._audit, "journal_dir", None)
         if journal_dir is None:
             return None
+        journal_path = Path(journal_dir)
+        current_file = journal_path / "journal.jsonl"
+        tracked_ino: int | None = None
+        tracked_offset = 0
+
+        def _snapshot_tail() -> None:
+            nonlocal tracked_ino, tracked_offset
+            try:
+                raw = current_file.read_bytes()
+                stat = current_file.stat()
+            except OSError:
+                tracked_ino = None
+                tracked_offset = 0
+                return
+            tracked_ino = stat.st_ino
+            end = raw.rfind(b"\n")
+            tracked_offset = end + 1 if end >= 0 else 0
+
         heartbeat = self._start_heartbeat()
         try:
             deadline = time.monotonic() + self._confirmation_timeout_s
+            initialized = False
             while time.monotonic() < deadline:
                 if self._stopped():
                     return "stopped", {}
-                try:
-                    records = load_daemon_records(Path(journal_dir))
-                except Exception:
-                    records = []
-                for record in reversed(records):
-                    if record.get("kind") != "confirmation.resolved":
-                        continue
-                    data = record.get("data")
-                    if not isinstance(data, Mapping):
-                        continue
-                    if data.get("confirmation_id") != confirmation_id:
-                        continue
-                    if data.get("approved") is True:
-                        if data.get("executed") is True:
-                            return "approved", data
-                        return "approved_failed", data
-                    return "denied", data
+                records: list[dict[str, Any]] = []
+                if not initialized:
+                    initialized = True
+                    _snapshot_tail()
+                    try:
+                        records = load_daemon_records(journal_path)
+                    except Exception:
+                        records = []
+                else:
+                    try:
+                        stat = current_file.stat()
+                    except OSError:
+                        tracked_ino = None
+                        tracked_offset = 0
+                    else:
+                        if tracked_ino != stat.st_ino or stat.st_size < tracked_offset:
+                            _snapshot_tail()
+                            try:
+                                records = load_daemon_records(journal_path)
+                            except Exception:
+                                records = []
+                        elif stat.st_size > tracked_offset:
+                            try:
+                                with current_file.open("rb") as handle:
+                                    handle.seek(tracked_offset)
+                                    chunk = handle.read()
+                            except OSError:
+                                chunk = b""
+                            end = chunk.rfind(b"\n")
+                            if end >= 0:
+                                tracked_offset += end + 1
+                                for raw_line in chunk[: end + 1].splitlines():
+                                    line = raw_line.decode("utf-8", errors="replace").strip()
+                                    if not line:
+                                        continue
+                                    try:
+                                        value = json.loads(line)
+                                    except json.JSONDecodeError:
+                                        continue
+                                    if isinstance(value, dict):
+                                        records.append(value)
+                match = self._match_confirmation_resolution(records, confirmation_id)
+                if match is not None:
+                    return match
                 time.sleep(0.05)
             return "timeout", {}
         finally:
@@ -482,6 +689,118 @@ class VisualLoop:
                 if nodes:
                     return nodes
         return ()
+
+    @classmethod
+    def _atspi_scroll_fallback(
+        cls,
+        packet: ObservationPacket,
+        instruction: str,
+        action_id: str,
+    ) -> ActionProposal | None:
+        """Return a plain scroll proposal for an offscreen AT-SPI item inside a scroll pane.
+
+        This is a narrow deterministic controller used only when the user
+        explicitly asks to scroll/select an item that AT-SPI exposes as
+        clipped/bound-less inside a known ``scroll pane``. The proposal uses
+        ``effect="unknown"`` and flows through normal dispatch so skynetd policy
+        still confirms or denies it.
+        """
+
+        if not isinstance(instruction, str) or _ATSPI_SCROLL_INTENT.search(instruction) is None:
+            return None
+        nodes = cls._atspi_nodes(packet)
+        if not nodes:
+            return None
+        win_size = cls._atspi_window_size(nodes, packet.untrusted_screen)
+        if win_size is None:
+            return None
+        panes = [
+            (index, node)
+            for index, node in enumerate(nodes)
+            if node.role == "scroll pane" and node.bounds is not None and not node.sensitive
+        ]
+        if not panes:
+            return None
+        win_w, win_h = win_size
+
+        def intersects(first: NodeBounds, second: NodeBounds) -> bool:
+            return (
+                first.x < second.x + second.width
+                and second.x < first.x + first.width
+                and first.y < second.y + second.height
+                and second.y < first.y + first.height
+            )
+
+        lowered = instruction.lower()
+        candidates: list[tuple[int, int, UiNode]] = []
+        for index, node in enumerate(nodes):
+            if (
+                node.sensitive
+                or not node.name
+                or node.role in {"application", "window", "scroll pane", "scroll bar"}
+            ):
+                continue
+            name = node.name.strip()
+            if not name:
+                continue
+            pattern = re.compile(r"(?<![0-9a-z])" + re.escape(name.lower()) + r"(?![0-9a-z])")
+            if pattern.search(lowered) is None:
+                continue
+            candidates.append((-len(name), index, node))
+        candidates.sort(key=lambda item: (item[0], item[1]))
+
+        for _, target_index, target_node in candidates:
+            for pane_index, pane in panes:
+                if pane.bounds is None or target_index <= pane_index:
+                    continue
+                visible_indices = [
+                    index
+                    for index, other in enumerate(nodes)
+                    if other is not target_node
+                    and other.role == target_node.role
+                    and other.bounds is not None
+                    and intersects(other.bounds, pane.bounds)
+                ]
+                if not visible_indices:
+                    # Without a visible sibling of the same role we cannot
+                    # establish that the node belongs to this pane's content.
+                    continue
+                if target_node.bounds is not None:
+                    if intersects(target_node.bounds, pane.bounds):
+                        continue
+                    # Ignore normal widgets elsewhere in the window that only
+                    # happen to share a role with the pane's visible children.
+                    if not (
+                        target_node.bounds.x < pane.bounds.x + pane.bounds.width
+                        and pane.bounds.x < target_node.bounds.x + target_node.bounds.width
+                        and target_node.bounds.y >= pane.bounds.y - pane.bounds.height
+                        and target_node.bounds.y + target_node.bounds.height
+                        <= pane.bounds.y + 2 * pane.bounds.height
+                    ):
+                        continue
+                if target_index < min(visible_indices):
+                    direction = -1.0
+                else:
+                    direction = 1.0
+                center_x = (pane.bounds.x + pane.bounds.width / 2) / win_w
+                center_y = (pane.bounds.y + pane.bounds.height / 2) / win_h
+                payload = {
+                    "v": 1,
+                    "id": action_id,
+                    "action": "scroll",
+                    "target": packet.target.model_dump(mode="json", exclude_none=True),
+                    "x": round(max(0.0, min(1.0, center_x)), 6),
+                    "y": round(max(0.0, min(1.0, center_y)), 6),
+                    "dx": 0.0,
+                    "dy": direction * _ATSPI_SCROLL_NOTCHES,
+                    "effect": "unknown",
+                    "timeout_ms": 1500,
+                }
+                try:
+                    return ActionProposal.model_validate(payload)
+                except ValueError:
+                    return None
+        return None
 
     def run_instruction(
         self,
@@ -649,6 +968,18 @@ class VisualLoop:
                     decision_meta = {"intent_id": route.intent_id}
                 else:
                     route_kind = "fallback_vision"
+            if not plan:
+                scroll_fallback = self._atspi_scroll_fallback(
+                    packet,
+                    instruction,
+                    f"act-{self._action_seq + 1}",
+                )
+                if scroll_fallback is not None:
+                    plan = [scroll_fallback]
+                    decision_meta = {
+                        "controller": "atspi_scroll_fallback",
+                        "effect": "unknown",
+                    }
             if not plan:
                 try:
                     model_calls += 1
@@ -1079,6 +1410,8 @@ class VisualLoop:
                 last_result_map = result_map
                 stale_retries = 0
                 executed_actions += 1
+                if proposal.action in _MUTATING_PLAN_ACTIONS:
+                    self._settle_after_mutation()
                 if self._stopped():
                     self._release(packet)
                     return LoopResult(

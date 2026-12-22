@@ -229,4 +229,105 @@ mod tests {
             "trusted routine adapter should allow: {decision:?}"
         );
     }
+
+    #[test]
+    fn deny_error_codes_and_reason_names_cover_safety_branches() {
+        use skynet_protocol::policy::{AllowReason, AskReason, BudgetLimit, ConfirmReason};
+        assert_eq!(
+            deny_error_code(&DenyReason::SchemaInvalid(ErrorCode::SchemaInvalid)),
+            ErrorCode::SchemaInvalid
+        );
+        assert_eq!(
+            deny_error_code(&DenyReason::OutOfRange),
+            ErrorCode::OutOfRange
+        );
+        assert_eq!(
+            deny_error_code(&DenyReason::TypedCharsBudgetExceeded),
+            ErrorCode::BudgetExhausted
+        );
+        assert_eq!(
+            deny_error_code(&DenyReason::SessionNotActive),
+            ErrorCode::SessionNotActive
+        );
+        assert_eq!(
+            deny_error_code(&DenyReason::CredentialExport),
+            ErrorCode::PolicyDenied
+        );
+        assert_eq!(
+            deny_reason_name(&DenyReason::BudgetExhausted(BudgetLimit::ActionRate)),
+            "budget_exhausted:action_rate"
+        );
+        assert_eq!(
+            deny_reason_name(&DenyReason::CredentialExport),
+            "credential_export"
+        );
+        assert_eq!(
+            confirm_reason_name(&ConfirmReason::StrictModeRequiresConfirmation),
+            "strict_mode_requires_confirmation"
+        );
+        assert_eq!(
+            allow_reason_name(&AllowReason::RoutineAdapterVerified),
+            "routine_adapter_verified"
+        );
+        assert_eq!(
+            ask_reason_name(&AskReason::AmbiguousUserIntent),
+            "ambiguous_user_intent"
+        );
+    }
+
+    #[test]
+    fn daemon_policy_enforces_session_freshness_and_strict_mode() {
+        use skynet_protocol::policy::ConfirmReason;
+        let mut policy = DaemonPolicy::default();
+        policy.trust_routine_adapter("navigate", Effect::Navigate);
+        let observation = ObservationState::new(Target {
+            kind: skynet_protocol::TargetKind::Window,
+            address: Some("0xabc".to_owned()),
+            connector: None,
+            observation_seq: 9,
+        });
+        let proposal = skynet_protocol::wire::validate_action_value(&serde_json::json!({
+            "v": 1,
+            "id": "a1",
+            "action": "adapter.navigate",
+            "target": {"kind": "window", "address": "0xabc", "observation_seq": 9},
+            "effect": "navigate",
+            "parameters": {"url": "https://example.invalid"},
+            "timeout_ms": 1000
+        }))
+        .expect("valid adapter proposal");
+        let budget = BudgetSnapshot::from_budget(&skynet_protocol::SessionBudget::default());
+
+        assert!(matches!(
+            policy.evaluate_without_session(
+                &proposal,
+                SessionMode::Permissive,
+                budget,
+                Some(&observation)
+            ),
+            PolicyDecision::Deny {
+                reason: DenyReason::SessionNotActive
+            }
+        ));
+
+        let stale = ObservationState::new(Target {
+            kind: skynet_protocol::TargetKind::Window,
+            address: Some("0xabc".to_owned()),
+            connector: None,
+            observation_seq: 10,
+        });
+        assert!(matches!(
+            policy.evaluate_for_session(&proposal, SessionMode::Balanced, budget, Some(&stale)),
+            PolicyDecision::Deny {
+                reason: DenyReason::StaleTarget
+            }
+        ));
+
+        assert!(matches!(
+            policy.evaluate_for_session(&proposal, SessionMode::Strict, budget, Some(&observation)),
+            PolicyDecision::Confirm {
+                reason: ConfirmReason::StrictModeRequiresConfirmation
+            }
+        ));
+    }
 }
