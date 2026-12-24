@@ -729,7 +729,12 @@ fn run_prepared<S: InputSink>(
             Ok(())
         }
         PreparedAction::Type { strokes } => {
-            for stroke in strokes {
+            // Bound bursts so long text cannot fill the Wayland socket and
+            // starve shortcut processing or the guard's key releases.
+            for (index, stroke) in strokes.into_iter().enumerate() {
+                if index > 0 && index % 8 == 0 && cancel.wait_timeout(Duration::from_millis(1)) {
+                    return Err(InputError::Cancelled);
+                }
                 run_stroke(guard, stroke, cancel)?;
             }
             Ok(())
@@ -1129,9 +1134,19 @@ impl InputSink for NativeInput {
     }
 
     fn flush(&mut self) -> Result<(), InputError> {
-        self.connection
-            .flush()
-            .map_err(|error| InputError::Wayland(format!("flush: {error}")))?;
+        let deadline = Instant::now() + Duration::from_millis(10);
+        loop {
+            match self.connection.flush() {
+                Ok(()) => break,
+                Err(wayland_client::backend::WaylandError::Io(error))
+                    if error.kind() == std::io::ErrorKind::WouldBlock
+                        && Instant::now() < deadline =>
+                {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                Err(error) => return Err(InputError::Wayland(format!("flush: {error}"))),
+            }
+        }
         self.touch_event();
         Ok(())
     }

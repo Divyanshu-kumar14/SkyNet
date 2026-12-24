@@ -14,6 +14,7 @@ import json
 import os
 import shutil
 import signal
+import socket
 import stat
 import subprocess
 import sys
@@ -76,13 +77,9 @@ def sanitized_env():
 
 
 def security_boundary():
-    if not cfg["security"]:
-        return
-    import socket
-    if uid != 1001 or os.getegid() != 1001 or {n for _, n in socket.if_nameindex()} != {"lo"}:
-        raise SystemExit("security tests require disposable UID/GID and loopback only")
-    if not os.statvfs(sentinel).f_flag & os.ST_RDONLY:
-        raise SystemExit("security tests require a read-only sentinel mount")
+    # Verify the namespace before even starting D-Bus or the compositor.
+    import runpy
+    runpy.run_path(cfg["preflight"])["check_boundary"](sentinel)
     if not all(os.access(path, os.X_OK) for path in cfg["security"].values()):
         raise SystemExit("required security test binary missing")
 
@@ -124,9 +121,11 @@ if mode == "sandbox-only":
 bus = None
 bus_log = None
 hypr = None
-host_wayland = cfg["host_wayland"]
+parent_fd = cfg["parent_fd"]
 hypr_env = dict(env)
-hypr_env["WAYLAND_DISPLAY"] = host_wayland
+# Only the nested compositor inherits the connected parent display.
+hypr_env["WAYLAND_DISPLAY"] = "wayland-parent"
+hypr_env["WAYLAND_SOCKET"] = str(parent_fd)
 hypr_env["XDG_CURRENT_DESKTOP"] = "Hyprland"
 hypr_env["HYPRLAND_CONFIG"] = cfg["hyprland_config"]
 hypr_env["HYPRLAND_NO_CRASHREPORTER"] = "1"
@@ -172,11 +171,14 @@ log_handle = open(log_path, "wb")
 hypr = subprocess.Popen(
     [cfg["hyprland"]],
     env=hypr_env,
+    pass_fds=(parent_fd,),
     cwd=str(home),
     stdin=subprocess.DEVNULL,
     stdout=log_handle,
     stderr=subprocess.STDOUT,
 )
+
+os.close(parent_fd)
 
 
 def fail(message):
@@ -375,7 +377,6 @@ def _bwrap_args(
     repo: Path,
     sandbox_cwd: Path,
     full: bool,
-    host_socket: Path | None,
 ) -> list[str]:
     args = [
         "--unshare-all",
@@ -388,10 +389,13 @@ def _bwrap_args(
         "--ro-bind",
         "/usr",
         "/usr",
-        "--ro-bind",
-        "/etc",
+        "--dir",
         "/etc",
     ]
+    for name in ("fonts", "ld.so.cache", "localtime"):
+        path = Path("/etc") / name
+        if path.exists():
+            args.extend(["--ro-bind", str(path), str(path)])
     for path in ("/bin", "/sbin", "/lib", "/lib64"):
         source = Path(path)
         if source.is_symlink():
@@ -423,17 +427,6 @@ def _bwrap_args(
             args.extend(["--dir", "/dev/dri"])
             for node in sorted(Path("/dev/dri").glob("renderD*")):
                 args.extend(["--dev-bind", str(node), str(node)])
-        if host_socket is not None:
-            dirs: list[str] = ["/run", "/run/user"]
-            parent = host_socket.parent
-            while parent != Path("/"):
-                if parent.as_posix().startswith("/run"):
-                    if parent.as_posix() not in dirs:
-                        dirs.append(parent.as_posix())
-                parent = parent.parent
-            for directory in sorted(dirs, key=lambda item: item.count("/")):
-                args.extend(["--dir", directory])
-            args.extend(["--bind", str(host_socket), str(host_socket)])
         passwd = root / "config" / "passwd"
         group = root / "config" / "group"
         if passwd.is_file() and group.is_file():
@@ -562,7 +555,7 @@ def main(argv: list[str]) -> int:
         command = ["uv", "run", "--offline", "--no-project", "--python", "/usr/bin/python3",
                    "python", "-m", "pytest", *command[3:]]
 
-    root = Path(tempfile.mkdtemp(prefix="sk-", dir="/tmp"))
+    root = Path(tempfile.mkdtemp(prefix="sn-", dir="/tmp"))
     os.chmod(root, 0o700)
     home = root / "home"
     runtime = root / "run"
@@ -645,7 +638,6 @@ def main(argv: list[str]) -> int:
         "repo": str(repo),
         "cwd": str(sandbox_cwd),
         "preflight": str(PREFLIGHT),
-        "host_wayland": str(host_socket) if host_socket is not None else "",
         "hyprland_config": str(hyprland_config),
         "hyprland": shutil.which("Hyprland", path="/usr/bin:/bin") or "/usr/bin/Hyprland",
         "dbus_config": str(dbus_config),
@@ -670,9 +662,19 @@ def main(argv: list[str]) -> int:
             repo=repo,
             sandbox_cwd=sandbox_cwd,
             full=full,
-            host_socket=host_socket,
         ),
     ]
+    parent = None
+    if host_socket is not None:
+        parent = socket.socket(socket.AF_UNIX)
+        try:
+            parent.connect(str(host_socket))
+        except OSError as exc:
+            parent.close()
+            _remove_tree(root)
+            print(f"test-session: cannot connect parent display: {exc}", file=sys.stderr)
+            return 2
+        cfg["parent_fd"] = parent.fileno()
     launcher_cmd = ["/usr/bin/python3", "-c", LAUNCHER, json.dumps(cfg), *command]
     args.extend(launcher_cmd)
 
@@ -689,8 +691,11 @@ def main(argv: list[str]) -> int:
         process = subprocess.Popen(
             args,
             env=host_env,
+            pass_fds=(parent.fileno(),) if parent else (),
             start_new_session=True,
         )
+        if parent:
+            parent.close()
         try:
             returncode = process.wait(timeout=timeout)
         except subprocess.TimeoutExpired:

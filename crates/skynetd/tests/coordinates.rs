@@ -261,6 +261,34 @@ fn state_resolution_derives_rotated_monitor_geometry_and_layout_bounds() {
 }
 
 #[test]
+fn visible_window_without_focus_is_stale_even_if_geometry_matches() {
+    let monitors = format!(
+        "[{}]",
+        monitor_json("HEADLESS-1", 0, 0, 1920, 1080, 1.25, 0)
+    );
+    let clients = r#"[{"address":"0xabc","mapped":true,"at":[100,50],"size":[400,300]}]"#;
+    let obs = observation(
+        window_target("0xabc", 12),
+        12,
+        LogicalGeometry::new(100.0, 50.0, 400.0, 300.0, 1.25),
+        PixelGeometry {
+            width: 500,
+            height: 375,
+        },
+        Transform::Normal,
+    );
+    let resolve = |active| {
+        let state = CompositorState::from_hyprctl_with_active(clients, &monitors, None, active)
+            .expect("parse snapshot");
+        CurrentTarget::from_state(&state, &obs)
+    };
+    resolve(Some(r#"{"address":"0xabc"}"#)).expect("focused target");
+    for active in [None, Some(r#"{"address":"0xdef"}"#)] {
+        assert_eq!(resolve(active).unwrap_err().code(), "stale_target");
+    }
+}
+
+#[test]
 fn current_target_from_state_accepts_matching_observation_and_rejects_stale() {
     let monitors = format!(
         "[{},{}]",

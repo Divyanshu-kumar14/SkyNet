@@ -1119,6 +1119,16 @@ def main() -> int:
         )
         deny_id = propose_confirmation(client=client, session_id=session_id, action=deny_action)
         _output, _level, _layer = wait_confirmation_layer(overlay_bin)
+        # The daemon must reject attempts to navigate or activate its own UI.
+        for key in ("TAB", "ENTER"):
+            synthetic = proposed_action(
+                action_id=f"synthetic-{key}",
+                target={"address": address, "observation_seq": seq},
+                payload={"action": "key", "keys": [key]},
+            )
+            reply = client.request("action.propose", session_id, {"action": synthetic})
+            if reply.get("ok") or reply.get("error", {}).get("code") != "injection_suspended":
+                fail(f"agent key while confirmation pending was not suspended: {reply}")
         send_key("Return")
         deny_resolution = wait_journal_confirmation(
             journal_dir, deny_id, approved=False, error="denied"
@@ -1232,7 +1242,70 @@ def main() -> int:
         if int(read_state(state_file)["canvas"]["click_count"]) != escape_before:
             fail("Escape denial still dispatched a click")
 
+        # A denied trash request must leave both paths alone. Only the newly
+        # approved exact path can move. Keep the second file as a canary.
+        source = base_state / "review-me.txt"
+        sibling = base_state / "leave-me.txt"
+        destination = base_state / "trash" / source.name
+        source.write_text("selected", encoding="utf-8")
+        sibling.write_text("other", encoding="utf-8")
+        for decision in ("deny", "approve"):
+            seq = wait_fresh_observation(client, session_id, address, seq)
+            trash_action = proposed_action(
+                action_id=f"real-trash-{decision}",
+                target={"address": address, "observation_seq": seq},
+                payload={
+                    "action": "adapter.delete",
+                    "effect": "delete",
+                    "parameters": {"path": str(source), "mode": "trash"},
+                },
+            )
+            trash_id = propose_confirmation(
+                client=client, session_id=session_id, action=trash_action
+            )
+            wait_confirmation_layer(overlay_bin)
+            if not source.is_file() or destination.exists():
+                fail("fixture trash ran before approval")
+            approve = decision == "approve"
+            if approve:
+                send_key("Tab")
+                time.sleep(0.15)
+            send_key("Return")
+            resolution = wait_journal_confirmation(
+                journal_dir, trash_id, approved=approve, error=None if approve else "denied"
+            )
+            wait_confirmation_layer_gone()
+            if resolution.get("executed") is not approve or source.exists() == approve:
+                fail(f"unexpected trash resolution: {resolution}")
+            if destination.exists() != approve or sibling.read_text() != "other":
+                fail("trash affected an unapproved path")
+        if destination.read_text() != "selected":
+            fail("trash did not preserve approved file contents")
+
+        seq = wait_fresh_observation(client, session_id, address, seq)
+        timeout_action = proposed_action(
+            action_id="real-surface-timeout",
+            target={"address": address, "observation_seq": seq},
+            payload={"action": "click", "x": click_nx, "y": click_ny, "button": "left", "count": 1},
+        )
+        started = time.monotonic()
+        timeout_id = propose_confirmation(client=client, session_id=session_id, action=timeout_action)
+        wait_confirmation_layer(overlay_bin)
+        resolution = wait_journal_confirmation(
+            journal_dir, timeout_id, approved=False, error="timeout", timeout=25.0
+        )
+        wait_confirmation_layer_gone()
+        elapsed = time.monotonic() - started
+        if elapsed < 19 or resolution.get("executed") is not False:
+            fail(f"unexpected confirmation timeout after {elapsed:.2f}s: {resolution}")
+        if int(read_state(state_file)["canvas"]["click_count"]) != escape_before:
+            fail("timeout dispatched an action")
+
         summary["real_gtk4_confirmation"] = {
+            "timeout_deny_seconds": round(elapsed, 3),
+            "exact_path_trash": True,
+            "synthetic_keys_suspended": True,
+            "provenance": "independent-client injection",
             "keyboard_default_deny": True,
             "keyboard_tab_return_approve": True,
             "pointer_approve": True,
@@ -1243,6 +1316,10 @@ def main() -> int:
         if process.wait(timeout=8) != 0:
             fail("real-surface daemon did not exit cleanly on SIGTERM")
         active_daemons.remove(process)
+
+        if sys.argv[1:] == ["--confirmation-only"]:
+            print("test-lifecycle: " + json.dumps(summary, sort_keys=True))
+            return 0
 
         # 2. Default 2s watchdog heartbeat timeout, pause, and <2s explicit resume.
         watchdog_journal = base_state / "watchdog-state"

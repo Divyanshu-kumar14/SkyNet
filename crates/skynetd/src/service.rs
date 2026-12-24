@@ -1349,6 +1349,9 @@ fn stop_subscription_loop(inner: Arc<ServiceInner>, socket_path: PathBuf) {
 
 fn capture_loop(inner: Arc<ServiceInner>, mut backend: Box<dyn ServiceCapture + Send>) {
     let mut gate = SamplingGate::with_max_fps(inner.capture_max_fps);
+    // The backend and daemon registries allocate independent sequences.
+    // Only wait for damage after a successful publication in this session.
+    let mut previous = None;
     let clear_target = |inner: &ServiceInner| {
         inner.handle.clear_stale_target();
         *inner
@@ -1366,6 +1369,7 @@ fn capture_loop(inner: Arc<ServiceInner>, mut backend: Box<dyn ServiceCapture + 
             break;
         }
         if !inner.handle.has_bound_active_session() || inner.handle.is_paused().is_some() {
+            previous = None;
             gate.pause();
             clear_target(&inner);
             if inner.cancel.wait_timeout(SERVICE_POLL_INTERVAL) {
@@ -1387,6 +1391,7 @@ fn capture_loop(inner: Arc<ServiceInner>, mut backend: Box<dyn ServiceCapture + 
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .clone();
         let Some(target) = target else {
+            previous = None;
             gate.pause();
             if inner.cancel.wait_timeout(SERVICE_POLL_INTERVAL) {
                 break;
@@ -1400,7 +1405,7 @@ fn capture_loop(inner: Arc<ServiceInner>, mut backend: Box<dyn ServiceCapture + 
             max_width: inner.capture_max_width,
             deadline: Some(now + CAPTURE_REQUEST_DEADLINE),
         };
-        let Some(request) = gate.offer(request, true, now) else {
+        let Some(mut request) = gate.offer(request, true, now) else {
             let delay = gate
                 .time_until_ready(Instant::now())
                 .min(Duration::from_millis(20));
@@ -1416,6 +1421,12 @@ fn capture_loop(inner: Arc<ServiceInner>, mut backend: Box<dyn ServiceCapture + 
         let Some(generation) = inner.handle.capture_generation() else {
             continue;
         };
+        if let Some((epoch, last_target, seq)) = previous.take()
+            && generation == epoch
+            && target == last_target
+        {
+            request.fresh_after_seq = Some(seq);
+        }
         match backend.capture(request) {
             Ok(captured) => {
                 if inner.cancel.is_cancelled() {
@@ -1449,6 +1460,7 @@ fn capture_loop(inner: Arc<ServiceInner>, mut backend: Box<dyn ServiceCapture + 
                 let published = inner.handle.publish_capture(generation, frame);
                 match published {
                     Ok(seq) => {
+                        previous = Some((generation, target, observation.seq));
                         let mut observation = observation;
                         observation.seq = seq;
                         observation.target.observation_seq = seq;

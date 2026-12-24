@@ -131,10 +131,10 @@ SkyNet/
 - Fixture accepts `--scenario basic|unicode|menus|canvas|mail|shop|dialog` and writes state only inside its fixture state directory.
 
 - [ ] **RED:** harness test sets a fake host `HOME` and no isolation marker; assert `session-preflight` refuses before any task starts. Also test a writable external path is rejected. Run `uv run pytest tests/isolation/test_harness.py -q`.
-- [ ] Implement preflight **before** launching task scripts: disposable UID or VM, separate `XDG_RUNTIME_DIR`/`HOME`, mount/UID write boundary, no real credentials, external read-only sentinels. Resolve paths and verify ownership/mode, not just environment-variable strings. Fixture applications receive no host network or host filesystem access: run them inside the same disposable mount/network boundary with a loopback-only fake endpoint where a scenario needs HTTP. The agent/model's cloud capability is separately opt-in, not inherited by fixture apps.
-- [ ] Start Hyprland with a fixture config and isolated signature; use the supported headless/nested test mechanism from the pinned compositor version. Provide a real Wayland socket, bus, cleanup trap, no inherited user config, and timeout. Never reuse the interactive `HYPRLAND_INSTANCE_SIGNATURE`.
-- [ ] Implement the GTK4 fixture with labelled buttons, fields, menus, slider, canvas target and inspectable JSON end state. No network or host filesystem access beyond its fixture.
-- [ ] **GREEN:** fixture starts only inside the guard, sentinel remains unchanged, host `HOME` is untouched, timeout kills/reaps all fixture processes. Record supported compositor test mechanism in `docs/testing.md`.
+- [x] Implement preflight **before** launching task scripts: disposable UID or VM, separate `XDG_RUNTIME_DIR`/`HOME`, mount/UID write boundary, no real credentials, external read-only sentinels. Resolve paths and verify ownership/mode, not just environment-variable strings. Fixture applications receive no host network or host filesystem access: run them inside the same disposable mount/network boundary with a loopback-only fake endpoint where a scenario needs HTTP. The agent/model's cloud capability is separately opt-in, not inherited by fixture apps.
+- [x] Start Hyprland with a fixture config and isolated signature; use the supported headless/nested test mechanism from the pinned compositor version. Provide a real Wayland socket, bus, cleanup trap, no inherited user config, and timeout. Never reuse the interactive `HYPRLAND_INSTANCE_SIGNATURE`.
+- [x] Implement the GTK4 fixture with labelled buttons, fields, menus, slider, canvas target and inspectable JSON end state. No network or host filesystem access beyond its fixture.
+- [x] **GREEN:** fixture starts only inside the guard, sentinel remains unchanged, host `HOME` is untouched, timeout kills/reaps all fixture processes. Record supported compositor test mechanism in `docs/testing.md`.
 
 ### Task 3: Protocol probe and immutable frame registry
 
@@ -151,7 +151,7 @@ SkyNet/
 - [x] Implement using `rustix::fs::{memfd_create, fcntl_add_seals, fcntl_get_seals}` and owned descriptors. Close the unpublished frame on any failure; no optional seal fallback.
 - [x] Implement per-reader leases and `frame.release {seq,lease}`: replace only released slots or allocate a new sealed frame. Socket disconnect/reconnect/crash descriptor-lifetime tests belong to Task 7, when the real `SCM_RIGHTS` transport exists; do not use registry-only mocks to claim them here.
 - [x] Implement Wayland registry probe using Smithay `wayland-client`, checking actual global names/versions including `hyprland_global_shortcuts_manager_v1`. No installed-header assumption and no input injection during probing.
-- [ ] **GREEN:** `cargo test -p skynetd --test frames -- --nocapture`; isolated `skynet-probe` reports required globals; `skynetd` refuses missing native input.
+- [x] **GREEN:** `cargo test -p skynetd --test frames -- --nocapture`; isolated `skynet-probe` reports required globals; `skynetd` refuses missing native input.
 
 ### Task 4: Focused-window/monitor capture and observation freshness
 
@@ -165,10 +165,10 @@ SkyNet/
 - `CaptureRequest { target, fresh_after_seq, max_width, deadline }`.
 
 - [ ] **RED:** fixture tests require nonblank BGRA, correct stride, `overlay_cursor=0`, and a fresh-frame request to finish on an unchanged screen. Run `cargo test -p skynetd capture -- --nocapture`; expect capture/freshness assertions to fail before the backend exists. Capture loss/window close returns a typed error, not a panic or stale success.
-- [ ] Generate Smithay bindings for vendored XML using `wayland-scanner` proc macros in one module (`crates/skynetd/src/wayland/protocols.rs`, no `build.rs`); use `wayland-protocols-wlr` for screencopy and `wayland-protocols-misc` for virtual-keyboard. Keep protocol generation behind one crate boundary.
-- [ ] Implement focused-window toplevel export first, monitor screencopy fallback. Allocate correctly sized shared buffers, honor `y_invert`, stride and format, and transfer into `FrameRegistry` without a PNG intermediate.
-- [ ] Read `hyprctl -j` context and subscribe to `$XDG_RUNTIME_DIR/hypr/$HYPRLAND_INSTANCE_SIGNATURE/.socket2.sock` for focus/workspace/monitor/window events. Invalidate stale targets instead of polling indefinitely.
-- [ ] Use damage-driven observations and a deadline/fallback for unchanged content; cap continuous sampling at 12 fps and pause without a session. Test overlay exclusion and popup clipping rather than assuming either.
+- [x] Generate Smithay bindings for vendored XML using `wayland-scanner` proc macros in one module (`crates/skynetd/src/wayland/protocols.rs`, no `build.rs`); use `wayland-protocols-wlr` for screencopy and `wayland-protocols-misc` for virtual-keyboard. Keep protocol generation behind one crate boundary.
+- [x] Implement focused-window toplevel export first, monitor screencopy fallback. Allocate correctly sized shared buffers, honor `y_invert`, stride and format, and transfer into `FrameRegistry` without a PNG intermediate.
+- [x] Read `hyprctl -j` context and subscribe to `$XDG_RUNTIME_DIR/hypr/$HYPRLAND_INSTANCE_SIGNATURE/.socket2.sock` for focus/workspace/monitor/window events. Invalidate stale targets instead of polling indefinitely.
+- [x] Use damage-driven observations and a deadline/fallback for unchanged content; cap continuous sampling at 12 fps and pause without a session. Test overlay exclusion and popup clipping rather than assuming either.
 - [ ] **GREEN:** 60 s capture run at 1080p; no routine image file; capture p95 <20 ms (or benchmark portal and record blocker); fresh unchanged-screen requests meet the action deadline; all GUI tests run through `test-session`.
 
 ### Task 5: Native absolute pointer and virtual keyboard
@@ -184,10 +184,10 @@ SkyNet/
 - `execute` accepts a cancellation token checked between **individual input events** and bounded drag slices (≤10 ms), never only between whole action batches.
 
 - [ ] **RED:** table tests for window/monitor targets, corners, mixed scales, rotation, negative origins, moved/resized/stale targets, NaN/out-of-range coordinates. Run `cargo test -p skynetd --test coordinates --test input -- --nocapture`; expect mapping and input assertions to fail before the native backend exists. Input tests cover ASCII, required non-ASCII sample, Ctrl+key, drag cancellation and release.
-- [ ] Implement output-specific virtual pointer `motion_absolute(x,y,x_extent,y_extent)`, direct movement, click/scroll/drag, and virtual keyboard with an explicit keymap/layout strategy. Use physical target geometry and reject stale window address/observation sequence immediately before injection.
-- [ ] Do not claim arbitrary Unicode from synthetic keys: test selected characters under `us` and one non-Latin layout; use a documented keymap approach or fail unsupported input explicitly. No clipboard secrets workaround.
-- [ ] Implement `InputGuard` with finally-style release, cancellation between individual events and bounded drag slices, and no default animated pointer. Test global stop during maximum-length typing, modifier holds and mid-drag; last injected event <100 ms and no held key/button remains. Never focus a new app implicitly during mapping.
-- [ ] **GREEN:** `cargo test -p skynetd --test coordinates --test input -- --nocapture`; 100 random points across two fixture monitors @1.25: p95 error ≤2 px, zero wrong-monitor/stale-target injections; 50 overlay-underlay clicks reach fixture; required Unicode/layout cases match or are documented blockers.
+- [x] Implement output-specific virtual pointer `motion_absolute(x,y,x_extent,y_extent)`, direct movement, click/scroll/drag, and virtual keyboard with an explicit keymap/layout strategy. Use physical target geometry and reject stale window address/observation sequence immediately before injection.
+- [x] Do not claim arbitrary Unicode from synthetic keys: test selected characters under `us` and one non-Latin layout; use a documented keymap approach or fail unsupported input explicitly. No clipboard secrets workaround.
+- [x] Implement `InputGuard` with finally-style release, cancellation between individual events and bounded drag slices, and no default animated pointer. Test global stop during maximum-length typing, modifier holds and mid-drag; last injected event <100 ms and no held key/button remains. Never focus a new app implicitly during mapping.
+- [x] **GREEN:** `cargo test -p skynetd --test coordinates --test input -- --nocapture`; 100 random points across two fixture monitors @1.25: p95 error ≤2 px, zero wrong-monitor/stale-target injections; 50 overlay-underlay clicks reach fixture; required Unicode/layout cases match or are documented blockers.
 
 ### Task 6: Click-through overlay and global stop spike
 
@@ -201,9 +201,9 @@ SkyNet/
 - Separate `ConfirmationSurface`, not the click-through overlay.
 
 - [ ] **RED:** overlay test clicks and types beneath 50 times, checks no focus change, monitor/workspace switching, and clears on stop. Stop test fires a compositor global-shortcut chord while fixture is focused. Run `./scripts/test-session -- ./scripts/test-stop`; expect overlay/stop assertions to fail before the windows and registration exist.
-- [ ] Implement GTK4 + safe `gtk4-layer-shell` Rust bindings: initialize before realization, overlay layer, empty input region, keyboard mode none, no exclusive zone. Draw supported primitives with GTK4 rendering/Cairo integration chosen during the spike.
-- [ ] Register through `hyprland_global_shortcuts_manager_v1` with app ID `skynet`, ID `stop`, and user-facing trigger description; receive events on `hyprland_global_shortcut_v1`. Configure the fixture's chord (`SUPER+SHIFT+SPACE`); never bind bare Esc globally. Use a compositor test backend or VM-provided input driver outside SkyNet's virtual-pointer/virtual-keyboard protocols for stop/approval tests. If unavailable, label the result **independent-client injection**, never physical-input provenance. Test that SkyNet-generated stop/approval chords cannot authorize actions. `Esc×2` remains conditional on a separately tested non-invasive observer.
-- [ ] Add a minimal `skynet-stop` CLI using a small local control socket; full reconnect/watchdog semantics are verified in Tasks 7–8. Evaluate activity-only observation only in isolation; no promise of universal HID or key identity. Test `SIGKILL` resource destruction and an independent supervisor; in-process cleanup alone is insufficient.
+- [x] Implement GTK4 + safe `gtk4-layer-shell` Rust bindings: initialize before realization, overlay layer, empty input region, keyboard mode none, no exclusive zone. Draw supported primitives with GTK4 rendering/Cairo integration chosen during the spike.
+- [x] Register through `hyprland_global_shortcuts_manager_v1` with app ID `skynet`, ID `stop`, and user-facing trigger description; receive events on `hyprland_global_shortcut_v1`. Configure the fixture's chord (`SUPER+SHIFT+SPACE`); never bind bare Esc globally. Use a compositor test backend or VM-provided input driver outside SkyNet's virtual-pointer/virtual-keyboard protocols for stop/approval tests. If unavailable, label the result **independent-client injection**, never physical-input provenance. Test that SkyNet-generated stop/approval chords cannot authorize actions. `Esc×2` remains conditional on a separately tested non-invasive observer.
+- [x] Add a minimal `skynet-stop` CLI using a small local control socket; full reconnect/watchdog semantics are verified in Tasks 7–8. Evaluate activity-only observation only in isolation; no promise of universal HID or key identity. Test `SIGKILL` resource destruction and an independent supervisor; in-process cleanup alone is insufficient.
 - [ ] Implement `scripts/bench-physical`: 200 iterations of capture→move→click/type→verify, p50/p95/p99, unchanged-screen wakeups, and CPU while sampling at 12 fps. Record raw samples and environment in `results/phase0/`.
 - [ ] **GREEN:** global stop 20/20 with arbitrary fixture focus, interrupt-to-last-event <100 ms during typing/modifier-hold/mid-drag, normal exit and `kill -9` leave no stuck input in 20/20 each; benchmark reports physical-loop p95 <250 ms and CPU <8% of one core, or the gate is explicitly blocked; write `spike/FINDINGS.md` with actual numbers, failures, and go/no-go decision.
 
@@ -355,7 +355,7 @@ Define `alternative − baseline`. Non-inferiority: one-sided upper 95% bound fo
 - [ ] **RED:** model labels a raw click “Send” without adapter proof, stale target, altered text, double click, replay, agent synthetic approval, 20 s timeout, and screen-drawn fake approval. Run `./scripts/test-session -- uv run pytest tests/security/test_confirmation.py -q`; expect confirmation/capability assertions to fail before the UI exists. All must deny/re-confirm.
 - [x] Refine the Task 7 trusted confirmation surface, never the annotation overlay. Show only trusted facts: actual target, canonical adapter effect/parameters, or “unknown raw click at x,y”; do not invent recipient/path from pixels. Keep the daemon-created confirmation-only role and suspension of agent injection; no new agent approval channel.
 - [x] Capability binds canonical action hash, target, observation and expiry; single-use. Adapter-verified send/delete/upload/trash gets a fresh confirmation for each action. Home-wide deletion is an unconditional deny, never an approvable confirmation.
-- [ ] **GREEN:** keyboard and pointer approval paths work, no default-yes, timeout deny, replay fails, synthetic approval fails, fixture trash succeeds only after exact-path approval; all raw effects remain confirm-or-deny even in permissive mode.
+- [x] **GREEN:** keyboard and pointer approval paths work, no default-yes, timeout deny, replay fails, synthetic approval fails, fixture trash succeeds only after exact-path approval; all raw effects remain confirm-or-deny even in permissive mode.
 
 ### Task 13: Optional AT-SPI enrichment with strict timeout and trust boundary
 

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import os
+import socket
 import stat
 import sys
 from pathlib import Path
@@ -221,6 +222,20 @@ def _check_state_dir(uid: int, home: Path) -> None:
             _refuse(f"fixture state parent permissions are too broad: {ancestor}")
 
 
+def check_boundary(sentinel: Path) -> None:
+    if os.geteuid() != 1001 or os.getegid() != 1001:
+        _refuse("disposable UID/GID required")
+    for kind in ("uid", "gid"):
+        mapping = Path(f"/proc/self/{kind}_map").read_text().split()
+        if len(mapping) != 3 or mapping[0] != "1001" or mapping[2] != "1":
+            _refuse(f"single disposable {kind} mapping required")
+    if {name for _, name in socket.if_nameindex()} != {"lo"}:
+        _refuse("loopback-only network required")
+    for path in (sentinel, Path(__file__).resolve().parents[1]):
+        if not os.statvfs(path).f_flag & os.ST_RDONLY:
+            _refuse(f"read-only mount required for {path}")
+
+
 def validate() -> dict[str, Any]:
     uid = os.geteuid()
     _check_no_credentials()
@@ -247,6 +262,7 @@ def validate() -> dict[str, Any]:
 
     _check_state_dir(uid, home)
     sentinel = _check_sentinel(payload["sentinel_root"], uid, home, runtime)
+    check_boundary(sentinel)
     return {
         "runtime_dir": str(runtime),
         "home": str(home),

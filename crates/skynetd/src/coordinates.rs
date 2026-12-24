@@ -100,6 +100,17 @@ impl CurrentTarget {
         observation: &Observation,
     ) -> Result<Self, CoordinateError> {
         validate_observation(observation)?;
+        if observation.target.kind == TargetKind::Window
+            && state
+                .active_window
+                .as_ref()
+                .map(|window| window.address.as_str())
+                != observation.target.address.as_deref()
+        {
+            return Err(CoordinateError::StaleTarget(
+                "target window no longer has focus".to_owned(),
+            ));
+        }
         let resolved = state
             .resolve_target(&observation.target)
             .map_err(|error| match error {

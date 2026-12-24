@@ -137,6 +137,7 @@ fn observation(target: &Target, seq: u64) -> Observation {
 }
 
 struct FakeCapture {
+    requests: Option<Sender<CaptureRequest>>,
     target: Target,
     calls: Arc<AtomicUsize>,
     entered: Option<Sender<()>>,
@@ -151,6 +152,7 @@ impl FakeCapture {
             Self {
                 target,
                 calls: calls.clone(),
+                requests: None,
                 entered: None,
                 release: None,
                 fail: Arc::new(AtomicBool::new(false)),
@@ -167,6 +169,7 @@ impl FakeCapture {
             Self {
                 target,
                 calls: calls.clone(),
+                requests: None,
                 entered: Some(tx),
                 release: Some(release.clone()),
                 fail: Arc::new(AtomicBool::new(false)),
@@ -179,7 +182,10 @@ impl FakeCapture {
 }
 
 impl ServiceCapture for FakeCapture {
-    fn capture(&mut self, _request: CaptureRequest) -> Result<CapturedObservation, CaptureError> {
+    fn capture(&mut self, request: CaptureRequest) -> Result<CapturedObservation, CaptureError> {
+        if let Some(tx) = &self.requests {
+            tx.send(request).unwrap();
+        }
         let call_index = self.calls.fetch_add(1, Ordering::SeqCst);
         if let Some(entered) = &self.entered {
             let _ = entered.send(());
@@ -211,7 +217,7 @@ impl ServiceCapture for FakeCapture {
             stride: 16,
             timestamp: 1_766_000_000.123 + call_index as f64,
         };
-        let observation = observation(&target, 0);
+        let observation = observation(&target, 1000 + call_index as u64);
         Ok(CapturedObservation {
             observation,
             frame: CapturedFrameData::Pixels(frame),
@@ -717,7 +723,9 @@ fn stop_while_capture_is_waiting_returns_promptly() {
 #[test]
 fn capture_pauses_when_idle_and_publishes_when_session_starts() {
     let target = entity_target();
-    let (capture, calls) = FakeCapture::new(target.clone());
+    let (mut capture, calls) = FakeCapture::new(target.clone());
+    let (tx, requests) = mpsc::channel();
+    capture.requests = Some(tx);
     let (executor, _started) = FakeExecutor::new();
     let (config, dir) = base_config("capture-idle", executor, capture, target.clone());
     let service = DaemonService::start(config).expect("start");
@@ -739,6 +747,12 @@ fn capture_pauses_when_idle_and_publishes_when_session_starts() {
     assert!(observation.seq >= 1);
     assert_eq!(observation.target.observation_seq, observation.seq);
 
+    let first = requests.recv_timeout(Duration::from_secs(1)).unwrap();
+    let next = requests.recv_timeout(Duration::from_secs(1)).unwrap();
+    assert_eq!(first.fresh_after_seq, None);
+    assert_eq!(next.fresh_after_seq, Some(1001));
+    assert!(next.deadline.is_some());
+
     // The backend continues returning the old window after replacement.
     let mut replacement = target.clone();
     replacement.address = Some("0xdef".into());
@@ -746,6 +760,11 @@ fn capture_pauses_when_idle_and_publishes_when_session_starts() {
     let prior = calls.load(Ordering::SeqCst);
     assert!(wait_until(1_000, || calls.load(Ordering::SeqCst) >= prior + 2));
     assert!(service.latest_observation().is_none());
+    let changed = requests
+        .try_iter()
+        .find(|r| r.target.address.as_deref() == Some("0xdef"))
+        .unwrap();
+    assert_eq!(changed.fresh_after_seq, None);
     let context = client.request("context.get", Some(&session_id), json!({}));
     assert!(context.result.unwrap()["observation"].is_null());
     service.set_capture_target(Some(target));

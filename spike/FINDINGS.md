@@ -1,19 +1,48 @@
-# Phase 0 spike findings (Tasks 5–6)
+# Phase 0 native capture, input and stop findings
 
-Measured 2026-12-17 on the repo state after Tasks 1–5 (`a4b4c6e`) plus the
-Task 6 working-tree changes (uncommitted). Reproduce with:
+## Batch 5 decision on 2026-12-25
 
-```bash
-cargo build --workspace --locked
-./scripts/test-session --timeout 400 -- ./scripts/test-stop
-./scripts/bench-physical
-```
+**No-go for performance sign-off.** The strict release capture gate failed.
+The 200-iteration loop and CPU gates remain **UNVERIFIED** because no
+disposable graphical VM was available. Run `./scripts/bench-physical` only
+inside such a VM. The targets are loop p95 <250 ms and CPU <8% of one core
+while sampling at 12 fps. The JSON artifact records the blocker and preserves
+the earlier nested measurements under `historical_nested_run`.
 
-The stop/session scripts run inside the disposable nested Hyprland session;
-`./scripts/bench-physical` launches that session itself and writes the raw
-samples and recorded environment to `results/phase0/bench-physical.json`.
+The following measurements used the isolated nested compositor from
+`scripts/test-session` on the Batch 5 working tree based on `1ba72d0a`.
 
-## Environment and provenance
+- Each capture target ran for 60 s at exactly 1920×1080. Window capture
+  produced 719 frames at p95 20.81 ms and monitor capture produced 720 at
+  p95 23.65 ms. Both exceeded the 20 ms limit. All frames were nonblank,
+  with zero pacing misses or image files. Unchanged-screen requests advanced
+  the sequence within 300 ms. See `docs/testing.md` for the full timing table.
+- Two outputs at scale 1.25 yielded p95 error 0.600 px across 100 points,
+  zero wrong-monitor events and rejection of stale input. All 50 overlay
+  clicks and the typed text reached the focused fixture. An annotation
+  changed only monitor pixels. A highlighted GTK menu item changed both
+  exports and the fixture received the selection.
+- An independent `wtype` client pressed Super+Shift+Space through the
+  configured Hyprland binding. Global stop succeeded 20/20 with alternating
+  focus. The SkyNet-generated chord did not trigger stop. This is
+  **independent-client injection** with no physical-input provenance.
+- Interrupt-to-last-event measured 7.584 ms for maximum-length typing,
+  7.562 ms for modifier hold and 7.233 ms mid-drag. The 100 ms limit held
+  in all three cases. Normal exit, direct SIGKILL and supervised worker
+  SIGKILL each left input clean in 20/20 trials. Direct cleanup depends on
+  compositor resource teardown and `release_pressed_on_close`. The independent
+  supervisor releases held input on worker EOF.
+- CLI stop cleared the overlay. Killing the stop service removed the
+  shortcut and blocked new annotations until reconnection.
+
+## Historical measurements from 2026-12-17
+
+The following sections describe the earlier implementation. The dispatcher
+test below bypassed chord resolution. Batch 5 replaces it with a client that
+sends the configured keys. Earlier timing results apply only to their
+recorded environment.
+
+### Environment and provenance
 
 - Host: x86_64, Intel Core i5-13450HX (16 logical CPUs), 16 GiB RAM, Intel
   UHD + NVIDIA GeForce RTX 3050 6GB Laptop GPU (`nvidia-smi` unavailable
@@ -44,7 +73,7 @@ samples and recorded environment to `results/phase0/bench-physical.json`.
   `results/phase0/bench-physical.json`); re-run after committing for a
   clean-tree artifact.
 
-## Overlay and global stop (`scripts/test-stop`)
+### Overlay and global stop (`scripts/test-stop`)
 
 - **Overlay click-through:** GTK4 + `gtk4-layer-shell` windows are initialized
   before realization, use the `overlay` layer, namespace `skynet-overlay`,
@@ -103,15 +132,14 @@ samples and recorded environment to `results/phase0/bench-physical.json`.
     annotations again.
 - **No routine image files:** none were created by the suite.
 
-## Physical-loop benchmark (`scripts/bench-physical`)
+### Physical-loop benchmark (`scripts/bench-physical`)
 > **Update 2026-12-17:** the numbers below come from the dirty Task 6 tree.
 > They were re-measured on commit `091941b` (loop p95 56.14 ms, CPU 4.03%,
 > 12 fps sampling with 0 errors, all gates pass). That run replaced
 > `results/phase0/bench-physical.json`; see `docs/testing.md`. The go/no-go
 > decision does not change.
 
-Raw per-iteration samples, CPU samples at 12 Hz, fresh-check samples, and
-environment are in `results/phase0/bench-physical.json`.
+The preserved raw samples belong to the later `091941b` run.
 
 | Metric | p50 | p95 | p99 | n |
 |---|---|---|---|---|
@@ -144,7 +172,7 @@ environment are in `results/phase0/bench-physical.json`.
   **pass**; unchanged-screen fresh checks and ≤12 fps cap **pass**. No gates
   blocked.
 
-## Failures and recorded blockers
+### Failures and recorded blockers
 
 1. **No physical-input or physical-display provenance.** The nested Hyprland
    fixture supplies output through the host Wayland socket and input through
@@ -174,7 +202,7 @@ environment are in `results/phase0/bench-physical.json`.
    The stop service here is a minimal local control socket with SIGKILL
    resource-destruction and replacement/reconnect coverage.
 
-## Go/no-go
+### Original go/no-go (superseded)
 
 **GO for Phase 1.** Native absolute input works on the pinned compositor:
 overlay click-through 50/50 and global stop 20/20, interrupt-to-last-event

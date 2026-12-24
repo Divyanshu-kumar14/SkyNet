@@ -850,7 +850,7 @@ impl WaylandSession {
             )
             .ok();
         let screencopy_manager = globals
-            .bind::<zwlr_screencopy_manager_v1::ZwlrScreencopyManagerV1, _, _>(&qh, 1..=1, ())
+            .bind::<zwlr_screencopy_manager_v1::ZwlrScreencopyManagerV1, _, _>(&qh, 1..=2, ())
             .ok();
 
         let output_globals: Vec<_> = globals
@@ -1264,16 +1264,18 @@ impl CaptureBackend for WaylandCapture {
                 let deadline = request
                     .deadline
                     .unwrap_or_else(|| Instant::now() + DEFAULT_CAPTURE_DEADLINE);
-                if deadline <= Instant::now() {
-                    return Err(CaptureError::Timeout {
-                        operation: "capture deadline exhausted",
-                    });
-                }
                 let output = self
                     .session
                     .output_for(&resolved.monitor)
                     .ok_or_else(|| CaptureError::UnknownMonitor(resolved.monitor.clone()))?;
-                screencopy::capture(&mut self.session, &output, deadline)?
+                run_fresh_fallback(
+                    &plan,
+                    request.deadline,
+                    deadline,
+                    |immediate, attempt_deadline| {
+                        screencopy::capture(&mut self.session, &output, immediate, attempt_deadline)
+                    },
+                )?
             }
         };
 

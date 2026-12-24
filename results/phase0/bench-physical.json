@@ -1,4 +1,20 @@
 {
+  "mode": "bench-physical",
+  "status": "UNVERIFIED",
+  "ok": false,
+  "reason": "Batch 5 requires a disposable graphical VM. None was available, so the benchmark was not run.",
+  "command": "./scripts/bench-physical",
+  "required_iterations": 200,
+  "physical_input_provenance": false,
+  "gates": {
+    "passed": false,
+    "blocked_gates": [
+      "disposable_graphical_vm_unavailable"
+    ],
+    "loop_p95_target_ms": 250.0,
+    "cpu_target_percent_of_one_core": 8.0
+  },
+  "historical_nested_run": {
   "environment": {
     "binaries": {
       "capture": {
@@ -3441,4 +3457,5 @@
       "wall_seconds": 10.0285
     }
   }
+}
 }

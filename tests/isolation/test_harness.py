@@ -163,8 +163,20 @@ def test_preflight_rejects_fake_home_with_valid_guard(
     assert "home" in combined
 
 
-def test_preflight_accepts_valid_guard(guard: SimpleNamespace) -> None:
+def test_valid_marker_alone_cannot_substitute_for_kernel_isolation(guard: SimpleNamespace) -> None:
     result = _run_preflight(dict(guard.env))
+    assert result.returncode == 2
+    assert "REFUSED" in result.stderr
+
+
+def test_preflight_accepts_valid_guard() -> None:
+    result = subprocess.run(
+        [str(TEST_SESSION), "--sandbox-only", "--", "/usr/bin/python3", str(PREFLIGHT)],
+        capture_output=True,
+        text=True,
+        timeout=20,
+        check=False,
+    )
     assert result.returncode == 0, result.stderr
     assert "refused" not in (result.stderr + result.stdout).lower()
 
@@ -191,7 +203,9 @@ from pathlib import Path
 
 token = sys.argv[1]
 print("sandbox-uid", os.geteuid(), flush=True)
-assert os.geteuid() == 1001, os.geteuid()
+assert os.geteuid() == os.getegid() == 1001
+assert {name for _, name in socket.if_nameindex()} == {"lo"}
+assert os.statvfs(Path.cwd()).f_flag & os.ST_RDONLY
 
 home = Path(os.environ["HOME"])
 state = Path(os.environ["SKYNET_FIXTURE_STATE_DIR"])
@@ -207,6 +221,7 @@ state.mkdir(parents=True, exist_ok=True)
 (state / "inside.json").write_text("inside-only\n", encoding="utf-8")
 
 sentinel_root = Path(marker["sentinel_root"])
+assert os.statvfs(sentinel_root).f_flag & os.ST_RDONLY
 try:
     (sentinel_root / "sentinel.txt").write_text("tampered\n", encoding="utf-8")
 except OSError:

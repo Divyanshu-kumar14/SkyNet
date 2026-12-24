@@ -7,9 +7,8 @@ clear-on-stop), Hyprland global-shortcut registration and triggering, SkyNet
 virtual-keyboard chord isolation, stop latency during typing/modifier-hold/
 mid-drag, and SIGKILL resource teardown plus an independent input supervisor.
 
-The stop chord is triggered through an independent Hyprland client evaluating
-`hl.dispatch(hl.dsp.global("skynet:stop"))`; it is labelled independent-client
-injection, not physical-input provenance.
+An independent wtype client sends the configured chord to the nested
+compositor. This provides independent-client injection only.
 """
 
 from __future__ import annotations
@@ -185,9 +184,12 @@ def _hyprctl(*args: str) -> str:
 
 def _trigger_global_stop() -> dict[str, Any]:
     before = time.time_ns()
-    output = _hyprctl("eval", 'hl.dispatch(hl.dsp.global("skynet:stop"))')
+    result = subprocess.run(
+        ["wtype", "-M", "logo", "-M", "shift", "-k", "space", "-m", "shift", "-m", "logo"],
+        capture_output=True, text=True, timeout=5, check=True,
+    )
     after = time.time_ns()
-    return {"output": output, "trigger_start_ns": before, "trigger_end_ns": after}
+    return {"output": result.stdout, "trigger_start_ns": before, "trigger_end_ns": after}
 
 
 def _wait_for(predicate: Any, timeout: float, message: str, interval: float = 0.03) -> Any:
@@ -417,6 +419,24 @@ def _capture_window(capture_bin: Path, address: str) -> dict[str, Any]:
     )
 
 
+def _surface_checksums(capture_bin: Path, address: str) -> tuple[int, int]:
+    active = _hyprctl_json("activewindow")
+    if active.get("address") != address:
+        fail("focus changed during capture checks")
+    output = next(
+        m["name"] for m in _hyprctl_json("monitors") if m["id"] == active["monitor"]
+    )
+
+    def checksum(kind: str, target: str) -> int:
+        report = _run_json(
+            [str(capture_bin), "--" + kind, target, "--checksum", "--deadline-ms", "1000"],
+            context=f"{kind} checksum",
+        )
+        return int(report["frame"]["checksum"])
+
+    return checksum("window", address), checksum("monitor", output)
+
+
 def _normalized_for_widget(
     observation: dict[str, Any], bounds: list[float], local_x: float, local_y: float
 ) -> tuple[float, float]:
@@ -546,7 +566,7 @@ def _run_latency_case(
     latency_ms = (last_event_ns - int(trigger["trigger_start_ns"])) / 1_000_000.0
     if latency_ms < 0.0:
         fail(f"{label} produced negative interrupt latency: {latency_ms}")
-    if latency_ms > CANCEL_LIMIT_MS:
+    if latency_ms >= CANCEL_LIMIT_MS:
         fail(
             f"{label} interrupt-to-last-event {latency_ms:.3f}ms exceeds "
             f"{CANCEL_LIMIT_MS:.0f}ms (report={report})"
@@ -660,6 +680,7 @@ def main() -> int:
 
     images_before = _find_image_files(base_state)
     _setup_monitors()
+    _hyprctl("dismissnotify", "-1")
 
     fixtures: list[subprocess.Popen[str]] = []
     background: list[subprocess.Popen[Any]] = []
@@ -668,7 +689,7 @@ def main() -> int:
     supervisor_process: subprocess.Popen[str] | None = None
     summary: dict[str, Any] = {
         "ok": True,
-        "stop_chord_provenance": "independent-client injection via hyprctl eval hl.dispatch(hl.dsp.global('skynet:stop'))",
+        "stop_chord_provenance": "independent-client injection via wtype SUPER+SHIFT+SPACE",
         "physical_input_provenance": False,
     }
     try:
@@ -895,6 +916,8 @@ def main() -> int:
         if observation_a.get("target", {}).get("address") != address_a:
             fail(f"capture observation target mismatch: {observation_a.get('target')}")
 
+        time.sleep(0.35)
+        window_before, monitor_before = _surface_checksums(capture_bin, address_a)
         for annotation in (
             {"type": "point", "x": 100.0, "y": 100.0},
             {"type": "circle", "x": 300.0, "y": 300.0, "radius": 30.0},
@@ -906,6 +929,32 @@ def main() -> int:
             5.0,
             "annotations before click-through loop",
         )
+        time.sleep(0.2)
+        window_after, monitor_after = _surface_checksums(capture_bin, address_a)
+        if window_after != window_before or monitor_after == monitor_before:
+            fail("annotations must change only the monitor capture")
+        summary["window_excludes_overlay"] = True
+
+        # In the basic fixture the menu row lies between Notes and the slider.
+        # Navigate inside the popup without changing the underlying menu label.
+        slider = state_a["bounds"]["slider"]
+        menu_y = (notes_bounds[1] + notes_bounds[3] + slider[1]) / 2
+        _click_widget(input_bin, observation_a, slider, 28, menu_y - slider[1])
+        time.sleep(0.35)
+        popup_before = _surface_checksums(capture_bin, address_a)
+        subprocess.run(["wtype", "-k", "Down"], timeout=5, check=True)
+        time.sleep(0.35)
+        popup_after = _surface_checksums(capture_bin, address_a)
+        if any(a == b for a, b in zip(popup_before, popup_after, strict=True)):
+            fail("popup highlight was clipped from the window or monitor capture")
+        subprocess.run(["wtype", "-k", "Return"], timeout=5, check=True)
+        _wait_state(
+            state_file_a,
+            lambda state: state["menu"]["selected"] == "Option B",
+            5.0,
+            "popup menu selection beneath annotations",
+        )
+        summary["popup_highlight_visible"] = True
         canvas_x, canvas_y = _canvas_center(observation_a, canvas_bounds)
         click_baseline = int(_read_state(state_file_a)["canvas"]["click_count"])
         for _ in range(OVERLAY_CLICKS):
