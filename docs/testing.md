@@ -898,3 +898,41 @@ is missed, and the personal-app grounding dataset is unverified.
 `scripts/bench-models` and `scripts/label-grounding` refuse to claim gate
 results without those inputs (`--consent` is required before invoking a local
 model).
+
+## Push-to-talk ASR and optional TTS checks (Task 14)
+
+Run the deterministic local voice self-test harness (no microphone, network,
+model download, audio-file writes, or TTS backend; it uses injected clocks and
+synthetic PCM):
+
+```bash
+./scripts/test-voice --self-test
+```
+
+The script exits `0` only when every check passes and prints a JSON report with
+`checks`, `measurements`, and `limitations`. It verifies the pinned MIT
+`faster-whisper` CPU `int8` manifest (`config/voice.lock`), the
+`fetch-voice-model --dry-run` plan with network calls denied and no directory
+created, consent-gated microphone access, PTT stop and release-to-action
+harness latencies, cancellation during inference, malformed/policy-denied
+transcript rejection, opt-in wake-phrase listening and mic-off behavior,
+speech barge-in with 500 ms idle plus valid-plan resume gating, disabled-TTS
+honesty with uplink muting and no self-triggering, a simulated 30-minute
+background podcast with zero commands, and local-mode execution with no audio
+files or network calls.
+
+Voice regression tests (fixtures under `tests/fixtures/audio/`):
+
+```bash
+uv run --frozen pytest agent/tests/voice -q --tb=short
+```
+
+Deterministic harness measurements: capture stop `12.0 ms` (`<100 ms`), PTT
+release to action `~30.0 ms` (`<800 ms`), and a `1800.0 s` simulated podcast
+with `0` executed commands. Limitations: the self-test uses injected
+clocks/fakes, synthetic audio, and an injected transcriber—no live microphone,
+PipeWire capture, real `faster-whisper` model inference, or live recording is
+exercised. TTS remains the disabled `null` backend (no Piper engine or voice
+license bundled; no full-duplex AEC claim); uplink muting while TTS is active
+is the enforced safety contract. The live model remains unfetched in this
+checkout.

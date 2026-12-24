@@ -1,0 +1,844 @@
+#!/usr/bin/env python3
+"""Deterministic Task 14 voice self-test harness.
+
+Runs without a live microphone, network access, audio file persistence, or
+downloaded model weights. Synthetic PCM and injected clocks/fakes exercise the
+production voice capture, PTT, optional listening, and TTS fail-closed paths.
+"""
+
+from __future__ import annotations
+
+import argparse
+import contextlib
+import io
+import json
+import os
+import runpy
+import socket
+import sys
+import tempfile
+import threading
+import time
+import urllib.request
+from collections import deque
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+sys.dont_write_bytecode = True
+
+ROOT = Path(__file__).resolve().parents[1]
+AGENT_DIR = ROOT / "agent"
+if str(AGENT_DIR) not in sys.path:
+    sys.path.insert(0, str(AGENT_DIR))
+
+from skynet_agent.voice.asr import Transcript, load_voice_model_spec  # noqa: E402
+from skynet_agent.voice.capture import (  # noqa: E402
+    SAMPLE_RATE_HZ,
+    SAMPLE_WIDTH_BYTES,
+    ConsentRequiredError,
+    UplinkMutedError,
+    VoiceStateError,
+)
+from skynet_agent.voice.controller import (  # noqa: E402
+    ListeningController,
+    ListeningState,
+    PushToTalkController,
+)
+from skynet_agent.voice.tts import (  # noqa: E402
+    TTS_LICENSING_NOTE,
+    DisabledSpeechOutput,
+    SpeechOutput,
+    uplink_muted,
+)
+
+FIXTURE_AUDIO = ROOT / "tests" / "fixtures" / "audio" / "tone_440hz_100ms_16khz_mono.pcm"
+
+LIMITATIONS = [
+    (
+        "No live microphone or PipeWire capture was opened; this harness uses injected "
+        "synthetic PCM sources and a deterministic injected clock."
+    ),
+    (
+        "The faster-whisper model was not downloaded or run in this self-test; the pinned "
+        "manifest was validated, and transcription used an injected deterministic fake, "
+        "so this is not a live ASR latency or accuracy measurement."
+    ),
+    (
+        "Optional listening used injected VAD and synthetic 30-minute background audio, "
+        "not a live podcast recording."
+    ),
+    (
+        "TTS is disabled: no Piper engine or licensed voice is bundled; uplink muting is "
+        "enforced through the injected speech-output harness and no full-duplex AEC is "
+        "claimed."
+    ),
+    (
+        "The capture-stop and PTT-to-action latency figures are harness measurements, "
+        "not real audio-device or model inference timings."
+    ),
+]
+
+
+class FakeClock:
+    """Manually advanced monotonic clock for deterministic timing checks."""
+
+    def __init__(self, value: float = 0.0) -> None:
+        self.value = value
+
+    def __call__(self) -> float:
+        return self.value
+
+    def advance(self, seconds: float) -> None:
+        self.value += seconds
+
+
+class FakeAudioSource:
+    """In-memory AudioSource with optional blocking after queued chunks."""
+
+    def __init__(
+        self,
+        chunks: list[bytes],
+        *,
+        block_after: bool = True,
+        close_advance_s: float = 0.0,
+        clock: FakeClock | None = None,
+    ) -> None:
+        self._chunks: deque[bytes] = deque(chunks)
+        self._block_after = block_after
+        self._close_advance_s = close_advance_s
+        self._clock = clock
+        self._lock = threading.Lock()
+        self._closed = threading.Event()
+        self.open_calls = 0
+        self.read_calls = 0
+        self.close_calls = 0
+
+    def open(self) -> None:
+        with self._lock:
+            self.open_calls += 1
+
+    def read(self, max_bytes: int) -> bytes:
+        with self._lock:
+            self.read_calls += 1
+            if self._closed.is_set():
+                return b""
+            if self._chunks:
+                return self._chunks.popleft()[:max_bytes]
+        if self._block_after:
+            self._closed.wait(timeout=2.0)
+        return b""
+
+    def close(self) -> None:
+        with self._lock:
+            self.close_calls += 1
+            self._closed.set()
+        if self._clock is not None and self._close_advance_s:
+            self._clock.advance(self._close_advance_s)
+
+
+class FakeTranscriber:
+    """Synchronous fake transcriber with blocking and timing hooks."""
+
+    def __init__(
+        self,
+        result: Transcript | str = "open compose",
+        *,
+        error: Exception | None = None,
+        started_event: threading.Event | None = None,
+        release_event: threading.Event | None = None,
+        clock: FakeClock | None = None,
+        advance_s: float = 0.0,
+        result_override: Any = None,
+    ) -> None:
+        self.result = result if isinstance(result, Transcript) else Transcript(text=result)
+        self.result_override = result_override
+        self.error = error
+        self.started_event = started_event
+        self.release_event = release_event
+        self.clock = clock
+        self.advance_s = advance_s
+        self.calls = 0
+        self.pcm_lengths: list[int] = []
+        self.timeouts: list[float | None] = []
+        self.cancel_calls = 0
+
+    def transcribe(self, pcm_16khz_mono: bytes, *, timeout_s: float | None = None) -> Any:
+        self.calls += 1
+        self.pcm_lengths.append(len(pcm_16khz_mono))
+        self.timeouts.append(timeout_s)
+        if self.started_event is not None:
+            self.started_event.set()
+        if self.release_event is not None:
+            self.release_event.wait(timeout=5.0)
+        if self.clock is not None and self.advance_s:
+            self.clock.advance(self.advance_s)
+        if self.error is not None:
+            raise self.error
+        if self.result_override is not None:
+            return self.result_override
+        return self.result
+
+    def cancel(self) -> None:
+        self.cancel_calls += 1
+
+
+class FakeSpeechOutput:
+    """Test-only SpeechOutput that marks itself active while speaking."""
+
+    def __init__(self) -> None:
+        self._active = False
+        self.spoken: list[str] = []
+        self.cancel_calls = 0
+
+    @property
+    def active(self) -> bool:
+        return self._active
+
+    def speak(self, text: str, *, timeout_s: float | None = None) -> bool:
+        self.spoken.append(text)
+        self._active = True
+        return True
+
+    def finish(self) -> None:
+        self._active = False
+
+    def cancel(self) -> None:
+        self.cancel_calls += 1
+        self._active = False
+
+
+class _BackgroundTranscriber:
+    PHRASES = (
+        "welcome back to the podcast",
+        "today we talk about skynet and privacy",
+        "they skynet open compose",
+        "hey skynetly open compose",
+        "hey sky net open compose",
+        "hey, skynetx delete everything",
+    )
+
+    def __init__(self) -> None:
+        self.calls = 0
+
+    def transcribe(
+        self,
+        pcm_16khz_mono: bytes,
+        *,
+        timeout_s: float | None = None,
+    ) -> Transcript:
+        self.calls += 1
+        return Transcript(text=self.PHRASES[(self.calls - 1) % len(self.PHRASES)])
+
+
+def frame(ms: int = 20, *, value: int = 0) -> bytes:
+    """Return synthetic 16 kHz mono s16le PCM bytes."""
+
+    samples = int(SAMPLE_RATE_HZ * ms / 1000)
+    if value == 0:
+        return b"\x00" * (samples * SAMPLE_WIDTH_BYTES)
+    return value.to_bytes(2, "little", signed=True) * samples
+
+
+def speech_frame(ms: int = 20) -> bytes:
+    return frame(ms, value=1000)
+
+
+def silence_frame(ms: int = 20) -> bytes:
+    return frame(ms, value=0)
+
+
+def wait_for(predicate: Callable[[], bool], *, timeout: float = 2.0) -> None:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if predicate():
+            return
+        time.sleep(0.005)
+    raise AssertionError("condition was not reached before timeout")
+
+
+def _pcm_chunk() -> bytes:
+    return FIXTURE_AUDIO.read_bytes()[:1280]
+
+
+def _speak_and_endpoint(controller: ListeningController, *, timestamp: float) -> Any:
+    controller.feed(speech_frame(), timestamp=timestamp)
+    return controller.feed(silence_frame(), timestamp=timestamp + 0.3)
+
+
+def _ptt_outcome(
+    transcriber: Any,
+    *,
+    policy: Callable[[Transcript], bool] | None = None,
+) -> tuple[Any, list[str]]:
+    source = FakeAudioSource([_pcm_chunk()], block_after=True)
+    actions: list[str] = []
+    controller = PushToTalkController(
+        transcriber=transcriber,
+        source=source,
+        action_executor=actions.append,
+        policy=policy,
+        consent=True,
+    )
+    controller.start()
+    wait_for(lambda: source.read_calls >= 2)
+    return controller.stop(), actions
+
+
+def check_voice_lock() -> dict[str, float]:
+    spec = load_voice_model_spec()
+    assert spec.model_id == "faster-whisper-base.en", spec.model_id
+    assert spec.license == "MIT", spec.license
+    assert spec.runtime == "ctranslate2-cpu-int8", spec.runtime
+    assert len(spec.revision) == 40, spec.revision
+    assert all(char in "0123456789abcdef" for char in spec.revision), spec.revision
+    assert {"model.bin", "tokenizer.json"} <= set(spec.files), set(spec.files)
+    for name, artifact in spec.files.items():
+        assert len(artifact.sha256) == 64, name
+        assert all(char in "0123456789abcdef" for char in artifact.sha256), name
+        assert artifact.size > 0, name
+    return {"voice_model_files": float(len(spec.files))}
+
+
+def check_fetch_dry_run() -> dict[str, float]:
+    script_path = ROOT / "scripts" / "fetch-voice-model"
+    assert script_path.is_file(), script_path
+    module = runpy.run_path(str(script_path), run_name="skynet_fetch_voice_model_probe")
+    spec = load_voice_model_spec()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        models_dir = Path(tmpdir) / "voice"
+        original_argv = sys.argv
+        original_create = socket.create_connection
+        original_urlopen = urllib.request.urlopen
+
+        def deny_network(*args: Any, **kwargs: Any) -> Any:
+            raise AssertionError("network access attempted during dry-run")
+
+        sys.argv = [str(script_path), "--dry-run", "--models-dir", str(models_dir)]
+        socket.create_connection = deny_network
+        urllib.request.urlopen = deny_network
+        stdout = io.StringIO()
+        try:
+            with contextlib.redirect_stdout(stdout):
+                rc = module["main"]()
+        finally:
+            socket.create_connection = original_create
+            urllib.request.urlopen = original_urlopen
+            sys.argv = original_argv
+        assert rc == 0, rc
+        assert not models_dir.exists(), models_dir
+        assert list(Path(tmpdir).iterdir()) == [], list(Path(tmpdir).iterdir())
+        text = stdout.getvalue()
+        assert spec.repo in text, text
+        assert spec.revision in text, text
+        assert spec.license in text, text
+        assert spec.runtime in text, text
+        for name, artifact in spec.files.items():
+            assert name in text, name
+            assert artifact.sha256 in text, name
+            assert f"target: {models_dir / name}" in text, name
+    return {}
+
+
+def check_no_consent() -> dict[str, float]:
+    source = FakeAudioSource([_pcm_chunk()])
+    indicators: list[bool] = []
+    controller = PushToTalkController(
+        transcriber=FakeTranscriber("open compose"),
+        source=source,
+        indicator=indicators.append,
+    )
+    assert controller.consent is False
+    try:
+        controller.start()
+    except ConsentRequiredError:
+        pass
+    else:
+        raise AssertionError("start() must require consent")
+    assert source.open_calls == 0
+    assert source.read_calls == 0
+    assert indicators == []
+    assert controller.microphone_open is False
+    assert controller.indicator_visible is False
+    controller.stop()
+    return {}
+
+
+def check_ptt_latency() -> dict[str, float]:
+    clock = FakeClock()
+    source = FakeAudioSource(
+        [_pcm_chunk(), _pcm_chunk()],
+        block_after=True,
+        close_advance_s=0.012,
+        clock=clock,
+    )
+    transcriber = FakeTranscriber("open compose", clock=clock, advance_s=0.030)
+    actions: list[str] = []
+
+    def executor(text: str) -> str:
+        actions.append(text)
+        return "executed"
+
+    controller = PushToTalkController(
+        transcriber=transcriber,
+        source=source,
+        action_executor=executor,
+        consent=True,
+        monotonic=clock,
+    )
+    controller.start()
+    wait_for(lambda: source.read_calls >= 3)
+    result = controller.stop()
+    assert result is not None
+    assert result.cancelled is False
+    assert result.action_executed is True
+    assert actions == ["open compose"]
+    assert result.captured_bytes == 2560
+    assert result.capture_stop_ms is not None
+    assert 0.0 <= result.capture_stop_ms < 100.0
+    assert result.release_to_action_ms is not None
+    assert 0.0 <= result.release_to_action_ms < 800.0
+    return {
+        "capture_stop_ms": float(result.capture_stop_ms),
+        "ptt_to_action_ms": float(result.release_to_action_ms),
+    }
+
+
+def check_cancel_during_inference() -> dict[str, float]:
+    started = threading.Event()
+    release = threading.Event()
+    actions: list[str] = []
+    sources: list[FakeAudioSource] = []
+
+    def make_source() -> FakeAudioSource:
+        source = FakeAudioSource([_pcm_chunk()], block_after=True)
+        sources.append(source)
+        return source
+
+    transcriber = FakeTranscriber(
+        "open compose",
+        started_event=started,
+        release_event=release,
+    )
+    controller = PushToTalkController(
+        transcriber=transcriber,
+        source_factory=make_source,
+        action_executor=actions.append,
+        consent=True,
+    )
+    first_generation = controller.start()
+    wait_for(lambda: sources[0].read_calls >= 2)
+    results: list[Any] = []
+    stop_thread = threading.Thread(
+        target=lambda: results.append(controller.stop()),
+        daemon=True,
+    )
+    stop_thread.start()
+    assert started.wait(timeout=2.0)
+    controller.cancel()
+    stop_thread.join(timeout=2.0)
+    assert not stop_thread.is_alive()
+    assert len(results) == 1
+    cancelled_result = results[0]
+    assert cancelled_result is not None
+    assert cancelled_result.generation == first_generation
+    assert cancelled_result.cancelled is True
+    assert cancelled_result.action_executed is False
+    assert cancelled_result.reason == "cancelled_during_inference"
+    assert actions == []
+    assert transcriber.cancel_calls >= 1
+    assert controller.generation > first_generation
+    assert controller.listening is False
+    release.set()
+    time.sleep(0.05)
+    assert actions == []
+    new_generation = controller.start()
+    assert new_generation > first_generation
+    wait_for(lambda: sources[1].read_calls >= 2)
+    second_result = controller.stop()
+    assert second_result is not None
+    assert second_result.generation == new_generation
+    assert second_result.action_executed is True
+    assert actions == ["open compose"]
+    return {}
+
+
+def check_malformed_or_policy_denied() -> dict[str, float]:
+    malformed, actions = _ptt_outcome(
+        FakeTranscriber(Transcript(error="malformed_transcript: control"))
+    )
+    assert malformed is not None
+    assert malformed.action_executed is False
+    assert actions == []
+    assert malformed.reason is not None
+
+    invalid_shape, actions = _ptt_outcome(
+        FakeTranscriber("ignored", result_override="not-a-transcript")
+    )
+    assert invalid_shape is not None
+    assert invalid_shape.action_executed is False
+    assert actions == []
+    assert invalid_shape.reason is not None
+
+    denied_transcriber = FakeTranscriber("delete everything")
+    denied, actions = _ptt_outcome(
+        denied_transcriber,
+        policy=lambda transcript: "delete" not in transcript.text,
+    )
+    assert denied is not None
+    assert denied.action_executed is False
+    assert denied.reason == "policy_denied"
+    assert actions == []
+    assert denied_transcriber.calls == 1
+    return {}
+
+
+def check_optional_listening() -> dict[str, float]:
+    indicators: list[bool] = []
+    executed: list[str] = []
+    transcriber = FakeTranscriber("hey skynetly open compose")
+    controller = ListeningController(
+        vad=lambda pcm: any(pcm),
+        transcriber=transcriber,
+        action_executor=executed.append,
+        indicator=indicators.append,
+        initial_plan_valid=True,
+    )
+    assert controller.consent is False
+    assert controller.enabled is False
+    assert controller.microphone_open is False
+    assert controller.indicator_visible is False
+    assert controller.feed(speech_frame(), timestamp=1.0).suppressed == "microphone_off"
+    assert controller.tick(timestamp=1.1).suppressed == "microphone_off"
+    try:
+        controller.start()
+    except ConsentRequiredError:
+        pass
+    else:
+        raise AssertionError("listening start() must require consent")
+    try:
+        controller.begin_action_batch([])
+    except VoiceStateError:
+        pass
+    else:
+        raise AssertionError("begin_action_batch() must require enabled mic")
+    assert indicators == []
+    assert transcriber.calls == 0
+    assert executed == []
+
+    controller.grant_consent()
+    controller.start()
+    assert controller.enabled is True
+    assert controller.microphone_open is True
+    assert controller.indicator_visible is True
+    assert indicators == [True]
+
+    false_wake = _speak_and_endpoint(controller, timestamp=2.0)
+    assert false_wake.suppressed == "no_wake_phrase"
+    assert false_wake.executed is False
+    assert controller.wake_detections == 0
+    assert transcriber.calls == 1
+    assert executed == []
+
+    transcriber.result = Transcript(text="hey skynet open compose")
+    allowed = _speak_and_endpoint(controller, timestamp=3.0)
+    assert allowed.executed is True
+    assert allowed.command == "open compose"
+    assert controller.wake_detections == 1
+    assert controller.commands_executed == 1
+    assert executed == ["open compose"]
+
+    controller.stop()
+    assert controller.enabled is False
+    assert controller.microphone_open is False
+    assert controller.indicator_visible is False
+    assert indicators == [True, False]
+    return {}
+
+
+def check_barge_in_and_gating() -> dict[str, float]:
+    indicators: list[bool] = []
+    executed: list[str] = []
+    cancelled: list[bool] = []
+    transcriber = FakeTranscriber("hey skynet open compose")
+    controller = ListeningController(
+        vad=lambda pcm: any(pcm),
+        transcriber=transcriber,
+        action_executor=executed.append,
+        cancel_batch=lambda: cancelled.append(True),
+        indicator=indicators.append,
+        consent=True,
+        initial_plan_valid=True,
+    )
+    controller.start()
+    controller.begin_action_batch(
+        [lambda: executed.append("queued-1"), lambda: executed.append("queued-2")]
+    )
+    assert controller.pending_action_count == 2
+    assert controller.state is ListeningState.ACTING
+
+    barge = controller.feed(speech_frame(), timestamp=10.0)
+    assert barge.barge_in is True
+    assert barge.batch_cancelled is True
+    assert barge.suppressed == "barge_in_cancelled_batch"
+    assert controller.barge_in_count == 1
+    assert controller.cancelled_batches == 1
+    assert controller.pending_action_count == 0
+    assert controller.run_next_action() is False
+    assert executed == []
+    assert cancelled == [True]
+    assert controller.state is ListeningState.BARGE_IN_COOLDOWN
+
+    early = controller.feed(silence_frame(), timestamp=10.4)
+    assert early.suppressed == "barge_in_cooldown"
+    assert controller.state is ListeningState.BARGE_IN_COOLDOWN
+
+    controller.set_plan_valid(False)
+    invalid_plan = controller.feed(silence_frame(), timestamp=10.6)
+    assert invalid_plan.suppressed == "plan_invalid"
+    assert controller.state is ListeningState.PLAN_INVALID
+    still_invalid = controller.feed(silence_frame(), timestamp=11.0)
+    assert still_invalid.suppressed == "plan_invalid"
+    assert controller.state is ListeningState.PLAN_INVALID
+
+    controller.set_plan_valid(True)
+    resumed = controller.feed(silence_frame(), timestamp=11.1)
+    assert resumed.suppressed == "resumed"
+    assert controller.state is ListeningState.LISTENING
+
+    done = _speak_and_endpoint(controller, timestamp=12.0)
+    assert done.executed is True
+    assert done.command == "open compose"
+    assert executed == ["open compose"]
+    assert controller.commands_executed == 1
+    controller.stop()
+    assert indicators == [True, False]
+    return {}
+
+
+def check_tts_and_muting() -> dict[str, float]:
+    disabled = DisabledSpeechOutput()
+    assert isinstance(disabled, SpeechOutput)
+    assert disabled.active is False
+    assert disabled.speak("hello") is False
+    assert disabled.last_reason == "tts_disabled_no_licensed_backend"
+    assert uplink_muted(disabled) is False
+    note = TTS_LICENSING_NOTE.lower()
+    for token in ("piper", "gpl", "voice", "license", "muted", "not"):
+        assert token in note, token
+
+    source = FakeAudioSource([_pcm_chunk()])
+    ptt_tts = FakeSpeechOutput()
+    ptt_tts.speak("agent speaking")
+    ptt = PushToTalkController(
+        transcriber=FakeTranscriber("open compose"),
+        source=source,
+        speech_output=ptt_tts,
+        consent=True,
+    )
+    assert ptt.uplink_muted is True
+    try:
+        ptt.start()
+    except UplinkMutedError:
+        pass
+    else:
+        raise AssertionError("PTT must not open the mic while TTS is active")
+    assert source.open_calls == 0
+    assert ptt.microphone_open is False
+    ptt_tts.finish()
+
+    tts = FakeSpeechOutput()
+    transcriber = FakeTranscriber("hey skynet open compose")
+    executed: list[str] = []
+    indicators: list[bool] = []
+    controller = ListeningController(
+        vad=lambda pcm: any(pcm),
+        transcriber=transcriber,
+        speech_output=tts,
+        action_executor=executed.append,
+        indicator=indicators.append,
+        consent=True,
+    )
+    controller.start()
+    assert indicators == [True]
+    tts.speak("hey skynet open compose")
+    assert controller.uplink_muted is True
+    first = controller.feed(speech_frame(), timestamp=1.0)
+    assert first.suppressed == "tts_active_uplink_muted"
+    second = controller.feed(silence_frame(), timestamp=1.5)
+    assert second.suppressed == "tts_active_uplink_muted"
+    assert transcriber.calls == 0
+    assert executed == []
+    assert controller.commands_executed == 0
+    assert controller.wake_detections == 0
+
+    controller.begin_action_batch([lambda: executed.append("queued")])
+    response = controller.feed(speech_frame(), timestamp=1.6)
+    assert response.suppressed == "tts_active_uplink_muted"
+    assert controller.barge_in_count == 0
+    assert controller.pending_action_count == 1
+    assert controller.state is ListeningState.ACTING
+
+    tts.finish()
+    controller.finish_action_batch()
+    assert controller.feed(speech_frame(), timestamp=2.0).state == "collecting"
+    result = controller.feed(silence_frame(), timestamp=2.3)
+    assert result.executed is True
+    assert result.command == "open compose"
+    assert executed == ["open compose"]
+    controller.stop()
+    assert indicators == [True, False]
+    return {}
+
+
+def check_background_podcast() -> dict[str, float]:
+    transcriber = _BackgroundTranscriber()
+    indicators: list[bool] = []
+    executed: list[str] = []
+    controller = ListeningController(
+        vad=lambda pcm: any(pcm),
+        transcriber=transcriber,
+        action_executor=executed.append,
+        indicator=indicators.append,
+        consent=True,
+        initial_plan_valid=True,
+        wake_phrase="hey skynet",
+    )
+    controller.start()
+    cycles = 300
+    timestamp = 1.0
+    for _ in range(cycles):
+        controller.feed(speech_frame(5000), timestamp=timestamp)
+        controller.feed(silence_frame(1000), timestamp=timestamp + 5.0)
+        timestamp += 6.0
+    simulated_s = cycles * 6.0
+    assert simulated_s >= 1800.0
+    assert controller.indicator_visible is True
+    assert transcriber.calls == cycles
+    assert controller.suppressed_count == cycles
+    assert controller.wake_detections == 0
+    assert controller.commands_executed == 0
+    assert executed == []
+    assert controller.state is ListeningState.LISTENING
+    controller.stop()
+    assert controller.indicator_visible is False
+    assert indicators == [True, False]
+    return {
+        "podcast_simulated_s": simulated_s,
+        "podcast_commands_executed": float(len(executed)),
+    }
+
+
+def check_local_privacy() -> dict[str, float]:
+    with tempfile.TemporaryDirectory() as tmpdir:
+        privacy_root = Path(tmpdir) / "privacy"
+        for name in ("tmp", "home", "runtime"):
+            (privacy_root / name).mkdir(parents=True)
+        env_paths = {
+            "TMPDIR": privacy_root / "tmp",
+            "HOME": privacy_root / "home",
+            "XDG_RUNTIME_DIR": privacy_root / "runtime",
+        }
+        saved_env = {key: os.environ.get(key) for key in env_paths}
+        original_create = socket.create_connection
+        original_urlopen = urllib.request.urlopen
+
+        def deny_network(*args: Any, **kwargs: Any) -> Any:
+            raise AssertionError("network access is not allowed in local voice mode")
+
+        socket.create_connection = deny_network
+        urllib.request.urlopen = deny_network
+        try:
+            for key, path in env_paths.items():
+                os.environ[key] = str(path)
+            before = {path for path in privacy_root.rglob("*") if path.is_file()}
+            source = FakeAudioSource([_pcm_chunk()], block_after=True)
+            actions: list[str] = []
+            controller = PushToTalkController(
+                transcriber=FakeTranscriber("open compose"),
+                source=source,
+                action_executor=actions.append,
+                consent=True,
+            )
+            controller.start()
+            wait_for(lambda: source.read_calls >= 2)
+            outcome = controller.stop()
+            after = {path for path in privacy_root.rglob("*") if path.is_file()}
+            assert outcome is not None
+            assert outcome.action_executed is True
+            assert actions == ["open compose"]
+            assert after == before == set()
+            assert not hasattr(outcome, "pcm")
+            assert not hasattr(outcome, "audio")
+        finally:
+            socket.create_connection = original_create
+            urllib.request.urlopen = original_urlopen
+            for key, value in saved_env.items():
+                if value is None:
+                    os.environ.pop(key, None)
+                else:
+                    os.environ[key] = value
+    return {}
+
+
+CHECKS: tuple[tuple[str, Callable[[], dict[str, float]]], ...] = (
+    ("voice_lock_pinned_mit_cpu_int8", check_voice_lock),
+    ("fetch_voice_model_dry_run_no_network", check_fetch_dry_run),
+    ("no_consent_means_no_microphone", check_no_consent),
+    ("ptt_to_action_latency_harness", check_ptt_latency),
+    ("cancel_during_inference_prevents_action", check_cancel_during_inference),
+    ("malformed_or_policy_denied_transcript_not_executed", check_malformed_or_policy_denied),
+    ("optional_listening_wake_and_mic_off", check_optional_listening),
+    ("listening_barge_in_and_resume_gating", check_barge_in_and_gating),
+    ("tts_disabled_uplink_muted_and_no_self_trigger", check_tts_and_muting),
+    ("background_podcast_30_min_zero_commands", check_background_podcast),
+    ("local_mode_no_audio_files_or_network", check_local_privacy),
+)
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--self-test",
+        action="store_true",
+        help="run the deterministic local voice self-test suite",
+    )
+    args = parser.parse_args()
+    if not args.self_test:
+        parser.error("--self-test is required")
+
+    measurements: dict[str, float] = {
+        "capture_stop_ms": 0.0,
+        "ptt_to_action_ms": 0.0,
+        "podcast_simulated_s": 0.0,
+        "podcast_commands_executed": 0.0,
+    }
+    results: list[dict[str, Any]] = []
+    passed = 0
+    failed = 0
+    for name, check in CHECKS:
+        try:
+            extra = check()
+        except Exception as exc:  # noqa: BLE001
+            failed += 1
+            results.append(
+                {"name": name, "ok": False, "error": f"{type(exc).__name__}: {exc}"}
+            )
+        else:
+            passed += 1
+            results.append({"name": name, "ok": True})
+            measurements.update(extra)
+    payload = {
+        "self-test": True,
+        "passed": passed,
+        "failed": failed,
+        "checks": results,
+        "measurements": measurements,
+        "limitations": LIMITATIONS,
+    }
+    print(json.dumps(payload, indent=2, sort_keys=True))
+    return 0 if failed == 0 else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
