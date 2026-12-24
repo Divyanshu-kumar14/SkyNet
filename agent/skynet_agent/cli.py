@@ -1,4 +1,4 @@
-"""Thin IPC CLI entry point for SkyNet (`do`, `stop`, `status`, `doctor`, `serve`).
+"""Thin IPC CLI entry point for SkyNet (`do`, `stop`, `status`, `resume`, `doctor`, `serve`).
 
 User commands (`do`, `stop`, `status`) act strictly as thin clients of the
 constrained local agent service socket (`agent.sock`) and never spawn a second
@@ -140,7 +140,9 @@ def _cmd_stop(args: argparse.Namespace) -> int:
 def _cmd_status(args: argparse.Namespace) -> int:
     agent_socket, _ = _resolve_agent_socket(args.agent_socket)
     try:
-        response = send_agent_request(agent_socket, "agent.status", {}, timeout=args.timeout)
+        response = send_agent_request(
+            agent_socket, f"agent.{args.command}", {}, timeout=args.timeout
+        )
     except Exception as exc:
         if args.json:
             _print_json({"ok": False, "error": {"code": "ipc_error", "message": str(exc)}})
@@ -151,14 +153,17 @@ def _cmd_status(args: argparse.Namespace) -> int:
         _print_json(response)
     else:
         res = response.get("result") or {}
-        sys.stdout.write(f"state={res.get('state')} stopped={res.get('stopped')}\n")
+        field = "resumed" if args.command == "resume" else "stopped"
+        sys.stdout.write(f"state={res.get('state')} {field}={res.get(field)}\n")
     return 0 if response.get("ok") else 1
 
 
 def _cmd_doctor(args: argparse.Namespace) -> int:
     agent_socket = Path(args.agent_socket) if args.agent_socket else None
     probe_bin = Path(args.probe_bin) if args.probe_bin else None
-    report = run_doctor(agent_socket=agent_socket, probe_bin=probe_bin, redact=args.report)
+    report = run_doctor(
+        agent_socket=agent_socket, probe_bin=probe_bin, redact=args.report, services=args.services
+    )
     if args.json or args.report:
         _print_json(report)
     else:
@@ -243,9 +248,18 @@ def build_parser() -> argparse.ArgumentParser:
     status_parser.add_argument("--json", action="store_true", help="Emit JSON output")
     status_parser.set_defaults(func=_cmd_status)
 
+    resume_parser = subparsers.add_parser("resume", help="Resume the agent after explicit review")
+    resume_parser.add_argument("--agent-socket", help="Override agent.sock path")
+    resume_parser.add_argument("--timeout", type=float, default=5.0)
+    resume_parser.add_argument("--json", action="store_true")
+    resume_parser.set_defaults(func=_cmd_status)
+
     doctor_parser = subparsers.add_parser(
         "doctor",
         help="Check compositor, native input, and isolation",
+    )
+    doctor_parser.add_argument(
+        "--services", action="store_true", help="Require live daemon, agent and model user units"
     )
     doctor_parser.add_argument("--agent-socket", help="Override agent.sock path")
     doctor_parser.add_argument("--probe-bin", help="Override skynet-probe binary path")

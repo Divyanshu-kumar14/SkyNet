@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
-"""Task 8 native daemon lifecycle, watchdog, forced-kill, and journal checks.
+"""Task 8 native daemon lifecycle and Task 12 real confirmation surface checks.
 
 Runs inside `scripts/test-session` with a disposable Hyprland compositor. The
-confirmation decision is supplied by the test-only independent actor wrapper;
-it is labelled independent-client injection, not physical-input provenance.
+fault-injection and crash phases use the test-only independent actor wrapper
+(independent-client injection, not physical-input provenance). The dedicated
+real-surface phase launches the actual GTK4 layer-shell `skynet-overlay` binary
+through the daemon and drives it with nested-session keyboard and pointer
+input.
 """
 
 from __future__ import annotations
@@ -91,6 +94,7 @@ def binary(name: str) -> Path:
         "skynetd": "SKYNETD_BIN",
         "skynet-input": "SKYNET_INPUT_BIN",
         "skynet-capture": "SKYNET_CAPTURE_BIN",
+        "skynet-overlay": "SKYNET_OVERLAY_BIN",
     }
     override = os.environ.get(overrides.get(name, ""))
     candidates = [Path(override)] if override else []
@@ -588,6 +592,7 @@ def start_daemon(
         target_address,
         "--ready-file",
         str(ready_file),
+        "--disable-logind",
         *extra_args,
     ]
     process = subprocess.Popen(
@@ -711,6 +716,73 @@ def wait_confirm_and_approve(
     decision_file.write_text("approve\n", encoding="utf-8")
 
 
+def confirmation_layer() -> tuple[str, str, dict[str, Any]] | None:
+    data = hyprctl_json("layers")
+    found: list[tuple[str, str, dict[str, Any]]] = []
+    for output, output_data in data.items():
+        for level_key, layers in output_data.get("levels", {}).items():
+            for layer in layers:
+                if layer.get("namespace") == "skynet-confirmation":
+                    found.append((str(output), str(level_key), layer))
+    if len(found) > 1:
+        fail(f"multiple skynet-confirmation layers present: {found}")
+    return found[0] if found else None
+
+
+def wait_confirmation_layer(overlay_bin: Path, timeout: float = 8.0) -> tuple[str, str, dict[str, Any]]:
+    def find() -> tuple[str, str, dict[str, Any]] | None:
+        found = confirmation_layer()
+        if found is None:
+            return None
+        output, level_key, layer = found
+        if level_key != "2":
+            fail(f"confirmation surface mapped on level {level_key}, expected Top/2")
+        pid = int(layer.get("pid", 0))
+        if pid <= 0:
+            return None
+        try:
+            exe = Path(f"/proc/{pid}/exe").resolve()
+        except OSError:
+            return None
+        if exe != overlay_bin.resolve():
+            fail(f"confirmation surface pid {pid} runs {exe}, expected {overlay_bin}")
+        return output, level_key, layer
+
+    return wait_for(find, timeout, "real GTK4 confirmation layer")
+
+
+def wait_confirmation_layer_gone(timeout: float = 5.0) -> None:
+    wait_for(lambda: confirmation_layer() is None, timeout, "confirmation layer to close")
+
+
+def send_key(key: str) -> None:
+    result = subprocess.run(
+        ["wtype", "-k", key],
+        capture_output=True,
+        text=True,
+        timeout=5,
+        check=False,
+    )
+    if result.returncode != 0:
+        fail(f"wtype -k {key} failed: {result.stderr.strip()}")
+
+
+def propose_confirmation(
+    *,
+    client: DaemonClient,
+    session_id: str,
+    action: dict[str, Any],
+) -> str:
+    response = client.request("action.propose", session_id, {"action": action})
+    result = response.get("result") if isinstance(response, dict) else None
+    if not response.get("ok") or not isinstance(result, dict) or result.get("decision") != "confirm":
+        fail(f"expected confirmation, got {response}")
+    confirmation_id = result.get("confirmation_session_id")
+    if not isinstance(confirmation_id, str) or not confirmation_id.startswith("conf_"):
+        fail(f"confirmation response lacked a confirmation session id: {response}")
+    return confirmation_id
+
+
 def wait_journal_confirmation(
     journal_dir: Path,
     confirmation_id: str,
@@ -740,6 +812,93 @@ def wait_journal_confirmation(
     )
 
 
+def wait_fresh_observation(
+    client: DaemonClient,
+    session_id: str,
+    address: str,
+    after_seq: int,
+    timeout: float = 8.0,
+) -> int:
+    def check() -> int | None:
+        response = client.request("context.get", session_id, {})
+        if not response.get("ok"):
+            return None
+        observation = response.get("result", {}).get("observation")
+        if not isinstance(observation, dict):
+            return None
+        target = observation.get("target", {})
+        if not isinstance(target, dict) or target.get("address") != address:
+            return None
+        seq = int(observation.get("seq", 0))
+        return seq if seq > after_seq else None
+
+    return int(wait_for(check, timeout, "fresh observation after confirmation"))
+
+
+def capture_monitor(capture_bin: Path, connector: str) -> dict[str, Any]:
+    report = run_json(
+        [str(capture_bin), "--monitor", connector],
+        timeout=15.0,
+        label=f"skynet-capture --monitor {connector}",
+    )
+    if report.get("ok") is not True or report.get("target", {}).get("connector") != connector:
+        fail(f"monitor capture failed for {connector}: {report}")
+    return report
+
+
+def confirmation_button_center(
+    monitor_observation: dict[str, Any],
+    layer: dict[str, Any],
+    button: str,
+) -> tuple[float, float]:
+    logical = monitor_observation.get("logical_geometry", {})
+    logical_width = float(logical.get("width", 0))
+    logical_height = float(logical.get("height", 0))
+    if logical_width <= 0 or logical_height <= 0:
+        fail(f"invalid monitor logical geometry: {logical}")
+    layer_x = float(layer["x"])
+    layer_y = float(layer["y"])
+    layer_w = float(layer["w"])
+    layer_h = float(layer["h"])
+    # Matches crates/overlay/src/main.rs: 16 px content margins, bottom button
+    # row, 96x40 buttons, 8 px spacing.
+    center_y = layer_y + layer_h - 16.0 - 20.0
+    if button == "approve":
+        center_x = layer_x + layer_w - 16.0 - 48.0
+    elif button == "deny":
+        center_x = layer_x + layer_w - 16.0 - 96.0 - 8.0 - 48.0
+    else:
+        fail(f"unknown confirmation button {button!r}")
+        raise AssertionError("unreachable")
+    nx = (center_x - float(logical.get("x", 0))) / logical_width
+    ny = (center_y - float(logical.get("y", 0))) / logical_height
+    if not (0.0 < nx < 1.0 and 0.0 < ny < 1.0):
+        fail(f"confirmation {button} center falls outside monitor: nx={nx} ny={ny} layer={layer} logical={logical}")
+    return nx, ny
+
+
+def click_confirmation_button(
+    *,
+    input_bin: Path,
+    capture_bin: Path,
+    output: str,
+    layer: dict[str, Any],
+    button: str,
+) -> dict[str, Any]:
+    monitor_observation = capture_monitor(capture_bin, output)
+    nx, ny = confirmation_button_center(monitor_observation, layer, button)
+    return run_input(
+        input_bin,
+        monitor_observation,
+        "--action",
+        "click",
+        "--x",
+        f"{nx:.9f}",
+        "--y",
+        f"{ny:.9f}",
+    )
+
+
 def main() -> int:
     run_preflight()
     base_state = check_session()
@@ -749,6 +908,7 @@ def main() -> int:
     input_bin = binary("skynet-input")
     capture_bin = binary("skynet-capture")
     fixture_bin = binary("fixture-gui")
+    overlay_bin = binary("skynet-overlay")
     wrapper, decision_file = make_surface_wrapper(base_state)
     images_before = {
         path
@@ -892,6 +1052,167 @@ def main() -> int:
         if daemon_socket.exists():
             fail("daemon socket remained after graceful stop")
         summary["sigterm_clean_exit"] = True
+
+        # 1b. Real GTK4 confirmation surface end-to-end through the daemon.
+        # The daemon spawns the actual skynet-overlay binary on a preconnected
+        # fd; no test input_actor or decision file is involved.
+        real_state = base_state / "real-surface-state"
+        real_env = daemon_env(
+            wrapper=overlay_bin,
+            decision_file=decision_file,
+            extra={"XDG_STATE_HOME": str(real_state)},
+        )
+        process, ready = start_daemon(
+            skynetd_bin=skynetd_bin,
+            env=real_env,
+            target_address=address,
+            socket_path=daemon_socket,
+            control_socket=control_socket,
+            ready_file=ready_file,
+            extra_args=("--watchdog-timeout-ms", "30000"),
+        )
+        active_daemons.append(process)
+        journal_dir = Path(ready["journal_dir"])
+        client, session_id, seq = begin_session(
+            skynetd_bin=skynetd_bin,
+            socket_path=daemon_socket,
+            control_socket=control_socket,
+            address=address,
+        )
+
+        # Default keyboard focus is Deny: plain Return must deny and not click.
+        click_before = int(read_state(state_file)["canvas"]["click_count"])
+        deny_action = proposed_action(
+            action_id="real-surface-default-deny",
+            target={"address": address, "observation_seq": seq},
+            payload={
+                "action": "click",
+                "x": click_nx,
+                "y": click_ny,
+                "button": "left",
+                "count": 1,
+            },
+        )
+        deny_id = propose_confirmation(client=client, session_id=session_id, action=deny_action)
+        _output, _level, _layer = wait_confirmation_layer(overlay_bin)
+        send_key("Return")
+        deny_resolution = wait_journal_confirmation(
+            journal_dir, deny_id, approved=False, error="denied"
+        )
+        if deny_resolution.get("executed") is not False:
+            fail(f"default Return marked denied action executed: {deny_resolution}")
+        wait_confirmation_layer_gone()
+        time.sleep(0.2)
+        if int(read_state(state_file)["canvas"]["click_count"]) != click_before:
+            fail("plain Return approved a click; confirmation surface has default-yes")
+        seq = wait_fresh_observation(client, session_id, address, seq)
+
+        # Tab moves focus to Approve; Return then approves and delivers click.
+        approve_action = proposed_action(
+            action_id="real-surface-keyboard-approve",
+            target={"address": address, "observation_seq": seq},
+            payload={
+                "action": "click",
+                "x": click_nx,
+                "y": click_ny,
+                "button": "left",
+                "count": 1,
+            },
+        )
+        approve_id = propose_confirmation(client=client, session_id=session_id, action=approve_action)
+        _output, _level, _layer = wait_confirmation_layer(overlay_bin)
+        send_key("Tab")
+        time.sleep(0.15)
+        send_key("Return")
+        approve_resolution = wait_journal_confirmation(
+            journal_dir, approve_id, approved=True, error=None
+        )
+        if approve_resolution.get("executed") is not True:
+            fail(f"keyboard-approved action was not executed: {approve_resolution}")
+        wait_state(
+            state_file,
+            lambda payload: int(payload.get("canvas", {}).get("click_count", 0))
+            == click_before + 1,
+            5.0,
+            "real surface keyboard-approved click",
+        )
+        wait_confirmation_layer_gone()
+        seq = wait_fresh_observation(client, session_id, address, seq)
+
+        # Pointer click on the real Approve button also approves and dispatches.
+        pointer_before = int(read_state(state_file)["canvas"]["click_count"])
+        pointer_action = proposed_action(
+            action_id="real-surface-pointer-approve",
+            target={"address": address, "observation_seq": seq},
+            payload={
+                "action": "click",
+                "x": click_nx,
+                "y": click_ny,
+                "button": "left",
+                "count": 1,
+            },
+        )
+        pointer_id = propose_confirmation(client=client, session_id=session_id, action=pointer_action)
+        layer_output, _level, layer = wait_confirmation_layer(overlay_bin)
+        click_confirmation_button(
+            input_bin=input_bin,
+            capture_bin=capture_bin,
+            output=layer_output,
+            layer=layer,
+            button="approve",
+        )
+        pointer_resolution = wait_journal_confirmation(
+            journal_dir, pointer_id, approved=True, error=None
+        )
+        if pointer_resolution.get("executed") is not True:
+            fail(f"pointer-approved action was not executed: {pointer_resolution}")
+        wait_state(
+            state_file,
+            lambda payload: int(payload.get("canvas", {}).get("click_count", 0))
+            == pointer_before + 1,
+            5.0,
+            "real surface pointer-approved click",
+        )
+        wait_confirmation_layer_gone()
+        seq = wait_fresh_observation(client, session_id, address, seq)
+
+        # Escape denies without dispatching even though Approve is clickable.
+        escape_before = int(read_state(state_file)["canvas"]["click_count"])
+        escape_action = proposed_action(
+            action_id="real-surface-escape-deny",
+            target={"address": address, "observation_seq": seq},
+            payload={
+                "action": "click",
+                "x": click_nx,
+                "y": click_ny,
+                "button": "left",
+                "count": 1,
+            },
+        )
+        escape_id = propose_confirmation(client=client, session_id=session_id, action=escape_action)
+        _output, _level, _layer = wait_confirmation_layer(overlay_bin)
+        send_key("Escape")
+        escape_resolution = wait_journal_confirmation(
+            journal_dir, escape_id, approved=False, error="denied"
+        )
+        if escape_resolution.get("executed") is not False:
+            fail(f"Escape-denied action was marked executed: {escape_resolution}")
+        wait_confirmation_layer_gone()
+        time.sleep(0.2)
+        if int(read_state(state_file)["canvas"]["click_count"]) != escape_before:
+            fail("Escape denial still dispatched a click")
+
+        summary["real_gtk4_confirmation"] = {
+            "keyboard_default_deny": True,
+            "keyboard_tab_return_approve": True,
+            "pointer_approve": True,
+            "escape_deny": True,
+        }
+        client.close()
+        process.terminate()
+        if process.wait(timeout=8) != 0:
+            fail("real-surface daemon did not exit cleanly on SIGTERM")
+        active_daemons.remove(process)
 
         # 2. Default 2s watchdog heartbeat timeout, pause, and <2s explicit resume.
         watchdog_journal = base_state / "watchdog-state"
@@ -1382,8 +1703,10 @@ def main() -> int:
         print(
             "test-lifecycle: daemon lifecycle, watchdog, forced-kill cleanup "
             f"{KILL_TRIALS}/{KILL_TRIALS}, journal in_doubt, state-home resolution, "
-            "FD checks, and no-frames checks passed "
-            "(confirmation decisions: independent-client injection, not physical provenance)"
+            "real GTK4 confirmation surface (keyboard/pointer/deny), FD checks, and "
+            "no-frames checks passed "
+            "(fault-injection confirmation decisions: independent-client injection, "
+            "not physical provenance)"
         )
         return 0
     finally:

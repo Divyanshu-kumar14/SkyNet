@@ -726,14 +726,32 @@ fn run_confirmation_surface(fd: RawFd) -> ExitCode {
         facts.set_selectable(false);
         content.append(&facts);
 
+        let spacer = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        spacer.set_vexpand(true);
+        content.append(&spacer);
+
         let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         buttons.set_halign(gtk::Align::End);
         let deny = gtk::Button::with_label("Deny");
         let approve = gtk::Button::with_label("Approve");
+        // Fixed minimum geometry keeps pointer targets deterministic for the
+        // real-surface end-to-end test and matches the touch/accessibility
+        // target size. Neither button is a default action.
+        deny.set_size_request(96, 40);
+        approve.set_size_request(96, 40);
+        deny.set_focusable(true);
+        approve.set_focusable(true);
         buttons.append(&deny);
         buttons.append(&approve);
         content.append(&buttons);
         window.set_child(Some(&content));
+
+        // Initial keyboard focus is safely on Deny: plain Enter denies; Tab
+        // moves to Approve for an explicit keyboard approval.
+        let deny_for_map = deny.clone();
+        window.connect_map(move |_| {
+            deny_for_map.grab_focus();
+        });
 
         let surface_for_deny = surface_for_activate.clone();
         let window_for_deny = window.clone();
@@ -774,6 +792,27 @@ fn run_confirmation_surface(fd: RawFd) -> ExitCode {
             app_for_close.quit();
             gtk::glib::Propagation::Proceed
         });
+
+        let surface_for_escape = surface_for_activate.clone();
+        let window_for_escape = window.clone();
+        let app_for_escape = app.clone();
+        let key_controller = gtk::EventControllerKey::new();
+        key_controller.connect_key_pressed(move |_controller, keyval, _keycode, _state| {
+            if keyval == gtk::gdk::Key::Escape {
+                send_confirmation_decision(
+                    &surface_for_escape,
+                    ConfirmationDecision::Deny,
+                    "escape",
+                    true,
+                );
+                window_for_escape.close();
+                app_for_escape.quit();
+                gtk::glib::Propagation::Stop
+            } else {
+                gtk::glib::Propagation::Proceed
+            }
+        });
+        window.add_controller(key_controller);
 
         let remaining = card_for_activate
             .expires_at

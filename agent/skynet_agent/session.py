@@ -611,7 +611,7 @@ class AgentSession:
                 try:
                     model = self._model_factory()
                 except Exception as exc:
-                    self._transition_unless_stopped("idle")
+                    self._transition_unless_stopped("paused")
                     return SessionResult(
                         ok=False,
                         state=self.state,
@@ -672,6 +672,8 @@ class AgentSession:
             )
             loop_result = visual_loop.run_instruction(instruction, expects=expects)
             self.model_calls += loop_result.model_calls
+            if loop_result.state == "paused":
+                self._transition_unless_stopped("paused")
             if self.state not in {"paused", "stopped"}:
                 try:
                     if self.state != "idle":
@@ -760,7 +762,22 @@ class AgentSession:
             action=wire_action,
             target=target,
         )
-
+        # A stop may have arrived while the audit record was being persisted.
+        if self._stop_event.is_set() or self.state in {"paused", "stopped"}:
+            self._audit.after_result(
+                session_id=self._session_id,
+                action_id=proposal.id,
+                ok=False,
+                error_code="injection_suspended",
+            )
+            return SessionResult(
+                ok=False,
+                state=self.state,
+                model_calls=self.model_calls,
+                route_kind="structured",
+                error="stopped before dispatch",
+                latency_ms=elapsed_ms(),
+            )
         response = self._daemon.propose(wire_action)
         with self._state_lock:
             stopped_now = self._stop_event.is_set() or self._state in {"paused", "stopped"}

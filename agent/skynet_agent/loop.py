@@ -26,7 +26,12 @@ from skynet_agent.decide import (
     assert_observation_fresh,
     await_model_plan_cancellable,
 )
-from skynet_agent.models.base import ModelCancelledError, ModelError
+from skynet_agent.models.base import (
+    ModelCancelledError,
+    ModelError,
+    ModelTimeoutError,
+    ModelUnavailableError,
+)
 from skynet_agent.observe import (
     MAX_OBSERVATION_HISTORY_ITEMS,
     ImageBuffer,
@@ -947,6 +952,23 @@ class VisualLoop:
         last_no_change_sig: tuple[str, float | None, float | None] | None = None
         repeat_no_change_count = 0
 
+        def model_down(packet: ObservationPacket) -> LoopResult:
+            self._release(packet)
+            self._call_state("paused")
+            return LoopResult(
+                ok=False,
+                state="paused",
+                model_calls=model_calls,
+                executed_actions=executed_actions,
+                retries=error_retries,
+                route_kind=route_kind,
+                error="model_unavailable: visual actions paused until the local server returns",
+                needs_user=True,
+                ask_user=True,
+                approvals=approvals,
+                latency_ms=self._elapsed_ms(started),
+            )
+
         for step in range(self._max_steps):
             attempt = error_retries
             if time.monotonic() - started >= self._max_seconds:
@@ -1019,6 +1041,7 @@ class VisualLoop:
             route_kind = "visual"
             recovered_stale = False
             decision_meta: dict[str, Any] = {}
+
             plan: list[ActionProposal] = []
             if self._router is not None:
                 route = self._router.route(
@@ -1096,6 +1119,8 @@ class VisualLoop:
                         error="stopped during inference",
                         latency_ms=self._elapsed_ms(started),
                     )
+                except ModelUnavailableError, ModelTimeoutError:
+                    return model_down(packet)
                 except (InvalidModelProposal, StaleObservationError, ModelError) as exc:
                     if self._stopped():
                         self._release(packet)
@@ -1326,6 +1351,27 @@ class VisualLoop:
                         latency_ms=self._elapsed_ms(started),
                     )
 
+                # A cached plan may outlive the model process between steps.
+                health = getattr(self._model, "health", None)
+                if route_kind != "structured" and callable(health):
+                    try:
+                        report = health()
+                        if inspect.isawaitable(report):
+                            report = _run_awaitable(asyncio.wait_for(report, timeout=1.0))
+                        if not isinstance(report, Mapping) or report.get("status") != "ok":
+                            return model_down(packet)
+                    except ModelError, OSError:
+                        return model_down(packet)
+                if self._stopped():
+                    self._release(packet)
+                    return LoopResult(
+                        ok=False,
+                        state="paused",
+                        error="stopped before dispatch",
+                        model_calls=model_calls,
+                        executed_actions=executed_actions,
+                    )
+
                 self._action_seq += 1
                 wire_action = proposal.model_dump(by_alias=True, exclude_none=True, mode="json")
                 if self._audit is not None and hasattr(self._audit, "before_propose"):
@@ -1349,6 +1395,27 @@ class VisualLoop:
                             latency_ms=self._elapsed_ms(started),
                         )
                 self._call_state("acting")
+                # Audit I/O and state callbacks can race a user stop.
+                if self._stopped():
+                    self._release(packet)
+                    if self._audit is not None and hasattr(self._audit, "after_result"):
+                        self._audit.after_result(
+                            session_id=self._session_id,
+                            action_id=proposal.id,
+                            ok=False,
+                            error_code="injection_suspended",
+                        )
+                    return LoopResult(
+                        ok=False,
+                        state="paused",
+                        model_calls=model_calls,
+                        executed_actions=executed_actions,
+                        retries=error_retries,
+                        route_kind=route_kind,
+                        error="stopped before dispatch",
+                        approvals=approvals,
+                        latency_ms=self._elapsed_ms(started),
+                    )
                 try:
                     response = self._daemon.propose(wire_action)
                 except Exception as exc:
@@ -1521,7 +1588,7 @@ class VisualLoop:
                             state = (
                                 "paused"
                                 if isinstance(detail_error, str)
-                                and detail_error.startswith("paused:")
+                                and detail_error.startswith(("paused:", "model_unavailable:"))
                                 else "idle"
                             )
                         else:

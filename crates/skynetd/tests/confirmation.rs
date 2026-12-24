@@ -575,6 +575,11 @@ fn descriptor_transport_release_disconnect_and_reconnect_budget_preservation() {
     assert!(status.ok);
     let budget = status.result.expect("status")["budget"].clone();
     assert_eq!(budget["steps_used"], 1, "reconnect must not reset budgets");
+    assert_eq!(
+        server.handle.is_paused().as_deref(),
+        Some("agent_disconnect")
+    );
+    assert!(server.handle.resume(), "rebind requires explicit resume");
 
     let wait = client2.request(
         "action.propose",
@@ -1772,6 +1777,7 @@ fn raw_text_focus_change_and_desktop_pause_block_dispatch() {
     let server = TestServer::start(
         "text-guard",
         ServerConfig {
+            desktop_check: Some(std::sync::Arc::new(|| false)),
             surface_launcher: actor_launcher(&decision, "none"),
             ..ServerConfig::default()
         },
@@ -1779,6 +1785,14 @@ fn raw_text_focus_change_and_desktop_pause_block_dispatch() {
     );
     let mut client = server.connect();
     let (session, _) = start_session(&mut client, &server.handle);
+    let startup = client.request(
+        "action.propose",
+        Some(&session),
+        json!({"action":wait_action_value()}),
+    );
+    assert_error_code(&startup, ErrorCode::InjectionSuspended);
+    server.handle.set_desktop_check(|| true);
+    assert!(server.handle.resume());
     server.handle.set_observation(target());
     let payload = |text: &str| {
         json!({"action":{
@@ -1808,6 +1822,18 @@ fn raw_text_focus_change_and_desktop_pause_block_dispatch() {
             .unwrap()
             .executed
     );
+    server.handle.set_desktop_check(|| false);
+    let denied = client.request(
+        "action.propose",
+        Some(&session),
+        json!({"action":wait_action_value()}),
+    );
+    assert_error_code(&denied, ErrorCode::InjectionSuspended);
+    assert!(!server.handle.resume());
+    server.handle.set_desktop_check(|| true);
+    server.handle.set_expected_vt(Some(2));
+    assert!(server.handle.is_paused().is_some());
+    assert!(server.handle.resume());
     drop(client);
     server.finish();
     fs::remove_dir_all(root).unwrap();

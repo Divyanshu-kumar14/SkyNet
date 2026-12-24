@@ -3,6 +3,7 @@ Description=SkyNet native desktop agent daemon
 Documentation=https://github.com/Divyanshu-kumar14/SkyNet
 PartOf=graphical-session.target
 After=graphical-session.target
+ConditionEnvironment=XDG_SESSION_ID
 ConditionEnvironment=WAYLAND_DISPLAY
 ConditionEnvironment=HYPRLAND_INSTANCE_SIGNATURE
 
@@ -23,8 +24,20 @@ StateDirectory=skynet/daemon-journal
 StateDirectoryMode=0700
 RuntimeDirectory=skynet
 RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
 PrivateTmp=yes
 PrivateDevices=yes
+# Filesystem sockets still reach Wayland and both buses. AF_UNIX alone
+# does not remove routes. Require a separate network namespace as well.
+PrivateNetwork=yes
+Environment=SKYNET_REQUIRE_PRIVATE_NETWORK=1
+IPAddressDeny=any
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
 RestrictAddressFamilies=AF_UNIX
 RestrictNamespaces=yes
 LockPersonality=yes

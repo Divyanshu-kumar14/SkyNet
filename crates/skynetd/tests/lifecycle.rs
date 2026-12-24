@@ -417,6 +417,8 @@ fn stop_service(
     handle: JoinHandle<Result<(), skynetd::service::ServiceError>>,
 ) {
     service.stop();
+    assert!(!service.resume_after_user_review());
+    assert!(service.is_paused().is_some());
     match handle.join() {
         Ok(Ok(())) => {}
         Ok(Err(error)) => panic!("serve failed: {error}"),
@@ -807,10 +809,9 @@ fn watchdog_timeout_pauses_cancels_input_and_explicit_resume_recovers() {
         "session_handle": session_id,
         "payload": {"action": wait_action(0)},
     });
-    let worker = thread::spawn(move || {
-        let mut client = client;
-        client.request_value(&request)
-    });
+    // Watchdog recovery needs a live lease. Dropping this client would
+    // additionally exercise agent disconnect, which requires a rebind.
+    let worker = thread::spawn(move || (client.request_value(&request), client));
     assert_eq!(
         started
             .recv_timeout(Duration::from_secs(2))
@@ -828,7 +829,7 @@ fn watchdog_timeout_pauses_cancels_input_and_explicit_resume_recovers() {
         executor.cancel_all_calls.load(Ordering::SeqCst) >= 1,
         "watchdog must cancel owned input"
     );
-    let response = worker.join().expect("worker");
+    let (response, _live_client) = worker.join().expect("worker");
     assert!(!response.ok);
     assert_eq!(
         response.error.expect("error").code,
@@ -968,6 +969,12 @@ fn agent_disconnect_mid_drag_cancels_execution_and_releases_connection() {
             && service.handle().active_connection_id().is_some()
     });
     assert!(cancelled, "disconnect did not cancel the in-flight drag");
+    assert!(wait_until(1_500, || !service
+        .handle()
+        .has_bound_active_session()
+        && service.latest_observation().is_none()));
+    assert!(wait_until(1_500, || service.is_paused().as_deref()
+        == Some("agent_disconnect")));
     assert!(wait_until(1_500, || {
         read_records(service.journal_dir())
             .expect("records")
@@ -1868,4 +1875,258 @@ fn watchdog_does_not_cancel_pending_confirmation() {
     stop_service(&service, serve_handle);
     let _ = fs::remove_dir_all(&dir);
     let _ = fs::remove_dir_all(&decision_dir);
+}
+
+#[test]
+fn resume_cannot_clear_a_newer_pause() {
+    let target = entity_target();
+    let (capture, _) = FakeCapture::new(target.clone());
+    let (executor, _) = FakeExecutor::new();
+    let (config, dir) = base_config("resume-race", executor, capture, target);
+    let service = DaemonService::start(config).unwrap();
+    let handle = service.handle();
+    handle.pause("stop_requested");
+    let concurrent = handle.clone();
+    handle.set_desktop_check(move || {
+        concurrent.pause("stop_requested");
+        true
+    });
+    assert!(!service.resume_after_user_review());
+    assert_eq!(service.is_paused().as_deref(), Some("stop_requested"));
+    handle.set_desktop_check(|| true);
+    assert!(service.resume_after_user_review());
+    service.stop();
+    assert!(!handle.resume());
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn compositor_eof_is_not_an_idle_stream() {
+    let (writer, reader) = UnixStream::pair().unwrap();
+    let mut events = skynetd::context::EventStream::from_stream(reader).unwrap();
+    assert!(events.read_available().unwrap().is_empty());
+    drop(writer);
+    assert!(events.read_available().is_err());
+}
+
+#[test]
+fn independent_lock_sources_and_vt_invalidate_approval() {
+    use skynetd::service::LogindEvent;
+
+    let target = entity_target();
+    let (capture, _) = FakeCapture::new(target.clone());
+    let (executor, _) = FakeExecutor::new();
+    let (mut config, dir) = base_config("dual-lock", executor.clone(), capture, target);
+    let decision = dir.join("decision.txt");
+    config.server.surface_launcher = actor_launcher(&decision, "none");
+    config.capture_max_fps = 2;
+    let service = DaemonService::start(config).unwrap();
+    service.set_expected_vt(Some(2));
+    let serving = service.clone();
+    let server = thread::spawn(move || serving.serve());
+    let socket = service.server().socket_path().to_path_buf();
+    wait_socket(&socket);
+    let mut client = LifeClient::connect(&socket).unwrap();
+    let id = start_session(&mut client, &service.handle());
+    let seq = wait_for_observation(&service).target.observation_seq;
+    let response = client.request(
+        "action.propose",
+        Some(&id),
+        json!({"action": drag_action(seq)}),
+    );
+    assert_eq!(response.result.unwrap()["decision"], "confirm");
+    service.apply_compositor_event(skynetd::context::HyprlandEvent::parse("lock>>1").unwrap());
+    service.apply_logind_event(LogindEvent::LockChanged(false));
+    fs::write(decision, "approve\n").unwrap();
+    assert!(
+        !service.resume_after_user_review(),
+        "logind cannot unlock Hyprland"
+    );
+    assert!(service.handle().pending_confirmation_view().is_none());
+    for op in ["context.get", "frame.get"] {
+        let blocked = client.request(op, Some(&id), json!({}));
+        assert_eq!(blocked.error.unwrap().code, ErrorCode::InjectionSuspended);
+    }
+    service.apply_logind_event(LogindEvent::LockChanged(true));
+    service.apply_compositor_event(skynetd::context::HyprlandEvent::parse("unlock>>0").unwrap());
+    assert!(
+        !service.resume_after_user_review(),
+        "Hyprland cannot unlock logind"
+    );
+    service.apply_logind_event(LogindEvent::LockChanged(false));
+    for (lost, restored) in [
+        (
+            LogindEvent::SessionActive(false),
+            LogindEvent::SessionActive(true),
+        ),
+        (
+            LogindEvent::ActiveVt(Some(3)),
+            LogindEvent::ActiveVt(Some(2)),
+        ),
+        (
+            LogindEvent::PrepareForSleep(true),
+            LogindEvent::PrepareForSleep(false),
+        ),
+    ] {
+        assert!(service.resume_after_user_review());
+        service.apply_logind_event(lost);
+        let denied = client.request(
+            "action.propose",
+            Some(&id),
+            json!({"action": wait_action(0)}),
+        );
+        assert!(!denied.ok);
+        assert!(!service.resume_after_user_review());
+        service.apply_logind_event(restored);
+        assert!(service.is_paused().is_some());
+    }
+    assert!(service.resume_after_user_review());
+    assert_eq!(executor.call_count(), 0);
+    stop_service(&service, server);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn compositor_reconnect_and_monitor_loss_require_review() {
+    use skynetd::context::{EventStream, HyprlandContext};
+    use std::io::Write;
+    use std::os::unix::net::UnixListener;
+
+    let target = entity_target();
+    let (capture, _) = FakeCapture::new(target.clone());
+    let (executor, _) = FakeExecutor::new();
+    let (config, dir) = base_config("reconnect", executor.clone(), capture, target);
+    let service = DaemonService::start(config).unwrap();
+    let context = HyprlandContext::new(&dir, "mock");
+    let path = context.event_socket_path();
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let (writer, reader) = UnixStream::pair().unwrap();
+    service.watch_compositor(context, EventStream::from_stream(reader).unwrap());
+    drop(writer);
+    assert!(wait_until(1500, || service.is_paused().as_deref()
+        == Some("compositor_disconnected")));
+    assert!(!service.resume_after_user_review());
+    let listener = UnixListener::bind(path).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let mut writer = None;
+    assert!(wait_until(1500, || {
+        writer = listener.accept().ok().map(|pair| pair.0);
+        writer.is_some()
+    }));
+    let mut writer = writer.unwrap();
+    assert!(service.is_paused().is_some());
+    assert!(service.resume_after_user_review());
+    writer.write_all(b"monitorremoved>>HEADLESS-1\n").unwrap();
+    assert!(wait_until(1500, || service.is_paused().as_deref()
+        == Some("monitor_removed")));
+    assert!(service.latest_observation().is_none());
+    assert_eq!(executor.call_count(), 0);
+    service.stop();
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn model_death_during_confirmation_blocks_visual_release() {
+    for replace in [false, true] {
+        check_model_loss(replace);
+    }
+}
+
+fn check_model_loss(replace: bool) {
+    use std::os::unix::net::UnixListener;
+    let target = entity_target();
+    let (capture, _) = FakeCapture::new(target.clone());
+    let (executor, _) = FakeExecutor::new();
+    let (mut config, dir) = base_config("model-loss", executor.clone(), capture, target);
+    let decision = dir.join("decision.txt");
+    let model = dir.join("model.sock");
+    let listener = UnixListener::bind(&model).unwrap();
+    config.server.model_socket = Some(model.clone());
+    config.server.surface_launcher = actor_launcher(&decision, "none");
+    config.capture_max_fps = 2;
+    let service = DaemonService::start(config).unwrap();
+    let serving = service.clone();
+    let server = thread::spawn(move || serving.serve());
+    let socket = service.server().socket_path().to_path_buf();
+    wait_socket(&socket);
+    let mut client = LifeClient::connect(&socket).unwrap();
+    let id = start_session(&mut client, &service.handle());
+    let seq = wait_for_observation(&service).target.observation_seq;
+    let response = client.request(
+        "action.propose",
+        Some(&id),
+        json!({"action": click_action(seq)}),
+    );
+    assert_eq!(response.result.unwrap()["decision"], "confirm");
+    let _replacement = replace.then(|| {
+        let new_path = dir.join("replacement.sock");
+        let new_listener = UnixListener::bind(&new_path).unwrap();
+        fs::rename(new_path, &model).unwrap();
+        new_listener
+    });
+    drop(listener);
+    fs::write(decision, "approve\n").unwrap();
+    assert!(wait_until(1500, || service.is_paused().as_deref()
+        == Some("model_unavailable")));
+    assert_eq!(executor.call_count(), 0);
+    stop_service(&service, server);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn focus_change_without_a_new_frame_blocks_confirmed_pointer() {
+    use skynetd::context::{CompositorState, ContextProvider};
+    struct Focus(AtomicBool);
+    impl ContextProvider for Focus {
+        fn snapshot(&self) -> Result<CompositorState, String> {
+            let address = if self.0.load(Ordering::SeqCst) {
+                "0xdef"
+            } else {
+                "0xabc"
+            };
+            let active = json!({"address":address, "class":"fixture", "mapped":true});
+            CompositorState::from_hyprctl_with_active(
+                &json!([active]).to_string(),
+                "[]",
+                None,
+                Some(&active.to_string()),
+            )
+            .map_err(|e| e.to_string())
+        }
+    }
+    let focus = Arc::new(Focus(AtomicBool::new(false)));
+    let target = entity_target();
+    let (capture, _) = FakeCapture::new(target.clone());
+    let (executor, _) = FakeExecutor::new();
+    let (mut config, dir) = base_config("focus-loss", executor.clone(), capture, target);
+    let decision = dir.join("decision.txt");
+    config.server.context_provider = Some(focus.clone());
+    config.server.surface_launcher = actor_launcher(&decision, "none");
+    config.capture_max_fps = 2;
+    let service = DaemonService::start(config).unwrap();
+    let serving = service.clone();
+    let server = thread::spawn(move || serving.serve());
+    let socket = service.server().socket_path().to_path_buf();
+    wait_socket(&socket);
+    let mut client = LifeClient::connect(&socket).unwrap();
+    let id = start_session(&mut client, &service.handle());
+    let seq = wait_for_observation(&service).target.observation_seq;
+    let response = client.request(
+        "action.propose",
+        Some(&id),
+        json!({"action": click_action(seq)}),
+    );
+    assert_eq!(response.result.unwrap()["decision"], "confirm");
+    focus.0.store(true, Ordering::SeqCst);
+    fs::write(decision, "approve\n").unwrap();
+    assert!(wait_until(1500, || service
+        .handle()
+        .last_confirmation_resolution()
+        .is_some()));
+    let resolution = service.handle().last_confirmation_resolution().unwrap();
+    assert!(!resolution.executed);
+    assert_eq!(service.is_paused().as_deref(), Some("target_invalidated"));
+    assert_eq!(executor.call_count(), 0);
+    stop_service(&service, server);
+    fs::remove_dir_all(dir).unwrap();
 }

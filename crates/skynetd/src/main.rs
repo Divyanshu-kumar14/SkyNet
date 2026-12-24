@@ -205,6 +205,7 @@ fn handle_control_client(mut stream: UnixStream, service: DaemonService) -> bool
             "journal_dir": service.journal_dir(),
             "active_session_id": service.handle().active_session_id(),
             "paused": service.is_paused(),
+            "desktop_actionable": service.handle().desktop_actionable(),
             "stopped": service.is_stopped(),
         }),
         "stop" | "shutdown" => {
@@ -334,7 +335,42 @@ fn resolve_logind_session(conn: &Connection) -> Result<(String, String), String>
     Ok((id, path_str))
 }
 
-fn run_logind_session(service: &DaemonService) -> Result<(), String> {
+fn desktop_actionable(conn: &Connection, id: &str, path: &str, vt: u32) -> bool {
+    let property = |name| get_dbus_property(conn, path, LOGIND_SESSION_IFACE, name).ok();
+    property("User")
+        .and_then(|v| <(u32, OwnedObjectPath)>::try_from(v).ok())
+        .is_some_and(|(uid, _)| uid == effective_uid())
+        && property("Remote").and_then(|v| bool::try_from(v).ok()) == Some(false)
+        && property("Class")
+            .and_then(|v| String::try_from(v).ok())
+            .as_deref()
+            == Some("user")
+        && property("Type")
+            .and_then(|v| String::try_from(v).ok())
+            .as_deref()
+            == Some("wayland")
+        && property("Id")
+            .and_then(|v| String::try_from(v).ok())
+            .as_deref()
+            == Some(id)
+        && property("VTNr").and_then(|v| u32::try_from(v).ok()) == Some(vt)
+        && property("Active").and_then(|v| bool::try_from(v).ok()) == Some(true)
+        && property("LockedHint").and_then(|v| bool::try_from(v).ok()) == Some(false)
+        && get_dbus_property(
+            conn,
+            LOGIND_MANAGER_PATH,
+            LOGIND_MANAGER_IFACE,
+            "PreparingForSleep",
+        )
+        .ok()
+        .and_then(|v| bool::try_from(v).ok())
+            == Some(false)
+}
+
+fn run_logind_session(
+    service: &DaemonService,
+    pinned: &mut Option<(String, String, u32)>,
+) -> Result<(), String> {
     let conn = Connection::system().map_err(|error| format!("logind system bus: {error}"))?;
     let (session_id, session_path) = resolve_logind_session(&conn)?;
     let seat_path = get_dbus_property(&conn, &session_path, LOGIND_SESSION_IFACE, "Seat")
@@ -343,8 +379,14 @@ fn run_logind_session(service: &DaemonService) -> Result<(), String> {
         .map(|(_, path)| path.to_string());
     let vtnr = get_dbus_property(&conn, &session_path, LOGIND_SESSION_IFACE, "VTNr")
         .ok()
-        .and_then(|value| u32::try_from(value).ok());
-    service.set_expected_vt(vtnr);
+        .and_then(|value| u32::try_from(value).ok())
+        .filter(|vt| *vt != 0)
+        .ok_or("missing logind VT")?;
+    let identity = (session_id.clone(), session_path.clone(), vtnr);
+    if pinned.get_or_insert_with(|| identity.clone()) != &identity {
+        return Err("logind session or VT changed".into());
+    }
+    service.set_expected_vt(Some(vtnr));
 
     // Subscribe before reading initial state so no transition slips between read and watch.
     let rule = MatchRule::builder()
@@ -362,7 +404,6 @@ fn run_logind_session(service: &DaemonService) -> Result<(), String> {
         "LockedHint",
     )?)
     .map_err(|error| format!("logind LockedHint: {error}"))?;
-    service.apply_logind_event(LogindEvent::LockChanged(initial_locked));
 
     let initial_active = bool::try_from(get_dbus_property(
         &conn,
@@ -371,9 +412,20 @@ fn run_logind_session(service: &DaemonService) -> Result<(), String> {
         "Active",
     )?)
     .map_err(|error| format!("logind Active: {error}"))?;
-    if !initial_active {
-        service.apply_logind_event(LogindEvent::SessionActive(false));
-    }
+    let sleeping = bool::try_from(get_dbus_property(
+        &conn,
+        LOGIND_MANAGER_PATH,
+        LOGIND_MANAGER_IFACE,
+        "PreparingForSleep",
+    )?)
+    .map_err(|error| format!("logind PreparingForSleep: {error}"))?;
+    let probe_conn = conn.clone();
+    service.apply_logind_event(LogindEvent::PrepareForSleep(sleeping));
+    service.apply_logind_event(LogindEvent::SessionActive(initial_active));
+    service.apply_logind_event(LogindEvent::LockChanged(initial_locked));
+    service.handle().set_desktop_check(move || {
+        desktop_actionable(&probe_conn, &identity.0, &identity.1, identity.2)
+    });
 
     for message in iterator {
         if service.is_stopped() {
@@ -385,6 +437,15 @@ fn run_logind_session(service: &DaemonService) -> Result<(), String> {
         let iface = header.interface().map(|i| i.as_str()).unwrap_or("");
         let member = header.member().map(|m| m.as_str()).unwrap_or("");
         match (iface, member) {
+            (LOGIND_MANAGER_IFACE, "SessionRemoved") => {
+                let (removed, _): (String, OwnedObjectPath) = message
+                    .body()
+                    .deserialize()
+                    .map_err(|e| format!("invalid SessionRemoved: {e}"))?;
+                if removed == session_id {
+                    return Err("logind session removed".into());
+                }
+            }
             (LOGIND_MANAGER_IFACE, "PrepareForSleep") => {
                 if let Ok(starting) = message.body().deserialize::<bool>() {
                     service.apply_logind_event(LogindEvent::PrepareForSleep(starting));
@@ -397,12 +458,23 @@ fn run_logind_session(service: &DaemonService) -> Result<(), String> {
                 service.apply_logind_event(LogindEvent::LockChanged(false));
             }
             (DBUS_PROPS_IFACE, "PropertiesChanged") => {
-                if let Ok((changed_iface, changed, _invalidated)) =
+                if let Ok((changed_iface, changed, invalidated)) =
                     message
                         .body()
                         .deserialize::<(String, HashMap<String, OwnedValue>, Vec<String>)>()
                 {
                     if path == session_path && changed_iface == LOGIND_SESSION_IFACE {
+                        if invalidated.iter().any(|key| {
+                            matches!(key.as_str(), "LockedHint" | "Active" | "VTNr" | "Id")
+                        }) || changed.contains_key("Id")
+                        {
+                            return Err("logind session invalidated".into());
+                        }
+                        if let Some(value) = changed.get("VTNr") {
+                            service.apply_logind_event(LogindEvent::ActiveVt(
+                                u32::try_from(value.clone()).ok(),
+                            ));
+                        }
                         if let Some(value) = changed.get("LockedHint")
                             && let Ok(locked) = bool::try_from(value.clone())
                         {
@@ -433,11 +505,13 @@ fn run_logind_session(service: &DaemonService) -> Result<(), String> {
 
 fn spawn_logind_monitor(service: DaemonService) {
     thread::spawn(move || {
+        let mut pinned = None;
         while !service.is_stopped() {
-            if let Err(reason) = run_logind_session(&service) {
+            if let Err(reason) = run_logind_session(&service, &mut pinned) {
                 if service.is_stopped() {
                     return;
                 }
+                service.handle().set_desktop_check(|| false);
                 service.apply_logind_event(LogindEvent::Unavailable(reason));
                 thread::sleep(Duration::from_millis(500));
             }
@@ -455,7 +529,7 @@ fn usage() -> String {
     "usage:\n  skynetd [serve] [--socket PATH] [--control-socket PATH] [--journal-dir PATH] \
      [--stop-socket PATH] [--mode strict|balanced|permissive] \
      [--target-window ADDRESS | --target-monitor NAME] \
-     [--watchdog-timeout-ms MS] [--ready-file PATH]\n\
+     [--watchdog-timeout-ms MS] [--ready-file PATH] [--disable-logind]\n\
   skynetd authorize-start [--control-socket PATH]\n\
   skynetd authorize-end SESSION_ID [--control-socket PATH]\n\
   skynetd authorize-rebind SESSION_ID [--control-socket PATH]\n\
@@ -549,6 +623,7 @@ struct ServeOptions {
     ready_file: Option<PathBuf>,
     allowed_commands: Vec<(String, PathBuf)>,
     allowed_executables: Vec<String>,
+    disable_logind: bool,
 }
 
 fn parse_serve_options(args: &[String]) -> Result<ServeOptions, String> {
@@ -563,6 +638,7 @@ fn parse_serve_options(args: &[String]) -> Result<ServeOptions, String> {
     let mut ready_file: Option<PathBuf> = None;
     let mut allowed_commands: Vec<(String, PathBuf)> = Vec::new();
     let mut allowed_executables: Vec<String> = Vec::new();
+    let mut disable_logind = false;
     let mut index = 0;
     if args.first().is_some_and(|arg| arg == "serve") {
         index = 1;
@@ -647,6 +723,11 @@ fn parse_serve_options(args: &[String]) -> Result<ServeOptions, String> {
                 allowed_executables.push(raw);
                 index += 1;
             }
+            "--disable-logind" => {
+                // Explicit opt-out for isolated test sessions without the system bus.
+                // Production units must never pass this flag.
+                disable_logind = true;
+            }
             "-h" | "--help" => return Err(String::new()),
             other => return Err(format!("unknown argument {other:?}")),
         }
@@ -678,6 +759,7 @@ fn parse_serve_options(args: &[String]) -> Result<ServeOptions, String> {
         ready_file,
         allowed_commands,
         allowed_executables,
+        disable_logind,
     })
 }
 
@@ -730,6 +812,28 @@ fn resolve_target(options: &ServeOptions, context: &HyprlandContext) -> Result<T
 fn run_serve(options: ServeOptions) -> Result<(), String> {
     install_panic_flag();
     install_signal_handlers()?;
+    if options.disable_logind {
+        let mapping = fs::read_to_string("/proc/self/uid_map").map_err(|e| e.to_string())?;
+        let fields: Vec<_> = mapping.split_whitespace().collect();
+        if effective_uid() != 1001
+            || !matches!(fields.as_slice(), ["1001", _, "1"])
+            || std::env::var_os("SKYNET_SESSION_MARKER").is_none()
+        {
+            return Err("--disable-logind requires an isolated test session".into());
+        }
+    }
+    if std::env::var_os("SKYNET_REQUIRE_PRIVATE_NETWORK").is_some() {
+        let devices = fs::read_to_string("/proc/self/net/dev")
+            .map_err(|e| format!("cannot verify private network: {e}"))?;
+        if !devices
+            .lines()
+            .skip(2)
+            .map(|line| line.split_once(':').map(|(name, _)| name.trim()))
+            .eq([Some("lo")])
+        {
+            return Err("skynetd.service requires a loopback-only network namespace".into());
+        }
+    }
     let network_policy = skynetd::policy::network::NetworkPolicy::from_env()
         .map_err(|error| format!("network policy configuration: {error}"))?;
     skynetd::policy::network::NetworkPolicy::boundary_for(
@@ -741,6 +845,10 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
         .and_then(|capabilities| capabilities.require_native_input())
         .map_err(|error| format!("native input capability gate failed: {error}"))?;
     let context = HyprlandContext::from_env().map_err(|error| error.to_string())?;
+    let events = context
+        .subscribe()
+        .map_err(|e| format!("Hyprland session events: {e}"))?;
+    let monitor_context = context.clone();
     let target = resolve_target(&options, &context)?;
     let capture = WaylandServiceCapture::connect(context.clone())
         .map_err(|error| format!("native capture unavailable: {error}"))?;
@@ -761,6 +869,10 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
     }
     let mut config = ServiceConfig::new(&options.socket);
     config.server.mode = options.mode;
+    if !options.disable_logind {
+        config.server.desktop_check = Some(Arc::new(|| false));
+        config.server.model_socket = Some(runtime_dir()?.join(DAEMON_DIR_NAME).join("llama.sock"));
+    }
     config.server.context_provider = Some(Arc::new(context.clone()));
     config.server.atspi_provider = Some(Arc::new(AtspiProvider::with_cache_ttl(
         Box::new(ZbusAtspiClient::new()),
@@ -780,6 +892,7 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
     }));
     config.target_resolver = Some(resolver);
     let service = DaemonService::start(config).map_err(|error| error.to_string())?;
+    service.watch_compositor(monitor_context, events);
     let control_listener = bind_control_listener(&options.control_socket)?;
     let control_thread = spawn_control_thread(
         control_listener,
@@ -788,7 +901,9 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
     );
 
     spawn_signal_monitor(service.clone());
-    spawn_logind_monitor(service.clone());
+    if !options.disable_logind {
+        spawn_logind_monitor(service.clone());
+    }
 
     if let Some(ready_file) = &options.ready_file {
         write_ready_file(
