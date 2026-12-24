@@ -45,3 +45,82 @@ Verified with `systemd-analyze verify` (`tests/security/test_lock_crash.py`):
 2. **VM/root-only Task 15 lanes** (outbound `tcpdump` egress capture, syscall frame-file audit, 50-trial forced-kill stress test, encrypted swap / core-dump audit) are **not** run by `./scripts/test-security`.
 3. **Interactive confirmation surface** end-to-end test inside `scripts/test-session` (using the real GTK4 layer-shell binary rather than `input_actor.py`) remains open.
 4. **Same-UID threat boundary:** A compromised process running as the same user can still request Wayland virtual input protocols directly; `skynetd` narrows model output damage, not same-UID local malware.
+
+## Task 16 verification
+
+**Diagnostic entry point.** Task 16 uses `skynet doctor` for the original
+`scripts/doctor` reference. The `pyproject.toml` entry point invokes
+`skynet_agent.cli`, whose doctor subcommand calls `run_doctor` in
+`agent/skynet_agent/doctor.py`. No separate wrapper is needed.
+
+### Nested target and disconnect checks
+
+**Reproduction prerequisites.** These results came from a working tree with
+additional Task 16 changes. The test commit excludes the daemon's isolated
+`--disable-logind` option, session event and disconnect handling, and
+`scripts/test-lifecycle` helpers including `wait_fresh_observation`,
+`propose_confirmation` and `wait_confirmation_layer`. A clean checkout of
+that commit cannot reproduce these results. Use the matching daemon and
+lifecycle harness together before running the commands below.
+
+These checks use the existing lifecycle harness inside disposable Hyprland.
+They run the native daemon with `--disable-logind`, which also disables the
+daemon's model socket check. All input comes from independent test clients
+or the nested daemon. The tests never request a transition on the host seat.
+
+| Command | Final exit | Observation |
+| --- | ---: | --- |
+| `./scripts/test-session --timeout 120 -- ./scripts/test-session-stale-target` | 0 | Each disruption cancelled the pending click. A late approval file and a repeat proposal failed to release it. |
+| `./scripts/test-session --timeout 120 -- ./scripts/test-session-stale-target --gtk` | 0 twice | Verified the mapped GTK layer belonged to `skynet-overlay`. It disappeared on each disruption. |
+| `./scripts/test-session --timeout 120 -- ./scripts/test-session-stale-target --disconnect` | 0 | Closed the protocol client after a real press during a five-second drag. Observed `agent_disconnect` and an unsuccessful `injection_suspended` action result. Independent click and lowercase typing succeeded while the daemon remained paused. |
+
+Two GTK fixtures with identical titles each registered one control click.
+While confirmation was pending, the harness changed focus to the other
+window, removed the focused HEADLESS output, then closed the target, each
+with a new proposal. In both confirmation modes, the journal recorded the
+corresponding pause reason and no dispatch. Both canvas counts stayed at one.
+Context, frame and action requests returned `injection_suspended`. After the
+first two disruptions, restoring focus left the daemon paused. Explicit
+resume yielded a newer observation. The window closure case ended paused.
+
+Earlier exit 1 runs exposed outer sandbox restrictions, fixture layout and
+click calibration failures, and a stale proposal before the GTK closure test.
+The fixtures now use separate nested workspaces and an interior canvas point.
+Proposals wait for a new observation. No rejected proposal counts as a test
+of an outstanding confirmation. The counters measure canvas presses only.
+The disconnect uses a protocol client, and the GTK check measures dismissal.
+Physical input, live greeter counters and loss of the packaged agent during
+dispatch remain **UNVERIFIED**.
+
+### Disposable VM runbook
+
+**UNVERIFIED on a clean install.** Run only on a disposable test machine.
+
+Start from a clean Arch snapshot with the pinned Hyprland build, a working
+graphical seat, render node, model GPU and separate console. Use disposable
+accounts and synthetic data. Install the package with its matching runtime.
+Record `skynet doctor --json` and `skynet doctor --report` before configuring
+the model and starting services. Record any initial socket warnings, apply
+the reported fixes and repeat both commands with the services running.
+Require exit 0 and verify that the report redacts sensitive data.
+
+### Live crash and lock checks
+
+**UNVERIFIED.** Use the disposable graphical seat above. Record the guest
+build, compositor version, event timestamps and confirmation IDs with the
+counters. A nested run cannot verify event ordering at a greeter.
+
+Use two disposable graphical logins, a synthetic greeter with an input
+counter and two counting windows. Calibrate each counter first. In separate
+runs, lock, switch VT to the second login, suspend and wake, or log out
+during a drag and again while awaiting approval. Verify cancellation within
+one action and zero additional events at the greeter or second window.
+Check that returning to the session never replays the original input.
+
+Physical unplug requires a dedicated disposable machine with two physical
+displays and a separate control console. Identify the target connector
+with `hyprctl -j monitors`. Put the target on that display and the second
+counting window on the other. Disconnect only the target display during
+a pending approval and repeat during a drag. Verify connector loss,
+pause, cancelled input and unchanged second-window counters. Reconnect
+the display and verify that pending input stays cancelled.

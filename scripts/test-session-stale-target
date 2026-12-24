@@ -1,0 +1,213 @@
+#!/usr/bin/python3
+"""Task 16. Run only via scripts/test-session, with nested fixture windows."""
+
+import argparse
+import os
+import runpy
+from contextlib import ExitStack
+from pathlib import Path
+from types import SimpleNamespace
+
+life = SimpleNamespace(**runpy.run_path(str(Path(__file__).with_name("test-lifecycle"))))
+
+
+def fixture(stack, base):
+    base.mkdir(mode=0o700)
+    process, _, state, _ = life.spawn_fixture(life.binary("fixture-gui"), base)
+    stack.callback(life.stop_process, process)
+
+    # Both windows deliberately have identical titles and classes.
+    def mapped_address():
+        return next(
+            (
+                w["address"]
+                for w in life.hyprctl_json("clients")
+                if w["pid"] == process.pid and w["mapped"]
+            ),
+            None,
+        )
+
+    return process, state, life.wait_for(mapped_address, 4, "fixture PID")
+
+
+def calibrate(state, address):
+    life.focus_window(address)
+    observation = life.settle_capture(life.binary("skynet-capture"), address)
+    bounds = life.read_state(state)["bounds"]["canvas"]
+    # The fixture records bounds once. Stay inside the canvas after output migration.
+    life.click_widget(life.binary("skynet-input"), observation, bounds, 160, 90)
+    life.wait_state(state, lambda s: s["canvas"]["click_count"] == 1, 4, "control click")
+
+
+def fresh_target(client, session, address):
+    # Submit just after a new frame arrives. A nearly expired observation can
+    # be superseded during the daemon's focus check, before the test begins.
+    previous = life.wait_daemon_observation(client, session, address)
+    seq = life.wait_fresh_observation(client, session, address, previous)
+    return {"address": address, "observation_seq": seq}
+
+
+def disconnect_drag(client, session, address, state, journal, decision, paused):
+    observation = life.settle_capture(life.binary("skynet-capture"), address)
+    bounds = life.read_state(state)["bounds"]
+    x, y = life.normalized_for_widget(observation, bounds["canvas"], 160, 90)
+    drag = life.proposed_action(
+        action_id="disconnect-drag",
+        target=fresh_target(client, session, address),
+        payload={
+            "action": "drag",
+            "from": {"x": x, "y": y},
+            "to": {"x": x + 0.05, "y": y + 0.03},
+            "duration_ms": 5000,
+        },
+    )
+    life.wait_confirm_and_approve(
+        client=client, session_id=session, decision_file=decision, action=drag
+    )
+    life.wait_held_drag_press(state, 1, "disconnect")
+    client.close()
+    assert life.wait_for(paused, 1.5, "disconnect pause") == "agent_disconnect"
+
+    def outcome():
+        return next(
+            (
+                r["data"]
+                for r in life.read_journal(journal)
+                if r["kind"] == "action.result" and r["data"]["action_id"] == drag["id"]
+            ),
+            None,
+        )
+
+    result = life.wait_for(outcome, 1.5, "cancelled drag")
+    assert result["ok"] is False and result["error_code"] == "injection_suspended", result
+    life.verify_no_stuck_input(
+        label="disconnect",
+        input_bin=life.binary("skynet-input"),
+        observation=observation,
+        state_file=state,
+        bounds=bounds,
+    )
+    assert paused() == "agent_disconnect"
+    print("agent_disconnect: held drag cancelled, independent click and typing passed")
+
+
+def check(stack, disconnect, gtk):
+    if not __debug__:
+        raise SystemExit("The Task 16 checks require Python assertions")
+    if not hasattr(life, "wait_fresh_observation"):
+        raise SystemExit(
+            "Missing Task 16 lifecycle helpers and matching isolated daemon. "
+            "See docs/security.md#nested-target-and-disconnect-checks"
+        )
+    life.run_preflight()
+    base = life.check_session()
+    life.setup_monitors()
+    target, first, address = fixture(stack, base / "target")
+    if not disconnect:
+        life.hyprctl("eval", "hl.dispatch(hl.dsp.focus({ workspace = 4 }))")
+        other, second, alternate = fixture(stack, base / "alternate")
+        calibrate(second, alternate)
+    calibrate(first, address)
+
+    runtime = Path(os.environ["XDG_RUNTIME_DIR"])
+    daemon = life.binary("skynetd")
+    socket = runtime / "skynet/daemon.sock"
+    control = runtime / "skynet/control.sock"
+    if not gtk:
+        wrapper, decision = life.make_surface_wrapper(base)
+        env = life.daemon_env(wrapper=wrapper, decision_file=decision)
+    else:
+        overlay = life.binary("skynet-overlay")
+        env = dict(os.environ, SKYNET_CONFIRMATION_SURFACE=str(overlay))
+    process, ready = life.start_daemon(
+        skynetd_bin=daemon,
+        env=env,
+        target_address=address,
+        socket_path=socket,
+        control_socket=control,
+        ready_file=runtime / "ready.json",
+        extra_args=("--watchdog-timeout-ms", "30000"),
+    )
+    stack.callback(life.stop_process, process)
+    journal = Path(ready["journal_dir"])
+    client, session, _ = life.begin_session(
+        skynetd_bin=daemon, socket_path=socket, control_socket=control, address=address
+    )
+    stack.callback(client.close)
+
+    def paused():
+        return life.control(daemon, control, "status")["paused"]
+
+    if disconnect:
+        return disconnect_drag(client, session, address, first, journal, decision, paused)
+
+    def remove_output():
+        output = next(m for m in life.hyprctl_json("monitors") if m["focused"])
+        name = output["name"]
+        assert name in life.MONITOR_SPECS
+        active = life.hyprctl_json("activewindow")
+        assert active["address"] == address and active["monitor"] == output["id"]
+        life.hyprctl("output", "remove", name)
+        life.wait_for(
+            lambda: all(m["name"] != name for m in life.hyprctl_json("monitors")),
+            3,
+            "nested output removal",
+        )
+
+    for reason, disrupt in [
+        ("focus_changed", lambda: life.focus_window(alternate)),
+        ("monitor_removed", remove_output),
+        ("window_closed", lambda: life.stop_process(target)),
+    ]:
+        observation = life.settle_capture(life.binary("skynet-capture"), address)
+        bounds = life.read_state(first)["bounds"]["canvas"]
+        x, y = life.normalized_for_widget(observation, bounds, 160, 90)
+        action = life.proposed_action(
+            action_id=reason,
+            target=fresh_target(client, session, address),
+            payload={"action": "click", "x": x, "y": y, "button": "left", "count": 1},
+        )
+        confirmation = life.propose_confirmation(client=client, session_id=session, action=action)
+        if gtk:
+            life.wait_confirmation_layer(overlay)
+        disrupt()
+        actual = life.wait_for(paused, 3, reason)
+        assert actual == reason, (actual, reason)
+        if gtk:
+            life.wait_confirmation_layer_gone()
+        else:
+            decision.write_text("approve\n", encoding="utf-8")
+        result = life.wait_journal_confirmation(
+            journal, confirmation, approved=False, error=f"paused:{reason}"
+        )
+        assert result["executed"] is False, result
+        for op in ("context.get", "frame.get", "action.propose"):
+            response = client.request(
+                op, session, {"action": action} if op == "action.propose" else {}
+            )
+            assert response["error"]["code"] == "injection_suspended", response
+        if reason != "window_closed":
+            life.focus_window(address)
+            assert paused() == reason
+            resumed = life.control(daemon, control, "resume")
+            assert resumed["resumed"]
+            seq = action["target"]["observation_seq"]
+            assert life.wait_daemon_observation(client, session, address) > seq
+        else:
+            assert target.poll() is not None and paused() == reason
+        if not gtk:
+            decision.unlink()
+        assert other.poll() is None
+        assert [life.read_state(p)["canvas"]["click_count"] for p in (first, second)] == [1, 1]
+        assert not any(r["kind"] == "action.dispatch" for r in life.read_journal(journal))
+        print(f"{reason}: approval cancelled, no dispatch, canvas counts 1/1", flush=True)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--disconnect", action="store_true", help="disconnect mid-drag")
+    mode.add_argument("--gtk", action="store_true", help="verify GTK confirmation dismissal")
+    args = parser.parse_args()
+    with ExitStack() as stack:
+        check(stack, args.disconnect, args.gtk)
