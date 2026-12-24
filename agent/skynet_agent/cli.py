@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import signal
 import sys
 import threading
@@ -18,6 +19,7 @@ from typing import Any, NoReturn
 
 from skynet_agent import __version__
 from skynet_agent.doctor import run_doctor
+from skynet_agent.models.runtime import network_namespace_isolated
 from skynet_agent.service import (
     DEFAULT_REQUEST_TIMEOUT_S,
     AgentService,
@@ -182,8 +184,7 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
 def _require_local_network() -> None:
     # /proc/net is relative to this process's network namespace. The unit
     # permits AF_UNIX and loopback but excludes AF_NETLINK.
-    interfaces = Path("/proc/self/net/dev").read_text().splitlines()[2:]
-    if {line.split(":", 1)[0].strip() for line in interfaces} != {"lo"}:
+    if not network_namespace_isolated():
         raise RuntimeError("local agent requires a loopback-only network namespace")
 
 
@@ -193,6 +194,9 @@ def _cmd_serve(args: argparse.Namespace) -> int:
     except (OSError, RuntimeError) as exc:
         print(f"skynet serve refused to start: {exc}", file=sys.stderr)
         return 2
+    for key in tuple(os.environ):
+        if key.lower() in {"http_proxy", "https_proxy", "all_proxy"}:
+            del os.environ[key]
     service = AgentService(
         agent_socket=Path(args.agent_socket) if args.agent_socket else None,
         daemon_socket=Path(args.daemon_socket) if args.daemon_socket else None,

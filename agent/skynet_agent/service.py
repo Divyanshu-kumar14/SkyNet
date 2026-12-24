@@ -555,6 +555,9 @@ class AgentService:
             session = self._session
             session_id = self._session_id
             stopped = self._stopped_flag.is_set()
+            running = self._listener is not None and not self._shutdown_event.is_set()
+            connections = sum(worker.is_alive() for worker in self._workers)
+            daemon = self._daemon
         default_state = "paused" if stopped else "idle"
         state = session.state if session is not None else default_state
         blocked = self._audit.is_blocked
@@ -563,6 +566,17 @@ class AgentService:
             "ok": True,
             "result": {
                 "state": "paused" if blocked and state != "stopped" else state,
+                "running": running,
+                "healthy": running
+                and not blocked
+                and not stopped
+                and state not in {"paused", "stopped"},
+                "active_connections": connections,
+                "sealed_frames_received": (
+                    daemon.sealed_frames_received if isinstance(daemon, SocketDaemonPeer) else 0
+                ),
+                "journal_dir": str(self._audit.journal_dir),
+                "state_dir": str(self._audit.path.parent),
                 "in_doubt": blocked,
                 "stopped": stopped,
                 "session_id": session_id,

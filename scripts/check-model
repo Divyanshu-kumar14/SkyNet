@@ -26,6 +26,7 @@ from skynet_agent.models.base import (  # noqa: E402
     default_socket_path,
     load_lock_document,
     load_model_manifest,
+    resolve_models_lock,
     verify_model_files,
 )
 from skynet_agent.models.runtime import (  # noqa: E402
@@ -250,7 +251,7 @@ def run_self_test() -> dict[str, Any]:
                 encoding="utf-8",
             )
             args = argparse.Namespace(
-                manifest=str(lock_path),
+                manifest=lock_path,
                 model="primary",
                 models_dir=str(directory),
                 llama_server=str(directory / "missing-llama-server"),
@@ -302,7 +303,7 @@ def _validate_all_manifests(manifest_path: Path) -> list[str]:
 
 
 def run_checks(args: argparse.Namespace) -> dict[str, Any]:
-    manifest_path = Path(args.manifest)
+    manifest_path = args.manifest or resolve_models_lock()
     model_id = args.model or default_model_id(manifest_path)
     manifest = load_model_manifest(manifest_path, model_id)
     models_dir = Path(args.models_dir) if args.models_dir else default_models_dir()
@@ -334,7 +335,8 @@ def run_checks(args: argparse.Namespace) -> dict[str, Any]:
         return {"files": [str(paths.weights), str(paths.mmproj)]}
 
     record("artifacts", check_artifacts)
-    record("gpu", lambda: probe_gpu().__dict__)
+    if not failed:
+        record("gpu", lambda: probe_gpu().__dict__)
     binary = _find_llama_server(args.llama_server)
     if binary is None:
         failed += 1
@@ -354,7 +356,7 @@ def run_checks(args: argparse.Namespace) -> dict[str, Any]:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--manifest", default=str(ROOT / "config" / "models.lock"))
+    parser.add_argument("--manifest", type=Path)
     parser.add_argument("--model", default=None)
     parser.add_argument("--models-dir", default=None)
     parser.add_argument("--llama-server", default=None)
@@ -364,6 +366,9 @@ def main() -> int:
         "--serve", nargs=argparse.REMAINDER, help="validate and exec the pinned UDS server"
     )
     args = parser.parse_args()
+    for key in tuple(os.environ):
+        if key.lower() in {"http_proxy", "https_proxy", "all_proxy"}:
+            del os.environ[key]
     try:
         if args.self_test:
             report = run_self_test()
@@ -390,7 +395,7 @@ def main() -> int:
         if command != args.serve:
             parser.error("service invocation does not match the verified model and socket")
         os.execv(command[0], command)
-    except ModelError as exc:
+    except (ModelError, OSError, RuntimeError) as exc:
         print(json.dumps({"ok": False, "error": str(exc)}), file=sys.stderr)
         return 1
 

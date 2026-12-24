@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import fcntl
 import os
 import socket
 import threading
@@ -19,6 +20,10 @@ from skynet_agent.protocol import ProtocolError, parse_response
 from skynet_agent.router import Router
 from skynet_agent.transport import JsonlConnection, verify_same_uid
 from skynet_agent.verify import Expect
+
+# Linux UAPI (linux/fcntl.h). Some standalone CPython builds omit these names.
+_GET_SEALS = getattr(fcntl, "F_GET_SEALS", 1034)
+_REQUIRED_SEALS = 0x01 | 0x02 | 0x04 | 0x08  # SEAL, SHRINK, GROW, WRITE
 
 SessionState = Literal[
     "idle",
@@ -62,6 +67,7 @@ class SocketDaemonPeer:
         self._conn: JsonlConnection | None = None
         self._session_id: str | None = None
         self._seq = 0
+        self.sealed_frames_received = 0
 
     @property
     def session_id(self) -> str | None:
@@ -283,6 +289,8 @@ class SocketDaemonPeer:
                 raw_target = raw_target_value
                 seq_for_release = seq
                 lease_for_release = lease_value
+                if fcntl.fcntl(fd, _GET_SEALS) & _REQUIRED_SEALS != _REQUIRED_SEALS:
+                    raise ProtocolError("unsupported_descriptor", "missing mandatory frame seals")
                 offset = 0
                 while len(chunks) < byte_len:
                     chunk = os.pread(fd, byte_len - len(chunks), offset)
@@ -301,16 +309,19 @@ class SocketDaemonPeer:
                 os.close(fd)
             if seq_for_release is not None and lease_for_release is not None:
                 try:
-                    self._request_locked(
+                    released = self._request_locked(
                         "frame.release",
                         self._session_id,
                         {"seq": seq_for_release, "lease": lease_for_release},
                     )
+                    if released.get("released") is not True:
+                        raise ProtocolError("transport_error", "frame lease was not released")
                 except Exception:
                     if frame_error is None:
                         raise
             if frame_error is not None:
                 raise frame_error
+            self.sealed_frames_received += 1
             return {
                 "image": bytes(chunks),
                 "width": width,

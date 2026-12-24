@@ -17,19 +17,24 @@ from urllib.parse import urlsplit
 
 import yaml
 
+from skynet_agent.audit import resolve_audit_path, resolve_journal_dir
 from skynet_agent.models.base import (
     ModelError,
     ModelManifestError,
     default_model_id,
     load_model_manifest,
+    resolve_models_lock,
 )
 from skynet_agent.models.llama import VLMClient
+from skynet_agent.protocol import ProtocolError
 from skynet_agent.service import (
     AGENT_SOCKET_FILE,
     CONTROL_SOCKET_FILE,
     DAEMON_SOCKET_FILE,
     STOP_SOCKET_FILE,
+    send_agent_request,
 )
+from skynet_agent.transport import verify_same_uid
 
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 _PROXY_ENV_KEYS = (
@@ -262,10 +267,10 @@ def _resolve_models_lock_path() -> tuple[Path | None, bool]:
     explicit = os.environ.get("SKYNET_MODELS_LOCK", "").strip()
     if explicit:
         return Path(explicit), True
-    candidate = Path(__file__).resolve().parents[2] / "config" / "models.lock"
-    if candidate.exists():
-        return candidate, True
-    return None, False
+    try:
+        return resolve_models_lock(), True
+    except FileNotFoundError:
+        return None, False
 
 
 def _validate_models_lock(lock_path: Path) -> tuple[str | None, str | None]:
@@ -545,6 +550,10 @@ def _build_redaction_replacements() -> list[tuple[str, str]]:
     runtime_dir = os.environ.get("XDG_RUNTIME_DIR", "").strip()
     home_dir = os.environ.get("HOME", "").strip() or str(Path.home())
     repo_root = str(Path(__file__).resolve().parents[2])
+    for key in ("XDG_STATE_HOME", "XDG_CONFIG_HOME", "STATE_DIRECTORY"):
+        for directory in os.environ.get(key, "").split(":"):
+            if directory.rstrip("/"):
+                pairs.append((directory.rstrip("/"), "<state>" if "STATE" in key else "<config>"))
     if runtime_dir:
         pairs.append((runtime_dir.rstrip("/"), "<runtime>"))
     if repo_root:
@@ -563,6 +572,145 @@ def _build_redaction_replacements() -> list[tuple[str, str]]:
         pairs.append((hostname, "<host>"))
     pairs.sort(key=lambda item: len(item[0]), reverse=True)
     return pairs
+
+
+_LOCAL_SOCKETS = {
+    "skynetd.service": (DAEMON_SOCKET_FILE, CONTROL_SOCKET_FILE),
+    "skynet-agent-local.service": (AGENT_SOCKET_FILE,),
+    "llama-server.service": ("llama.sock",),
+}
+_BROKER = "skynet-cloud-broker.service"
+_UNIT_PROPERTIES = (
+    "LoadState,ActiveState,SubState,MainPID,FragmentPath,DropInPaths,NeedDaemonReload,"
+    "UnitFileState,InvocationID,NRestarts,PrivateNetwork,NoNewPrivileges,ProtectSystem,"
+    "ProtectHome,RestrictAddressFamilies,IPAddressDeny,IPAddressAllow,NetworkNamespacePath,"
+    "StateDirectory,RuntimeDirectory"
+)
+
+
+def _unit_snapshot(unit: str) -> dict[str, str]:
+    rc, raw, _ = _run_short(
+        ["systemctl", "--user", "show", "--all", unit, f"--property={_UNIT_PROPERTIES}"]
+    )
+    if rc:
+        raise ValueError("cannot inspect service")
+    allowed = _UNIT_PROPERTIES.split(",")
+    return {
+        key: value
+        for line in raw.splitlines()
+        for key, sep, value in [line.partition("=")]
+        if sep and key in allowed
+    }
+
+
+def _installed_fragment(unit: str, fields: dict[str, str]) -> bool:
+    config = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
+    fragment = Path(fields.get("FragmentPath", ""))
+    return (
+        fields.get("LoadState") == "loaded"
+        and fields.get("NeedDaemonReload") == "no"
+        and fields.get("DropInPaths") == ""
+        and fragment in (Path("/usr/lib/systemd/user") / unit, config / "systemd/user" / unit)
+        and fragment.is_file()
+        and fragment.resolve() == fragment
+        and fragment.stat().st_uid in {0, os.getuid()}
+        and not fragment.stat().st_mode & 0o022
+    )
+
+
+def _check_installation(*, strict: bool) -> dict[str, Any]:
+    """Report installed fragments without dumping service arguments or environment."""
+    state = resolve_audit_path().parent
+    journal = resolve_journal_dir()
+    issues: list[str] = []
+    units: dict[str, dict[str, str]] = {}
+    binaries = [
+        Path("/usr/bin") / name
+        for name in ("skynetd", "skynet", "skynet-probe", "skynet-overlay", "skynet-cloud-broker")
+    ]
+    binaries.extend(
+        Path.home() / ".local/bin" / name for name in ("skynet-model-check", "llama-server")
+    )
+    missing = [path.name for path in binaries if not path.is_file() or not os.access(path, os.X_OK)]
+    if missing:
+        issues.append("missing installed executables")
+    for unit in (*_LOCAL_SOCKETS, _BROKER):
+        try:
+            fields = _unit_snapshot(unit)
+            units[unit] = fields
+            if not _installed_fragment(unit, fields):
+                issues.append(f"{unit} missing, stale or overridden fragment")
+            if any(
+                fields.get(key) != value
+                for key, value in (
+                    ("NoNewPrivileges", "yes"),
+                    ("ProtectSystem", "strict"),
+                    ("ProtectHome", "read-only"),
+                )
+            ):
+                issues.append(f"{unit} sandbox exposure")
+            if unit == _BROKER:
+                if (
+                    fields.get("UnitFileState") != "static"
+                    or fields.get("NetworkNamespacePath") != "/run/netns/skynet-cloud"
+                    or fields.get("ActiveState") != "inactive"
+                ):
+                    issues.append("local mode requires the isolated opt-in broker to be inactive")
+                continue
+            pid = int(fields.get("MainPID", "0"))
+            if (
+                pid <= 0
+                or fields.get("ActiveState") != "active"
+                or fields.get("SubState") != "running"
+                or fields.get("PrivateNetwork") != "yes"
+                or not fields.get("InvocationID")
+            ):
+                issues.append(f"{unit} requires a running private service")
+                continue
+            if strict:
+                for name in _LOCAL_SOCKETS[unit]:
+                    with socket.socket(socket.AF_UNIX) as client:
+                        client.settimeout(1)
+                        client.connect(str(Path(os.environ["XDG_RUNTIME_DIR"]) / "skynet" / name))
+                        if verify_same_uid(client).pid != pid:
+                            issues.append(f"{name} does not belong to {unit}")
+        except OSError, KeyError, ValueError, ProtocolError, subprocess.SubprocessError:
+            issues.append(f"{unit} could not be verified")
+    if strict:
+        try:
+            path = Path(os.environ["XDG_RUNTIME_DIR"]) / "skynet" / AGENT_SOCKET_FILE
+            response = send_agent_request(path, "agent.status", timeout=2)
+            result = response.get("result")
+            if (
+                response.get("ok") is not True
+                or not isinstance(result, dict)
+                or result.get("running") is not True
+                or result.get("healthy") is not True
+                or result.get("journal_dir") != str(journal)
+                or result.get("state_dir") != str(state)
+            ):
+                issues.append("agent health or state paths disagree")
+        except OSError, EOFError, KeyError, ValueError, RuntimeError, ProtocolError:
+            issues.append("agent status request failed")
+        for path in (state, journal):
+            try:
+                info = path.lstat()
+                if (
+                    not stat.S_ISDIR(info.st_mode)
+                    or info.st_uid != os.getuid()
+                    or stat.S_IMODE(info.st_mode) != 0o700
+                ):
+                    issues.append(f"unsafe {path.name} directory")
+            except OSError:
+                issues.append(f"missing {path.name} directory")
+    return {
+        "status": ("fail" if strict else "warn") if issues else "pass",
+        "units": units,
+        "missing_binaries": missing,
+        "state_dir": str(state),
+        "journal_dir": str(journal),
+        "issues": issues,
+    }
 
 
 def _unit_network(unit: str, proc: Path = Path("/proc")) -> str:
@@ -596,7 +744,7 @@ def _check_services() -> dict[str, Any]:
     """Strict installed-service check. Missing evidence fails closed."""
     seen = {os.readlink("/proc/self/ns/net")}
     issues = []
-    for unit in ("skynetd.service", "skynet-agent-local.service", "llama-server.service"):
+    for unit in _LOCAL_SOCKETS:
         try:
             namespace = _unit_network(unit)
             if namespace in seen:
@@ -604,8 +752,9 @@ def _check_services() -> dict[str, Any]:
             seen.add(namespace)
         except OSError, ValueError, subprocess.SubprocessError:
             issues.append(f"{unit} requires a running, inspectable loopback-only PrivateNetwork")
+    journal_dir = None
     try:
-        rc, raw, _ = _run_short(["skynetd", "status"])
+        rc, raw, _ = _run_short(["/usr/bin/skynetd", "status"])
         status = json.loads(raw)
         if (
             rc
@@ -616,6 +765,8 @@ def _check_services() -> dict[str, Any]:
             or status.get("paused") is not None
         ):
             issues.append("daemon is paused or the graphical login is unavailable")
+        else:
+            journal_dir = status.get("journal_dir")
     except OSError, ValueError, subprocess.SubprocessError:
         issues.append("daemon control check failed")
     runtime = os.environ.get("XDG_RUNTIME_DIR")
@@ -639,7 +790,7 @@ def _check_services() -> dict[str, Any]:
         asyncio.run(model.health())
     except ModelError, OSError, ValueError:
         issues.append("llama.sock did not report a healthy local model")
-    return {"status": "fail" if issues else "pass", "issues": issues}
+    return {"status": "fail" if issues else "pass", "issues": issues, "journal_dir": journal_dir}
 
 
 def run_doctor(
@@ -659,12 +810,21 @@ def run_doctor(
         "model": _check_model(),
         "sockets": _check_socket_permissions(agent_socket),
         "isolation": _check_isolation(),
+        "installation": _check_installation(strict=services),
     }
 
     if services:
         try:
-            checks["services"] = _check_services()
-        except OSError:
+            live = checks["services"] = _check_services()
+            installation = checks["installation"]
+            if live["journal_dir"] != installation["journal_dir"]:
+                live["issues"].append("daemon journal directory disagrees with resolved state")
+            for unit, before in installation["units"].items():
+                if before != _unit_snapshot(unit):
+                    live["issues"].append(f"{unit} changed during checks")
+            if live["issues"]:
+                live["status"] = "fail"
+        except OSError, ValueError, subprocess.SubprocessError:
             checks["services"] = {"status": "fail", "detail": "cannot inspect network namespaces"}
         for check in checks.values():
             if check.get("status") == "warn":

@@ -198,16 +198,24 @@ fn handle_control_client(mut stream: UnixStream, service: DaemonService) -> bool
             let resumed = service.resume_after_user_review();
             json!({"ok": true, "command": "resume", "resumed": resumed})
         }
-        "status" => json!({
-            "ok": true,
-            "command": "status",
-            "boot_epoch": service.boot_epoch(),
-            "journal_dir": service.journal_dir(),
-            "active_session_id": service.handle().active_session_id(),
-            "paused": service.is_paused(),
-            "desktop_actionable": service.handle().desktop_actionable(),
-            "stopped": service.is_stopped(),
-        }),
+        "status" => {
+            let paused = service.is_paused();
+            let actionable = service.handle().desktop_actionable();
+            let stopped = service.is_stopped();
+            json!({
+                "running": true,
+                "healthy": actionable && !stopped && paused.is_none(),
+                "active_connections": service.handle().active_connections(),
+                "ok": true,
+                "command": "status",
+                "boot_epoch": service.boot_epoch(),
+                "journal_dir": service.journal_dir(),
+                "active_session_id": service.handle().active_session_id(),
+                "paused": paused,
+                "desktop_actionable": actionable,
+                "stopped": stopped,
+            })
+        }
         "stop" | "shutdown" => {
             stop_after = true;
             json!({"ok": true, "command": "stop", "stopping": true})

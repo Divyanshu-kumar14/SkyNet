@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import fcntl
 import json
 import os
 import socket
@@ -586,7 +587,11 @@ def test_doctor_fails_on_missing_capture_or_layer_shell_or_model_creds(
         sock.close()
 
 
-def test_socket_daemon_peer_get_frame_reads_memfd_and_releases_lease(tmp_path: Path) -> None:
+@pytest.mark.parametrize("sealed", [True, False])
+def test_socket_daemon_peer_get_frame_reads_memfd_and_releases_lease(
+    tmp_path: Path, sealed: bool
+) -> None:
+    from skynet_agent.protocol import ProtocolError
     from skynet_agent.session import SocketDaemonPeer
 
     socket_path = tmp_path / "daemon.sock"
@@ -615,9 +620,11 @@ def test_socket_daemon_peer_get_frame_reads_memfd_and_releases_lease(tmp_path: P
                         }
                     )
                 elif op == "frame.get":
-                    fd = os.memfd_create("skynet-test-frame", flags=0)
+                    fd = os.memfd_create("skynet-test-frame", flags=os.MFD_ALLOW_SEALING)
                     try:
                         os.write(fd, pixels)
+                        if sealed:
+                            fcntl.fcntl(fd, getattr(fcntl, "F_ADD_SEALS", 1033), 0x0F)
                         os.lseek(fd, 0, os.SEEK_SET)
                         transport.send_frame(
                             {
@@ -657,15 +664,20 @@ def test_socket_daemon_peer_get_frame_reads_memfd_and_releases_lease(tmp_path: P
     try:
         peer = SocketDaemonPeer(socket_path)
         assert peer.connect_and_start() == "sess-frame"
-        frame = peer.get_frame(fresh_after_seq=6, max_width=1280)
+        if sealed:
+            frame = peer.get_frame(fresh_after_seq=6, max_width=1280)
+            assert frame["image"] == pixels
+            assert frame["width"] == 2 and frame["height"] == 2
+            assert frame["target"]["address"] == "0xabc"
+        else:
+            with pytest.raises(ProtocolError, match="mandatory frame seals"):
+                peer.get_frame(fresh_after_seq=6, max_width=1280)
+        assert peer.sealed_frames_received == int(sealed)
         peer.close(end_session=False)
         thread.join(timeout=3.0)
     finally:
         server.close()
 
-    assert frame["image"] == pixels
-    assert frame["width"] == 2 and frame["height"] == 2
-    assert frame["target"]["address"] == "0xabc"
     assert [item["op"] for item in observed] == ["session.start", "frame.get", "frame.release"]
     assert observed[1]["payload"] == {"fresh_after_seq": 6, "max_width": 1280}
     assert observed[2]["payload"] == {"lease": "lease-1", "seq": 7}

@@ -136,7 +136,7 @@ The measured run used a stripped copy (`strip -o /tmp/skynet-t15-rt_fixture targ
 ## Runbook for the unverified gates
 
 Use a fresh disposable graphical VM with the pinned GPU runtime and model
-already provisioned per [testing](testing.md) and [installation](install.md).
+already provisioned per [testing](testing.md) and the [VM runbook](security.md#disposable-vm-runbook).
 Use console access, a disposable account, a clean synthetic HOME, external
 read-only sentinels and a disconnected virtual NIC. Keep a non-loopback
 interface with no external connectivity for the settings probe control.
@@ -179,6 +179,10 @@ systemctl --user start "${units[@]}"
 systemctl --user show "${units[@]}" -p MainPID -p ActiveState -p ControlGroup \
   -p PrivateNetwork -p RestrictAddressFamilies -p IPAddressDeny -p IPAddressAllow
 skynet doctor --report
+skynet doctor --services --report
+for unit in "${units[@]}"; do
+    ./scripts/test-agent-unit-network --installed --unit "config/$unit"
+done
 ```
 
 Expect the broker to be inactive. Require distinct private agent/model
@@ -190,6 +194,122 @@ Require denied access to the daemon runtime, no listener without consent,
 and exactly one reviewed crop for a single-use grant. No production
 provider or credentials. The existing local fake-provider run covers the
 process protocol only.
+
+### Installed broker probe
+
+**UNVERIFIED for Batch 7.** Run after the [local checks](security.md#disposable-vm-runbook)
+in the offline Arch guest. Use a fresh disposable account, the installed
+Python environment, a disconnected NIC and a pre-provisioned loopback-only
+`/run/netns/skynet-cloud`. Require a working namespace and the matched
+fragments. Record any privilege failure as a blocker. Do not remove
+restrictions. Keep the three local units running.
+
+In a separate guest terminal, start this single-use fixture endpoint. It
+returns the received image digest and fails on missing or duplicate calls.
+
+```bash
+sudo nsenter --net=/run/netns/skynet-cloud --setuid="$(id -u)" --setgid="$(id -g)" \
+  /usr/bin/python3 -I - <<'PY'
+import base64, hashlib, json, socket
+from http.server import BaseHTTPRequestHandler, HTTPServer
+assert {name for _, name in socket.if_nameindex()} == {"lo"}
+received = []
+class Endpoint(BaseHTTPRequestHandler):
+    def do_POST(self):
+        payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        parts = payload["messages"][1]["content"]
+        assert len(parts) == 2 and parts[0]["type"] == "text"
+        data = parts[1]["image_url"]["url"].removeprefix("data:image/png;base64,")
+        received.append(hashlib.sha256(base64.b64decode(data, validate=True)).hexdigest())
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(json.dumps({"choices":[{"message":{"content":received[-1]}}]}).encode())
+with HTTPServer(("127.0.0.1", 18762), Endpoint) as server:
+    server.timeout = 180
+    server.handle_request()
+    server.timeout = 3
+    server.handle_request()
+assert len(received) == 1
+PY
+```
+
+In the guest graphical terminal use a synthetic marker with no provider
+value. Confirm missing consent prevents startup. Authorize one specific
+one-pixel crop from the fixture and verify isolation before delivery.
+
+```bash
+set -euo pipefail
+umask 077
+unit=skynet-cloud-broker.service
+sock="$XDG_RUNTIME_DIR/skynet-cloud/cloud-broker.sock"
+mkdir -p "$HOME/.config/skynet"
+set -C
+printf '%s\n' '{"provider":"fixture","model":"local","endpoint":"http://127.0.0.1:18762/","api_key_env":"SKYNET_TEST_MARKER"}' >"$HOME/.config/skynet/cloud-provider.json"
+systemctl --user set-environment SKYNET_TEST_MARKER=offline-fixture
+trap 'systemctl --user unset-environment SKYNET_TEST_MARKER' EXIT
+systemctl --user start "$unit"
+sleep 2
+test "$(systemctl --user show "$unit" -p ExecMainStatus --value)" = 2
+test ! -S "$sock"
+journalctl --user -u "$unit" -b -n 15 --no-pager | grep 'no live reviewed session consent'
+export CROP=iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aZuoAAAAASUVORK5CYII=
+python - <<'PY'
+import base64, os, time
+from pathlib import Path
+from skynet_agent.consent import CloudConsent, ConsentStore, sha256_hex
+path = Path(os.getenv("XDG_STATE_HOME", Path.home()/".local/state")) / "skynet-cloud/consent.json"
+assert not path.exists() and not path.is_symlink()
+digest = sha256_hex(base64.b64decode(os.environ["CROP"]))
+ConsentStore(path=path).grant("fixture", CloudConsent("fixture", "local", "crop",
+    (digest,), time.time()+120, roi=(2,3,1,1), max_calls=1))
+PY
+systemctl --user start "$unit"
+for i in {1..50}; do test ! -S "$sock" || break; sleep 0.1; done
+test -S "$sock"
+pid=$(systemctl --user show "$unit" -p MainPID --value)
+test "$pid" -gt 0
+sudo test "/proc/$pid/ns/net" -ef /run/netns/skynet-cloud
+broker_ns=$(sudo readlink "/proc/$pid/ns/net")
+test "$broker_ns" != "$(readlink /proc/self/ns/net)"
+for local_unit in skynetd.service skynet-agent-local.service llama-server.service; do
+    other=$(systemctl --user show "$local_unit" -p MainPID --value)
+    test "$other" -gt 0
+    other_ns=$(sudo readlink "/proc/$other/ns/net")
+    test "$broker_ns" != "$other_ns"
+done
+sudo test -S "/proc/$pid/root$sock"
+for name in daemon.sock agent.sock llama.sock; do
+    test -S "$XDG_RUNTIME_DIR/skynet/$name"
+    sudo test ! -S "/proc/$pid/root$XDG_RUNTIME_DIR/skynet/$name"
+done
+test "$pid" = "$(systemctl --user show "$unit" -p MainPID --value)"
+python - <<'PY'
+import base64, os
+from skynet_agent.consent import CloudDeniedError, sha256_hex
+from skynet_agent.models.cloud import CloudBrokerClient
+crop = base64.b64decode(os.environ["CROP"])
+client = CloudBrokerClient(mode="hybrid", timeout=3)
+def send(roi):
+    return client.complete(session_id="fixture", provider="fixture", model="local",
+        scope="crop", purpose="fixture", image_bytes=crop, instruction="inspect",
+        roi=roi, roi_reviewed=True, target={"kind":"window","class":"fixture","title":"Canvas"})
+try:
+    send((0,0,1920,1080))
+except CloudDeniedError as exc:
+    assert exc.code == "roi_mismatch"
+else:
+    raise AssertionError("full-frame substitution accepted")
+assert send((2,3,1,1)).content == sha256_hex(crop)
+PY
+sleep 2
+test ! -S "$sock"
+test "$(systemctl --user show "$unit" -p ActiveState --value)" = inactive
+skynet doctor --services --report
+```
+
+Require both terminals to exit successfully. Separately, the source test
+in `agent/tests/test_cloud_broker.py` sends a memfd after approval and
+requires denial without consuming the grant.
 
 ### Ten-minute capture and separate file audit
 

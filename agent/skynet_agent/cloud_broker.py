@@ -495,6 +495,7 @@ class CloudBroker:
         self._lock = threading.Lock()
         self._active_cancel_events: set[asyncio.Event] = set()
         self._client_slots = threading.BoundedSemaphore(MAX_BROKER_CONNECTIONS)
+        self._clients = 0
 
     @property
     def mode(self) -> CloudMode:
@@ -602,8 +603,15 @@ class CloudBroker:
             with contextlib.suppress(OSError):
                 self._socket_path.unlink()
 
-    def _accept_loop(self, listener: socket.socket) -> None:
+    def _accept_loop(self, listener: socket.socket, *, installed: bool = False) -> None:
         while not self._stop_event.is_set():
+            if installed and isinstance(self._provider, CloudProvider):
+                # Finish an already authorized response before retiring the listener.
+                with self._lock:
+                    idle = self._clients == 0
+                config = self._provider.config
+                if idle and not self._store.has_live_consent(config.provider, config.model):
+                    break
             try:
                 client, _ = listener.accept()
             except TimeoutError:
@@ -614,6 +622,8 @@ class CloudBroker:
                 with contextlib.suppress(OSError):
                     client.close()
                 continue
+            with self._lock:
+                self._clients += 1
             worker = threading.Thread(
                 target=self._handle_client,
                 args=(client,),
@@ -645,6 +655,15 @@ class CloudBroker:
         ):
             raise CloudProtocolError("invalid_request", "expected crop review metadata")
         review: dict[str, Any] = value["review"]
+        if isinstance(self._provider, CloudProvider):
+            config = self._provider.config
+            if review["provider"] != config.provider or review["model"] != config.model:
+                raise CloudDeniedError("provider_mismatch", "review does not match this provider")
+            if (
+                type(review["image_bytes"]) is not int
+                or review["image_bytes"] > config.max_image_bytes
+            ):
+                raise CloudDeniedError("invalid_image_size", "review exceeds provider size limit")
         try:
             self._store.authorize(**review, consume=False)
         except ValueError as exc:
@@ -697,6 +716,8 @@ class CloudBroker:
                 finally:
                     conn.close_pending()
         finally:
+            with self._lock:
+                self._clients -= 1
             self._client_slots.release()
 
     def _audit_request(
@@ -869,6 +890,15 @@ class CloudBroker:
             )
             return 2
         try:
+            installed = os.environ.get("SKYNET_NETWORK_POLICY") == "hybrid_consented"
+            if installed:
+                try:
+                    isolated = Path("/proc/self/ns/net").samefile("/run/netns/skynet-cloud")
+                except OSError:
+                    isolated = False
+                if not isolated:
+                    print("skynet-cloud-broker: dedicated network unavailable", file=sys.stderr)
+                    return 2
             provider = CloudProvider.from_config_file(args.provider_config)
             consent_path = args.consent_file or default_consent_path()
             audit_path = args.audit_log or default_audit_path()
@@ -900,7 +930,7 @@ class CloudBroker:
 
             signal.signal(signal.SIGTERM, request_stop)
             signal.signal(signal.SIGINT, request_stop)
-            self._accept_loop(listener)
+            self._accept_loop(listener, installed=installed)
             return 0
         except CloudError as exc:
             print(f"skynet-cloud-broker: {exc.code}: {exc.message}", file=sys.stderr)

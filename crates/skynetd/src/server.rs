@@ -2140,6 +2140,11 @@ impl DaemonHandle {
         state.sessions.restore(snapshot)
     }
 
+    /// Open daemon socket clients, including peers awaiting session authorization.
+    pub fn active_connections(&self) -> usize {
+        self.lock_state_recover().all_connections.len()
+    }
+
     pub fn active_session_id(&self) -> Option<String> {
         let state = self.state.lock().expect("server state lock");
         state.active_session_id()
@@ -3604,6 +3609,11 @@ mod tests {
         let socket = temp.join("daemon.sock");
         let server = DaemonServer::bind(&socket, ServerConfig::default()).expect("bind");
         let handle = server.handle();
+
+        assert_eq!(handle.active_connections(), 0);
+        let (peer, _client) = UnixStream::pair().expect("pair");
+        handle.register_connection(1, peer);
+        assert_eq!(handle.active_connections(), 1);
 
         let state_to_poison = Arc::clone(&handle.state);
         let _ = thread::spawn(move || {

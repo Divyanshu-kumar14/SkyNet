@@ -132,3 +132,87 @@ fn broker_requires_its_own_namespace_and_no_daemon_runtime() {
         ));
     }
 }
+
+#[test]
+fn every_local_role_rejects_network_or_proxy_drift() {
+    for (role, name) in [
+        (ProcessRole::Daemon, "skynetd.service"),
+        (ProcessRole::LocalAgent, "skynet-agent-local.service"),
+        (ProcessRole::ModelServer, "llama-server.service"),
+    ] {
+        let policy = NetworkPolicy::LocalOnly;
+        let unit = repo_config(name);
+        let boundary = policy.validate_unit(role, &unit).unwrap();
+        assert!(boundary.requires_private_network && boundary.requires_loopback_only);
+        for change in [
+            "PrivateNetwork=no",
+            "Environment=SKYNET_NETWORK_POLICY=hybrid_consented",
+            "NetworkNamespacePath=/run/netns/skynet-cloud",
+            "IPAddressDeny=",
+            "IPAddressAllow=192.0.2.0/24",
+            "RestrictAddressFamilies=AF_PACKET",
+            "UnsetEnvironment=",
+            "RestrictNamespaces=no",
+            "NoNewPrivileges=no",
+            "[Unit]\nJoinsNamespaceOf=other.service",
+        ] {
+            let changed = format!("{unit}\n[Service]\n{change}\n");
+            assert!(
+                policy.validate_unit(role, &changed).is_err(),
+                "{name}: {change}"
+            );
+        }
+        for proxy in [
+            "HTTP_PROXY",
+            "HTTPS_PROXY",
+            "ALL_PROXY",
+            "http_proxy",
+            "https_proxy",
+            "all_proxy",
+        ] {
+            assert!(
+                policy
+                    .validate_unit(role, &unit.replace(proxy, ""))
+                    .is_err(),
+                "{name}: {proxy}"
+            );
+        }
+    }
+}
+
+#[test]
+fn model_tcp_and_broker_runtime_access_are_rejected() {
+    let model = repo_config("llama-server.service");
+    for host in [
+        "127.0.0.1",
+        "/tmp/llama.sock",
+        "0.0.0.0 --host %t/skynet/llama.sock",
+    ] {
+        assert!(
+            NetworkPolicy::LocalOnly
+                .validate_unit(
+                    ProcessRole::ModelServer,
+                    &model.replace("%t/skynet/llama.sock", host)
+                )
+                .is_err()
+        );
+    }
+    let broker = repo_config("skynet-cloud-broker.service");
+    assert!(!broker.contains("WantedBy="));
+    for change in [
+        "InaccessiblePaths=",
+        "TemporaryFileSystem=",
+        "Restart=always",
+        "BindPaths=/run",
+        "UnsetEnvironment=",
+    ] {
+        assert!(
+            NetworkPolicy::HybridConsented
+                .validate_unit(
+                    ProcessRole::CloudBroker,
+                    &format!("{broker}\n[Service]\n{change}")
+                )
+                .is_err()
+        );
+    }
+}

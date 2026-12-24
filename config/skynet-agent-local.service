@@ -13,9 +13,10 @@ RestartSec=2s
 TimeoutStopSec=5s
 UMask=0077
 Environment=PYTHONUNBUFFERED=1
+Environment=XDG_STATE_HOME=%S
 Environment=SKYNET_NETWORK_POLICY=local_only
-UnsetEnvironment=HTTP_PROXY HTTPS_PROXY ALL_PROXY http_proxy https_proxy all_proxy
-InaccessiblePaths=-%t/skynet-cloud -%S/skynet/cloud-consent.json
+UnsetEnvironment=HTTP_PROXY HTTPS_PROXY ALL_PROXY http_proxy https_proxy all_proxy SKYNET_LLAMA_SOCKET SKYNET_MODEL_ENDPOINT
+InaccessiblePaths=-%t/skynet-cloud -%S/skynet-cloud
 
 # Network confinement: dedicated PrivateNetwork namespace eliminates external
 # routes even for unprivileged `--user` systemd managers (where cgroup-bpf
@@ -51,6 +52,7 @@ SystemCallErrorNumber=EPERM
 # Runtime and durable audit state under XDG user directories
 RuntimeDirectory=skynet
 RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
 StateDirectory=skynet
 StateDirectoryMode=0700
 ReadWritePaths=%t/skynet %S/skynet
