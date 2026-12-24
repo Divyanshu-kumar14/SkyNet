@@ -38,23 +38,49 @@ fn require_fixture_dir(dir: Option<&Path>) -> Result<PathBuf, ProgramError> {
     })
 }
 
-fn append_private_jsonl(dir: &Path, filename: &str, record: &Value) -> Result<(), ProgramError> {
+fn write_private(
+    file: &mut fs::File,
+    encoded: &[u8],
+    cancel: &CancellationToken,
+) -> Result<(), ProgramError> {
+    if !file
+        .metadata()
+        .is_ok_and(|m| m.is_file() && std::os::unix::fs::MetadataExt::nlink(&m) == 1)
+    {
+        return Err(ProgramError::new(
+            ErrorCode::PolicyDenied,
+            "unsafe fixture output",
+        ));
+    }
+    check_cancel(cancel)?;
+    file.set_permissions(fs::Permissions::from_mode(0o600))
+        .map_err(|error| ProgramError::new(ErrorCode::Internal, error.to_string()))?;
+    check_cancel(cancel)?;
+    file.write_all(encoded)
+        .and_then(|()| file.sync_all())
+        .map_err(|error| ProgramError::new(ErrorCode::Internal, error.to_string()))?;
+    Ok(())
+}
+
+fn append_private_jsonl(
+    dir: &Path,
+    filename: &str,
+    record: &Value,
+    cancel: &CancellationToken,
+) -> Result<(), ProgramError> {
     let path = dir.join(filename);
     let mut encoded = serde_json::to_vec(record)
         .map_err(|error| ProgramError::new(ErrorCode::Internal, error.to_string()))?;
     encoded.push(b'\n');
+    check_cancel(cancel)?;
     let mut file = OpenOptions::new()
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .create(true)
         .append(true)
         .mode(0o600)
         .open(&path)
         .map_err(|error| ProgramError::new(ErrorCode::Internal, error.to_string()))?;
-    file.write_all(&encoded)
-        .and_then(|()| file.sync_all())
-        .map_err(|error| ProgramError::new(ErrorCode::Internal, error.to_string()))?;
-    fs::set_permissions(&path, fs::Permissions::from_mode(0o600))
-        .map_err(|error| ProgramError::new(ErrorCode::Internal, error.to_string()))?;
-    Ok(())
+    write_private(&mut file, &encoded, cancel)
 }
 
 pub fn execute_send(
@@ -88,7 +114,7 @@ pub fn execute_send(
         "recipient": recipient,
         "fixture_state": "sent",
     });
-    append_private_jsonl(&root, "sent-mail.jsonl", &record)?;
+    append_private_jsonl(&root, "sent-mail.jsonl", &record, cancel)?;
     check_cancel(cancel)?;
     update_fixture_draft(&root, draft_id, recipient, cancel)?;
     Ok(record)
@@ -129,19 +155,20 @@ fn update_fixture_draft(
     let mut encoded = serde_json::to_vec_pretty(&draft)
         .map_err(|error| ProgramError::new(ErrorCode::Internal, error.to_string()))?;
     encoded.push(b'\n');
-    let temp = root.join(".draft.json.tmp");
+    let temp = root.join(format!(
+        ".draft-{}.tmp",
+        crate::session::random_hex(16)
+            .map_err(|_| ProgramError::new(ErrorCode::Internal, "cannot allocate draft name"))?
+    ));
+    check_cancel(cancel)?;
     let mut file = OpenOptions::new()
-        .create(true)
-        .truncate(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .create_new(true)
         .write(true)
         .mode(0o600)
         .open(&temp)
         .map_err(|error| ProgramError::new(ErrorCode::Internal, error.to_string()))?;
-    file.write_all(&encoded)
-        .and_then(|()| file.sync_all())
-        .map_err(|error| ProgramError::new(ErrorCode::Internal, error.to_string()))?;
-    fs::set_permissions(&temp, fs::Permissions::from_mode(0o600))
-        .map_err(|error| ProgramError::new(ErrorCode::Internal, error.to_string()))?;
+    write_private(&mut file, &encoded, cancel)?;
     check_cancel(cancel)?;
     fs::rename(&temp, &draft_path)
         .map_err(|error| ProgramError::new(ErrorCode::Internal, error.to_string()))?;
@@ -275,7 +302,15 @@ pub fn execute_delete_trash(
             "trash destination already exists",
         ));
     }
-    fs::rename(&source, &dest).map_err(|error| {
+    check_cancel(cancel)?;
+    rustix::fs::renameat_with(
+        rustix::fs::CWD,
+        &source,
+        rustix::fs::CWD,
+        &dest,
+        rustix::fs::RenameFlags::NOREPLACE,
+    )
+    .map_err(|error| {
         ProgramError::new(
             ErrorCode::Internal,
             format!("failed to move target to fixture trash: {error}"),
@@ -301,7 +336,7 @@ pub fn execute_permission(
         "applied": true,
     });
     check_cancel(cancel)?;
-    append_private_jsonl(&root, "permissions.jsonl", &record)?;
+    append_private_jsonl(&root, "permissions.jsonl", &record, cancel)?;
     Ok(record)
 }
 
@@ -319,6 +354,34 @@ pub fn execute_package_install(
         "fixture_state": "package_recorded",
     });
     check_cancel(cancel)?;
-    append_private_jsonl(&root, "packages.jsonl", &record)?;
+    append_private_jsonl(&root, "packages.jsonl", &record, cancel)?;
     Ok(record)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn invalidation_after_first_write_blocks_draft_update() {
+        let root = std::env::temp_dir().join(crate::session::random_hex(16).unwrap());
+        fs::create_dir(&root).unwrap();
+        fs::write(root.join("draft.json"), "{}").unwrap();
+        let sent = root.join("sent-mail.jsonl");
+        let cancel =
+            CancellationToken::guarded(move || !sent.metadata().is_ok_and(|m| m.len() > 0));
+        let result = execute_send(
+            Some(&root),
+            &json!({"draft_id":"draft","recipient":"test@example.invalid"}),
+            &cancel,
+        );
+        assert_eq!(result.unwrap_err().code, ErrorCode::InjectionSuspended);
+        assert!(
+            fs::read_to_string(root.join("sent-mail.jsonl"))
+                .unwrap()
+                .contains("draft")
+        );
+        assert_eq!(fs::read_to_string(root.join("draft.json")).unwrap(), "{}");
+        fs::remove_dir_all(root).unwrap();
+    }
 }

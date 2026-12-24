@@ -869,7 +869,18 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
     }
     let mut config = ServiceConfig::new(&options.socket);
     config.server.mode = options.mode;
+    config.server.policy = skynetd::policy::rules::production(
+        &target,
+        options.disable_logind && adapter_config.fixture_state_dir.is_some(),
+    );
     if !options.disable_logind {
+        // Only the isolated harness may override the confirmation process.
+        config.server.surface_launcher = skynetd::confirmation::SurfaceLauncher::new(
+            std::env::current_exe()
+                .map_err(|error| error.to_string())?
+                .with_file_name("skynet-overlay"),
+        )
+        .args(["--confirm-fd", "3"]);
         config.server.desktop_check = Some(Arc::new(|| false));
         config.server.model_socket = Some(runtime_dir()?.join(DAEMON_DIR_NAME).join("llama.sock"));
     }
@@ -928,6 +939,13 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args == ["--restricted-terminal-fixture"] {
+        return if skynetd::adapters::terminal::fixture_worker().is_ok() {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::FAILURE
+        };
+    }
     if let Some(result) = run_control_cli(&args) {
         return match result {
             Ok(value) => {

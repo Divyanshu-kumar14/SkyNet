@@ -136,6 +136,7 @@ impl std::error::Error for ConfirmationError {}
 /// Immutable parameters needed to spawn a confirmation surface outside locks.
 #[derive(Debug, Clone)]
 pub struct ConfirmationSpawnSpec {
+    pub(crate) prompt_generation: Option<String>,
     launcher: SurfaceLauncher,
     proposal: ActionProposal,
     ttl_seconds: u64,
@@ -167,7 +168,10 @@ pub fn spawn_confirmation(
     let nonce = random_hex(32).map_err(|error| ConfirmationError::Protocol(error.to_string()))?;
     let ttl = spec.ttl_seconds.max(1);
     let expires_at = unix_now_seconds().saturating_add(ttl);
-    let summary = summarize_action(proposal);
+    let mut summary = summarize_action(proposal);
+    if let Some(generation) = &spec.prompt_generation {
+        summary.push_str(&format!(", clean prompt {generation}"));
+    }
     let (daemon_end, surface_end) =
         UnixStream::pair().map_err(|error| ConfirmationError::Io(error.to_string()))?;
     let mut child = spec
@@ -184,7 +188,8 @@ pub fn spawn_confirmation(
         }
     };
     let card = ConfirmationCard {
-        action_id: proposal.id.clone(),
+        // The model's action id is not a fact to display to the approver.
+        action_id: confirmation_id.clone(),
         action_hash: action_hash.clone(),
         target: proposal.target.clone(),
         observation_seq: proposal.target.observation_seq,
@@ -593,6 +598,7 @@ impl ConfirmationBroker {
             return Err(ConfirmationError::PendingExists);
         }
         Ok(ConfirmationSpawnSpec {
+            prompt_generation: None,
             launcher: self.launcher.clone(),
             proposal: proposal.clone(),
             ttl_seconds,

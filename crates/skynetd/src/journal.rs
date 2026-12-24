@@ -147,16 +147,33 @@ pub fn sanitize_message(message: &str) -> String {
     cleaned
 }
 
+/// Correlate unsafe identifiers without recording agent-controlled free text.
+pub(crate) fn audit_id(id: &str) -> String {
+    if id.len() <= 64
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+        && sanitize_message(id) == id
+    {
+        id.to_owned()
+    } else {
+        sha256_hex(id.as_bytes())
+    }
+}
+
 /// Redact a proposal to audit-safe facts only.
 ///
 /// The full canonical action hash is retained for correlation; typed text,
 /// command bytes, labels, and adapter parameter values never enter records.
 pub fn redacted_action(proposal: &ActionProposal) -> Value {
     let mut object = serde_json::Map::new();
-    object.insert("action_id".to_owned(), Value::String(proposal.id.clone()));
+    object.insert(
+        "action_id".to_owned(),
+        Value::String(audit_id(&proposal.id)),
+    );
     object.insert(
         "action".to_owned(),
-        Value::String(proposal.action.wire_name()),
+        Value::String(audit_id(&proposal.action.wire_name())),
     );
     object.insert(
         "effect".to_owned(),
@@ -189,8 +206,8 @@ pub fn redacted_action(proposal: &ActionProposal) -> Value {
 pub fn redacted_target(target: &skynet_protocol::Target) -> Value {
     json!({
         "kind": target.kind,
-        "address": target.address,
-        "connector": target.connector,
+        "address": target.address.as_deref().map(audit_id),
+        "connector": target.connector.as_deref().map(audit_id),
         "observation_seq": target.observation_seq,
     })
 }

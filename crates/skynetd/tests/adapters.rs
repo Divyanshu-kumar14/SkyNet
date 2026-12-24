@@ -93,6 +93,18 @@ fn run_program_keeps_shell_metacharacters_as_literal_argv_and_sanitizes_env() {
     allowed_executables.insert(script.display().to_string());
     let registry = AdapterRegistry::new(AdapterConfig {
         allowed_executables,
+        // The daemon pins the entire literal vector independently of the proposal.
+        program_argv: [(
+            script.display().to_string(),
+            vec![
+                "; rm -rf /".into(),
+                "$(id)".into(),
+                "`whoami`".into(),
+                "| cat /etc/passwd".into(),
+            ],
+        )]
+        .into_iter()
+        .collect(),
         ..AdapterConfig::default()
     });
     let action = proposal(json!({
@@ -106,6 +118,17 @@ fn run_program_keeps_shell_metacharacters_as_literal_argv_and_sanitizes_env() {
         "effect": "unknown",
         "timeout_ms": 2000
     }));
+
+    let mut changed = action.clone();
+    changed.argv.as_mut().unwrap()[0].push('x');
+    assert_eq!(
+        registry
+            .execute(&changed, &CancellationToken::new())
+            .error
+            .unwrap()
+            .0,
+        ErrorCode::PolicyDenied
+    );
 
     // Ensure sensitive environment variables are stripped from child processes.
     unsafe {
@@ -1153,4 +1176,181 @@ fn run_program_rejects_overflowing_timeout_without_panicking() {
     )
     .expect_err("Duration::MAX must not panic or succeed");
     assert_eq!(err.code, ErrorCode::OutOfRange);
+}
+
+#[test]
+fn production_scope_templates_and_redacted_rotation() {
+    use skynetd::journal::{DaemonJournal, redacted_action};
+    use skynetd::policy::{DaemonPolicy, rules};
+    let dir = temp_dir("deployed-policy");
+    let mut runtime = AdapterConfig::from_environment(None);
+    runtime
+        .allowed_executables
+        .extend(["/usr/bin/true".into(), "/usr/bin/grim".into()]);
+    runtime.screenshot_dir = Some(dir.clone());
+    let registry = AdapterRegistry::new(runtime);
+    let mut action = proposal(json!({
+        "v":1,"id":"token=fixture-canary","action":"run_program","target":window_target(),
+        "executable":"/usr/bin/true","shell":false,"argv":[],"effect":"unknown","timeout_ms":1000
+    }));
+    let mut config = rules::production(&action.target, false);
+    registry.register_policy(&mut config);
+    assert_eq!(config.allowed_targets.as_ref().unwrap().len(), 1);
+    assert!(config.restricted_terminal.is_none());
+    let policy = DaemonPolicy::new(config);
+    let evaluate = |proposal: &ActionProposal| {
+        policy.evaluate_for_session(
+            proposal,
+            SessionMode::Permissive,
+            BudgetSnapshot::from_budget(&SessionBudget::default()),
+            Some(&ObservationState::new(proposal.target.clone())),
+        )
+    };
+    assert!(evaluate(&action).is_confirm());
+    let mut other = action.clone();
+    other.target.address = Some("0xdef".into());
+    assert!(evaluate(&other).is_deny());
+    for params in [
+        json!({"address":"0xdef"}),
+        json!({"class":"UnregisteredApp"}),
+    ] {
+        let focus = proposal(json!({"v":1,"id":"outside","action":"adapter.focus",
+            "target":window_target(),"effect":"focus","parameters":params,"timeout_ms":1000}));
+        assert!(evaluate(&focus).is_deny());
+    }
+    for args in [vec!["--help"], vec!["-c", "status"], vec!["$(id)"]] {
+        action.argv = Some(args.into_iter().map(str::to_owned).collect());
+        assert!(evaluate(&action).is_deny());
+        assert_eq!(
+            registry
+                .execute(&action, &CancellationToken::new())
+                .error
+                .unwrap()
+                .0,
+            ErrorCode::PolicyDenied
+        );
+    }
+    action.executable = Some("/usr/bin/grim".into());
+    let shot = |file: &str| dir.join(file).display().to_string();
+    action.argv = Some(vec!["-o".into(), "HEADLESS-1".into(), shot("ok.png")]);
+    assert!(evaluate(&action).is_confirm());
+    for file in [
+        "../other.png",
+        "private.txt",
+        "sub/file.png",
+        ".hidden.png",
+        "shell;arg.png",
+        "ghp_fixture-canary.png",
+    ] {
+        action.argv.as_mut().unwrap()[2] = shot(file);
+        assert!(evaluate(&action).is_deny(), "{file}");
+    }
+    let mut journal = DaemonJournal::open(dir.join("audit"), 1024).unwrap();
+    for _ in 0..12 {
+        journal
+            .append("action.proposed", None, redacted_action(&action))
+            .unwrap();
+    }
+    for path in [journal.previous_path(), journal.current_path()] {
+        let text = fs::read_to_string(path).unwrap();
+        assert!(text.contains("action_hash"));
+        assert!(!text.contains("fixture-canary"));
+        assert_eq!(
+            fs::metadata(path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn mismatched_effects_and_ambiguous_parameters_never_dispatch() {
+    let registry = AdapterRegistry::new(AdapterConfig::default());
+    let mut config = PolicyConfig::default();
+    registry.register_policy(&mut config);
+    let engine = PolicyEngine::new(config);
+    for (name, effect, params) in [
+        (
+            "permission",
+            "package_install",
+            json!({"manager":"pacman","operation":"install","package":"ripgrep"}),
+        ),
+        (
+            "media",
+            "media",
+            json!({"kind":"volume","action":"set","percent":10,"delta":5}),
+        ),
+        (
+            "workspace",
+            "workspace",
+            json!({"workspace":1,"address":"0xabc","class":"firefox"}),
+        ),
+        (
+            "permission",
+            "permission",
+            json!({"scope":"camera","subject":"test","action":"grant","extra":0}),
+        ),
+        (
+            "package_install",
+            "package_install",
+            json!({"manager":"pacman","operation":"install","package":"--option"}),
+        ),
+    ] {
+        let action = proposal(
+            json!({"v":1,"id":"invalid","action":format!("adapter.{name}"),
+            "target":window_target(),"effect":effect,"parameters":params,"timeout_ms":500}),
+        );
+        let obs = ObservationState::new(action.target.clone());
+        assert!(
+            engine
+                .evaluate_proposal(&action, &policy_ctx(&obs, SessionMode::Permissive))
+                .is_deny()
+        );
+        assert_eq!(
+            registry
+                .execute(&action, &CancellationToken::new())
+                .error
+                .unwrap()
+                .0,
+            ErrorCode::PolicyDenied
+        );
+    }
+}
+
+#[test]
+fn stop_after_workspace_dispatch_prevents_launch() {
+    let root = temp_dir("stop-workspace");
+    let context = HyprlandContext::new(&root, "isolated");
+    let socket = context.command_socket_path();
+    fs::create_dir_all(socket.parent().unwrap()).unwrap();
+    let listener = UnixListener::bind(socket).unwrap();
+    let token = CancellationToken::new();
+    let stop = token.clone();
+    let peer = thread::spawn(move || {
+        let (mut socket, _) = listener.accept().unwrap();
+        let mut request = String::new();
+        socket.read_to_string(&mut request).unwrap();
+        assert_eq!(request, "dispatch hl.dsp.focus({ workspace = 2 })");
+        stop.cancel();
+        socket.write_all(b"ok").unwrap();
+    });
+    let marker = root.join("forbidden");
+    let commands = BTreeMap::from([(
+        "app".into(),
+        ProgramSpec {
+            executable: "/usr/bin/touch".into(),
+            argv: vec![marker.display().to_string()],
+        },
+    )]);
+    let result = skynetd::adapters::hyprland::execute_launch(
+        Some(&context),
+        &commands,
+        "app",
+        Some(2),
+        &token,
+    );
+    peer.join().unwrap();
+    assert_eq!(result.unwrap_err().code, ErrorCode::InjectionSuspended);
+    assert!(!marker.exists());
+    fs::remove_dir_all(root).unwrap();
 }

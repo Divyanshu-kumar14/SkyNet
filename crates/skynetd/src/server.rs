@@ -43,6 +43,7 @@ use skynet_protocol::{
 };
 
 use crate::accessibility::{AtspiProvider, AtspiWindow, DEFAULT_ATSPI_DEADLINE, UiNode};
+use crate::adapters::terminal::Prompt;
 use crate::confirmation::{
     ConfirmationBroker, ConfirmationError, ConfirmationOutcome, ConfirmationSpawnSpec,
     ConfirmationView, DEFAULT_CONFIRMATION_TTL_SECONDS, DEFAULT_SURFACE_TIMEOUT, SurfaceLauncher,
@@ -54,7 +55,7 @@ use crate::frames::{
 };
 use crate::input::CancellationToken;
 use crate::journal::{
-    JournalHandle, JournalRecord, redacted_action, redacted_target, sanitize_message,
+    JournalHandle, JournalRecord, audit_id, redacted_action, redacted_target, sanitize_message,
 };
 use crate::policy::{
     DaemonPolicy, allow_reason_name, ask_reason_name, confirm_reason_name, deny_error_code,
@@ -494,6 +495,7 @@ struct ModelListener {
 }
 
 struct PendingAction {
+    prompt: Option<Prompt>,
     generation: u64,
     model: Option<ModelListener>,
     focus: Option<AtspiWindow>,
@@ -517,6 +519,8 @@ struct ConnectionRecord {
 
 /// A policy-allowed side effect that must run outside the server state lock.
 pub(crate) struct PendingActionExecution {
+    prompt: Option<Prompt>,
+    expires_at: Option<u64>,
     model: Option<ModelListener>,
     generation: u64,
     focus: Option<AtspiWindow>,
@@ -546,6 +550,7 @@ enum PumpOutcome {
 }
 
 struct DeferredConfirmation {
+    terminal_binary: Option<PathBuf>,
     generation: u64,
     model: Option<ModelListener>,
     focus: Option<AtspiWindow>,
@@ -807,6 +812,15 @@ impl ServerState {
                 format!("daemon is paused: {reason}"),
             ));
         }
+        if pending
+            .expires_at
+            .is_some_and(|expiry| unix_now_seconds() >= expiry)
+        {
+            return Err((
+                ErrorCode::PolicyDenied,
+                "confirmation expired before release".into(),
+            ));
+        }
         if pending.generation != self.generation {
             return Err((
                 ErrorCode::StaleTarget,
@@ -914,7 +928,7 @@ impl ServerState {
             json!({
                 "code": error_code_name(code),
                 "op": request.map(|request| format!("{:?}", request.op)),
-                "request_id": request.map(|request| request.id.clone()),
+                "request_id": request.map(|request| audit_id(&request.id)),
             }),
         );
     }
@@ -1102,12 +1116,9 @@ impl ServerState {
         }
     }
 
-    fn revoke_connection(&mut self, connection_id: u64, reason: &str) {
+    fn retire_lease(&mut self, connection_id: u64, reason: &str) {
         if let Some(token) = self.context_cancels.remove(&connection_id) {
             token.cancel();
-        }
-        if let Some(executor) = &self.executor {
-            executor.cancel_connection(connection_id);
         }
         self.release_connection_leases(connection_id);
         if self
@@ -1117,6 +1128,15 @@ impl ServerState {
         {
             self.cancel_pending_confirmation(reason);
         }
+    }
+
+    fn revoke_connection(&mut self, connection_id: u64, reason: &str) {
+        // The executor permanently blocks revoked sockets. A same-socket
+        // rebind invalidates old execution tokens via the generation instead.
+        if let Some(executor) = &self.executor {
+            executor.cancel_connection(connection_id);
+        }
+        self.retire_lease(connection_id, reason);
         if let Some(record) = self.connections.remove(&connection_id) {
             let _ = record.notify.shutdown(Shutdown::Both);
         }
@@ -1201,7 +1221,7 @@ impl ServerState {
                     .observation
                     .as_ref()
                     .is_some_and(|observation| observation.is_fresh_for(&pending.proposal.target));
-                if !observation_fresh {
+                if !observation_fresh || self.generation != pending.generation {
                     self.confirmation.invalidate(capability);
                     self.last_resolution = Some(ConfirmationResolution {
                         confirmation_id: pending.view.confirmation_id.clone(),
@@ -1255,6 +1275,8 @@ impl ServerState {
                                     .active_session_id()
                                     .unwrap_or_else(|| pending.view.confirmation_id.clone());
                                 let execution = PendingActionExecution {
+                                    prompt: pending.prompt,
+                                    expires_at: Some(pending.view.expires_at),
                                     generation: pending.generation,
                                     model: pending.model,
                                     focus: pending.focus,
@@ -1445,9 +1467,10 @@ impl ServerState {
                         return fail(code, message);
                     }
                 };
-                if rebound.revoked_connection_id != 0
-                    && rebound.revoked_connection_id != connection_id
-                {
+                if rebound.revoked_connection_id == connection_id {
+                    // Even on the same socket the old lease's prompt and frames are stale.
+                    self.retire_lease(connection_id, "session_rebound");
+                } else if rebound.revoked_connection_id != 0 {
                     self.revoke_connection(rebound.revoked_connection_id, "connection_revoked");
                 }
                 if let Some(stream) = notify_stream {
@@ -1647,7 +1670,7 @@ impl ServerState {
                     "policy.decision",
                     Some(&session_id),
                     json!({
-                        "action_id": action.id,
+                        "action_id": audit_id(&action.id),
                         "decision": decision_name,
                         "reason": reason_name,
                     }),
@@ -1665,6 +1688,8 @@ impl ServerState {
                         }
                         self.journal_session_snapshot();
                         self.deferred_execution = Some(PendingActionExecution {
+                            prompt: None,
+                            expires_at: None,
                             generation: self.generation,
                             model,
                             focus,
@@ -1693,6 +1718,11 @@ impl ServerState {
                         let reason_name = confirm_reason_name(&reason).to_owned();
                         self.confirmation_starting = true;
                         self.deferred_confirmation = Some(DeferredConfirmation {
+                            terminal_binary: if action.action == Action::TerminalCommand {
+                                self.policy.engine().config().restricted_terminal.clone()
+                            } else {
+                                None
+                            },
                             generation: self.generation,
                             model,
                             focus,
@@ -2356,22 +2386,46 @@ impl DaemonHandle {
             executor.check_scope(action)?;
         }
         let keyboard = matches!(action.action, Action::Type | Action::Key);
-        if !keyboard
-            && !matches!(
-                action.action,
-                Action::Click | Action::Drag | Action::Scroll | Action::Move
-            )
-        {
+        if matches!(
+            action.action,
+            Action::Stop
+                | Action::Wait
+                | Action::OverlayClear
+                | Action::OverlayText
+                | Action::OverlayPoint
+                | Action::OverlayCircle
+        ) {
             return Ok(None);
         }
-        let (context, atspi) = {
+        let (context, atspi, scoped) = {
             let state = self.lock_state_recover();
-            (state.context_provider.clone(), state.atspi_provider.clone())
+            (
+                state.context_provider.clone(),
+                state.atspi_provider.clone(),
+                state.policy.engine().config().allowed_targets.is_some(),
+            )
         };
         let Some(context) = context else {
+            if scoped || action.action == Action::TerminalCommand {
+                return Err(DenyReason::StaleTarget);
+            }
             return Ok(None);
         };
         let snapshot = context.snapshot().map_err(|_| DenyReason::StaleTarget)?;
+        // Switching workspaces can itself change or clear the active window.
+        // For monitor-scoped window management, the focused output is the
+        // stable target, including on an initially empty workspace.
+        if let Some(connector) = &action.target.connector
+            && (matches!(action.action, Action::Launch | Action::FocusWindow)
+                || matches!(&action.action, Action::Adapter(name)
+                    if matches!(name.as_str(), "launch" | "focus" | "workspace")))
+        {
+            return snapshot
+                .monitor(connector)
+                .filter(|monitor| monitor.focused && !monitor.disabled)
+                .map(|_| None)
+                .ok_or(DenyReason::StaleTarget);
+        }
         let active = snapshot
             .active_window
             .as_ref()
@@ -2391,12 +2445,46 @@ impl DaemonHandle {
             || action.target.connector.as_ref().is_some_and(|name| {
                 snapshot
                     .monitor_for_client(client)
-                    .is_none_or(|m| &m.name != name || !m.focused)
+                    .is_none_or(|m| &m.name != name || !m.focused || m.disabled)
             })
         {
             return Err(DenyReason::StaleTarget);
         }
-        if keyboard && let Some(reason) = rules::keyboard(action, &active.class, &active.title) {
+        // A monitor identifies an output, not an application. In production
+        // only a registered app may receive input via a monitor observation.
+        if scoped
+            && action.target.connector.is_some()
+            && matches!(
+                action.action,
+                Action::Key
+                    | Action::Type
+                    | Action::Click
+                    | Action::Scroll
+                    | Action::Move
+                    | Action::Drag
+            )
+        {
+            let state = self.lock_state_recover();
+            let config = state.policy.engine().config();
+            if !config
+                .allowed_commands
+                .iter()
+                .any(|key| key.eq_ignore_ascii_case(&active.class))
+            {
+                return Err(DenyReason::TargetNotAllowed);
+            }
+        }
+        if action.action == Action::RunProgram
+            && action.executable.as_deref() == Some("/usr/bin/grim")
+            && snapshot.monitor_for_client(client).is_none_or(|m| {
+                !m.focused || action.argv.as_ref().and_then(|a| a.get(1)) != Some(&m.name)
+            })
+        {
+            return Err(DenyReason::TargetNotAllowed);
+        }
+        if (keyboard || action.action == Action::TerminalCommand)
+            && let Some(reason) = rules::keyboard(action, &active.class, &active.title)
+        {
             return Err(reason);
         }
         let window = AtspiWindow {
@@ -2426,6 +2514,7 @@ impl DaemonHandle {
         let session = pending.session_id.clone();
         let connection = pending.connection_id;
         let generation = pending.generation;
+        let expiry = pending.expires_at;
         let model = pending.model;
         let first = AtomicBool::new(true);
         CancellationToken::guarded(move || {
@@ -2449,8 +2538,21 @@ impl DaemonHandle {
             }
             let state = handle.lock_state_recover();
             state.paused.is_none()
+                && expiry.is_none_or(|deadline| unix_now_seconds() < deadline)
+                && !state.confirmation_starting
+                && !state.confirmation.injection_suspended()
                 && state.generation == generation
                 && state.verify_connection(connection, Some(&session)).is_ok()
+                && (!matches!(
+                    action.action,
+                    Action::Adapter(_)
+                        | Action::RunProgram
+                        | Action::Launch
+                        | Action::FocusWindow
+                        | Action::TerminalCommand
+                ) || state.observation.as_ref().is_some_and(|obs| {
+                    target_identity(&obs.target) == target_identity(&action.target)
+                }))
                 && if matches!(action.action, Action::Wait | Action::Stop) {
                     state.guard.assert_session().is_ok()
                 } else {
@@ -2497,8 +2599,8 @@ impl DaemonHandle {
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner());
                 let dispatch = json!({
-                    "action_id": pending.proposal.id,
-                    "action": pending.proposal.action.wire_name(),
+                    "action_id": audit_id(&pending.proposal.id),
+                    "action": audit_id(&pending.proposal.action.wire_name()),
                     "effect": serde_json::to_value(pending.proposal.effect).unwrap_or(Value::Null),
                     "target": redacted_target(&pending.proposal.target),
                     "confirmation_id": pending.confirmation_id,
@@ -2564,6 +2666,17 @@ impl DaemonHandle {
         {
             return self.complete_action(&pending, ExecutionOutcome::failure(0, code, message));
         }
+        if pending.proposal.action == Action::TerminalCommand {
+            let outcome = match pending.prompt.take() {
+                Some(prompt) if pending.confirmation_id.is_some() => {
+                    prompt.submit(&pending.proposal, &self.execution_token(&pending))
+                }
+                _ => {
+                    ExecutionOutcome::failure(0, ErrorCode::PolicyDenied, "missing approved prompt")
+                }
+            };
+            return self.complete_action(&pending, outcome);
+        }
         let outcome = match &self.executor {
             Some(executor) => executor.execute_guarded(
                 &pending.proposal,
@@ -2615,15 +2728,15 @@ impl DaemonHandle {
             let _ = self.append_service_journal("session.snapshot", Some(&session_id), data);
         }
         let result_data = json!({
-            "action_id": pending.proposal.id,
-            "action": pending.proposal.action.wire_name(),
+            "action_id": audit_id(&pending.proposal.id),
+            "action": audit_id(&pending.proposal.action.wire_name()),
             "target": redacted_target(&pending.proposal.target),
             "dispatch_seq": pending.dispatch_seq,
             "ok": ok,
             "duration_ms": outcome.duration_ms,
             "event_count": outcome.event_count,
             "error_code": error_code.map(error_code_name),
-            "error": error_message.as_deref().map(sanitize_message),
+            "error": error_code.map(error_code_name),
         });
         let _ =
             self.append_service_journal("action.result", Some(&pending.session_id), result_data);
@@ -2646,7 +2759,7 @@ impl DaemonHandle {
                     "confirmation_id": confirmation_id,
                     "approved": true,
                     "executed": ok,
-                    "error": error_message.as_deref().map(sanitize_message),
+                    "error": error_code.map(error_code_name),
                 }),
             );
         }
@@ -2879,17 +2992,26 @@ impl DaemonHandle {
         } else {
             self.flush_journal_records(pending_journal);
         }
-        if let Some(pending) = deferred_confirmation {
+        if let Some(mut pending) = deferred_confirmation {
             // Spawn the overlay surface and await its Ready handshake outside the
             // server state lock so stop/pause, heartbeats, and frame capture keep moving.
-            let spawned = spawn_confirmation(&pending.spec);
+            let spawned = pending
+                .terminal_binary
+                .as_deref()
+                .map(Prompt::start)
+                .transpose()
+                .map_err(|_| ConfirmationError::Spawn("restricted prompt unavailable".into()))
+                .and_then(|prompt| {
+                    pending.spec.prompt_generation = prompt.as_ref().map(|p| p.generation.clone());
+                    spawn_confirmation(&pending.spec).map(|surface| (surface, prompt))
+                });
             let (outcome, confirm_record, pending_journal) = {
                 let mut state = self.state.lock().expect("server state lock");
                 state.confirmation_starting = false;
                 let mut confirm_record = None;
                 let outcome = match spawned {
                     Err(error) => Err((error.wire_code(), error.to_string())),
-                    Ok(prepared) => {
+                    Ok((prepared, prompt)) => {
                         if state.paused.is_some()
                             || state.generation != pending.generation
                             || state.guard.assert_session().is_err()
@@ -2915,13 +3037,14 @@ impl DaemonHandle {
                                         session_id: Some(pending.session_id.clone()),
                                         data: json!({
                                             "confirmation_id": view.confirmation_id,
-                                            "action_id": pending.proposal.id,
+                                            "action_id": audit_id(&pending.proposal.id),
                                             "observation_seq": view.observation_seq,
                                             "expires_at": view.expires_at,
                                             "reason": pending.reason_name,
                                         }),
                                     });
                                     state.pending_action = Some(PendingAction {
+                                        prompt,
                                         generation: pending.generation,
                                         model: pending.model,
                                         focus: pending.focus,

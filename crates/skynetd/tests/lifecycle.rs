@@ -1541,7 +1541,20 @@ fn daemon_restart_restores_session_budget_and_requires_user_authorized_rebind() 
         concurrent.error.expect("session exists").code,
         ErrorCode::SessionExists
     );
+    let stolen = rebound_client.request(
+        "session.rebind",
+        Some(&session_id),
+        json!({"recovery_token": recovery_token}),
+    );
+    assert_eq!(stolen.error.unwrap().code, ErrorCode::RebindUnauthorized);
     restarted.handle().authorize_session_rebind(&session_id);
+    let wrong = rebound_client.request(
+        "session.rebind",
+        Some(&session_id),
+        json!({"recovery_token": "0".repeat(64)}),
+    );
+    assert_eq!(wrong.error.unwrap().code, ErrorCode::RecoveryRejected);
+    assert!(!restarted.handle().has_bound_active_session());
     let rebound = rebound_client.request(
         "session.rebind",
         Some(&session_id),

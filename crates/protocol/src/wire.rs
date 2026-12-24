@@ -613,6 +613,26 @@ pub fn summarize_action(proposal: &ActionProposal) -> String {
         )
     } else {
         match &proposal.action {
+            Action::TerminalCommand => format!(
+                "Restricted fixture on {target}, exact command {:?} + Enter",
+                proposal
+                    .utf8_command_with_enter
+                    .as_deref()
+                    .unwrap_or_default()
+            ),
+            Action::RunProgram => format!(
+                "Run program on {target}, executable {:?}, argv {:?}, shell false",
+                proposal.executable.as_deref().unwrap_or_default(),
+                proposal.argv.as_deref().unwrap_or_default()
+            ),
+            Action::Launch => format!(
+                "Launch {:?} on {target}",
+                proposal.command.as_deref().unwrap_or_default()
+            ),
+            Action::FocusWindow => format!(
+                "Focus {:?} on {target}",
+                proposal.address.as_ref().or(proposal.class.as_ref())
+            ),
             Action::Click => format!(
                 "unknown raw click at x={:.4}, y={:.4} on {target}",
                 proposal.x.map(|v| v.get()).unwrap_or(0.0),

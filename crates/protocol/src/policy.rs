@@ -103,7 +103,7 @@ pub enum DenyReason {
     SessionNotActive,
     /// A named unconditional default-deny rule matched.
     DefaultDenyRule(String),
-    /// `terminal.command` is denied in the MVP.
+    /// A real terminal or an unsupported fixture command.
     TerminalCommandDenied,
     /// Typed text matches a credential/secret export pattern.
     CredentialExport,
@@ -300,6 +300,12 @@ pub struct PolicyConfig {
     pub allowed_commands: BTreeSet<String>,
     /// Allowlisted absolute executables for `run_program`.
     pub allowed_executables: BTreeSet<String>,
+    /// Exact argument vectors. An executable without a template takes no arguments.
+    pub program_argv: BTreeMap<String, Vec<String>>,
+    /// Only the fixed grim output template may write here.
+    pub screenshot_dir: Option<std::path::PathBuf>,
+    /// Enabled exclusively by the daemon's isolated fixture configuration.
+    pub restricted_terminal: Option<std::path::PathBuf>,
     /// Optional target address/connector allowlist.
     pub allowed_targets: Option<BTreeSet<String>>,
     /// Effects that always require confirmation when verified by an adapter.
@@ -316,6 +322,9 @@ impl Default for PolicyConfig {
             trusted_adapters: BTreeMap::new(),
             allowed_commands: BTreeSet::new(),
             allowed_executables: BTreeSet::new(),
+            program_argv: BTreeMap::new(),
+            screenshot_dir: None,
+            restricted_terminal: None,
             allowed_targets: None,
             confirm_effects: vec![
                 Effect::Send,
@@ -346,6 +355,50 @@ impl PolicyConfig {
     pub fn allow_executable(mut self, executable: impl Into<String>) -> Self {
         self.allowed_executables.insert(executable.into());
         self
+    }
+
+    pub fn permits_program(&self, executable: &str, argv: &[String], target: &Target) -> bool {
+        if !self.allowed_executables.contains(executable)
+            || executable.contains(' ')
+            || argv.iter().any(|arg| arg.contains(' '))
+            || is_dangerous_program(executable, argv)
+            || !std::path::Path::new(executable).is_absolute()
+        {
+            return false;
+        }
+        if executable != "/usr/bin/grim" {
+            return self
+                .program_argv
+                .get(executable)
+                .map_or(argv.is_empty(), |args| args == argv);
+        }
+        let Some(dir) = &self.screenshot_dir else {
+            return false;
+        };
+        let [flag, output, path] = argv else {
+            return false;
+        };
+        let Some(name) = std::path::Path::new(path)
+            .file_name()
+            .and_then(|s| s.to_str())
+        else {
+            return false;
+        };
+        flag == "-o"
+            && is_safe_identifier(output)
+            && !output.starts_with('-')
+            && target
+                .connector
+                .as_ref()
+                .is_none_or(|connector| connector == output)
+            && dir.is_absolute()
+            && dir.join(name).as_os_str() == path.as_str()
+            && name.ends_with(".png")
+            && !name.starts_with('.')
+            && name.len() <= 255
+            && name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
     }
 
     pub fn allow_target(mut self, target: impl Into<String>) -> Self {
@@ -490,7 +543,16 @@ impl PolicyEngine {
         // Defer the prompt until the target checks have passed.
         let confirmation = match verified_adapter {
             Some(adapter)
-                if !adapter.routine || self.config.confirm_effects.contains(&adapter.effect) =>
+                if !adapter.routine
+                    || matches!(
+                        adapter.effect,
+                        Effect::Send
+                            | Effect::Delete
+                            | Effect::Upload
+                            | Effect::Permission
+                            | Effect::PackageInstall
+                    )
+                    || self.config.confirm_effects.contains(&adapter.effect) =>
             {
                 Some(ConfirmReason::TrustedEffectNeedsApproval)
             }
@@ -514,7 +576,9 @@ impl PolicyEngine {
         }
 
         // 9. Target allowed? Strict mode denies a disallowed target.
-        if let Some(allowed_targets) = &self.config.allowed_targets {
+        if !matches!(proposal.action, Action::Stop | Action::Wait)
+            && let Some(allowed_targets) = &self.config.allowed_targets
+        {
             let identity = target_identity(&proposal.target);
             if !allowed_targets.iter().any(|allowed| allowed == identity) {
                 return if context.mode == SessionMode::Strict {
@@ -545,7 +609,22 @@ impl PolicyEngine {
 
     fn deny_rule(&self, proposal: &ActionProposal) -> Option<DenyReason> {
         match &proposal.action {
-            Action::TerminalCommand => Some(DenyReason::TerminalCommandDenied),
+            Action::TerminalCommand => {
+                let command = proposal
+                    .utf8_command_with_enter
+                    .as_deref()
+                    .unwrap_or_default();
+                if self.config.restricted_terminal.is_none()
+                    || proposal.target.address.is_none()
+                    || !restricted_command(command)
+                {
+                    Some(DenyReason::TerminalCommandDenied)
+                } else if contains_credential_pattern(command) {
+                    Some(DenyReason::CredentialExport)
+                } else {
+                    None
+                }
+            }
             Action::Type => proposal
                 .text
                 .as_deref()
@@ -574,7 +653,10 @@ impl PolicyEngine {
                 if is_dangerous_program(executable, argv) {
                     return Some(DenyReason::DangerousCommand);
                 }
-                if !self.config.allowed_executables.contains(executable) {
+                if !self
+                    .config
+                    .permits_program(executable, argv, &proposal.target)
+                {
                     return Some(DenyReason::ExecutableNotAllowlisted);
                 }
                 None
@@ -582,6 +664,18 @@ impl PolicyEngine {
             _ => None,
         }
     }
+}
+
+/// Grammar of the private one-shot fixture. No expansion, quoting or shell.
+pub fn restricted_command(command: &str) -> bool {
+    matches!(command, "help" | "status")
+        || command.strip_prefix("echo ").is_some_and(|text| {
+            !text.trim().is_empty()
+                && text.len() <= 256
+                && text
+                    .chars()
+                    .all(|c| c.is_alphanumeric() || matches!(c, ' ' | '.' | '-' | '_'))
+        })
 }
 
 fn is_raw_input(action: &Action) -> bool {
@@ -651,7 +745,13 @@ fn contains_credential_pattern(text: &str) -> bool {
 }
 
 /// Programs denied by basename for both `launch` commands and `run_program` executables.
-const DANGEROUS_PROGRAMS: [&str; 12] = [
+const DANGEROUS_PROGRAMS: [&str; 18] = [
+    "sh",
+    "bash",
+    "zsh",
+    "dash",
+    "fish",
+    "ksh",
     "sudo",
     "su",
     "pkexec",
@@ -692,12 +792,11 @@ fn is_dangerous_command(command: &str) -> bool {
     false
 }
 
-fn is_dangerous_program(executable: &str, argv: &[String]) -> bool {
+pub fn is_dangerous_program(executable: &str, argv: &[String]) -> bool {
     let basename = executable.rsplit('/').next().unwrap_or(executable);
     if DANGEROUS_PROGRAMS.contains(&basename) {
         return true;
     }
-    let joined = argv.join(" ").to_ascii_lowercase();
     if basename == "rm" {
         let recursive = argv.iter().any(|arg| {
             let arg = arg.trim_start_matches('-');
@@ -714,9 +813,7 @@ fn is_dangerous_program(executable: &str, argv: &[String]) -> bool {
             return true;
         }
     }
-    matches!(basename, "sh" | "bash" | "zsh")
-        && (joined.contains("curl") || joined.contains("wget"))
-        && (joined.contains("| sh") || joined.contains("| bash") || joined.contains("-c"))
+    false
 }
 
 /// Validate canonical parameters for daemon-trusted adapters.
@@ -741,7 +838,10 @@ pub fn validate_adapter_parameters(
         };
         if text.is_empty()
             || text.len() > max_len
-            || text.bytes().any(|b| b == 0 || b == b'\r' || b == b'\n')
+            || text.trim() != text
+            || text.chars().any(|c| {
+                c.is_control() || matches!(c, '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+            })
         {
             return Err(reject(&format!("invalid_{adapter_name}_parameters")));
         }
@@ -840,6 +940,9 @@ pub fn validate_adapter_parameters(
             if ws_num == 0 || ws_num > u64::from(u32::MAX) {
                 return Err(reject("invalid_workspace_parameters"));
             }
+            if map.contains_key("address") && map.contains_key("class") {
+                return Err(reject("invalid_workspace_parameters"));
+            }
             if map.get("address").is_some() {
                 let address = non_empty_safe_str("address", 64)?;
                 if !is_safe_identifier(address) {
@@ -894,7 +997,7 @@ pub fn validate_adapter_parameters(
                     }
                     if map.get("player").is_some() {
                         let player = non_empty_safe_str("player", 128)?;
-                        if !is_safe_identifier(player) {
+                        if !is_safe_identifier(player) || player.contains(':') {
                             return Err(reject("invalid_media_parameters"));
                         }
                     }
@@ -904,6 +1007,11 @@ pub fn validate_adapter_parameters(
                         return Err(reject("invalid_media_parameters"));
                     }
                     if map.get("player").is_some() {
+                        return Err(reject("invalid_media_parameters"));
+                    }
+                    if (action == "set" && map.contains_key("delta"))
+                        || (action == "adjust" && map.contains_key("percent"))
+                    {
                         return Err(reject("invalid_media_parameters"));
                     }
                     if action == "set" {
@@ -934,7 +1042,26 @@ pub fn validate_adapter_parameters(
             }
             Ok(())
         }
-        _ => Ok(()),
+        Effect::Navigate => {
+            only_keys(&["url"])?;
+            if !map.is_empty() {
+                let url = non_empty_safe_str("url", 2048)?;
+                if !url.starts_with("https://") && !url.starts_with("http://") {
+                    return Err(reject("invalid_navigation_parameters"));
+                }
+            }
+            Ok(())
+        }
+        Effect::Upload => {
+            only_keys(&["path", "destination"])?;
+            let path = non_empty_safe_str("path", 512)?;
+            let destination = non_empty_safe_str("destination", 128)?;
+            if is_dangerous_delete_path(path) || !is_safe_identifier(destination) {
+                return Err(reject("invalid_upload_parameters"));
+            }
+            Ok(())
+        }
+        Effect::Unknown | Effect::Purchase | Effect::Share => Err(DenyReason::EffectDenied(effect)),
     }
 }
 
@@ -983,7 +1110,7 @@ fn is_dangerous_delete_path(path: &str) -> bool {
         || lowered == "$home"
         || lowered.starts_with("$home/")
         || lowered.starts_with("${home}")
-        || collapsed.split('/').any(|part| part == "..")
+        || collapsed.split('/').any(|part| matches!(part, "." | ".."))
     {
         return true;
     }

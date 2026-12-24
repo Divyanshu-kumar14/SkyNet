@@ -4,6 +4,7 @@ pub mod fixture;
 pub mod hyprland;
 pub mod media;
 pub mod program;
+pub mod terminal;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
@@ -46,6 +47,8 @@ impl Default for MediaConfig {
 pub struct AdapterConfig {
     pub allowed_commands: BTreeMap<String, ProgramSpec>,
     pub allowed_executables: BTreeSet<String>,
+    pub program_argv: BTreeMap<String, Vec<String>>,
+    pub screenshot_dir: Option<PathBuf>,
     pub fixture_state_dir: Option<PathBuf>,
     pub hyprland: Option<HyprlandContext>,
     pub media: MediaConfig,
@@ -75,8 +78,7 @@ impl AdapterConfig {
             }
         }
         let mut allowed_executables = BTreeSet::new();
-        // No generic tools here: run_program argv is free, so dbus-send would reach any
-        // session-bus service. The media adapter runs dbus-send/wpctl with fixed argv itself.
+        // Generic launchers, shells and bus clients are never model-selectable.
         for path in ["/usr/bin/grim", "/usr/bin/true"] {
             if PathBuf::from(path).is_file() {
                 allowed_executables.insert(path.to_owned());
@@ -88,6 +90,11 @@ impl AdapterConfig {
         Self {
             allowed_commands,
             allowed_executables,
+            program_argv: BTreeMap::new(),
+            screenshot_dir: std::env::var_os("HOME")
+                .map(PathBuf::from)
+                .filter(|home| home.is_absolute())
+                .map(|home| home.join("Pictures/SkyNet")),
             fixture_state_dir,
             hyprland,
             media: MediaConfig::default(),
@@ -144,6 +151,10 @@ impl AdapterRegistry {
         for key in self.config.allowed_commands.keys() {
             policy.allowed_commands.insert(key.clone());
         }
+        policy
+            .screenshot_dir
+            .clone_from(&self.config.screenshot_dir);
+        policy.program_argv.clone_from(&self.config.program_argv);
         for exe in &self.config.allowed_executables {
             policy.allowed_executables.insert(exe.clone());
         }
@@ -182,6 +193,9 @@ impl AdapterRegistry {
         proposal: &ActionProposal,
         cancel: &CancellationToken,
     ) -> Result<Value, ProgramError> {
+        proposal.validate().map_err(|_| {
+            ProgramError::new(ErrorCode::SchemaInvalid, "invalid structured action")
+        })?;
         let timeout = Duration::from_millis(proposal.timeout_ms);
         match &proposal.action {
             Action::RunProgram => {
@@ -189,19 +203,28 @@ impl AdapterRegistry {
                     ProgramError::new(ErrorCode::SchemaInvalid, "run_program requires executable")
                 })?;
                 let argv = proposal.argv.as_deref().unwrap_or(&[]);
-                let shell = proposal.shell.unwrap_or(true);
-                let out = program::run_program(
-                    executable,
-                    argv,
-                    shell,
-                    &self.config.allowed_executables,
-                    timeout,
-                    cancel,
-                )?;
+                let mut policy = PolicyConfig::default();
+                self.register_policy(&mut policy);
+                if !policy.permits_program(executable, argv, &proposal.target) {
+                    return Err(ProgramError::new(
+                        ErrorCode::PolicyDenied,
+                        "program template mismatch",
+                    ));
+                }
+                let out = if executable == "/usr/bin/grim" {
+                    program::screenshot(argv, timeout, cancel)?
+                } else {
+                    program::execute_sanitized_blocking(
+                        std::path::Path::new(executable),
+                        argv,
+                        timeout,
+                        cancel,
+                    )?
+                };
                 if out.exit_code != 0 {
                     return Err(ProgramError::new(
                         ErrorCode::Internal,
-                        format!("program exited {}: {}", out.exit_code, out.stderr.trim()),
+                        format!("program exited {}", out.exit_code),
                     ));
                 }
                 Ok(json!({
@@ -232,6 +255,16 @@ impl AdapterRegistry {
             Action::Adapter(name) => {
                 let mut policy_check = PolicyConfig::default();
                 self.register_policy(&mut policy_check);
+                if policy_check
+                    .trusted_adapters
+                    .get(name)
+                    .is_none_or(|adapter| adapter.effect != proposal.effect)
+                {
+                    return Err(ProgramError::new(
+                        ErrorCode::PolicyDenied,
+                        "unverified adapter effect",
+                    ));
+                }
                 if let Err(reason) = validate_adapter_parameters(
                     name,
                     proposal.effect,

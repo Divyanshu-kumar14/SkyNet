@@ -5,6 +5,55 @@ use skynet_protocol::{
     policy::{DenyReason, PolicyConfig},
 };
 
+/// Pin the daemon to its configured capture target. Only the isolated test
+/// session can opt into fixture writes and a private command worker.
+pub fn production(target: &skynet_protocol::Target, fixture: bool) -> PolicyConfig {
+    let mut actions = vec![
+        "wait",
+        "stop",
+        "move",
+        "click",
+        "scroll",
+        "type",
+        "key",
+        "drag",
+        "overlay.point",
+        "overlay.circle",
+        "overlay.text",
+        "overlay.clear",
+        "launch",
+        "focus_window",
+        "run_program",
+        "adapter.focus",
+        "adapter.workspace",
+        "adapter.launch",
+        "adapter.media",
+    ];
+    if fixture {
+        actions.extend([
+            "adapter.send",
+            "adapter.delete",
+            "adapter.permission",
+            "adapter.package_install",
+            "terminal.command",
+        ]);
+    }
+    PolicyConfig {
+        allowed_actions: Some(actions.into_iter().map(str::to_owned).collect()),
+        allowed_targets: Some(
+            target
+                .address
+                .iter()
+                .chain(target.connector.iter())
+                .filter(|id| !id.is_empty())
+                .cloned()
+                .collect(),
+        ),
+        restricted_terminal: fixture.then(|| "/proc/self/exe".into()),
+        ..PolicyConfig::default()
+    }
+}
+
 pub fn handoff() -> DenyReason {
     DenyReason::DefaultDenyRule("secret_handoff".into())
 }
@@ -52,6 +101,32 @@ pub fn deny(action: &ActionProposal, config: &PolicyConfig) -> Option<DenyReason
     {
         return Some(DenyReason::TargetNotAllowed);
     }
+    // A window selector is a second target, independent of the capture target.
+    // Only the scoped address or a daemon-registered application can be selected.
+    if let Some(targets) = &config.allowed_targets
+        && (action.action == Action::FocusWindow
+            || matches!(&action.action, Action::Adapter(name) if matches!(name.as_str(), "focus" | "workspace")))
+    {
+        let param = |name: &str| action.parameters.as_ref()?.get(name)?.as_str();
+        if action
+            .address
+            .as_deref()
+            .or_else(|| param("address"))
+            .is_some_and(|id| !targets.contains(id))
+            || action
+                .class
+                .as_deref()
+                .or_else(|| param("class"))
+                .is_some_and(|class| {
+                    !config
+                        .allowed_commands
+                        .iter()
+                        .any(|key| key.eq_ignore_ascii_case(class))
+                })
+        {
+            return Some(DenyReason::TargetNotAllowed);
+        }
+    }
     if matches!(action.action, Action::Type | Action::Key) {
         return keyboard(action, "", "");
     }
@@ -60,6 +135,7 @@ pub fn deny(action: &ActionProposal, config: &PolicyConfig) -> Option<DenyReason
         .iter()
         .flatten()
         .chain(action.command.iter())
+        .chain(action.utf8_command_with_enter.iter())
         .any(|arg| SecretDetector::classify(arg, "") == Classification::Deny)
         || action.parameters.as_ref().is_some_and(|params| {
             params
