@@ -1,5 +1,28 @@
 # Dependency vulnerability scan
 
+## Batch 2 lockfile review (2026-12-24)
+
+Ran `~/go/bin/osv-scanner scan source -L Cargo.lock -L uv.lock -f table`
+with OSV-Scanner 2.7.1 (osv-scalibr 0.5.3). Exit 1. The scan found
+four advisories affecting four packages, one medium and three of unknown
+severity. The scanner listed no fixed versions.
+
+| Lockfile | Packages scanned | SHA-256 |
+|---|---:|---|
+| Cargo.lock | 152 | `25be5900df54551eee1f75a088d54f373be9efb5a6f4b6bb87d3d2f61e1c8b01` |
+| uv.lock | 47 | `2d090a0c02ebd1f14a6e1c53cd751bc86ef4c6ff40a501b0cc18c431ad9be3a4` |
+
+| Locked package | Advisory | Severity |
+|---|---|---|
+| pillow 13.0.0 | [GHSA-rr9w-vmjp-9cg9](https://osv.dev/GHSA-rr9w-vmjp-9cg9) | Medium (5.7) |
+| zbus_names 4.3.5 | [RUSTSEC-2026-0371](https://osv.dev/RUSTSEC-2026-0371) | Unknown |
+| zvariant 5.15.1 | [RUSTSEC-2026-0370](https://osv.dev/RUSTSEC-2026-0370) | Unknown |
+| zvariant_derive 5.15.1 | [RUSTSEC-2026-0372](https://osv.dev/RUSTSEC-2026-0372) | Unknown |
+
+The Python lock now targets only Python 3.14. This scan includes the current
+speech dependencies. No dependencies were added for Batch 2. All four findings
+remain open. Recheck both locks when fixes become available.
+
 ## Task 1
 
 - Date: 2026-12-16

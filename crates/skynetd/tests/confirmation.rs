@@ -473,7 +473,7 @@ fn malformed_json_depth_size_unknown_op_and_invalid_actions_are_rejected() {
 
 #[test]
 fn descriptor_transport_release_disconnect_and_reconnect_budget_preservation() {
-    let server = TestServer::start("descriptors", ServerConfig::default(), 2);
+    let server = TestServer::start("descriptors", ServerConfig::default(), 3);
 
     // Connection 1: start session, consume one budget step, fetch frame, release it.
     let (session_id, recovery_token) = {
@@ -517,6 +517,16 @@ fn descriptor_transport_release_disconnect_and_reconnect_budget_preservation() {
         assert_eq!(server.handle.outstanding_lease_count(), 1);
         assert_eq!(server.handle.live_frame_descriptor_count(), 1);
         drop(fds);
+
+        let mut foreign = server.connect();
+        let rejected = foreign.request(
+            "frame.release",
+            Some(&session_id),
+            json!({"seq": 1, "lease": lease}),
+        );
+        assert_error_code(&rejected, ErrorCode::SessionInvalid);
+        assert_eq!(server.handle.outstanding_lease_count(), 1);
+        drop(foreign);
 
         let released = client.request(
             "frame.release",
@@ -839,6 +849,16 @@ fn confirmation_broker_rejects_replay_content_target_observation_and_expiry() {
             ),
             Err(ConfirmationError::ContentChanged)
         );
+        assert_eq!(broker.issued_count(), 0);
+        assert_eq!(
+            broker.redeem(
+                &capability,
+                &proposal,
+                observation_seq,
+                skynetd::server::now_seconds()
+            ),
+            Err(ConfirmationError::ReplayedApproval)
+        );
     }
     {
         let mut broker = ConfirmationBroker::new(launcher.clone(), uid, Duration::from_secs(2));
@@ -854,6 +874,16 @@ fn confirmation_broker_rejects_replay_content_target_observation_and_expiry() {
             ),
             Err(ConfirmationError::TargetChanged)
         );
+        assert_eq!(broker.issued_count(), 0);
+        assert_eq!(
+            broker.redeem(
+                &capability,
+                &proposal,
+                observation_seq,
+                skynetd::server::now_seconds()
+            ),
+            Err(ConfirmationError::ReplayedApproval)
+        );
     }
     {
         let mut broker = ConfirmationBroker::new(launcher.clone(), uid, Duration::from_secs(2));
@@ -867,6 +897,16 @@ fn confirmation_broker_rejects_replay_content_target_observation_and_expiry() {
             ),
             Err(ConfirmationError::ObservationChanged)
         );
+        assert_eq!(broker.issued_count(), 0);
+        assert_eq!(
+            broker.redeem(
+                &capability,
+                &proposal,
+                observation_seq,
+                skynetd::server::now_seconds()
+            ),
+            Err(ConfirmationError::ReplayedApproval)
+        );
     }
     {
         let mut broker = ConfirmationBroker::new(launcher.clone(), uid, Duration::from_secs(2));
@@ -879,6 +919,16 @@ fn confirmation_broker_rejects_replay_content_target_observation_and_expiry() {
                 capability.expires_at + 1
             ),
             Err(ConfirmationError::CapabilityExpired)
+        );
+        assert_eq!(broker.issued_count(), 0);
+        assert_eq!(
+            broker.redeem(
+                &capability,
+                &proposal,
+                observation_seq,
+                skynetd::server::now_seconds()
+            ),
+            Err(ConfirmationError::ReplayedApproval)
         );
     }
 

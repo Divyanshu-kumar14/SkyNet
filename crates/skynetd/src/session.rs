@@ -104,6 +104,8 @@ pub struct SessionSnapshot {
     pub cloud_calls_used: u64,
     pub consecutive_failures: u64,
     pub elapsed_seconds: u64,
+    #[serde(default)]
+    pub actions_last_second: u64,
 }
 
 /// Live session state including authoritative budget accounting.
@@ -118,6 +120,7 @@ pub struct SessionState {
     steps_used: u64,
     cloud_calls_used: u64,
     action_times: VecDeque<Instant>,
+    restored_actions: u64,
     consecutive_failures: u64,
 }
 
@@ -164,10 +167,13 @@ impl SessionState {
             cloud_calls_used: self.cloud_calls_used,
             consecutive_failures: self.consecutive_failures,
             elapsed_seconds: elapsed,
+            actions_last_second: self.budget_snapshot().actions_last_second,
         }
     }
 
     fn from_snapshot(snapshot: SessionSnapshot) -> Self {
+        // Charge downtime as well. Clock rollback cannot refund saved usage.
+        let age = unix_now_seconds().saturating_sub(snapshot.handle.started_at);
         Self {
             handle: snapshot.handle,
             consent: ConsentState {
@@ -177,7 +183,8 @@ impl SessionState {
             connection_lease: String::new(),
             connection_id: 0,
             created: Instant::now(),
-            elapsed_offset_seconds: snapshot.elapsed_seconds,
+            elapsed_offset_seconds: snapshot.elapsed_seconds.max(age),
+            restored_actions: snapshot.actions_last_second,
             steps_used: snapshot.steps_used,
             cloud_calls_used: snapshot.cloud_calls_used,
             action_times: VecDeque::new(),
@@ -203,7 +210,14 @@ impl SessionState {
             .saturating_add(self.created.elapsed().as_secs())
             .min(snapshot.max_seconds.saturating_add(1));
         snapshot.cloud_calls_used = self.cloud_calls_used;
+        // Monotonic instants do not survive a restart. Charge the saved
+        // count for the first second without allocating per recovered action.
         snapshot.actions_last_second = self.action_times.len() as u64;
+        if now.duration_since(self.created) < Duration::from_secs(1) {
+            snapshot.actions_last_second = snapshot
+                .actions_last_second
+                .saturating_add(self.restored_actions);
+        }
         snapshot.consecutive_failures = self.consecutive_failures;
         snapshot
     }
@@ -222,7 +236,7 @@ impl SessionState {
     /// Record one model/cloud call against `max_cloud_calls`.
     pub fn record_cloud_call(&mut self) -> Result<(), SessionError> {
         let snapshot = self.budget_snapshot();
-        if let Some(skynet_protocol::BudgetLimit::CloudCalls) = snapshot.exhausted() {
+        if snapshot.exhausted().is_some() {
             return Err(SessionError::BudgetExhausted);
         }
         // A zero cap means no cloud calls; `exhausted()` skips 0 only so local steps stay allowed.
@@ -382,6 +396,7 @@ impl SessionManager {
             connection_id,
             created: Instant::now(),
             elapsed_offset_seconds: 0,
+            restored_actions: 0,
             steps_used: 0,
             cloud_calls_used: 0,
             action_times: VecDeque::new(),
@@ -586,6 +601,52 @@ mod tests {
             steps_before
         );
         assert_eq!(sessions.active().expect("active").connection_id(), 2);
+    }
+
+    #[test]
+    fn restart_preserves_accounting_and_requires_a_new_authorized_lease() {
+        let mut sessions = manager();
+        let started = sessions.start(1, true).unwrap();
+        let session = sessions.active_mut().unwrap();
+        session.record_step().unwrap();
+        session.record_cloud_call().unwrap();
+        session.record_outcome(false);
+        let mut snapshot = session.snapshot();
+        snapshot.handle.budget.action_rate_per_s = 1;
+        snapshot.handle.started_at = unix_now_seconds() - 10;
+        let saved = serde_json::to_string(&snapshot).unwrap();
+        assert!(!saved.contains(&started.recovery_token));
+        assert!(!saved.contains(&started.connection_lease.id));
+        let mut restarted = manager();
+        restarted
+            .restore(serde_json::from_str(&saved).unwrap())
+            .unwrap();
+        let id = &started.handle.id;
+        let token = &started.recovery_token;
+        assert_eq!(
+            restarted.rebind(2, id, token, false).unwrap_err(),
+            SessionError::RebindUnauthorized
+        );
+        assert_eq!(
+            restarted.rebind(2, id, "wrong", true).unwrap_err(),
+            SessionError::RecoveryRejected
+        );
+        assert!(!restarted.active().unwrap().is_bound());
+        let rebound = restarted.rebind(2, id, token, true).unwrap();
+        assert_ne!(rebound.connection_lease.id, started.connection_lease.id);
+        let session = restarted.active_mut().unwrap();
+        let restored = session.snapshot();
+        assert!(restored.elapsed_seconds >= 10);
+        snapshot.elapsed_seconds = restored.elapsed_seconds;
+        assert_eq!(restored, snapshot);
+        assert_eq!(session.record_step(), Err(SessionError::BudgetExhausted));
+        assert_eq!(
+            session.record_cloud_call(),
+            Err(SessionError::BudgetExhausted)
+        );
+        session.created -= Duration::from_secs(1);
+        assert_eq!(session.budget_snapshot().actions_last_second, 0);
+        session.record_step().unwrap();
     }
 
     #[test]

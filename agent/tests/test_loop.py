@@ -2095,7 +2095,7 @@ def test_history_entry_includes_spatial_coords_and_redacts_typed_text() -> None:
             "x": 0.5,
             "y": 0.4,
             "dx": 0.0,
-            "dy": -360.0,
+            "dy": -100.0,
             "effect": "unknown",
             "timeout_ms": 1000,
         }
@@ -2103,7 +2103,7 @@ def test_history_entry_includes_spatial_coords_and_redacts_typed_text() -> None:
     scroll_entry = VisualLoop._history_entry(
         scroll_prop, obs, {"decision": "confirm", "executed": True}, "mismatch"
     )
-    assert scroll_entry["action"]["dy"] == -360.0
+    assert scroll_entry["action"]["dy"] == -100.0
     assert scroll_entry["action"]["x"] == 0.5
 
     type_prop = ActionProposal.model_validate(

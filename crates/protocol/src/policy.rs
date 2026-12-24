@@ -486,7 +486,23 @@ impl PolicyEngine {
             _ => None,
         };
 
-        // 6. Target fresh? Stale non-daemon-local targets fail closed before any
+        // 6–7. Classify the approval requirement using daemon metadata only.
+        // Defer the prompt until the target checks have passed.
+        let confirmation = match verified_adapter {
+            Some(adapter)
+                if !adapter.routine || self.config.confirm_effects.contains(&adapter.effect) =>
+            {
+                Some(ConfirmReason::TrustedEffectNeedsApproval)
+            }
+            Some(_) if context.mode == SessionMode::Strict => {
+                Some(ConfirmReason::StrictModeRequiresConfirmation)
+            }
+            None if is_raw_input(&proposal.action) => Some(ConfirmReason::UnknownRawInput),
+            None if !is_daemon_local(&proposal.action) => Some(ConfirmReason::UnverifiedEffect),
+            _ => None,
+        };
+
+        // 8. Target fresh? Stale non-daemon-local targets fail closed before any
         // confirmation prompt.
         if !is_daemon_local(&proposal.action) {
             let fresh = context
@@ -497,7 +513,7 @@ impl PolicyEngine {
             }
         }
 
-        // 7. Target allowed? Strict mode fails closed with Deny before confirm rules.
+        // 9. Target allowed? Strict mode denies a disallowed target.
         if let Some(allowed_targets) = &self.config.allowed_targets {
             let identity = target_identity(&proposal.target);
             if !allowed_targets.iter().any(|allowed| allowed == identity) {
@@ -509,32 +525,13 @@ impl PolicyEngine {
             }
         }
 
-        // 8. Trusted effect needs approval?
-        if let Some(adapter) = verified_adapter {
-            if !adapter.routine || self.config.confirm_effects.contains(&adapter.effect) {
-                return PolicyDecision::confirm(ConfirmReason::TrustedEffectNeedsApproval);
-            }
-            if context.mode == SessionMode::Strict {
-                return PolicyDecision::confirm(ConfirmReason::StrictModeRequiresConfirmation);
-            }
+        if let Some(reason) = confirmation {
+            return PolicyDecision::confirm(reason);
         }
 
-        // 9. Unknown raw input? Never automatically allowed in any mode.
-        if is_raw_input(&proposal.action) {
-            return PolicyDecision::confirm(ConfirmReason::UnknownRawInput);
-        }
-
-        // Non-adapter, non-daemon-local actions have no verified effect.
-        if !matches!(&proposal.action, Action::Adapter(_)) && !is_daemon_local(&proposal.action) {
-            return PolicyDecision::confirm(ConfirmReason::UnverifiedEffect);
-        }
-
-        // 10. Adapter-verified routine allow (or daemon-local no-effect).
-        if let Some(adapter) = verified_adapter {
-            if adapter.routine {
-                return PolicyDecision::allow(AllowReason::RoutineAdapterVerified);
-            }
-            return PolicyDecision::confirm(ConfirmReason::TrustedEffectNeedsApproval);
+        // 10. Only daemon-verified routine adapters or local no-effect actions remain.
+        if verified_adapter.is_some_and(|adapter| adapter.routine) {
+            return PolicyDecision::allow(AllowReason::RoutineAdapterVerified);
         }
         if is_daemon_local(&proposal.action) {
             return PolicyDecision::allow(AllowReason::DaemonLocalNoEffect);
@@ -1116,7 +1113,11 @@ mod tests {
             SessionMode::Balanced,
             SessionMode::Permissive,
         ] {
-            let decision = engine.evaluate_json(&value, &context(&observation, mode));
+            let context = context(&observation, mode);
+            let decision = engine.evaluate_json(&value, &context);
+            let mut confident = value.clone();
+            confident["confidence"] = json!(1.0);
+            assert_eq!(engine.evaluate_json(&confident, &context), decision);
             assert!(matches!(
                 decision,
                 PolicyDecision::Confirm {

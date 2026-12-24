@@ -6,7 +6,9 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::{Action, ActionProposal, Effect, Target, ValidationError, canonical::action_hash};
+use crate::{
+    Action, ActionProposal, Effect, Target, ValidationError, canonical::action_hash, present,
+};
 
 /// Maximum encoded size of one JSONL line, excluding the trailing newline.
 pub const MAX_FRAME_BYTES: usize = 64 * 1024;
@@ -162,6 +164,7 @@ impl Op {
 pub struct Request {
     pub id: String,
     pub op: Op,
+    #[serde(deserialize_with = "Option::deserialize")]
     pub session_handle: Option<String>,
     pub payload: Value,
 }
@@ -242,8 +245,10 @@ pub struct Response {
     pub id: String,
     pub ok: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(deserialize_with = "present")]
     pub result: Option<Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(deserialize_with = "present")]
     pub error: Option<ResponseError>,
 }
 
@@ -270,14 +275,15 @@ impl Response {
     }
 
     pub fn validate(&self) -> Result<(), WireError> {
-        if self.id.is_empty() || self.id.len() > MAX_REQUEST_ID_LEN {
+        if !is_request_id(&self.id) {
             return Err(WireError::new(
                 ErrorCode::SchemaInvalid,
-                "response id is missing or too long",
+                "invalid response id",
             ));
         }
         match (self.ok, &self.result, &self.error) {
-            (true, Some(_), None) | (false, None, Some(_)) => Ok(()),
+            (true, Some(result), None) if !result.is_null() => Ok(()),
+            (false, None, Some(error)) if !error.message.is_empty() => Ok(()),
             _ => Err(WireError::new(
                 ErrorCode::SchemaInvalid,
                 "response must contain exactly one of result or error matching ok",
@@ -316,6 +322,41 @@ pub enum Event {
     Error { code: ErrorCode, msg: String },
     #[serde(rename = "frame.ready")]
     FrameReady { target: Target, seq: u64 },
+}
+
+impl Event {
+    pub fn validate(&self) -> Result<(), WireError> {
+        let valid = match self {
+            Self::SessionStarted { session_id }
+            | Self::SessionRevoked { session_id }
+            | Self::SessionEnded { session_id } => is_session_id(session_id),
+            Self::ConfirmationRequested {
+                confirmation_id,
+                action_hash,
+                target,
+                expires_at,
+                ..
+            } => {
+                is_confirmation_id(confirmation_id)
+                    && is_hex_digest(action_hash)
+                    && target.validate().is_ok()
+                    && *expires_at > 0
+            }
+            Self::ConfirmationResolved {
+                confirmation_id, ..
+            } => is_confirmation_id(confirmation_id),
+            Self::ActionDone { id, .. } => !id.is_empty(),
+            Self::Error { msg, .. } => !msg.is_empty(),
+            Self::FrameReady { target, seq } => target.validate().is_ok() && *seq > 0,
+        };
+        if !valid {
+            return Err(WireError::new(
+                ErrorCode::SchemaInvalid,
+                "invalid event fields",
+            ));
+        }
+        Ok(())
+    }
 }
 
 /// Session budget limits, authoritative in the daemon.
@@ -484,6 +525,37 @@ pub enum SurfaceMessage {
         confirmation_session_id: String,
         decision: ApprovalChoice,
     },
+}
+
+impl SurfaceMessage {
+    pub fn validate(&self) -> Result<(), WireError> {
+        let valid = match self {
+            Self::Open {
+                confirmation_session_id,
+                card,
+            } => {
+                is_confirmation_id(confirmation_session_id)
+                    && is_hex_digest(&card.action_hash)
+                    && card.target.validate().is_ok()
+                    && card.expires_at > 0
+            }
+            Self::Ready {
+                confirmation_session_id,
+                pid,
+            } => is_confirmation_id(confirmation_session_id) && *pid > 0,
+            Self::Decision {
+                confirmation_session_id,
+                ..
+            } => is_confirmation_id(confirmation_session_id),
+        };
+        if !valid {
+            return Err(WireError::new(
+                ErrorCode::SchemaInvalid,
+                "invalid confirmation fields",
+            ));
+        }
+        Ok(())
+    }
 }
 
 /// Trusted facts shown by the confirmation surface. Never derived from model
@@ -656,10 +728,15 @@ pub fn parse_json_bounded(line: &str) -> Result<Value, WireError> {
 /// Parse a JSONL request line and preserve any valid id for error responses.
 pub fn parse_request_line(line: &str) -> Result<Request, (Option<String>, WireError)> {
     let value = parse_json_bounded(line).map_err(|error| (None, error))?;
-    parse_request_value(&value)
+    let request = parse_request_value(&value)?;
+    request
+        .validate_payload()
+        .map_err(|error| (Some(request.id.clone()), error))?;
+    Ok(request)
 }
 
-/// Validate a parsed request value.
+/// Validate the envelope. The server checks duplicate IDs before calling
+/// Request::validate_payload to validate the operation-specific fields.
 pub fn parse_request_value(value: &Value) -> Result<Request, (Option<String>, WireError)> {
     let Some(object) = value.as_object() else {
         return Err((
@@ -943,6 +1020,24 @@ pub fn validate_action_value(value: &Value) -> Result<ActionProposal, WireError>
             format!("unknown effect {effect_raw:?}"),
         ));
     }
+    // serde can also deserialize structs from positional arrays. The
+    // authored JSON schema only permits named properties here.
+    for field in [
+        "target",
+        "expect",
+        "from",
+        "to",
+        "anchor",
+        "bbox",
+        "parameters",
+    ] {
+        if object.get(field).is_some_and(|v| !v.is_object()) {
+            return Err(WireError::new(
+                ErrorCode::SchemaInvalid,
+                format!("{field} must be an object"),
+            ));
+        }
+    }
     check_raw_ranges(object)?;
     let proposal: ActionProposal = serde_json::from_value(value.clone()).map_err(|error| {
         let message = error.to_string();
@@ -1070,6 +1165,31 @@ pub fn encode_frame<T: Serialize>(value: &T) -> Result<String, WireError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shared_wire_cases_match_schema_and_python() {
+        let cases: Vec<(String, bool, Value)> =
+            serde_json::from_str(include_str!("../../../proto/fixtures/wire-cases.json")).unwrap();
+        for (kind, expected, value) in cases {
+            let accepted = match kind.as_str() {
+                "action" => validate_action_value(&value).is_ok(),
+                "request" => parse_request_line(&value.to_string()).is_ok(),
+                "response" => serde_json::from_value::<Response>(value.clone())
+                    .is_ok_and(|r| r.validate().is_ok()),
+                "event" => serde_json::from_value::<Event>(value.clone())
+                    .is_ok_and(|e| e.validate().is_ok()),
+                "surface" => serde_json::from_value::<SurfaceMessage>(value.clone())
+                    .is_ok_and(|m| m.validate().is_ok()),
+                "handle" => serde_json::from_value::<SessionHandle>(value.clone())
+                    .is_ok_and(|h| h.validate().is_ok()),
+                "approval" => serde_json::from_value::<ApprovalCapability>(value.clone())
+                    .is_ok_and(|a| a.validate().is_ok()),
+                _ => panic!("unknown fixture {kind}"),
+            };
+            assert_eq!(accepted, expected, "{kind}: {value}");
+        }
+        assert!(parse_json_bounded("1e999").is_err());
+    }
 
     #[test]
     fn event_and_surface_message_reject_unknown_fields() {

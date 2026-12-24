@@ -15,6 +15,16 @@
       "minimum": 0,
       "maximum": 18446744073709551615
     },
+    "timeout_ms": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 60000
+    },
+    "scroll_delta": {
+      "type": "number",
+      "minimum": -100,
+      "maximum": 100
+    },
     "positive_u64": {
       "type": "integer",
       "minimum": 1,
@@ -217,7 +227,7 @@
           "$ref": "#/$defs/normalized"
         },
         "timeout_ms": {
-          "$ref": "#/$defs/positive_u64"
+          "$ref": "#/$defs/timeout_ms"
         }
       },
       "required": [
@@ -272,7 +282,7 @@
           "$ref": "#/$defs/normalized"
         },
         "timeout_ms": {
-          "$ref": "#/$defs/positive_u64"
+          "$ref": "#/$defs/timeout_ms"
         }
       },
       "required": [
@@ -314,10 +324,10 @@
           "$ref": "#/$defs/normalized"
         },
         "dx": {
-          "type": "number"
+          "$ref": "#/$defs/scroll_delta"
         },
         "dy": {
-          "type": "number"
+          "$ref": "#/$defs/scroll_delta"
         },
         "effect": {
           "const": "unknown"
@@ -329,7 +339,7 @@
           "$ref": "#/$defs/normalized"
         },
         "timeout_ms": {
-          "$ref": "#/$defs/positive_u64"
+          "$ref": "#/$defs/timeout_ms"
         }
       },
       "required": [
@@ -379,7 +389,7 @@
           "$ref": "#/$defs/normalized"
         },
         "timeout_ms": {
-          "$ref": "#/$defs/positive_u64"
+          "$ref": "#/$defs/timeout_ms"
         }
       },
       "required": [
@@ -429,7 +439,7 @@
           "$ref": "#/$defs/normalized"
         },
         "timeout_ms": {
-          "$ref": "#/$defs/positive_u64"
+          "$ref": "#/$defs/timeout_ms"
         }
       },
       "required": [
@@ -480,7 +490,7 @@
           "$ref": "#/$defs/normalized"
         },
         "timeout_ms": {
-          "$ref": "#/$defs/positive_u64"
+          "$ref": "#/$defs/timeout_ms"
         }
       },
       "required": [
@@ -527,7 +537,7 @@
           "$ref": "#/$defs/normalized"
         },
         "timeout_ms": {
-          "$ref": "#/$defs/positive_u64"
+          "$ref": "#/$defs/timeout_ms"
         }
       },
       "required": [
@@ -573,7 +583,7 @@
           "$ref": "#/$defs/normalized"
         },
         "timeout_ms": {
-          "$ref": "#/$defs/positive_u64"
+          "$ref": "#/$defs/timeout_ms"
         }
       },
       "required": [
@@ -619,7 +629,7 @@
           "$ref": "#/$defs/normalized"
         },
         "timeout_ms": {
-          "$ref": "#/$defs/positive_u64"
+          "$ref": "#/$defs/timeout_ms"
         }
       },
       "required": [
@@ -665,7 +675,7 @@
           "$ref": "#/$defs/normalized"
         },
         "timeout_ms": {
-          "$ref": "#/$defs/positive_u64"
+          "$ref": "#/$defs/timeout_ms"
         }
       },
       "required": [
@@ -713,7 +723,7 @@
           "$ref": "#/$defs/normalized"
         },
         "timeout_ms": {
-          "$ref": "#/$defs/positive_u64"
+          "$ref": "#/$defs/timeout_ms"
         }
       },
       "required": [
@@ -768,7 +778,7 @@
           "$ref": "#/$defs/normalized"
         },
         "timeout_ms": {
-          "$ref": "#/$defs/positive_u64"
+          "$ref": "#/$defs/timeout_ms"
         }
       },
       "required": [
@@ -816,7 +826,7 @@
           "$ref": "#/$defs/normalized"
         },
         "timeout_ms": {
-          "$ref": "#/$defs/positive_u64"
+          "$ref": "#/$defs/timeout_ms"
         }
       },
       "required": [
@@ -867,7 +877,7 @@
           "$ref": "#/$defs/normalized"
         },
         "timeout_ms": {
-          "$ref": "#/$defs/positive_u64"
+          "$ref": "#/$defs/timeout_ms"
         }
       },
       "required": [
@@ -917,7 +927,7 @@
           "$ref": "#/$defs/normalized"
         },
         "timeout_ms": {
-          "$ref": "#/$defs/positive_u64"
+          "$ref": "#/$defs/timeout_ms"
         }
       },
       "required": [
@@ -968,7 +978,7 @@
           "$ref": "#/$defs/normalized"
         },
         "timeout_ms": {
-          "$ref": "#/$defs/positive_u64"
+          "$ref": "#/$defs/timeout_ms"
         }
       },
       "required": [
@@ -1011,7 +1021,7 @@
           "$ref": "#/$defs/normalized"
         },
         "timeout_ms": {
-          "$ref": "#/$defs/positive_u64"
+          "$ref": "#/$defs/timeout_ms"
         }
       },
       "required": [
@@ -1052,7 +1062,7 @@
           "$ref": "#/$defs/normalized"
         },
         "timeout_ms": {
-          "$ref": "#/$defs/positive_u64"
+          "$ref": "#/$defs/timeout_ms"
         }
       },
       "required": [

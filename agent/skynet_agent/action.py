@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 from typing import Annotated, Any, Literal, Self
 
@@ -34,7 +35,8 @@ type Button = Literal["left", "right", "middle"]
 type Normalized = Annotated[float, Field(ge=0.0, le=1.0)]
 type SchemaVersion = Annotated[int, Field(ge=1, le=1)]
 type JsonU64 = Annotated[int, Field(ge=0, le=JSON_U64_MAX)]
-type PositiveU64 = Annotated[int, Field(ge=1, le=JSON_U64_MAX)]
+type TimeoutMs = Annotated[int, Field(ge=1, le=60_000)]
+type ScrollDelta = Annotated[float, Field(ge=-100, le=100)]
 type DurationMs = Annotated[int, Field(ge=1, le=JSON_U64_MAX)]
 type Count = Annotated[int, Field(ge=1, le=2)]
 type WaitMs = Annotated[int, Field(ge=0, le=MAX_WAIT_MS)]
@@ -114,12 +116,14 @@ class Target(_StrictModel):
     """Identity of the exact observation target an action refers to."""
 
     kind: Literal["window", "monitor"]
-    address: str | None = None
-    connector: str | None = None
+    address: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    connector: str | None = Field(default=None, exclude_if=lambda value: value is None)
     observation_seq: JsonU64
 
     @model_validator(mode="after")
     def _identity_matches_kind(self) -> Self:
+        if any(getattr(self, key) is None for key in self.model_fields_set):
+            raise ValueError("optional target fields must be omitted instead of null")
         if self.kind == "window":
             _require_non_empty(self.address, "target.address")
             if self.connector is not None:
@@ -171,8 +175,8 @@ class ActionProposal(_StrictModel):
     target: Target
     x: Normalized | None = None
     y: Normalized | None = None
-    dx: float | None = None
-    dy: float | None = None
+    dx: ScrollDelta | None = None
+    dy: ScrollDelta | None = None
     text: str | None = None
     keys: list[str] | None = None
     from_: Point | None = Field(default=None, alias="from")
@@ -195,7 +199,20 @@ class ActionProposal(_StrictModel):
     effect: Effect
     expect: Expectation | None = None
     confidence: Normalized | None = None
-    timeout_ms: PositiveU64
+    timeout_ms: TimeoutMs
+
+    @model_validator(mode="before")
+    @classmethod
+    def _omit_absent_fields(cls, value: Any) -> Any:
+        # Internal builders may construct Expectation with optional arguments.
+        # Serialized proposals must omit absent fields, including predicates.
+        if isinstance(value, dict):
+            expect = value.get("expect")
+            if any(v is None for v in value.values()) or (
+                isinstance(expect, dict) and any(v is None for v in expect.values())
+            ):
+                raise ValueError("optional action fields must be omitted instead of null")
+        return value
 
     def _presence(self) -> dict[str, bool]:
         return {
@@ -226,6 +243,9 @@ class ActionProposal(_StrictModel):
 
     @model_validator(mode="after")
     def _validate_contract(self) -> Self:
+        if self.parameters is not None:
+            # The free-form adapter payload must still contain finite JSON.
+            json.dumps(self.parameters, allow_nan=False)
         action = self.action
         if action.startswith("adapter."):
             if _ADAPTER_ACTION.fullmatch(action) is None:

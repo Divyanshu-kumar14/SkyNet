@@ -336,8 +336,11 @@ impl FrameRegistry {
 
         let seq = self.next_seq;
         let lease = LeaseId(self.next_lease);
-        self.next_seq = self.next_seq.saturating_add(1);
-        self.next_lease = self.next_lease.saturating_add(1);
+        if seq == u64::MAX || self.next_lease == u64::MAX {
+            return Err(FrameError::InvalidFrame("frame identifiers exhausted"));
+        }
+        self.next_seq += 1;
+        self.next_lease += 1;
 
         let slot = Slot {
             fd: Some(fd),
@@ -658,6 +661,20 @@ mod tests {
                     .unwrap_or(false)
             })
             .count()
+    }
+
+    #[test]
+    fn exhausted_identifiers_cannot_reuse_a_live_lease() {
+        let mut registry = FrameRegistry::new();
+        registry.next_seq = u64::MAX - 1;
+        registry.next_lease = u64::MAX - 1;
+        let live = registry.publish(frame()).unwrap();
+        assert!(matches!(
+            registry.publish(frame()),
+            Err(FrameError::InvalidFrame(_))
+        ));
+        assert_eq!(registry.live_descriptor_count(), 1);
+        registry.release(live.seq(), live.lease()).unwrap();
     }
 
     #[test]

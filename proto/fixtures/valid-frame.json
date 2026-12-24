@@ -1,0 +1,15 @@
+{
+  "fd_index": 0,
+  "seq": 1,
+  "lease": "lease-1",
+  "target": {
+    "kind": "window",
+    "address": "0xabc",
+    "observation_seq": 7
+  },
+  "width": 4,
+  "height": 3,
+  "stride": 16,
+  "format": "BGRA",
+  "ts": 1766000000.123
+}

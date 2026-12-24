@@ -53,7 +53,20 @@ fn write_canonical(value: &Value, output: &mut String) -> Result<(), CanonicalEr
                     "canonical JSON cannot contain NaN or Infinity",
                 ));
             }
-            output.push_str(&number.to_string());
+            // Python switches to scientific notation below 1e-4 or at
+            // 1e16 and always emits a sign and at least two exponent digits.
+            if number.is_f64()
+                && let Some(float) = number.as_f64()
+                && float != 0.0
+                && !(1e-4..1e16).contains(&float.abs())
+            {
+                let scientific = format!("{float:e}");
+                let (digits, exponent) = scientific.split_once('e').expect("LowerExp");
+                let exponent: i32 = exponent.parse().expect("decimal exponent");
+                output.push_str(&format!("{digits}e{exponent:+03}"));
+            } else {
+                output.push_str(&number.to_string());
+            }
         }
         Value::String(text) => {
             let encoded = serde_json::to_string(text)
@@ -220,6 +233,16 @@ mod tests {
         assert_eq!(
             sha256_hex(b"abc"),
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+    }
+
+    #[test]
+    fn canonical_numbers_match_python() {
+        let raw = include_str!("../../../proto/fixtures/canonical-numbers.json").trim();
+        let value = serde_json::from_str(raw).unwrap();
+        assert_eq!(
+            String::from_utf8(canonical_json_bytes(&value).unwrap()).unwrap(),
+            raw
         );
     }
 

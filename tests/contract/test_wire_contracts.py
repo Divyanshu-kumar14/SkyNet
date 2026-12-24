@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import re
@@ -19,12 +20,15 @@ from skynet_agent.protocol import (
     ProtocolError,
     action_hash,
     canonical_action_bytes,
+    canonical_json_bytes,
+    encode_frame,
     parse_approval_capability,
     parse_event,
     parse_json_bounded,
     parse_request_line,
     parse_request_value,
     parse_response,
+    parse_session_handle,
     parse_surface_message,
     validate_action_value,
 )
@@ -203,6 +207,67 @@ def validate_against(name: str, value: Any) -> None:
 
 def target() -> dict[str, Any]:
     return {"kind": "window", "address": "0xabc", "observation_seq": 8123}
+
+
+def test_vendored_protocol_records_match_files_and_notices() -> None:
+    xml = ROOT / "proto" / "xml"
+    records = (xml / "README.md").read_text()
+    rows = re.findall(
+        r"^\| `([^`]+\.xml)` \| https://\S+ \| `[0-9a-f]{40}` \| `[^`]+` \| `([0-9a-f]{64})` \|$",
+        records,
+        re.MULTILINE,
+    )
+    assert len(rows) == 5
+    assert {name for name, _ in rows} == {path.name for path in xml.glob("*.xml")}
+    for name, digest in rows:
+        data = (xml / name).read_bytes()
+        assert hashlib.sha256(data).hexdigest() == digest, name
+        assert b"<copyright>" in data
+    for name in ("LICENSE-wayland-rs.txt", "LICENSE-hyprland-protocols.txt"):
+        assert name in records and (xml / name).read_text().strip()
+
+
+def test_shared_wire_cases_match_schema_and_rust() -> None:
+    parsers = {
+        "action": validate_action_value,
+        "request": parse_request_value,
+        "response": parse_response,
+        "event": parse_event,
+        "approval": parse_approval_capability,
+        "surface": parse_surface_message,
+        "handle": parse_session_handle,
+    }
+    for kind, valid, value in load_json(FIXTURES / "wire-cases.json"):
+        parser = parsers[kind]
+        schema = f"urn:skynet:proto:v1:{kind}"
+        if valid:
+            if schema in SCHEMAS:
+                validate_against(schema, value)
+            parsed = parser(value)
+            if kind == "request":
+                assert json.loads(encode_frame(parsed)) == value
+        else:
+            if schema in SCHEMAS:
+                with pytest.raises(AssertionError):
+                    validate_against(schema, value)
+            with pytest.raises(ProtocolError):
+                parser(value)
+    numbers = (FIXTURES / "canonical-numbers.json").read_bytes().strip()
+    assert canonical_json_bytes(json.loads(numbers)) == numbers
+    with pytest.raises(ProtocolError):
+        parse_json_bounded("1e999")
+
+
+def test_frame_fixture_has_exact_metadata() -> None:
+    metadata = load_json(FIXTURES / "valid-frame.json")
+    schema = "urn:skynet:proto:v1:frame"
+    validate_against(schema, metadata)
+    for key in metadata:
+        with pytest.raises(AssertionError):
+            validate_against(schema, {k: v for k, v in metadata.items() if k != key})
+    for change in ({"seq": 0}, {"lease": "lease-0"}, {"ts": math.inf}, {"extra": 1}):
+        with pytest.raises(AssertionError):
+            validate_against(schema, metadata | change)
 
 
 def test_schema_files_are_versioned_and_fixtures_validate() -> None:

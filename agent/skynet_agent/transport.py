@@ -7,7 +7,6 @@ protection against a compromised local process running as that user.
 from __future__ import annotations
 
 import array
-import json
 import os
 import socket
 import struct
@@ -17,9 +16,9 @@ from typing import Any, Self
 from .protocol import (
     MAX_FDS_PER_FRAME,
     MAX_FRAME_BYTES,
-    MAX_JSON_DEPTH,
     ProtocolError,
     encode_frame,
+    parse_json_bounded,
 )
 
 SO_PEERCRED = getattr(socket, "SO_PEERCRED", 17)
@@ -215,21 +214,13 @@ class JsonlConnection:
                 fds = self._pending_fds
                 self._pending_fds = []
                 try:
-                    text = raw.decode("utf-8")
-                    value = json.loads(
-                        text,
-                        parse_constant=_reject_constant,
+                    value = parse_json_bounded(
+                        raw.decode("utf-8"), max_frame_bytes=self._max_frame_bytes
                     )
-                    if _json_depth(value) > MAX_JSON_DEPTH:
-                        raise ProtocolError(
-                            "depth_exceeded",
-                            f"JSON depth exceeds {MAX_JSON_DEPTH}",
-                            fatal=True,
-                        )
                 except ProtocolError:
                     close_fds(fds)
                     raise
-                except (UnicodeDecodeError, json.JSONDecodeError, ValueError) as exc:
+                except UnicodeDecodeError as exc:
                     close_fds(fds)
                     raise ProtocolError("invalid_json", str(exc), fatal=True) from exc
                 return ReceivedFrame(value=value, fds=fds)
@@ -243,6 +234,12 @@ class JsonlConnection:
                 )
             maximum_read = self._max_frame_bytes + 1 - len(self._buffer)
             try:
+                # A stream read can combine a plain line with the next line's
+                # SCM_RIGHTS. Peek without a control buffer so recvmsg stops
+                # exactly at the first newline and installs no unrelated fds.
+                peek = self.sock.recv(maximum_read, socket.MSG_PEEK)
+                newline = peek.find(b"\n")
+                maximum_read = newline + 1 if newline >= 0 else max(1, len(peek))
                 data, ancdata, flags, _address = self.sock.recvmsg(
                     maximum_read,
                     _recv_ancillary_size(),
@@ -281,32 +278,8 @@ class JsonlConnection:
                     f"more than {MAX_FDS_PER_FRAME} descriptors received",
                     fatal=True,
                 )
-            for fd in received:
-                try:
-                    os.set_inheritable(fd, False)
-                except OSError:
-                    pass
             self._pending_fds.extend(received)
             self._buffer.extend(data)
-
-
-def _reject_constant(value: str) -> Any:
-    raise ValueError(f"non-finite JSON constant {value}")
-
-
-def _json_depth(value: Any) -> int:
-    maximum = 0
-    stack: list[tuple[Any, int]] = [(value, 1)]
-    while stack:
-        current, depth = stack.pop()
-        maximum = max(maximum, depth)
-        if isinstance(current, dict):
-            for item in current.values():
-                stack.append((item, depth + 1))
-        elif isinstance(current, list):
-            for item in current:
-                stack.append((item, depth + 1))
-    return maximum
 
 
 __all__ = [
