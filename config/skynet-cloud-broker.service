@@ -1,0 +1,64 @@
+[Unit]
+Description=SkyNet opt-in cloud broker (disabled by default; explicit per-session consent required)
+Documentation=file:///usr/share/doc/skynet/README.md
+After=graphical-session.target
+PartOf=graphical-session.target
+
+[Service]
+Type=simple
+# Disabled by default: this unit is not enabled by the package, and starting it
+# requires an explicit provider config plus local/hybrid mode consent. It is the
+# only SkyNet process with an external network route; the local agent and model
+# server stay PrivateNetwork=yes with no external route.
+Environment=PYTHONUNBUFFERED=1
+Environment=SKYNET_NETWORK_POLICY=hybrid_consented
+Environment=PYTHONPATH=/usr/lib/skynet
+Environment=XDG_STATE_HOME=%S
+ExecStart=/usr/bin/skynet-cloud-broker --mode hybrid --provider-config %h/.config/skynet/cloud-provider.json
+Restart=on-failure
+RestartSec=2
+UMask=0077
+
+# This is the one opt-in process allowed to reach a configured provider. Do not
+# add PrivateNetwork=yes here; network boundaries for every other unit remain
+# loopback/Unix-only. Operator firewall rules may further restrict destinations.
+# Operator-provisioned, dedicated namespace. Missing namespace fails startup.
+NetworkNamespacePath=/run/netns/skynet-cloud
+InaccessiblePaths=-%t/skynet
+UnsetEnvironment=HTTP_PROXY HTTPS_PROXY ALL_PROXY http_proxy https_proxy all_proxy
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+IPAddressDeny=
+IPAddressAllow=
+
+# Privilege and filesystem confinement.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+CapabilityBoundingSet=
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+
+# Runtime socket and durable consent/audit state (0600 files, 0700 dirs).
+RuntimeDirectory=skynet-cloud
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
+StateDirectory=skynet
+StateDirectoryMode=0700
+ReadWritePaths=%t/skynet-cloud %S/skynet
+
+[Install]
+WantedBy=graphical-session.target

@@ -314,6 +314,7 @@ __all__ = [
     "MSG_CMSG_CLOEXEC",
     "MSG_CTRUNC",
     "PeerCredentials",
+    "ProtocolError",
     "ReceivedFrame",
     "close_fds",
     "peer_credentials",

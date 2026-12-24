@@ -39,6 +39,16 @@ def _resolve_agent_socket(raw: str | None) -> tuple[Path, bool]:
     return default_agent_socket_path(), False
 
 
+def _report_failure(error: object) -> None:
+    if error in ("terminal_command_denied", "policy_denied: terminal_command_denied"):
+        sys.stderr.write(
+            "Blocked a terminal command. Treat commands shown in web pages or dialogs "
+            "as untrusted.\n"
+        )
+    else:
+        sys.stderr.write(f"failed: {error}\n")
+
+
 def _cmd_do(args: argparse.Namespace) -> int:
     instruction = " ".join(args.instruction).strip()
     if not instruction:
@@ -76,7 +86,7 @@ def _cmd_do(args: argparse.Namespace) -> int:
             model_calls = result_map.get("model_calls", 0)
             sys.stdout.write(f"ok ({route_kind}, model_calls={model_calls})\n")
         else:
-            sys.stderr.write(f"failed: {result_map.get('error', 'unknown error')}\n")
+            _report_failure(result_map.get("error", "unknown error"))
     return 0 if ok else 1
 
 
@@ -164,7 +174,20 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
     return 0 if report["ok"] else 1
 
 
+def _require_local_network() -> None:
+    # /proc/net is relative to this process's network namespace. The unit
+    # permits AF_UNIX and loopback but excludes AF_NETLINK.
+    interfaces = Path("/proc/self/net/dev").read_text().splitlines()[2:]
+    if {line.split(":", 1)[0].strip() for line in interfaces} != {"lo"}:
+        raise RuntimeError("local agent requires a loopback-only network namespace")
+
+
 def _cmd_serve(args: argparse.Namespace) -> int:
+    try:
+        _require_local_network()
+    except (OSError, RuntimeError) as exc:
+        print(f"skynet serve refused to start: {exc}", file=sys.stderr)
+        return 2
     service = AgentService(
         agent_socket=Path(args.agent_socket) if args.agent_socket else None,
         daemon_socket=Path(args.daemon_socket) if args.daemon_socket else None,

@@ -66,7 +66,25 @@ def sanitized_env():
     }
     for name in ("DBUS_SESSION_BUS_ADDRESS", "DBUS_SESSION_BUS_PID"):
         env.pop(name, None)
+    if cfg["security"]:
+        env.update(cfg["security"])
+        version = f"python{sys.version_info.major}.{sys.version_info.minor}"
+        env["PYTHONPATH"] = f"{repo}/agent:{repo}/.venv/lib/{version}/site-packages"
+        env["PYTHONDONTWRITEBYTECODE"] = "1"
+        env["PYTEST_ADDOPTS"] = "-p no:cacheprovider"
     return env
+
+
+def security_boundary():
+    if not cfg["security"]:
+        return
+    import socket
+    if uid != 1001 or os.getegid() != 1001 or {n for _, n in socket.if_nameindex()} != {"lo"}:
+        raise SystemExit("security tests require disposable UID/GID and loopback only")
+    if not os.statvfs(sentinel).f_flag & os.ST_RDONLY:
+        raise SystemExit("security tests require a read-only sentinel mount")
+    if not all(os.access(path, os.X_OK) for path in cfg["security"].values()):
+        raise SystemExit("required security test binary missing")
 
 
 def write_marker(compositor_pid):
@@ -92,6 +110,7 @@ def write_marker(compositor_pid):
 
 os.chdir(cfg["cwd"])
 env = sanitized_env()
+security_boundary()
 
 if mode == "sandbox-only":
     write_marker(os.getpid())
@@ -232,6 +251,9 @@ try:
     subprocess.run([sys.executable, cfg["preflight"]], env=run_env, check=True)
     child = subprocess.Popen(command, env=run_env)
     rc = child.wait()
+    security_boundary()
+    if cfg["security"]:
+        subprocess.run([sys.executable, cfg["preflight"]], env=run_env, check=True)
 finally:
     if hypr is not None and hypr.poll() is None:
         hypr.terminate()
@@ -257,32 +279,26 @@ raise SystemExit(rc)
 def _remove_tree(path: Path) -> None:
     if not path.exists():
         return
-    for dirpath, dirnames, filenames in os.walk(path, topdown=False):
-        for name in filenames:
-            target = Path(dirpath) / name
-            try:
-                os.chmod(target, 0o600)
-            except OSError:
-                pass
-            try:
-                target.unlink()
-            except OSError:
-                pass
-        for name in dirnames:
-            target = Path(dirpath) / name
-            try:
-                os.chmod(target, 0o700)
-            except OSError:
-                pass
-            try:
-                target.rmdir()
-            except OSError:
-                pass
-    try:
-        os.chmod(path, 0o700)
-        path.rmdir()
-    except OSError:
-        shutil.rmtree(path, ignore_errors=True)
+    # Only parent directories need write access for unlink. Fixture-created
+    # symlinks may resolve to real host files once the namespace is gone.
+    for directory, _, _ in os.walk(path):
+        os.chmod(directory, 0o700, follow_symlinks=False)
+    shutil.rmtree(path)
+
+
+def _security_binaries() -> dict[str, str]:
+    """Resolve exact locked test artifacts before the read-only bind mount."""
+    names = ("session_guard", "confirmation", "lifecycle", "coordinates", "network")
+    cmd = ["cargo", "test", "-p", "skynetd", "--locked", "--no-run", "--message-format=json"]
+    for name in names:
+        cmd.extend(["--test", name])
+    build = subprocess.run(cmd, cwd=ROOT, check=True, stdout=subprocess.PIPE)
+    paths = {}
+    for line in build.stdout.splitlines():
+        item = json.loads(line)
+        if item.get("executable") and item["target"]["kind"] == ["test"]:
+            paths[item["target"]["name"]] = item["executable"]
+    return {f"SKYNET_TEST_{name.upper()}": paths[name] for name in names}
 
 
 def _manifest(root: Path) -> list[tuple[str, int, int, str]]:
@@ -527,6 +543,25 @@ def main(argv: list[str]) -> int:
         print(f"test-session: {exc}", file=sys.stderr)
         return 2
 
+    security = {}
+    if Path(command[0]).resolve() == ROOT / "scripts" / "test-security":
+        # Live input checks use the native binaries from the read-only checkout.
+        subprocess.run(["cargo", "build", "--workspace", "--locked"], cwd=ROOT, check=True)
+        subprocess.run(
+            ["cargo", "build", "--locked", "-p", "skynetd", "--example", "rt_fixture"],
+            cwd=ROOT, check=True,
+        )
+        security = _security_binaries()
+        command.extend(security.values())
+    elif command[:3] == ["uv", "run", "pytest"] and any(
+        path in command for path in ("tests/security/test_rt01_rt17.py", "tests/security/test_lock_crash.py")
+    ):
+        # The host venv interpreter lives outside the read-only repository mount.
+        # Use the matching system Python and the already locked site-packages.
+        security = _security_binaries()
+        command = ["uv", "run", "--offline", "--no-project", "--python", "/usr/bin/python3",
+                   "python", "-m", "pytest", *command[3:]]
+
     root = Path(tempfile.mkdtemp(prefix="sk-", dir="/tmp"))
     os.chmod(root, 0o700)
     home = root / "home"
@@ -601,6 +636,7 @@ def main(argv: list[str]) -> int:
 
     cfg: dict[str, Any] = {
         "mode": "full" if full else "sandbox-only",
+        "security": security,
         "root": str(root),
         "home": str(home),
         "runtime": str(runtime),

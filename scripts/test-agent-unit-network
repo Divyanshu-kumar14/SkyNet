@@ -82,8 +82,12 @@ except OSError:
 ifaces = sorted(l.split(":")[0].strip() for l in open("/proc/net/dev").readlines()[2:])
 print(json.dumps({"interfaces": ifaces, "host_tcp": host_tcp,
                   "proxy_tcp": proxy_tcp, "proxy_configured": proxy is not None,
+                  "proxy_keys": sorted(k for k in os.environ if k.lower() in
+                                       ("http_proxy", "https_proxy", "all_proxy")),
                   "unix": unix_ok}))
 """
+
+PROXY_KEYS = ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy")
 
 
 def sandbox_properties(unit: Path) -> list[str]:
@@ -94,6 +98,10 @@ def sandbox_properties(unit: Path) -> list[str]:
             section = line
         elif section == "[Service]" and "=" in line and not line.startswith("#"):
             key = line.split("=", 1)[0]
+            if key == "InaccessiblePaths":
+                # systemd-run parses transient paths before unit specifier expansion.
+                state = os.environ.get("XDG_STATE_HOME") or str(Path.home() / ".local/state")
+                line = line.replace("%t", os.environ["XDG_RUNTIME_DIR"]).replace("%S", state)
             if key not in SKIP:
                 props += ["-p", line]
     return props
@@ -124,14 +132,7 @@ def run_probe(props: list[str], port: int, unix_path: str) -> dict[str, object]:
     proxy = f"http://127.0.0.1:{port}"
     env_props = [
         f"--setenv={key}={proxy}"
-        for key in (
-            "HTTP_PROXY",
-            "HTTPS_PROXY",
-            "ALL_PROXY",
-            "http_proxy",
-            "https_proxy",
-            "all_proxy",
-        )
+        for key in PROXY_KEYS
     ]
     result = subprocess.run(
         [
@@ -201,10 +202,15 @@ def main() -> int:
     }
     assert control["host_tcp"] is True, f"control cannot reach host listener: {summary}"
     assert control["proxy_tcp"] is True, f"control cannot reach proxy env listener: {summary}"
+    assert control["proxy_keys"] == sorted(PROXY_KEYS), summary
     assert control["interfaces"] != ["lo"], f"control already isolated, check is blind: {summary}"
     assert sandboxed["host_tcp"] is False, f"sandbox reached the host network: {summary}"
     assert sandboxed["proxy_tcp"] is False, f"sandbox bypassed via proxy env: {summary}"
-    assert sandboxed["proxy_configured"] is True, f"proxy env was not set: {summary}"
+    if "UnsetEnvironment" in prop_map:
+        assert set(PROXY_KEYS) <= set(prop_map["UnsetEnvironment"].split()), summary
+        assert sandboxed["proxy_keys"] == [] and sandboxed["proxy_configured"] is False, summary
+    else:
+        assert sandboxed["proxy_configured"] is True, f"proxy env was not set: {summary}"
     assert sandboxed["unix"] is True, f"sandbox lost Unix-socket access: {summary}"
     if isolation_mode == "private-network":
         assert sandboxed["interfaces"] == ["lo"], f"sandbox has a network interface: {summary}"

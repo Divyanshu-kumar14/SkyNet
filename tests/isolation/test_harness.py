@@ -294,3 +294,18 @@ time.sleep(300)
     # Host HOME is neither mounted nor modified.
     assert _sentinel_manifest(host_home) == host_before
     assert host_canary.read_text(encoding="utf-8") == "host-home-canary\n"
+
+
+def test_session_cleanup_never_chmods_symlink_targets(tmp_path: Path) -> None:
+    import runpy
+
+    cleanup = runpy.run_path(str(TEST_SESSION))["_remove_tree"]
+    root = tmp_path / "fixture"
+    root.mkdir()
+    external = tmp_path / "external"
+    external.write_text("untouched")
+    external.chmod(0o444)
+    (root / "link").symlink_to(external)
+    cleanup(root)
+    assert stat.S_IMODE(external.stat().st_mode) == 0o444
+    assert not root.exists()

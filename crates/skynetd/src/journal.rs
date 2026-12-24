@@ -135,18 +135,9 @@ pub fn redact_text_summary(text: &str) -> Value {
 
 /// Sanitize an internal error/status message before it touches the journal.
 pub fn sanitize_message(message: &str) -> String {
-    let normalized = message.to_ascii_lowercase();
-    for marker in [
-        "sk-",
-        "ghp_",
-        "-----begin",
-        "password=",
-        "api_key=",
-        "bearer ",
-    ] {
-        if normalized.contains(marker) {
-            return "<redacted>".to_owned();
-        }
+    use crate::policy::secrets::{Classification, SecretDetector};
+    if SecretDetector::classify(message, "") == Classification::Deny {
+        return "<redacted>".to_owned();
     }
     let cleaned: String = message
         .chars()
@@ -183,15 +174,7 @@ pub fn redacted_action(proposal: &ActionProposal) -> Value {
         object.insert("text".to_owned(), redact_text_summary(text));
     }
     if let Some(parameters) = proposal.parameters.as_ref() {
-        object.insert(
-            "parameter_keys".to_owned(),
-            Value::Array(
-                parameters
-                    .keys()
-                    .map(|key| Value::String(key.clone()))
-                    .collect(),
-            ),
-        );
+        object.insert("parameter_count".to_owned(), Value::from(parameters.len()));
     }
     if proposal.label.is_some() {
         object.insert(
@@ -346,9 +329,6 @@ impl DaemonJournal {
 
     fn rotate(&mut self) -> Result<(), JournalError> {
         self.file.sync_data()?;
-        if self.previous_path.exists() {
-            fs::remove_file(&self.previous_path)?;
-        }
         fs::rename(&self.current_path, &self.previous_path)?;
         fs::set_permissions(&self.previous_path, fs::Permissions::from_mode(0o600))?;
         self.file = open_journal_file(&self.current_path)?;
@@ -450,11 +430,16 @@ impl DaemonJournal {
 }
 
 fn repair_partial_tail(path: &Path) -> Result<(), JournalError> {
-    let metadata = match fs::metadata(path) {
+    let metadata = match fs::symlink_metadata(path) {
         Ok(metadata) => metadata,
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
         Err(error) => return Err(error.into()),
     };
+    if !metadata.is_file() || std::os::unix::fs::MetadataExt::nlink(&metadata) != 1 {
+        return Err(JournalError(
+            "journal must be a private regular file".into(),
+        ));
+    }
     if metadata.len() == 0 {
         return Ok(());
     }
@@ -466,7 +451,10 @@ fn repair_partial_tail(path: &Path) -> Result<(), JournalError> {
         .iter()
         .rposition(|byte| *byte == b'\n')
         .map_or(0, |position| position + 1);
-    let file = OpenOptions::new().write(true).open(path)?;
+    let file = OpenOptions::new()
+        .write(true)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(path)?;
     file.set_len(complete_end as u64)?;
     file.sync_all()?;
     Ok(())
@@ -476,9 +464,10 @@ fn open_journal_file(path: &Path) -> Result<File, JournalError> {
     let file = OpenOptions::new()
         .create(true)
         .append(true)
+        .custom_flags(libc::O_NOFOLLOW)
         .mode(0o600)
         .open(path)?;
-    fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
+    file.set_permissions(fs::Permissions::from_mode(0o600))?;
     Ok(file)
 }
 
@@ -495,6 +484,14 @@ pub fn read_records(dir: &Path) -> Result<Vec<JournalRecord>, JournalError> {
     let mut records = Vec::new();
     for name in [JOURNAL_PREVIOUS_FILE, JOURNAL_FILE] {
         let path = dir.join(name);
+        match fs::symlink_metadata(&path) {
+            Ok(info) if !info.is_file() || std::os::unix::fs::MetadataExt::nlink(&info) != 1 => {
+                return Err(JournalError("unsafe journal file".into()));
+            }
+            Err(error) if error.kind() == ErrorKind::NotFound => continue,
+            Err(error) => return Err(error.into()),
+            Ok(_) => {}
+        }
         let text = match fs::read_to_string(&path) {
             Ok(text) => text,
             Err(error) if error.kind() == ErrorKind::NotFound => continue,

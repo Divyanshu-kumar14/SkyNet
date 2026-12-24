@@ -730,6 +730,13 @@ fn resolve_target(options: &ServeOptions, context: &HyprlandContext) -> Result<T
 fn run_serve(options: ServeOptions) -> Result<(), String> {
     install_panic_flag();
     install_signal_handlers()?;
+    let network_policy = skynetd::policy::network::NetworkPolicy::from_env()
+        .map_err(|error| format!("network policy configuration: {error}"))?;
+    skynetd::policy::network::NetworkPolicy::boundary_for(
+        network_policy,
+        skynetd::policy::network::ProcessRole::Daemon,
+    )
+    .map_err(|error| format!("network policy enforcement: {error}"))?;
     skynetd::wayland::probe()
         .and_then(|capabilities| capabilities.require_native_input())
         .map_err(|error| format!("native input capability gate failed: {error}"))?;
@@ -755,9 +762,10 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
     let mut config = ServiceConfig::new(&options.socket);
     config.server.mode = options.mode;
     config.server.context_provider = Some(Arc::new(context.clone()));
-    config.server.atspi_provider = Some(Arc::new(AtspiProvider::new(Box::new(
-        ZbusAtspiClient::new(),
-    ))));
+    config.server.atspi_provider = Some(Arc::new(AtspiProvider::with_cache_ttl(
+        Box::new(ZbusAtspiClient::new()),
+        Duration::ZERO,
+    )));
     config.journal_dir = options.journal_dir;
     config.watchdog_timeout = options.watchdog_timeout;
     config.stop_socket = options.stop_socket;

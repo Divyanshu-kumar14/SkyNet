@@ -506,3 +506,38 @@ fn monitor_for_client_fails_closed_when_monitor_id_is_missing() {
         "missing monitor id 0 must not fall back to slice index 0 (id 2)"
     );
 }
+
+#[test]
+fn hundred_fractional_coordinates_stay_on_the_selected_monitor() {
+    let layout = LayoutBounds::new(0.0, 0.0, 2560.0, 720.0);
+    let mut seed = 15_u32;
+    let mut sample = || {
+        seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+        f64::from(seed) / (f64::from(u32::MAX) + 1.0)
+    };
+    let mut errors = Vec::new();
+    for (name, origin) in [("DP-1", 0.0), ("DP-2", 1280.0)] {
+        let geometry = LogicalGeometry::new(origin, 0.0, 1280.0, 720.0, 1.25);
+        let obs = observation(
+            monitor_target(name, 1),
+            1,
+            geometry,
+            PixelGeometry {
+                width: 1600,
+                height: 900,
+            },
+            Transform::Normal,
+        );
+        let live = current(&obs, geometry, Transform::Normal, name, layout);
+        for _ in 0..50 {
+            let (x, y) = (sample(), sample());
+            let point = map_normalized(&obs, x, y, &live).unwrap();
+            assert!((origin..origin + 1280.0).contains(&point.x));
+            assert!((0.0..720.0).contains(&point.y));
+            errors.push(((point.x - origin) * 1.25 - x * 1600.0).hypot(point.y * 1.25 - y * 900.0));
+        }
+    }
+    errors.sort_by(f64::total_cmp);
+    assert_eq!(errors.len(), 100);
+    assert!(errors[94] <= 2.0);
+}

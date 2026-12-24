@@ -11,6 +11,7 @@ import hashlib
 import json
 import os
 import re
+import stat
 import threading
 import time
 from collections.abc import Mapping
@@ -19,11 +20,21 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from .redact import SecretDetector
+
 AUDIT_VERSION = 1
+MAX_AUDIT_BYTES = 4 * 1024 * 1024
 JOURNAL_FILES = ("journal.jsonl.1", "journal.jsonl")
 SENSITIVE_KEYS = frozenset(
     {
         "audio",
+        "api_key",
+        "authorization",
+        "argv",
+        "instruction",
+        "history",
+        "image_base64",
+        "prompt",
         "command",
         "credentials",
         "private_key",
@@ -170,20 +181,25 @@ def redact_text(text: str) -> dict[str, Any]:
 
 def _looks_secret(value: str) -> bool:
     normalized = value.lower()
-    return any(marker in normalized for marker in _SECRET_MARKERS)
+    return (
+        any(marker in normalized for marker in _SECRET_MARKERS)
+        or SecretDetector().classify(value) == "deny"
+    )
 
 
 def _redact_mapping(value: Mapping[str, Any]) -> dict[str, Any]:
     redacted: dict[str, Any] = {}
     for key, entry in value.items():
         key_text = str(key)
+        if _looks_secret(key_text):
+            continue
         if key_text.lower() in SENSITIVE_KEYS:
             if isinstance(entry, str):
                 redacted[key_text] = redact_text(entry)
             elif isinstance(entry, Mapping):
                 redacted[key_text] = {
                     "type": "redacted",
-                    "fields": sorted(str(field) for field in entry),
+                    "field_count": len(entry),
                 }
             elif isinstance(entry, list):
                 redacted[key_text] = {
@@ -265,11 +281,24 @@ def load_daemon_records(journal_dir: Path) -> list[dict[str, Any]]:
     return records
 
 
+def _previous(path: Path) -> Path:
+    return path.with_name(path.name + ".1")
+
+
 def _existing_audit_records(path: Path) -> list[dict[str, Any]]:
+    return _read_audit(_previous(path)) + _read_audit(path)
+
+
+def _read_audit(path: Path) -> list[dict[str, Any]]:
     try:
-        text = path.read_text(encoding="utf-8", errors="replace")
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
     except FileNotFoundError:
         return []
+    with os.fdopen(fd, encoding="utf-8", errors="replace") as stream:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_uid != os.geteuid():
+            raise AuditError("audit file must be a private regular file")
+        text = stream.read()
     records: list[dict[str, Any]] = []
     for raw_line in text.splitlines():
         line = raw_line.strip()
@@ -282,6 +311,59 @@ def _existing_audit_records(path: Path) -> list[dict[str, Any]]:
         if isinstance(value, dict):
             records.append(value)
     return records
+
+
+@dataclass(frozen=True)
+class AuditEvent:
+    kind: str
+    fields: Mapping[str, Any]
+    monotonic_ns: int
+
+    def record(self) -> dict[str, Any]:
+        return {
+            **_redact_mapping(self.fields),
+            "v": AUDIT_VERSION,
+            "kind": redact_value(self.kind),
+            "ts": datetime.now(UTC).isoformat().replace("+00:00", "Z"),
+            "monotonic_ns": self.monotonic_ns,
+        }
+
+
+def append_private_record(path: Path, record: Mapping[str, Any], *, preserve: bool = False) -> None:
+    """Single-writer JSONL. Rotate only redacted bytes, retaining one generation."""
+    encoded = (json.dumps(record, sort_keys=True, separators=(",", ":")) + "\n").encode()
+    if len(encoded) > MAX_AUDIT_BYTES:
+        raise AuditError("audit event exceeds size limit")
+    parent = path.parent
+    parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    os.chmod(parent, 0o700)
+    flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_CLOEXEC | os.O_NOFOLLOW | os.O_NONBLOCK
+    fd = os.open(path, flags, 0o600)
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_uid != os.geteuid():
+            raise AuditError("audit file must be a private regular file")
+        os.fchmod(fd, 0o600)
+        if info.st_size + len(encoded) > MAX_AUDIT_BYTES and not preserve:
+            os.fsync(fd)
+            path.replace(_previous(path))
+            fresh = os.open(path, flags | os.O_EXCL, 0o600)
+            os.close(fd)
+            fd = fresh
+        offset = 0
+        while offset < len(encoded):
+            written = os.write(fd, encoded[offset:])
+            if written <= 0:
+                raise AuditError("short write appending audit record")
+            offset += written
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+    directory = os.open(parent, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+    try:
+        os.fsync(directory)
+    finally:
+        os.close(directory)
 
 
 class AgentAudit:
@@ -334,40 +416,10 @@ class AgentAudit:
         kind: str,
         fields: Mapping[str, Any],
     ) -> dict[str, Any]:
-        record: dict[str, Any] = {
-            "v": AUDIT_VERSION,
-            "kind": kind,
-            "ts": datetime.now(UTC).isoformat().replace("+00:00", "Z"),
-            "monotonic_ns": time.monotonic_ns() - self._start_monotonic_ns,
-        }
-        record.update(fields)
-        encoded = (json.dumps(record, sort_keys=True, separators=(",", ":")) + "\n").encode("utf-8")
-        parent = self._path.parent
-        parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-        os.chmod(parent, 0o700)
-        created = not self._path.exists()
-        fd = os.open(
-            self._path,
-            os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_CLOEXEC,
-            0o600,
-        )
-        try:
-            os.fchmod(fd, 0o600)
-            offset = 0
-            while offset < len(encoded):
-                written = os.write(fd, encoded[offset:])
-                if written <= 0:
-                    raise AuditError("short write appending audit record")
-                offset += written
-            os.fsync(fd)
-        finally:
-            os.close(fd)
-        if created:
-            dir_fd = os.open(parent, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
-            try:
-                os.fsync(dir_fd)
-            finally:
-                os.close(dir_fd)
+        event = AuditEvent(kind, fields, time.monotonic_ns() - self._start_monotonic_ns)
+        record = event.record()
+        # Keep pending recovery evidence through explicit review.
+        append_private_record(self._path, record, preserve=self._blocked or kind == "in_doubt")
         return record
 
     def _append(self, kind: str, fields: Mapping[str, Any]) -> dict[str, Any]:
@@ -389,22 +441,11 @@ class AgentAudit:
                 raise InDoubtError(
                     "unresolved in_doubt journal gap blocks further action pending user review"
                 )
-            summary: dict[str, Any] = {}
-            for key, value in action.items():
-                key_text = str(key)
-                if key_text == "text" or key_text == "utf8_command_with_enter":
-                    summary[key_text] = (
-                        redact_text(value) if isinstance(value, str) else {"type": "redacted"}
-                    )
-                elif key_text in SENSITIVE_KEYS:
-                    summary[key_text] = redact_value({key_text: value})[key_text]
-                else:
-                    summary[key_text] = redact_value(value)
             fields: dict[str, Any] = {
                 "session_id": session_id,
                 "action_id": action_id,
                 "target": _safe_target(target),
-                "summary": summary,
+                "summary": action,
             }
             if daemon_boot_epoch is not None:
                 fields["daemon_boot_epoch"] = daemon_boot_epoch
@@ -449,13 +490,6 @@ class AgentAudit:
         daemon_seq: int | None = None,
         **fields: Any,
     ) -> dict[str, Any]:
-        safe_fields: dict[str, Any] = {}
-        for key, value in fields.items():
-            key_text = str(key)
-            if key_text in {"text", "utf8_command_with_enter"} and isinstance(value, str):
-                safe_fields[key_text] = redact_text(value)
-            else:
-                safe_fields[key_text] = redact_value(value)
         record_fields: dict[str, Any] = {"session_id": session_id}
         if action_id is not None:
             record_fields["action_id"] = action_id
@@ -465,7 +499,7 @@ class AgentAudit:
             record_fields["daemon_boot_epoch"] = daemon_boot_epoch
         if daemon_seq is not None:
             record_fields["daemon_seq"] = daemon_seq
-        record_fields.update(safe_fields)
+        record_fields.update(fields)
         return self._append(kind, record_fields)
 
     def replay(self, journal_dir: Path | None = None) -> ReplayOutcome:

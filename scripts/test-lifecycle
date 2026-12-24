@@ -711,6 +711,35 @@ def wait_confirm_and_approve(
     decision_file.write_text("approve\n", encoding="utf-8")
 
 
+def wait_journal_confirmation(
+    journal_dir: Path,
+    confirmation_id: str,
+    *,
+    approved: bool,
+    error: str | None,
+    timeout: float = 5.0,
+) -> dict[str, Any]:
+    def check() -> dict[str, Any] | None:
+        for record in read_journal(journal_dir):
+            if record.get("kind") != "confirmation.resolved":
+                continue
+            data = record.get("data")
+            if not isinstance(data, dict) or data.get("confirmation_id") != confirmation_id:
+                continue
+            if data.get("approved") is not approved:
+                continue
+            if error is not None and data.get("error") != error:
+                continue
+            return data
+        return None
+
+    return wait_for(
+        check,
+        timeout,
+        f"confirmation {confirmation_id} resolved approved={approved} error={error}",
+    )
+
+
 def main() -> int:
     run_preflight()
     base_state = check_session()

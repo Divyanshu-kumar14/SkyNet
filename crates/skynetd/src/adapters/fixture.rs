@@ -189,6 +189,15 @@ fn resolve_safe_fixture_target(root: &Path, raw_path: &str) -> Result<PathBuf, P
     Ok(canonical)
 }
 
+/// Preflight before confirmation. Execution resolves again after approval.
+pub(crate) fn in_trash_scope(dir: Option<&Path>, path: Option<&str>) -> bool {
+    let (Ok(root), Some(path)) = (require_fixture_dir(dir), path) else {
+        return false;
+    };
+    resolve_safe_fixture_target(&root, path)
+        .is_ok_and(|source| !source.starts_with(root.join("trash")) && source == root.join(path))
+}
+
 pub fn execute_delete_trash(
     fixture_dir: Option<&Path>,
     params: &Value,

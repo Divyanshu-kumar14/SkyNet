@@ -559,3 +559,35 @@ def test_replay_rotated_journal_starts_expected_at_first_retained_seq(tmp_path: 
     assert len(gap_outcome.in_doubt) == 1
     assert gap_outcome.in_doubt[0].reason == "sequence_gap"
     assert gap_outcome.in_doubt[0].seq == 5002
+
+
+def test_rotation_retains_only_private_redacted_events(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from skynet_agent import audit as module
+
+    monkeypatch.setattr(module, "MAX_AUDIT_BYTES", 1024)
+    path = tmp_path / "audit.jsonl"
+    audit = AgentAudit(path, tmp_path / "journal")
+    for _ in range(8):
+        audit.append_event(
+            "fixture",
+            session_id="ghp_fixture-session",
+            password="fixture-passphrase",
+            parameters={"input": "fixture-private-value"},
+            message='token = "fixture secret"',
+            text="-----BEGIN PRIVATE KEY-----\nfixture-key",
+        )
+    for generation in (path, path.with_name("audit.jsonl.1")):
+        assert stat.S_IMODE(generation.stat().st_mode) == 0o600
+        assert 0 < generation.stat().st_size <= 1024
+        for line in generation.read_text().splitlines():
+            assert json.loads(line)["password"]["type"] == "redacted"
+            for marker in (
+                "ghp_fixture-session",
+                "fixture-passphrase",
+                "fixture-private-value",
+                "fixture secret",
+                "fixture-key",
+            ):
+                assert marker not in line

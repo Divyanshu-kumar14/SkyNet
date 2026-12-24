@@ -1784,10 +1784,12 @@ class VisualLoop:
                 error_retries = 0
                 current_observation = packet
                 continue
+            # A final verification failure can exhaust both limits at once.
+            # Report the hard step stop consistently, even on the last retry.
+            if step + 1 >= self._max_steps:
+                self._release(packet)
+                break
             if error_retries < self._max_retries:
-                if step + 1 >= self._max_steps:
-                    self._release(packet)
-                    break
                 error_retries += 1
                 current_observation = packet
                 continue

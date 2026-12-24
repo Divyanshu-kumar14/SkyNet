@@ -3,13 +3,22 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-uv run --frozen pytest tests/security -q
-cargo test -p skynetd --test session_guard --locked
-cargo test -p skynetd --test confirmation --locked
-cargo test -p skynetd --test lifecycle --locked
+if [[ -z "${SKYNET_SESSION_MARKER:-}" ]]; then
+    exec ./scripts/test-session --timeout 600 -- ./scripts/test-security
+fi
+/usr/bin/python3 scripts/session-preflight.py
+[[ "$#" == 5 ]] || { echo "missing security test binaries" >&2; exit 2; }
+/usr/bin/python3 -B tests/security/fixtures/sensitive_memory.py
+/usr/bin/python3 -B tests/security/fixtures/local_cloud.py
+/usr/bin/python3 -B tests/security/fixtures/live_input.py
+/usr/bin/python3 -B tests/security/fixtures/live_scenarios.py
+/usr/bin/python3 -B -m pytest -p no:cacheprovider tests/security agent/tests/test_audit.py agent/tests/test_cloud.py -q
+for binary in "$@"; do
+    "$binary"
+done
 
 cat <<'EOF'
-NOTE: VM/root-only Task 15 lanes (outbound packet capture, syscall frame-file
-audit, 50-run SIGKILL stress, swap/core-dump audit) are NOT exercised by this
-host-safe script and remain documented in docs/threat-test-matrix.md.
+UNVERIFIED lanes include packet capture, syscall frame-file audit,
+deployed unit isolation, live logind, and deployed swap/core-dump protections.
+See docs/threat-test-matrix.md for coverage and limitations.
 EOF

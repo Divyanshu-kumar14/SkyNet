@@ -12,6 +12,10 @@ use skynet_protocol::policy::{
 };
 use skynet_protocol::{ActionProposal, Effect, ErrorCode};
 
+pub mod network;
+pub mod rules;
+pub mod secrets;
+
 /// Daemon policy wrapper around the pure protocol policy engine.
 #[derive(Debug, Clone)]
 pub struct DaemonPolicy {
@@ -60,7 +64,13 @@ impl DaemonPolicy {
         observation: Option<&ObservationState>,
     ) -> PolicyDecision {
         let context = PolicyContext::new(mode, true, budget, observation);
-        self.engine.evaluate_proposal(proposal, &context)
+        let decision = self.engine.evaluate_proposal(proposal, &context);
+        if !decision.is_deny()
+            && let Some(reason) = rules::deny(proposal, self.engine.config())
+        {
+            return PolicyDecision::deny(reason);
+        }
+        decision
     }
 
     /// Evaluate a proposal when no session is acting. Used to prove the

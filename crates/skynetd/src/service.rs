@@ -420,6 +420,31 @@ impl ServiceExecutor {
 }
 
 impl ActionExecutor for ServiceExecutor {
+    fn check_scope(
+        &self,
+        proposal: &ActionProposal,
+    ) -> Result<(), skynet_protocol::policy::DenyReason> {
+        if let Action::Adapter(name) = &proposal.action
+            && name == "delete"
+        {
+            let root = self
+                .adapters
+                .as_ref()
+                .and_then(|adapters| adapters.config().fixture_state_dir.as_deref());
+            let path = proposal
+                .parameters
+                .as_ref()
+                .and_then(|p| p.get("path"))
+                .and_then(|v| v.as_str());
+            if !crate::adapters::fixture::in_trash_scope(root, path) {
+                return Err(skynet_protocol::policy::DenyReason::DefaultDenyRule(
+                    "outside_fixture_scope".into(),
+                ));
+            }
+        }
+        Ok(())
+    }
+
     fn execute(&self, proposal: &ActionProposal, connection_id: u64) -> ExecutionOutcome {
         let started = Instant::now();
         let elapsed = || u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);

@@ -137,6 +137,12 @@ impl ExecutionOutcome {
 /// Implementations must check their cancellation token between individual
 /// events and release every owned key/button on cancellation, error, or drop.
 pub trait ActionExecutor: Send + Sync {
+    fn check_scope(
+        &self,
+        _proposal: &ActionProposal,
+    ) -> Result<(), skynet_protocol::policy::DenyReason> {
+        Ok(())
+    }
     fn execute(&self, proposal: &ActionProposal, connection_id: u64) -> ExecutionOutcome;
     fn cancel_connection(&self, connection_id: u64);
     fn cancel_all(&self);
@@ -457,7 +463,10 @@ pub struct ConfirmationResolution {
     pub error: Option<String>,
 }
 
+type FocusCheck = Result<Option<AtspiWindow>, skynet_protocol::policy::DenyReason>;
+
 struct PendingAction {
+    focus: Option<AtspiWindow>,
     view: ConfirmationView,
     proposal: ActionProposal,
     connection_id: u64,
@@ -478,6 +487,7 @@ struct ConnectionRecord {
 
 /// A policy-allowed side effect that must run outside the server state lock.
 pub(crate) struct PendingActionExecution {
+    focus: Option<AtspiWindow>,
     pub connection_id: u64,
     pub proposal: ActionProposal,
     pub decision: &'static str,
@@ -504,6 +514,7 @@ enum PumpOutcome {
 }
 
 struct DeferredConfirmation {
+    focus: Option<AtspiWindow>,
     spec: ConfirmationSpawnSpec,
     proposal: ActionProposal,
     reason_name: String,
@@ -1193,6 +1204,7 @@ impl ServerState {
                                     .active_session_id()
                                     .unwrap_or_else(|| pending.view.confirmation_id.clone());
                                 let execution = PendingActionExecution {
+                                    focus: pending.focus,
                                     connection_id: pending.connection_id,
                                     proposal: pending.proposal.clone(),
                                     decision: "confirm",
@@ -1301,6 +1313,7 @@ impl ServerState {
         request: &Request,
         validated: ValidatedPayload,
         notify_stream: Option<UnixStream>,
+        focus_check: FocusCheck,
     ) -> RequestResult {
         let op_decision = self.policy.engine().evaluate_op(request.op);
         if !op_decision.is_allow() {
@@ -1554,6 +1567,12 @@ impl ServerState {
                 let decision =
                     self.policy
                         .evaluate_for_session(&action, mode, snapshot, observation.as_ref());
+                let (decision, focus) = match focus_check {
+                    Err(reason) if !decision.is_deny() => {
+                        (skynet_protocol::PolicyDecision::deny(reason), None)
+                    }
+                    other => (decision, other.ok().flatten()),
+                };
                 let (decision_name, reason_name): (&str, String) = match &decision {
                     skynet_protocol::PolicyDecision::Allow { reason } => {
                         ("allow", allow_reason_name(reason).to_owned())
@@ -1590,6 +1609,7 @@ impl ServerState {
                         }
                         self.journal_session_snapshot();
                         self.deferred_execution = Some(PendingActionExecution {
+                            focus,
                             connection_id,
                             proposal: action.clone(),
                             decision: "allow",
@@ -1615,6 +1635,7 @@ impl ServerState {
                         let reason_name = confirm_reason_name(&reason).to_owned();
                         self.confirmation_starting = true;
                         self.deferred_confirmation = Some(DeferredConfirmation {
+                            focus,
                             spec,
                             proposal: action,
                             reason_name,
@@ -2174,6 +2195,75 @@ impl DaemonHandle {
         self.next_connection_id.fetch_add(1, Ordering::Relaxed)
     }
 
+    /// Bind keyboard approval to the compositor's focused window, even for
+    /// monitor captures. Never trust an app class or role supplied by the agent.
+    fn checked_focus(&self, action: &ActionProposal) -> FocusCheck {
+        use crate::policy::rules;
+        use skynet_protocol::policy::DenyReason;
+        if let Some(executor) = &self.executor {
+            executor.check_scope(action)?;
+        }
+        let keyboard = matches!(action.action, Action::Type | Action::Key);
+        if !keyboard
+            && !matches!(
+                action.action,
+                Action::Click | Action::Drag | Action::Scroll | Action::Move
+            )
+        {
+            return Ok(None);
+        }
+        let (context, atspi) = {
+            let state = self.lock_state_recover();
+            (state.context_provider.clone(), state.atspi_provider.clone())
+        };
+        let Some(context) = context else {
+            return Ok(None);
+        };
+        let snapshot = context.snapshot().map_err(|_| DenyReason::StaleTarget)?;
+        let active = snapshot
+            .active_window
+            .as_ref()
+            .ok_or(DenyReason::StaleTarget)?;
+        let client = snapshot
+            .client(&active.address)
+            .ok_or(DenyReason::StaleTarget)?;
+        if !client.mapped
+            || client.hidden
+            || client.class != active.class
+            || active.class.is_empty()
+            || action
+                .target
+                .address
+                .as_ref()
+                .is_some_and(|address| address != &active.address)
+            || action.target.connector.as_ref().is_some_and(|name| {
+                snapshot
+                    .monitor_for_client(client)
+                    .is_none_or(|m| &m.name != name || !m.focused)
+            })
+        {
+            return Err(DenyReason::StaleTarget);
+        }
+        if keyboard && let Some(reason) = rules::keyboard(action, &active.class, &active.title) {
+            return Err(reason);
+        }
+        let window = AtspiWindow {
+            address: active.address.clone(),
+            app_class: active.class.clone(),
+            title: active.title.clone(),
+            pid: client.pid,
+        };
+        if keyboard && let Some(provider) = atspi {
+            let nodes = provider.focused_nodes(&window, DEFAULT_ATSPI_DEADLINE);
+            if nodes.as_ref().is_none_or(|nodes| {
+                nodes.is_empty() || nodes.iter().any(|n| n.sensitive || n.role == "terminal")
+            }) {
+                return Err(rules::handoff());
+            }
+        }
+        Ok(Some(window))
+    }
+
     fn execute_pending(&self, pending: Box<PendingActionExecution>) -> RequestResult {
         let mut pending = pending;
         let journal = {
@@ -2227,6 +2317,21 @@ impl DaemonHandle {
                 );
                 return fail(code, message);
             }
+        }
+        let focus = self.checked_focus(&pending.proposal).and_then(|current| {
+            if current != pending.focus {
+                return Err(skynet_protocol::policy::DenyReason::StaleTarget);
+            }
+            Ok(())
+        });
+        let dispatch = self.lock_state_recover().validate_dispatch(&pending);
+        if dispatch.is_ok() && focus.is_err() && pending.focus.is_some() {
+            self.pause("target_invalidated");
+        }
+        if let Err((code, message)) = dispatch
+            .and(focus.map_err(|reason| (deny_error_code(&reason), deny_reason_name(&reason))))
+        {
+            return self.complete_action(&pending, ExecutionOutcome::failure(0, code, message));
         }
         let outcome = match &self.executor {
             Some(executor) => executor.execute(&pending.proposal, pending.connection_id),
@@ -2413,9 +2518,34 @@ impl DaemonHandle {
             }
             return RequestOutcome::Reply(Ok((payload, None)));
         }
+        let focus_check = match &validated {
+            ValidatedPayload::ActionPropose { action } => {
+                // Only the active lease may trigger desktop and adapter queries.
+                let Some(handle) = request.session_handle.as_deref() else {
+                    return RequestOutcome::Reply(fail(
+                        ErrorCode::SchemaInvalid,
+                        "action.propose requires a session_handle",
+                    ));
+                };
+                {
+                    let state = self.lock_state_recover();
+                    if let Err(error) = state.verify_connection(connection_id, Some(handle)) {
+                        return RequestOutcome::Reply(Err(error));
+                    }
+                }
+                self.checked_focus(action)
+            }
+            _ => Ok(None),
+        };
         let (result, deferred_execution, deferred_confirmation, pending_journal) = {
             let mut state = self.state.lock().expect("server state lock");
-            let result = state.handle_request(connection_id, request, validated, notify_stream);
+            let result = state.handle_request(
+                connection_id,
+                request,
+                validated,
+                notify_stream,
+                focus_check,
+            );
             if let Err((code, message)) = &result {
                 let session_id = request
                     .session_handle
@@ -2499,6 +2629,7 @@ impl DaemonHandle {
                                         }),
                                     });
                                     state.pending_action = Some(PendingAction {
+                                        focus: pending.focus,
                                         view: view.clone(),
                                         proposal: pending.proposal,
                                         connection_id: pending.connection_id,

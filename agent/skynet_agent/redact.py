@@ -16,14 +16,20 @@ _SENSITIVE_TARGETS = (
     "keyring",
     "gpg",
     "ssh",
+    "pinentry",
+    "verification code",
 )
 
 _SECRET_PATTERNS: tuple[re.Pattern[str], ...] = (
-    re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----"),
-    re.compile(r"(?<![A-Za-z0-9])sk-[A-Za-z0-9_-]{6,}"),
-    re.compile(r"(?<![A-Za-z0-9])ghp_[A-Za-z0-9]{10,}"),
-    re.compile(r"(?i)bearer\s+[A-Za-z0-9._\-]+"),
-    re.compile(r"(?i)(password|api_key)\s*=\s*[^\s\"']+"),
+    re.compile(
+        r"(?i)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?"
+        r"(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|\Z)"
+    ),
+    re.compile(r"(?i)(?<![A-Za-z0-9])(?:sk-|ghp_|github_pat_)[A-Za-z0-9_-]{6,}"),
+    re.compile(r"(?i)bearer\s+[^\s]+"),
+    re.compile(
+        r"""(?i)(?:password|passwd|api[_-]?key|token|secret|private_key)["']?\s*[:=]\s*(?:"[^"]*(?:"|\Z)|'[^']*(?:'|\Z)|[^\s]+)"""
+    ),
 )
 
 
@@ -39,11 +45,11 @@ class SecretDetector:
     """Classify proposed text + target before dispatch or cloud escalation."""
 
     def classify(self, text: str, *, target: str = "") -> Classification:
+        if redact_text(text) != text:
+            return "deny"
         lowered_target = target.lower()
         if any(marker in lowered_target for marker in _SENSITIVE_TARGETS):
             return "handoff"
-        if redact_text(text) != text:
-            return "deny"
         return "allow"
 
 

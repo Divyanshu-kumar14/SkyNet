@@ -451,6 +451,21 @@ fn malformed_json_depth_size_unknown_op_and_invalid_actions_are_rejected() {
             json!({"action": click_action_value(), "unexpected": true}),
         );
         assert_error_code(&malformed_payload, ErrorCode::SchemaInvalid);
+        // Exercise both coordinate limits with deterministic invalid model
+        // output. Every response must be a policy error on the same live lease.
+        for index in 1..=1000 {
+            let mut action = click_action_value();
+            let delta = f64::from(index) / 1000.0;
+            let field = if index % 2 == 0 { "x" } else { "y" };
+            action[field] = json!(if index % 4 < 2 { -delta } else { 1.0 + delta });
+            let reply = client.request(
+                "action.propose",
+                Some(&session_id),
+                json!({"action": action}),
+            );
+            assert_error_code(&reply, ErrorCode::OutOfRange);
+        }
+        assert!(server.handle.pending_confirmation_view().is_none());
         drop(client);
     }
     server.finish();
@@ -1670,4 +1685,130 @@ fn session_start_releases_state_lock_before_journal_flush() {
     drop(client);
     server.finish();
     let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn reviewed_folder_trash_is_exact_and_single_use() {
+    use skynetd::adapters::{AdapterConfig, AdapterRegistry};
+    use skynetd::input::CancellationToken;
+    use skynetd::server::{ActionExecutor, ExecutionOutcome};
+    use std::sync::Arc;
+
+    struct Fixture(AdapterRegistry);
+    impl ActionExecutor for Fixture {
+        fn execute(&self, action: &ActionProposal, _: u64) -> ExecutionOutcome {
+            self.0.execute(action, &CancellationToken::new())
+        }
+        fn cancel_connection(&self, _: u64) {}
+        fn cancel_all(&self) {}
+    }
+
+    let root = fresh_dir("review-folder");
+    let folder = root.join("ordinary");
+    fs::create_dir(&folder).unwrap();
+    fs::write(folder.join("fixture"), "unchanged").unwrap();
+    let decision = root.join("decision.txt");
+    let registry = AdapterRegistry::new(AdapterConfig {
+        fixture_state_dir: Some(root.clone()),
+        ..Default::default()
+    });
+    let mut policy = PolicyConfig::default();
+    registry.register_policy(&mut policy);
+    let server = TestServer::start(
+        "folder-confirm",
+        ServerConfig {
+            policy,
+            surface_launcher: actor_launcher(&decision, "none"),
+            executor: Some(Arc::new(Fixture(registry))),
+            ..ServerConfig::default()
+        },
+        1,
+    );
+    let mut client = server.connect();
+    let (session, _) = start_session(&mut client, &server.handle);
+    server.handle.set_observation(target());
+    let payload = json!({"action":{
+        "v":1,"id":"folder", "action":"adapter.delete", "effect":"delete",
+        "target":action_target_value(), "timeout_ms":2000,
+        "parameters":{"path":folder, "mode":"trash"}
+    }});
+    let result = client.request("action.propose", Some(&session), payload);
+    assert_eq!(result.result.unwrap()["decision"], "confirm");
+    let view = server.handle.pending_confirmation_view().unwrap();
+    assert!(view.summary.contains(folder.to_str().unwrap()));
+    assert!(folder.exists());
+    assert!(!root.join("trash").exists());
+    fs::write(decision, "approve\n").unwrap();
+    assert!(wait_until(3000, || matches!(
+        wait_for_decision(&server.handle, Duration::from_millis(50)),
+        Ok(Some(ConfirmationOutcome::Approved(_)))
+    )));
+    assert!(
+        server
+            .handle
+            .last_confirmation_resolution()
+            .unwrap()
+            .executed
+    );
+    assert!(!folder.exists());
+    assert_eq!(
+        fs::read_to_string(root.join("trash/ordinary/fixture")).unwrap(),
+        "unchanged"
+    );
+    assert!(
+        wait_for_decision(&server.handle, Duration::from_millis(10))
+            .unwrap()
+            .is_none()
+    );
+    drop(client);
+    server.finish();
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn raw_text_focus_change_and_desktop_pause_block_dispatch() {
+    let root = fresh_dir("text-guard");
+    let decision = root.join("decision.txt");
+    let server = TestServer::start(
+        "text-guard",
+        ServerConfig {
+            surface_launcher: actor_launcher(&decision, "none"),
+            ..ServerConfig::default()
+        },
+        1,
+    );
+    let mut client = server.connect();
+    let (session, _) = start_session(&mut client, &server.handle);
+    server.handle.set_observation(target());
+    let payload = |text: &str| {
+        json!({"action":{
+            "v":1,"id":"raw", "action":"type", "effect":"unknown","text":text,
+            "target":action_target_value(), "timeout_ms":2000
+        }})
+    };
+    for text in ["one\ntwo", "one\rtwo", "one\0two", "token = fixture"] {
+        let reply = client.request("action.propose", Some(&session), payload(text));
+        assert!(!reply.ok);
+        assert!(server.handle.pending_confirmation_view().is_none());
+    }
+    let reply = client.request("action.propose", Some(&session), payload("ordinary"));
+    assert_eq!(reply.result.unwrap()["decision"], "confirm");
+    let mut other = target();
+    other.address = Some("0xdef".into());
+    server.handle.set_observation(other);
+    fs::write(decision, "approve\n").unwrap();
+    assert!(wait_until(3000, || {
+        let _ = wait_for_decision(&server.handle, Duration::from_millis(50));
+        server.handle.last_confirmation_resolution().is_some()
+    }));
+    assert!(
+        !server
+            .handle
+            .last_confirmation_resolution()
+            .unwrap()
+            .executed
+    );
+    drop(client);
+    server.finish();
+    fs::remove_dir_all(root).unwrap();
 }

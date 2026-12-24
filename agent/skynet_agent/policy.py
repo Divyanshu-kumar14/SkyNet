@@ -15,6 +15,7 @@ from pydantic import ValidationError
 
 from .action import ActionProposal
 from .protocol import Op, SessionBudget, validate_action_value
+from .redact import SecretDetector
 
 type SessionMode = Literal["strict", "balanced", "permissive"]
 
@@ -393,8 +394,14 @@ class PolicyEngine:
         action = proposal.action
         if action == "terminal.command":
             return PolicyDecision.deny(DenyReason.TERMINAL_COMMAND_DENIED)
-        if action == "type" and proposal.text is not None and _contains_credential(proposal.text):
-            return PolicyDecision.deny(DenyReason.CREDENTIAL_EXPORT)
+        if action == "type" and proposal.text is not None:
+            if (
+                _contains_credential(proposal.text)
+                or SecretDetector().classify(proposal.text) == "deny"
+            ):
+                return PolicyDecision.deny(DenyReason.CREDENTIAL_EXPORT)
+            if any(c in proposal.text for c in "\r\n\0\x85\u2028\u2029"):
+                return PolicyDecision.deny(DenyReason.DEFAULT_DENY_RULE, "unsafe_raw_text")
         if action == "launch":
             command = proposal.command or ""
             if _is_dangerous_command(command):
