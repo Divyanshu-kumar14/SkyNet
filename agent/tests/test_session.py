@@ -10,6 +10,8 @@ import threading
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 from skynet_agent.action import ActionProposal
 from skynet_agent.audit import AgentAudit
 from skynet_agent.cli import main as cli_main
@@ -843,3 +845,61 @@ def test_jsonl_connection_closes_all_fds_on_cumulative_fd_overflow() -> None:
     finally:
         left.close()
         right.close()
+
+
+def test_unknown_execution_is_not_a_success(tmp_path: Path) -> None:
+    class MissingOutcome(FakeDaemonTransport):
+        def propose(self, action: dict[str, Any]) -> dict[str, Any]:
+            self.requests.append(action)
+            return {"ok": True, "result": {"decision": "allow"}}
+
+    audit = make_audit(tmp_path)
+    daemon = MissingOutcome()
+    session = AgentSession(daemon=daemon, router=Router(), audit=audit)
+    result = session.run_instruction("open firefox on workspace 2")
+    assert not result.ok and result.state == "paused"
+    assert not session.run_instruction("focus firefox").ok
+    assert len(daemon.requests) == 1
+    assert '"ok":true' not in audit.path.read_text()
+    assert make_audit(tmp_path).is_blocked
+    assert '"kind":"in_doubt"' in audit.path.read_text()
+
+
+def test_structured_audit_sync_failure_pauses(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    audit = make_audit(tmp_path)
+    daemon = FakeDaemonTransport()
+    session = AgentSession(daemon=daemon, router=Router(), audit=audit)
+
+    def fail_sync(**kwargs: Any) -> None:
+        raise OSError("sync failed")
+
+    monkeypatch.setattr(audit, "after_result", fail_sync)
+    result = session.run_instruction("open firefox on workspace 2")
+    assert not result.ok and result.state == "paused"
+    assert not session.run_instruction("focus firefox").ok
+    assert len(daemon.requests) == 1
+    assert make_audit(tmp_path).is_blocked
+
+
+def test_agent_service_does_not_report_resume_before_audit_review(tmp_path: Path) -> None:
+    audit = make_audit(tmp_path)
+    daemon = FakeDaemonTransport()
+    service = AgentService(
+        agent_socket=tmp_path / "agent.sock",
+        daemon_socket=tmp_path / "daemon.sock",
+        daemon_factory=lambda: (daemon, "session"),
+        audit=audit,
+    )
+    audit.before_propose(session_id="session", action_id="lost", action={}, target={})
+    response = service.dispatch("1", "agent.resume", {})
+    assert not response["ok"] and response["error"]["code"] == "in_doubt"
+    status = service.dispatch("2", "agent.status", {})["result"]
+    assert status["in_doubt"] and status["state"] == "paused"
+    denied = service.dispatch("3", "agent.do", {"instruction": "focus firefox"})
+    assert not denied["ok"] and denied["error"]["code"] == "in_doubt"
+    assert not daemon.requests
+    audit.resolve_in_doubt("reviewed unknown action")
+    assert service.dispatch("4", "agent.resume", {})["result"]["resumed"]
+    assert not service.dispatch("5", "agent.status", {})["result"]["in_doubt"]

@@ -25,14 +25,12 @@ use crate::coordinates::{CurrentTarget, LayoutBounds};
 use crate::frames::{BgraFrame, Frame};
 use crate::input::{CancellationToken, InputBackend, InputError, InputReceipt, NativeAction};
 use crate::journal::{
-    DEFAULT_MAX_JOURNAL_BYTES, DaemonJournal, JournalError, JournalRecord, resolve_journal_dir,
-    sanitize_message,
+    DEFAULT_MAX_JOURNAL_BYTES, DaemonJournal, JournalError, resolve_journal_dir, sanitize_message,
 };
 use crate::server::{
     ActionExecutor, DaemonHandle, DaemonServer, ExecutionOutcome, ServerConfig, ServerError,
     target_identity,
 };
-use crate::session::SessionSnapshot;
 use crate::session_guard::{GuardBlock, SessionGuard};
 use crate::stop::{StopSource, StopSubscription};
 use crate::watchdog::{DEFAULT_WATCHDOG_TIMEOUT, Watchdog};
@@ -865,29 +863,6 @@ pub struct DaemonService {
     inner: Arc<ServiceInner>,
 }
 
-fn restore_session_snapshot(records: &[JournalRecord]) -> Option<SessionSnapshot> {
-    let mut active: Option<SessionSnapshot> = None;
-    for record in records {
-        match record.kind.as_str() {
-            "session.snapshot" => {
-                if let Ok(snapshot) = serde_json::from_value::<SessionSnapshot>(record.data.clone())
-                {
-                    active = Some(snapshot);
-                }
-            }
-            "session.ended" => {
-                if let (Some(current), Some(ended)) = (&active, record.session_id.as_deref())
-                    && current.handle.id == ended
-                {
-                    active = None;
-                }
-            }
-            _ => {}
-        }
-    }
-    active
-}
-
 impl DaemonService {
     /// Bind the daemon socket, open the durable journal, reconcile any
     /// pre-dispatch records from previous boots, and prepare the executor.
@@ -922,7 +897,6 @@ impl DaemonService {
             let mut guard = journal
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            let restored = restore_session_snapshot(guard.records());
             let epoch = guard.boot_epoch().to_owned();
             guard.append(
                 "daemon.started",
@@ -942,7 +916,8 @@ impl DaemonService {
                     json!({"in_doubt_count": recovered_count}),
                 )?;
             }
-            (epoch, restored, recovered_count)
+            let live = guard.recovery_state()?;
+            (epoch, live.session, live.doubts.len())
         };
         let cancel = CancellationToken::new();
         let watchdog = Arc::new(Watchdog::new(watchdog_timeout));
@@ -1036,14 +1011,27 @@ impl DaemonService {
     }
 
     pub fn set_capture_target(&self, target: Option<Target>) {
-        self.inner
-            .handle
-            .set_expected_target(target.as_ref().map(target_identity));
-        *self
+        let mut current = self
             .inner
             .capture_target
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = target;
+            .unwrap_or_else(|p| p.into_inner());
+        if *current != target {
+            self.inner
+                .handle
+                .set_expected_target(target.as_ref().map(target_identity));
+            *current = target;
+            *self
+                .inner
+                .latest_observation
+                .lock()
+                .unwrap_or_else(|p| p.into_inner()) = None;
+            self.inner
+                .recent_observations
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .clear();
+        }
     }
 
     pub fn is_paused(&self) -> Option<String> {
@@ -1216,7 +1204,7 @@ impl DaemonService {
         let _ = self.inner.handle.append_service_journal(
             "daemon.stopping",
             session_id.as_deref(),
-            json!({"reason": detail}),
+            json!({"reason": sanitize_message(detail)}),
         );
         self.inner.handle.shutdown_all_connections();
         let _ = fs::remove_file(&self.inner.socket_path);
@@ -1329,15 +1317,12 @@ fn watchdog_loop(inner: Arc<ServiceInner>) {
             inner.watchdog.heartbeat();
             continue;
         }
-        if inner.watchdog.expired() {
-            inner.watchdog.heartbeat();
-            if inner.handle.is_paused().is_none() {
-                inner.trigger_pause(
-                    "watchdog_heartbeat_timeout",
-                    StopSource::Watchdog,
-                    Some("heartbeat_timeout"),
-                );
-            }
+        if inner.watchdog.expired() && inner.handle.is_paused().is_none() {
+            inner.trigger_pause(
+                "watchdog_heartbeat_timeout",
+                StopSource::Watchdog,
+                Some("heartbeat_timeout"),
+            );
         }
     }
 }
@@ -1410,7 +1395,7 @@ fn capture_loop(inner: Arc<ServiceInner>, mut backend: Box<dyn ServiceCapture + 
         };
         let now = Instant::now();
         let request = CaptureRequest {
-            target,
+            target: target.clone(),
             fresh_after_seq: None,
             max_width: inner.capture_max_width,
             deadline: Some(now + CAPTURE_REQUEST_DEADLINE),
@@ -1447,6 +1432,20 @@ fn capture_loop(inner: Arc<ServiceInner>, mut backend: Box<dyn ServiceCapture + 
                     continue;
                 }
                 let CapturedObservation { observation, frame } = captured;
+                let current = inner
+                    .capture_target
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner());
+                let frame_target = match &frame {
+                    CapturedFrameData::Pixels(pixels) => &pixels.target,
+                    CapturedFrameData::Sealed(sealed) => &sealed.target,
+                };
+                if current.as_ref() != Some(&target)
+                    || target_identity(&observation.target) != target_identity(&target)
+                    || target_identity(frame_target) != target_identity(&target)
+                {
+                    continue;
+                }
                 let published = inner.handle.publish_capture(generation, frame);
                 match published {
                     Ok(seq) => {

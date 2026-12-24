@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use skynet_protocol::{ActionProposal, canonical::action_hash, sha256_hex};
 
-use crate::session::random_hex;
+use crate::session::{SessionSnapshot, random_hex};
 
 pub const JOURNAL_VERSION: u32 = 1;
 pub const JOURNAL_FILE: &str = "journal.jsonl";
@@ -86,8 +86,15 @@ pub fn resolve_journal_dir_from(
 ) -> Result<PathBuf, JournalError> {
     if let Some(path) = state_directory {
         let text = path.to_string_lossy();
-        if let Some(first) = text.split(':').find(|entry| !entry.is_empty()) {
-            return Ok(PathBuf::from(first));
+        let mut entries = text
+            .split(':')
+            .filter(|entry| !entry.is_empty())
+            .map(PathBuf::from);
+        if let Some(first) = entries.next() {
+            return Ok(std::iter::once(first.clone())
+                .chain(entries)
+                .find(|entry| entry.ends_with(JOURNAL_DIR_NAME))
+                .unwrap_or(first));
         }
     }
     if let Some(base) = xdg_state_home {
@@ -212,6 +219,69 @@ pub fn redacted_target(target: &skynet_protocol::Target) -> Value {
     })
 }
 
+/// The first record after rotation carries only live recovery state. A crash
+/// before this record is synced leaves the preceding generation intact.
+#[derive(Default, Serialize, Deserialize)]
+pub(crate) struct RecoveryState {
+    pub session: Option<SessionSnapshot>,
+    pending: Vec<JournalRecord>,
+    pub doubts: Vec<JournalRecord>,
+}
+
+impl RecoveryState {
+    fn replay(records: &[JournalRecord]) -> Result<Self, JournalError> {
+        let mut state = Self::default();
+        for record in records {
+            match record.kind.as_str() {
+                "journal.checkpoint" => state = serde_json::from_value(record.data.clone())?,
+                "session.snapshot" => {
+                    state.session = Some(serde_json::from_value(record.data.clone())?);
+                }
+                "session.ended"
+                    if state
+                        .session
+                        .as_ref()
+                        .is_some_and(|s| Some(&s.handle.id) == record.session_id.as_ref()) =>
+                {
+                    state.session = None
+                }
+                "action.dispatch" => state.pending.push(record.clone()),
+                "action.result" | "action.in_doubt" => {
+                    let doubt = record.kind == "action.in_doubt";
+                    let epoch = if doubt {
+                        record.data["previous_boot_epoch"]
+                            .as_str()
+                            .unwrap_or(&record.daemon_boot_epoch)
+                    } else {
+                        &record.daemon_boot_epoch
+                    };
+                    // Legacy records omitted dispatch_seq. An explicit null is
+                    // a failure before dispatch and cannot resolve any intent.
+                    if let Some(index) = state.pending.iter().position(|intent| {
+                        intent.daemon_boot_epoch == epoch
+                            && intent.session_id == record.session_id
+                            && intent.data["action_id"] == record.data["action_id"]
+                            && record
+                                .data
+                                .get("dispatch_seq")
+                                .is_none_or(|seq| seq.as_u64() == Some(intent.seq))
+                    }) {
+                        state.pending.remove(index);
+                    }
+                    if doubt {
+                        state.doubts.push(record.clone());
+                    }
+                }
+                "resumed" if record.data["source"] == "explicit_user_action" => {
+                    state.doubts.clear()
+                }
+                _ => {}
+            }
+        }
+        Ok(state)
+    }
+}
+
 /// Durable JSONL journal with bounded rotation.
 pub struct DaemonJournal {
     dir: PathBuf,
@@ -224,6 +294,7 @@ pub struct DaemonJournal {
     max_bytes: u64,
     started: Instant,
     records: Vec<JournalRecord>,
+    failed: bool,
 }
 
 impl fmt::Debug for DaemonJournal {
@@ -274,6 +345,7 @@ impl DaemonJournal {
             max_bytes: max_bytes.max(1024),
             started: Instant::now(),
             records,
+            failed: false,
         })
     }
 
@@ -308,7 +380,23 @@ impl DaemonJournal {
         session_id: Option<&str>,
         data: Value,
     ) -> Result<JournalRecord, JournalError> {
-        let record = JournalRecord {
+        if self.failed {
+            return Err(JournalError::new(
+                "journal requires restart after write failure",
+            ));
+        }
+        let result = self.append_checked(kind, session_id, data);
+        self.failed = result.is_err();
+        result
+    }
+
+    fn append_checked(
+        &mut self,
+        kind: &str,
+        session_id: Option<&str>,
+        data: Value,
+    ) -> Result<JournalRecord, JournalError> {
+        let mut record = JournalRecord {
             v: JOURNAL_VERSION,
             daemon_boot_epoch: self.boot_epoch.clone(),
             session_id: session_id.map(ToOwned::to_owned),
@@ -328,10 +416,38 @@ impl DaemonJournal {
         {
             self.rotate()?;
         }
+        if self.current_bytes == 0 && !self.records.is_empty() {
+            let live = self.recovery_state()?;
+            if live.session.is_some() || !live.pending.is_empty() || !live.doubts.is_empty() {
+                let checkpoint = JournalRecord {
+                    kind: "journal.checkpoint".into(),
+                    session_id: None,
+                    data: serde_json::to_value(live)?,
+                    ..record.clone()
+                };
+                let mut bytes = serde_json::to_vec(&checkpoint)?;
+                bytes.push(b'\n');
+                self.write_record(checkpoint, &bytes)?;
+                record.seq = self.next_seq;
+                encoded = serde_json::to_vec(&record)?;
+                encoded.push(b'\n');
+            }
+        }
+        self.write_record(record, &encoded)
+    }
+
+    fn write_record(
+        &mut self,
+        record: JournalRecord,
+        encoded: &[u8],
+    ) -> Result<JournalRecord, JournalError> {
+        if self.current_bytes.saturating_add(encoded.len() as u64) > self.max_bytes {
+            return Err(JournalError::new("journal record exceeds rotation limit"));
+        }
         let previous_bytes = self.current_bytes;
         if let Err(error) = self
             .file
-            .write_all(&encoded)
+            .write_all(encoded)
             .and_then(|()| self.file.sync_data())
         {
             let _ = self.file.set_len(previous_bytes);
@@ -351,6 +467,7 @@ impl DaemonJournal {
         self.file = open_journal_file(&self.current_path)?;
         self.current_bytes = 0;
         sync_directory(&self.dir)?;
+        self.records = read_records(&self.dir)?;
         Ok(())
     }
 
@@ -359,64 +476,13 @@ impl DaemonJournal {
     /// Every unresolved dispatch becomes an explicit blocking `in_doubt`
     /// record in the new boot epoch. It is never converted into a success.
     pub fn recover_unresolved_intents(&mut self) -> Result<Vec<JournalRecord>, JournalError> {
-        let snapshot = self.records.clone();
-        let mut resolved_dispatches = std::collections::HashSet::<(String, u64)>::new();
-        let mut resolved_keys =
-            std::collections::HashSet::<(String, Option<String>, String)>::new();
-        for record in &snapshot {
-            let Some(action_id) = record
-                .data
-                .get("action_id")
-                .and_then(Value::as_str)
-                .map(ToOwned::to_owned)
-            else {
-                continue;
-            };
-            match record.kind.as_str() {
-                "action.result" | "action.in_doubt" => {
-                    let epoch = if record.kind == "action.in_doubt" {
-                        record
-                            .data
-                            .get("previous_boot_epoch")
-                            .and_then(Value::as_str)
-                            .unwrap_or(record.daemon_boot_epoch.as_str())
-                    } else {
-                        record.daemon_boot_epoch.as_str()
-                    };
-                    if let Some(dispatch_seq) =
-                        record.data.get("dispatch_seq").and_then(Value::as_u64)
-                    {
-                        resolved_dispatches.insert((epoch.to_owned(), dispatch_seq));
-                    }
-                    resolved_keys.insert((epoch.to_owned(), record.session_id.clone(), action_id));
-                }
-                _ => {}
-            }
-        }
         let mut recovered = Vec::new();
-        for record in &snapshot {
-            if record.kind != "action.dispatch" {
-                continue;
-            }
-            let Some(action_id) = record
-                .data
-                .get("action_id")
-                .and_then(Value::as_str)
-                .map(ToOwned::to_owned)
-            else {
-                continue;
-            };
-            let dispatch_key = (record.daemon_boot_epoch.clone(), record.seq);
-            let key = (
-                record.daemon_boot_epoch.clone(),
-                record.session_id.clone(),
-                action_id.clone(),
-            );
-            if resolved_dispatches.contains(&dispatch_key) || resolved_keys.contains(&key) {
-                continue;
-            }
+        for record in self.recovery_state()?.pending {
+            let action_id = record.data["action_id"]
+                .as_str()
+                .ok_or_else(|| JournalError::new("missing dispatch action_id"))?;
             let mut data = serde_json::Map::new();
-            data.insert("action_id".to_owned(), Value::String(action_id.clone()));
+            data.insert("action_id".to_owned(), Value::String(action_id.to_owned()));
             data.insert("dispatch_seq".to_owned(), Value::from(record.seq));
             data.insert(
                 "previous_boot_epoch".to_owned(),
@@ -438,11 +504,13 @@ impl DaemonJournal {
                 record.session_id.as_deref(),
                 Value::Object(data),
             )?;
-            resolved_keys.insert(key);
-            resolved_dispatches.insert(dispatch_key);
             recovered.push(appended);
         }
         Ok(recovered)
+    }
+
+    pub(crate) fn recovery_state(&self) -> Result<RecoveryState, JournalError> {
+        RecoveryState::replay(&self.records)
     }
 }
 
@@ -491,7 +559,6 @@ fn open_journal_file(path: &Path) -> Result<File, JournalError> {
 fn sync_directory(dir: &Path) -> Result<(), JournalError> {
     match File::open(dir) {
         Ok(handle) => handle.sync_all().map_err(JournalError::from),
-        Err(error) if error.kind() == ErrorKind::PermissionDenied => Ok(()),
         Err(error) => Err(error.into()),
     }
 }
@@ -514,15 +581,15 @@ pub fn read_records(dir: &Path) -> Result<Vec<JournalRecord>, JournalError> {
             Err(error) if error.kind() == ErrorKind::NotFound => continue,
             Err(error) => return Err(error.into()),
         };
-        for line in text.lines() {
+        for line in text
+            .split_inclusive('\n')
+            .filter(|line| line.ends_with('\n'))
+        {
             let trimmed = line.trim();
             if trimmed.is_empty() {
                 continue;
             }
-            match serde_json::from_str::<JournalRecord>(trimmed) {
-                Ok(record) => records.push(record),
-                Err(_) => continue,
-            }
+            records.push(serde_json::from_str::<JournalRecord>(trimmed)?);
         }
     }
     Ok(records)

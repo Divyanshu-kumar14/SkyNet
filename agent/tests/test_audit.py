@@ -12,6 +12,7 @@ import pytest
 
 from skynet_agent.audit import (
     AgentAudit,
+    AuditError,
     InDoubtError,
     load_daemon_records,
     redact_text,
@@ -591,3 +592,141 @@ def test_rotation_retains_only_private_redacted_events(
                 "fixture-key",
             ):
                 assert marker not in line
+
+
+def test_live_agent_blocks_new_dispatch_after_rotation_and_restart(tmp_path: Path) -> None:
+    journal = tmp_path / "daemon-journal"
+    path = tmp_path / "audit.jsonl"
+    audit = AgentAudit(path, journal)
+    audit.before_propose(
+        session_id="one", action_id="a", action={"label": "private label"}, target={}
+    )
+    assert "private label" not in path.read_text()
+    with path.open("ab") as stream:
+        stream.write(b'{"torn":')
+    doubt = _journal_record(
+        epoch="boot-b",
+        seq=2,
+        kind="action.in_doubt",
+        session_id="one",
+        data={
+            "action_id": "a",
+            "previous_boot_epoch": "boot-a",
+            "dispatch_seq": 12,
+            "target": {"address": "0xabc"},
+        },
+    )
+    _write_lines(
+        journal / "journal.jsonl",
+        [
+            _journal_record(
+                epoch="boot-c",
+                seq=54,
+                kind="journal.checkpoint",
+                session_id=None,
+                data={"session": None, "pending": [], "doubts": [doubt]},
+            )
+        ],
+    )
+    with pytest.raises(InDoubtError):
+        audit.before_propose(session_id="two", action_id="b", action={}, target={})
+    recovered = _audit_records(audit)[-1]
+    assert recovered["kind"] == "in_doubt"
+    assert recovered["daemon_boot_epoch"] == "boot-a"
+    assert recovered["daemon_seq"] == 12
+    assert recovered["target"] == {"address": "0xabc"}
+    restarted = AgentAudit(path, journal)
+    assert restarted.is_blocked
+    restarted.resolve_in_doubt("reviewed")
+    assert not AgentAudit(path, journal).is_blocked
+
+
+@pytest.mark.parametrize("dispatch_seq", [None, 999])
+def test_result_cannot_clear_unrelated_dispatch(tmp_path: Path, dispatch_seq: int | None) -> None:
+    journal = tmp_path / "daemon-journal"
+    _write_lines(
+        journal / "journal.jsonl",
+        [
+            _journal_record(epoch="a", seq=1, kind="action.dispatch", data={"action_id": "a"}),
+            _journal_record(
+                epoch="a",
+                seq=2,
+                kind="action.result",
+                data={"action_id": "a", "dispatch_seq": dispatch_seq, "ok": True},
+            ),
+        ],
+    )
+    audit = AgentAudit(tmp_path / "audit.jsonl", journal)
+    assert audit.is_blocked
+    assert audit.replay().in_doubt[0].seq == 1
+
+
+@pytest.mark.parametrize(
+    "epochs", [[("a", 4)], [("b", 1)], [("a", 1), ("b", 1), ("a", 2)], [("a", 1), ("b", 3)], []]
+)
+def test_replay_detects_lost_or_reordered_epochs(
+    tmp_path: Path, epochs: list[tuple[str, int]]
+) -> None:
+    journal = tmp_path / "daemon-journal"
+    path = journal / "journal.jsonl"
+    _write_lines(path, [_journal_record(epoch="a", seq=1, kind="daemon.started")])
+    audit = AgentAudit(tmp_path / "audit.jsonl", journal)
+    assert not audit.is_blocked
+    _write_lines(
+        path,
+        [_journal_record(epoch=epoch, seq=seq, kind="daemon.started") for epoch, seq in epochs],
+    )
+    with pytest.raises(InDoubtError):
+        audit.before_propose(session_id="one", action_id="blocked", action={}, target={})
+    assert audit.replay().in_doubt[0].reason in {"epoch_gap", "sequence_gap"}
+
+
+@pytest.mark.parametrize("received", [False, True])
+def test_lost_reply_requires_a_fresh_matched_dispatch(tmp_path: Path, received: bool) -> None:
+    journal = tmp_path / "journal"
+    path = tmp_path / "audit.jsonl"
+    records = [_journal_record(epoch="boot", seq=1, kind="daemon.started")]
+
+    def complete(seq: int) -> None:
+        records.extend(
+            [
+                _journal_record(
+                    epoch="boot",
+                    seq=seq,
+                    kind="action.dispatch",
+                    session_id="s",
+                    data={"action_id": "same"},
+                ),
+                _journal_record(
+                    epoch="boot",
+                    seq=seq + 1,
+                    kind="action.result",
+                    session_id="s",
+                    data={"action_id": "same", "dispatch_seq": seq, "ok": True},
+                ),
+            ]
+        )
+        _write_lines(journal / "journal.jsonl", records)
+
+    complete(2)
+    audit = AgentAudit(path, journal)
+    audit.before_propose(session_id="s", action_id="same", action={}, target={"kind": "window"})
+    if received:
+        complete(4)
+    restarted = AgentAudit(path, journal)
+    assert restarted.is_blocked is not received
+    assert AgentAudit(path, journal).is_blocked is not received
+    if received:
+        outcomes = [item for item in _audit_records(audit) if item["kind"] == "action.result"]
+        assert len(outcomes) == 1 and outcomes[0]["daemon_seq"] == 5 and outcomes[0]["ok"]
+    else:
+        assert _audit_records(audit)[-1]["reason"] == "missing_receipt"
+        restarted.resolve_in_doubt("reviewed")
+        assert not AgentAudit(path, journal).is_blocked
+
+
+@pytest.mark.parametrize("source", ["journal.jsonl", "audit.jsonl"])
+def test_corrupt_committed_record_blocks_replay(tmp_path: Path, source: str) -> None:
+    (tmp_path / source).write_bytes(b'{"invalid":\n')
+    with pytest.raises(AuditError):
+        AgentAudit(tmp_path / "audit.jsonl", tmp_path)

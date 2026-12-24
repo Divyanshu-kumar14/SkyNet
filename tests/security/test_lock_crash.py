@@ -51,6 +51,14 @@ def test_skynetd_service_enforces_least_privilege_without_network_egress() -> No
     assert unit.get("NoNewPrivileges") == ["yes"]
     assert unit.get("ProtectSystem") == ["strict"]
     assert unit.get("ProtectHome") == ["read-only"]
+    assert unit.get("ReadWritePaths") == ["%S/skynet/daemon-journal", "-%h/Pictures/SkyNet"]
+    assert unit.get("ExecStartPre") == ["+/usr/bin/mkdir -p -m 0700 %h/Pictures/SkyNet"]
+    assert unit.get("ExecStart") == ["/usr/bin/skynetd"]
+    assert unit.get("ConditionEnvironment") == [
+        "XDG_SESSION_ID",
+        "WAYLAND_DISPLAY",
+        "HYPRLAND_INSTANCE_SIGNATURE",
+    ]
     for key in ("PrivateNetwork", "RestrictRealtime", "RestrictSUIDSGID", "ProtectKernelTunables"):
         assert unit.get(key) == ["yes"], key
     assert unit.get("IPAddressDeny") == ["any"]
@@ -126,7 +134,11 @@ def test_session_guard_and_lifecycle_crash_matrix_exist_and_pass() -> None:
     )
     _run_cargo_tests(
         "confirmation",
-        ("raw_text_focus_change_and_desktop_pause_block_dispatch",),
+        (
+            "raw_text_focus_change_and_desktop_pause_block_dispatch",
+            "restricted_prompt_uses_one_child_per_approval_and_rechecks_focus",
+            "confirmation_timeout_defaults_to_deny_and_target_change_invalidates_approval",
+        ),
     )
     _run_cargo_tests(
         "lifecycle",
@@ -143,6 +155,8 @@ def test_session_guard_and_lifecycle_crash_matrix_exist_and_pass() -> None:
         "lifecycle",
         (
             "lock_and_suspend_pause_and_require_explicit_resume",
+            "capture_pauses_when_idle_and_publishes_when_session_starts",
+            "unauthorized_traffic_cannot_keep_an_idle_lease_alive",
             "agent_disconnect_mid_drag_cancels_execution_and_releases_connection",
             "service_executor_releases_owned_input_on_cancellation",
             "session_end_during_confirmed_execution_cancels_dispatch",

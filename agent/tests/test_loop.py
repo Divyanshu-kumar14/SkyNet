@@ -1312,6 +1312,7 @@ def test_loop_waits_for_confirmation_resolution_and_records_approval(tmp_path: A
     assert result.confirmation_pending is False
     assert result.executed_actions == 1
     assert observer.state == {"compose_open": True}
+    assert json.loads(audit.path.read_text().splitlines()[-1])["kind"] == "action.result"
 
 
 def test_loop_distinguishes_approved_not_executed_confirmation_from_denied(tmp_path: Any) -> None:
@@ -2629,3 +2630,25 @@ def test_loop_commits_model_state_only_after_execution_succeeds() -> None:
     res_ok = loop_ok.run_instruction("Click", expects=(FixtureState({"compose_open": True}),))
     assert res_ok.ok is True
     assert events == ["executed", "commit:(0.4, 0.6)"]
+
+
+def test_visual_result_audit_failure_prevents_next_action(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    audit = _make_audit(tmp_path)
+
+    def fail_sync(**kwargs: Any) -> None:
+        raise OSError("audit unavailable")
+
+    monkeypatch.setattr(audit, "after_result", fail_sync)
+    daemon = FakeDaemon()
+    loop = VisualLoop(
+        observer=FakeObserver([packet(seq=4), packet(seq=5)]),
+        model=FakeModel([click(seq=4), click(seq=5)]),
+        daemon=daemon,
+        audit=audit,
+    )
+    result = loop.run_instruction("Click Compose")
+    assert not result.ok and result.state == "paused"
+    assert "audit_error" in str(result.error)
+    assert len(daemon.requests) == 1

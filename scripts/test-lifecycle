@@ -25,7 +25,19 @@ from pathlib import Path
 from typing import Any
 
 ROOT = Path(__file__).resolve().parent.parent
-IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".ppm", ".pnm", ".tiff"}
+IMAGE_SUFFIXES = {
+    ".png",
+    ".jpg",
+    ".jpeg",
+    ".webp",
+    ".bmp",
+    ".ppm",
+    ".pnm",
+    ".tiff",
+    ".raw",
+    ".bgra",
+    ".rgba",
+}
 KILL_TRIALS = 50
 MONITOR_SPECS = {
     "HEADLESS-1": {
@@ -482,7 +494,6 @@ def daemon_env(
         env.pop(key, None)
     env["SKYNET_CONFIRMATION_SURFACE"] = str(wrapper)
     env["SKYNET_TEST_DECISION_FILE"] = str(decision_file)
-    env.setdefault("XDG_STATE_HOME", str(Path(env["HOME"]) / ".local" / "state"))
     if extra:
         env.update(extra)
     return env
@@ -729,7 +740,9 @@ def confirmation_layer() -> tuple[str, str, dict[str, Any]] | None:
     return found[0] if found else None
 
 
-def wait_confirmation_layer(overlay_bin: Path, timeout: float = 8.0) -> tuple[str, str, dict[str, Any]]:
+def wait_confirmation_layer(
+    overlay_bin: Path, timeout: float = 8.0
+) -> tuple[str, str, dict[str, Any]]:
     def find() -> tuple[str, str, dict[str, Any]] | None:
         found = confirmation_layer()
         if found is None:
@@ -775,7 +788,11 @@ def propose_confirmation(
 ) -> str:
     response = client.request("action.propose", session_id, {"action": action})
     result = response.get("result") if isinstance(response, dict) else None
-    if not response.get("ok") or not isinstance(result, dict) or result.get("decision") != "confirm":
+    if (
+        not response.get("ok")
+        or not isinstance(result, dict)
+        or result.get("decision") != "confirm"
+    ):
         fail(f"expected confirmation, got {response}")
     confirmation_id = result.get("confirmation_session_id")
     if not isinstance(confirmation_id, str) or not confirmation_id.startswith("conf_"):
@@ -873,7 +890,9 @@ def confirmation_button_center(
     nx = (center_x - float(logical.get("x", 0))) / logical_width
     ny = (center_y - float(logical.get("y", 0))) / logical_height
     if not (0.0 < nx < 1.0 and 0.0 < ny < 1.0):
-        fail(f"confirmation {button} center falls outside monitor: nx={nx} ny={ny} layer={layer} logical={logical}")
+        fail(
+            f"confirmation {button} center falls outside monitor: nx={nx} ny={ny} layer={layer} logical={logical}"
+        )
     return nx, ny
 
 
@@ -912,7 +931,8 @@ def main() -> int:
     wrapper, decision_file = make_surface_wrapper(base_state)
     images_before = {
         path
-        for path in base_state.rglob("*")
+        for root in (Path(os.environ["HOME"]), skynet_runtime)
+        for path in root.rglob("*")
         if path.is_file() and path.suffix.lower() in IMAGE_SUFFIXES
     }
 
@@ -947,7 +967,11 @@ def main() -> int:
         daemon_socket = runtime / "skynet" / "daemon.sock"
         control_socket = runtime / "skynet" / "control.sock"
         ready_file = runtime / "lifecycle-ready.json"
-        env = daemon_env(wrapper=wrapper, decision_file=decision_file)
+        env = daemon_env(
+            wrapper=wrapper,
+            decision_file=decision_file,
+            remove=("XDG_STATE_HOME", "STATE_DIRECTORY"),
+        )
 
         # 1. Real capture/input/confirmation through the daemon + journal + FD check.
         process, ready = start_daemon(
@@ -1119,7 +1143,9 @@ def main() -> int:
                 "count": 1,
             },
         )
-        approve_id = propose_confirmation(client=client, session_id=session_id, action=approve_action)
+        approve_id = propose_confirmation(
+            client=client, session_id=session_id, action=approve_action
+        )
         _output, _level, _layer = wait_confirmation_layer(overlay_bin)
         send_key("Tab")
         time.sleep(0.15)
@@ -1131,8 +1157,9 @@ def main() -> int:
             fail(f"keyboard-approved action was not executed: {approve_resolution}")
         wait_state(
             state_file,
-            lambda payload: int(payload.get("canvas", {}).get("click_count", 0))
-            == click_before + 1,
+            lambda payload: (
+                int(payload.get("canvas", {}).get("click_count", 0)) == click_before + 1
+            ),
             5.0,
             "real surface keyboard-approved click",
         )
@@ -1152,7 +1179,9 @@ def main() -> int:
                 "count": 1,
             },
         )
-        pointer_id = propose_confirmation(client=client, session_id=session_id, action=pointer_action)
+        pointer_id = propose_confirmation(
+            client=client, session_id=session_id, action=pointer_action
+        )
         layer_output, _level, layer = wait_confirmation_layer(overlay_bin)
         click_confirmation_button(
             input_bin=input_bin,
@@ -1168,8 +1197,9 @@ def main() -> int:
             fail(f"pointer-approved action was not executed: {pointer_resolution}")
         wait_state(
             state_file,
-            lambda payload: int(payload.get("canvas", {}).get("click_count", 0))
-            == pointer_before + 1,
+            lambda payload: (
+                int(payload.get("canvas", {}).get("click_count", 0)) == pointer_before + 1
+            ),
             5.0,
             "real surface pointer-approved click",
         )
@@ -1237,6 +1267,21 @@ def main() -> int:
             address=address,
         )
         journal_dir = Path(ready["journal_dir"])
+        watchdog_drag = proposed_action(
+            action_id="watchdog-drag",
+            target={"address": address, "observation_seq": seq},
+            payload={
+                "action": "drag",
+                "from": {"x": click_nx, "y": click_ny},
+                "to": {"x": min(click_nx + 0.05, 0.95), "y": click_ny},
+                "duration_ms": 5000,
+            },
+        )
+        before_press = int(read_state(state_file)["canvas"]["click_count"])
+        wait_confirm_and_approve(
+            client=client, session_id=session_id, decision_file=decision_file, action=watchdog_drag
+        )
+        wait_held_drag_press(state_file, before_press, "watchdog drag")
         wait_for(
             lambda: any(
                 record.get("kind") == "stop" and record.get("data", {}).get("source") == "watchdog"
@@ -1248,6 +1293,24 @@ def main() -> int:
         status = control(skynetd_bin, control_socket, "status")
         if "watchdog" not in str(status.get("paused")):
             fail(f"watchdog did not pause daemon: {status}")
+        wait_for(
+            lambda: any(
+                record.get("kind") == "action.result"
+                and record["data"].get("action_id") == "watchdog-drag"
+                and record["data"].get("ok") is False
+                for record in read_journal(journal_dir)
+            ),
+            1.0,
+            "watchdog cancelled held input",
+        )
+        verify_no_stuck_input(
+            label="watchdog",
+            input_bin=input_bin,
+            observation=observation,
+            state_file=state_file,
+            bounds=bounds,
+        )
+        summary["watchdog_held_input_release"] = True
         resumed_started = time.monotonic()
         control(skynetd_bin, control_socket, "resume")
         wait_for(
@@ -1325,7 +1388,8 @@ def main() -> int:
         wait_held_drag_press(state_file, kill_press_before, "forced-kill drag")
         time.sleep(0.02)
         process.kill()
-        process.wait(timeout=5)
+        if process.wait(timeout=5) != -signal.SIGKILL:
+            fail("replay trial did not exit by SIGKILL")
         active_daemons.remove(process)
         client.close()
         killed_records = read_journal(journal_dir)
@@ -1461,65 +1525,66 @@ def main() -> int:
         summary["forced_kill_in_doubt"] = True
         summary["agent_audit_replay"] = True
 
-        # 3b. Graceful SIGTERM during a held drag releases owned input.
-        signal_journal = base_state / "signal-state"
-        signal_env = daemon_env(
-            wrapper=wrapper,
-            decision_file=decision_file,
-            extra={"XDG_STATE_HOME": str(signal_journal)},
-        )
-        process, ready = start_daemon(
-            skynetd_bin=skynetd_bin,
-            env=signal_env,
-            target_address=address,
-            socket_path=daemon_socket,
-            control_socket=control_socket,
-            ready_file=ready_file,
-            extra_args=("--watchdog-timeout-ms", "30000"),
-        )
-        active_daemons.append(process)
-        client, session_id, seq = begin_session(
-            skynetd_bin=skynetd_bin,
-            socket_path=daemon_socket,
-            control_socket=control_socket,
-            address=address,
-        )
-        signal_drag = proposed_action(
-            action_id="signal-drag",
-            target={
-                "address": address,
-                "observation_seq": seq,
-            },
-            payload={
-                "action": "drag",
-                "from": {"x": click_nx, "y": click_ny},
-                "to": {"x": min(click_nx + 0.05, 0.95), "y": click_ny},
-                "duration_ms": 5000,
-            },
-        )
-        signal_press_before = int(read_state(state_file)["canvas"]["click_count"])
-        wait_confirm_and_approve(
-            client=client,
-            session_id=session_id,
-            decision_file=decision_file,
-            action=signal_drag,
-        )
-        wait_held_drag_press(state_file, signal_press_before, "SIGTERM drag")
-        time.sleep(0.02)
-        process.terminate()
-        signal_rc = process.wait(timeout=8)
-        active_daemons.remove(process)
-        client.close()
-        if signal_rc != 0:
-            fail(f"SIGTERM during held drag exited {signal_rc}, expected 0")
-        verify_no_stuck_input(
-            label="SIGTERM held drag",
-            input_bin=input_bin,
-            observation=observation,
-            state_file=state_file,
-            bounds=bounds,
-        )
-        summary["sigterm_held_input_release"] = True
+        # 3b. Every handled termination signal must release a held drag.
+        for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+            signal_journal = base_state / f"{sig.name}-state"
+            signal_env = daemon_env(
+                wrapper=wrapper,
+                decision_file=decision_file,
+                extra={"XDG_STATE_HOME": str(signal_journal)},
+            )
+            process, ready = start_daemon(
+                skynetd_bin=skynetd_bin,
+                env=signal_env,
+                target_address=address,
+                socket_path=daemon_socket,
+                control_socket=control_socket,
+                ready_file=ready_file,
+                extra_args=("--watchdog-timeout-ms", "30000"),
+            )
+            active_daemons.append(process)
+            client, session_id, seq = begin_session(
+                skynetd_bin=skynetd_bin,
+                socket_path=daemon_socket,
+                control_socket=control_socket,
+                address=address,
+            )
+            signal_drag = proposed_action(
+                action_id="signal-drag",
+                target={
+                    "address": address,
+                    "observation_seq": seq,
+                },
+                payload={
+                    "action": "drag",
+                    "from": {"x": click_nx, "y": click_ny},
+                    "to": {"x": min(click_nx + 0.05, 0.95), "y": click_ny},
+                    "duration_ms": 5000,
+                },
+            )
+            signal_press_before = int(read_state(state_file)["canvas"]["click_count"])
+            wait_confirm_and_approve(
+                client=client,
+                session_id=session_id,
+                decision_file=decision_file,
+                action=signal_drag,
+            )
+            wait_held_drag_press(state_file, signal_press_before, f"{sig.name} drag")
+            time.sleep(0.02)
+            process.send_signal(sig)
+            signal_rc = process.wait(timeout=8)
+            active_daemons.remove(process)
+            client.close()
+            if signal_rc != 0:
+                fail(f"{sig.name} during held drag exited {signal_rc}, expected 0")
+            verify_no_stuck_input(
+                label=f"{sig.name} held drag",
+                input_bin=input_bin,
+                observation=observation,
+                state_file=state_file,
+                bounds=bounds,
+            )
+            summary[f"{sig.name.lower()}_held_input_release"] = True
 
         # 4. Fifty forced-kill trials with held pointer input and independent
         # post-trial click/typing verification. Each trial uses a fresh state
@@ -1573,7 +1638,12 @@ def main() -> int:
                 wait_held_drag_press(state_file, trial_press_before, f"forced-kill trial {trial}")
                 time.sleep(0.02)
                 process.send_signal(signal.SIGKILL)
-                process.wait(timeout=5)
+                if process.wait(timeout=5) != -signal.SIGKILL:
+                    fail(f"trial {trial} did not exit by SIGKILL")
+                if any(
+                    r["kind"] == "action.result" for r in read_journal(Path(ready["journal_dir"]))
+                ):
+                    fail(f"trial {trial} ended before SIGKILL")
             finally:
                 if client is not None:
                     client.close()
@@ -1587,7 +1657,10 @@ def main() -> int:
                 bounds=bounds,
             )
             kill_successes += 1
+        # No process can catch SIGKILL. These independent probes exercise
+        # Hyprland's cleanup when the virtual input client's socket closes.
         summary["forced_kill_trials"] = kill_successes
+        summary["stuck_input_trials"] = KILL_TRIALS - kill_successes
 
         # 5. Overridden XDG_STATE_HOME and STATE_DIRECTORY resolution.
         override_state = base_state / "xdg-state-override"
@@ -1647,24 +1720,27 @@ def main() -> int:
         # 6. No routine image/frame files were created.
         images_after = {
             path
-            for path in base_state.rglob("*")
+            for root in (Path(os.environ["HOME"]), skynet_runtime)
+            for path in root.rglob("*")
             if path.is_file() and path.suffix.lower() in IMAGE_SUFFIXES
         }
         if images_after - images_before:
             fail(f"routine image files were created: {sorted(images_after - images_before)}")
         summary["routine_image_files"] = False
 
-        # 7. systemd-analyze syntax/security review on the actual unit (using a
-        # temporary copy with a stub ExecStart because the package is not
-        # installed under /usr/bin in the test sandbox).
+        # Verify the executable used throughout this run. Only its installation
+        # path differs in the nested sandbox. Score the unchanged source unit.
         systemd_analyze = shutil.which("systemd-analyze", path="/usr/bin:/bin")
         if systemd_analyze is None:
             fail("systemd-analyze is unavailable")
-        unit_text = (ROOT / "config" / "skynetd.service").read_text(encoding="utf-8")
+        unit = ROOT / "config" / "skynetd.service"
+        unit_text = unit.read_text(encoding="utf-8")
+        if unit_text.splitlines().count("ExecStart=/usr/bin/skynetd") != 1:
+            fail("unexpected skynetd ExecStart")
         with tempfile.TemporaryDirectory(prefix="skynet-unit-") as temp:
             unit_copy = Path(temp) / "skynetd.service"
             unit_copy.write_text(
-                unit_text.replace("ExecStart=/usr/bin/skynetd", "ExecStart=/bin/true"),
+                unit_text.replace("ExecStart=/usr/bin/skynetd", f'ExecStart="{skynetd_bin}"'),
                 encoding="utf-8",
             )
             verify = subprocess.run(
@@ -1677,7 +1753,7 @@ def main() -> int:
             if verify.returncode != 0:
                 fail(f"systemd-analyze verify failed: {verify.stderr.strip()}")
             security = subprocess.run(
-                [systemd_analyze, "security", "--offline=yes", str(unit_copy)],
+                [systemd_analyze, "security", "--offline=yes", str(unit)],
                 capture_output=True,
                 text=True,
                 timeout=30,

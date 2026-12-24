@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any, Literal, Protocol
 
 from skynet_agent.action import ActionProposal, Expectation
-from skynet_agent.audit import AgentAudit, InDoubtError
+from skynet_agent.audit import AgentAudit, AuditError
 from skynet_agent.loop import VisualLoop
 from skynet_agent.observe import DaemonObserver
 from skynet_agent.protocol import ProtocolError, parse_response
@@ -164,8 +164,12 @@ class SocketDaemonPeer:
                     val = frame.value
                 if isinstance(val, dict) and "event" in val:
                     continue
-                if isinstance(val, dict) and "ok" in val:
-                    return val
+                if not isinstance(val, dict):
+                    raise ProtocolError("schema_invalid", "action response must be an object")
+                response = parse_response(val)
+                if response.id != req_id:
+                    raise ProtocolError("transport_error", "unexpected action response id")
+                return val
 
     def heartbeat(self) -> None:
         """Send a valid daemon request to refresh the agent watchdog clock."""
@@ -507,6 +511,27 @@ class AgentSession:
         max_steps: int = 12,
         max_seconds: int = 300,
     ) -> SessionResult:
+        try:
+            return self._run_instruction(
+                instruction, expects=expects, max_steps=max_steps, max_seconds=max_seconds
+            )
+        except (AuditError, OSError, ProtocolError, EOFError) as exc:
+            self._transition_unless_stopped("paused")
+            return SessionResult(
+                ok=False,
+                state=self.state,
+                model_calls=self.model_calls,
+                error=f"audit or daemon communication failed: {type(exc).__name__}",
+            )
+
+    def _run_instruction(
+        self,
+        instruction: str,
+        *,
+        expects: tuple[Expect, ...] | None,
+        max_steps: int,
+        max_seconds: int,
+    ) -> SessionResult:
         if type(max_steps) is not int or not 1 <= max_steps <= 12:
             raise ValueError("max_steps must be between 1 and 12")
         if type(max_seconds) is not int or not 1 <= max_seconds <= 300:
@@ -527,7 +552,7 @@ class AgentSession:
                 )
         try:
             self._audit.ensure_actionable()
-        except InDoubtError as exc:
+        except (AuditError, OSError) as exc:
             self._transition("paused")
             return SessionResult(
                 ok=False,
@@ -756,12 +781,22 @@ class AgentSession:
                 latency_ms=elapsed_ms(),
             )
         wire_action = proposal.model_dump(by_alias=True, exclude_none=True, mode="json")
-        self._audit.before_propose(
-            session_id=self._session_id,
-            action_id=proposal.id,
-            action=wire_action,
-            target=target,
-        )
+        try:
+            self._audit.before_propose(
+                session_id=self._session_id,
+                action_id=proposal.id,
+                action=wire_action,
+                target=target,
+            )
+        except (AuditError, OSError) as exc:
+            self._transition_unless_stopped("paused")
+            return SessionResult(
+                ok=False,
+                state=self.state,
+                error=f"audit_error: {exc}",
+                model_calls=self.model_calls,
+                latency_ms=elapsed_ms(),
+            )
         # A stop may have arrived while the audit record was being persisted.
         if self._stop_event.is_set() or self.state in {"paused", "stopped"}:
             self._audit.after_result(
@@ -778,7 +813,11 @@ class AgentSession:
                 error="stopped before dispatch",
                 latency_ms=elapsed_ms(),
             )
-        response = self._daemon.propose(wire_action)
+        try:
+            response = self._daemon.propose(wire_action)
+        except OSError, ProtocolError, EOFError:
+            self._audit.replay()
+            raise
         with self._state_lock:
             stopped_now = self._stop_event.is_set() or self._state in {"paused", "stopped"}
             if stopped_now and self._state not in {"paused", "stopped"}:
@@ -850,6 +889,16 @@ class AgentSession:
                 details=result_map,
             )
 
+        if result_map.get("executed") is not True:
+            self._audit.replay()
+            self._transition_unless_stopped("paused")
+            return SessionResult(
+                ok=False,
+                state=self.state,
+                error="unknown execution outcome",
+                model_calls=self.model_calls,
+                latency_ms=elapsed_ms(),
+            )
         self._audit.after_result(
             session_id=self._session_id,
             action_id=proposal.id,

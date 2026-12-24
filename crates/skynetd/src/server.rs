@@ -517,6 +517,25 @@ struct ConnectionRecord {
     notify: UnixStream,
 }
 
+impl ConnectionRecord {
+    // The reader may itself be running the approved action. Check for peer
+    // shutdown synchronously at each boundary, even before the watcher runs.
+    fn connected(&self) -> bool {
+        let fd = self.notify.as_fd();
+        let mut fds = [PollFd::new(&fd, PollFlags::RDHUP)];
+        matches!(
+            poll(
+                &mut fds,
+                Some(&Timespec {
+                    tv_sec: 0,
+                    tv_nsec: 0
+                })
+            ),
+            Ok(0)
+        )
+    }
+}
+
 /// A policy-allowed side effect that must run outside the server state lock.
 pub(crate) struct PendingActionExecution {
     prompt: Option<Prompt>,
@@ -570,6 +589,7 @@ struct ServerState {
     observation: Option<skynet_protocol::ObservationState>,
     confirmation: ConfirmationBroker,
     confirmation_starting: bool,
+    executing: bool,
     confirmation_ttl_seconds: u64,
     grants: UserGrants,
     connections: HashMap<u64, ConnectionRecord>,
@@ -726,6 +746,7 @@ impl ServerState {
                 config.surface_timeout,
             ),
             confirmation_starting: false,
+            executing: false,
             confirmation_ttl_seconds: config.confirmation_ttl_seconds,
             grants: UserGrants::default(),
             connections: HashMap::new(),
@@ -884,6 +905,15 @@ impl ServerState {
                 "agent connection is no longer live".to_owned(),
             ));
         };
+        if session.expired() {
+            return Err((
+                ErrorCode::BudgetExhausted,
+                "session deadline elapsed".into(),
+            ));
+        }
+        if self.watchdog.as_ref().is_some_and(|clock| clock.expired()) || !record.connected() {
+            return Err((ErrorCode::InjectionSuspended, "agent unavailable".into()));
+        }
         if record.lease != session.connection_lease() {
             return Err((
                 ErrorCode::SessionInvalid,
@@ -912,25 +942,6 @@ impl ServerState {
             }
         }
         Ok(())
-    }
-
-    fn journal_error_best_effort(
-        &mut self,
-        session_id: Option<&str>,
-        request: Option<&Request>,
-        code: ErrorCode,
-        message: &str,
-    ) {
-        let _ = message;
-        self.queue_journal(
-            "error",
-            session_id,
-            json!({
-                "code": error_code_name(code),
-                "op": request.map(|request| format!("{:?}", request.op)),
-                "request_id": request.map(|request| audit_id(&request.id)),
-            }),
-        );
     }
 
     fn capture_allowed(&self) -> bool {
@@ -1270,6 +1281,7 @@ impl ServerState {
                             .transpose();
                         match recorded {
                             Ok(Some(())) => {
+                                self.executing = true;
                                 self.journal_session_snapshot();
                                 let session_id = self
                                     .active_session_id()
@@ -1489,7 +1501,6 @@ impl ServerState {
                     json!({
                         "mode": rebound.mode.as_str(),
                         "handle": rebound.handle,
-                        "revoked_connection_lease": rebound.revoked_connection_lease,
                     }),
                 );
                 self.journal_session_snapshot();
@@ -1539,13 +1550,7 @@ impl ServerState {
                 self.connections.remove(&connection_id);
                 self.clear_stale_target_and_frames();
                 self.rebuild_guard(None);
-                self.queue_journal(
-                    "session.ended",
-                    Some(&ended.session_id),
-                    json!({
-                        "revoked_connection_lease": ended.revoked_connection_lease,
-                    }),
-                );
+                self.queue_journal("session.ended", Some(&ended.session_id), json!({}));
                 Ok((
                     json!({
                         "session_id": ended.session_id,
@@ -1619,17 +1624,15 @@ impl ServerState {
                         format!("daemon is paused: {reason}"),
                     );
                 }
-                if self.confirmation.injection_suspended() || self.confirmation_starting {
+                if self.executing
+                    || self.confirmation.injection_suspended()
+                    || self.confirmation_starting
+                {
                     return fail(
                         ErrorCode::InjectionSuspended,
                         "pending confirmation suspends all agent-requested injection",
                     );
                 }
-                self.queue_journal(
-                    "action.proposed",
-                    Some(&session_id),
-                    redacted_action(&action),
-                );
                 let snapshot = self
                     .sessions
                     .active_mut()
@@ -1687,6 +1690,7 @@ impl ServerState {
                             return fail(code, message);
                         }
                         self.journal_session_snapshot();
+                        self.executing = true;
                         self.deferred_execution = Some(PendingActionExecution {
                             prompt: None,
                             expires_at: None,
@@ -1982,9 +1986,18 @@ impl DaemonHandle {
 
     pub fn set_expected_target(&self, target: Option<String>) {
         let mut state = self.lock_state_recover();
+        if state.expected_target != target {
+            state.cancel_pending_confirmation("target_replaced");
+            state.clear_stale_target_and_frames();
+        }
         state.expected_target = target;
         let session_id = state.active_session_id();
         state.rebuild_guard(session_id);
+        let records = state.take_pending_journal();
+        drop(state);
+        if self.flush_journal_records_strict(records).is_err() {
+            self.pause("journal_error");
+        }
     }
 
     pub fn set_target_identity(&self, target: Option<String>) {
@@ -2313,7 +2326,13 @@ impl DaemonHandle {
             let pending_journal = state.take_pending_journal();
             (result, pending_journal)
         };
-        self.flush_journal_records(pending_journal);
+        if self.flush_journal_records_strict(pending_journal).is_err() {
+            if matches!(outcome, Ok(PumpOutcome::Execute { .. })) {
+                self.lock_state_recover().executing = false;
+            }
+            self.pause("journal_error");
+            return Ok(None);
+        }
         match outcome? {
             PumpOutcome::Idle | PumpOutcome::Pending => Ok(None),
             PumpOutcome::Complete(outcome) => Ok(outcome),
@@ -2542,14 +2561,22 @@ impl DaemonHandle {
                 && !state.confirmation_starting
                 && !state.confirmation.injection_suspended()
                 && state.generation == generation
-                && state.verify_connection(connection, Some(&session)).is_ok()
-                && (!matches!(
+                && state
+                    .verify_connection(connection, Some(&session))
+                    .is_ok_and(|live| !live.expired())
+                && state
+                    .connections
+                    .get(&connection)
+                    .is_some_and(ConnectionRecord::connected)
+                && !state.watchdog.as_ref().is_some_and(|clock| clock.expired())
+                && (matches!(
                     action.action,
-                    Action::Adapter(_)
-                        | Action::RunProgram
-                        | Action::Launch
-                        | Action::FocusWindow
-                        | Action::TerminalCommand
+                    Action::Wait
+                        | Action::Stop
+                        | Action::OverlayPoint
+                        | Action::OverlayCircle
+                        | Action::OverlayText
+                        | Action::OverlayClear
                 ) || state.observation.as_ref().is_some_and(|obs| {
                     target_identity(&obs.target) == target_identity(&action.target)
                 }))
@@ -2693,39 +2720,37 @@ impl DaemonHandle {
         pending: &PendingActionExecution,
         outcome: ExecutionOutcome,
     ) -> RequestResult {
+        let result = self.persist_outcome(pending, outcome);
+        self.lock_state_recover().executing = false;
+        result
+    }
+
+    fn persist_outcome(
+        &self,
+        pending: &PendingActionExecution,
+        outcome: ExecutionOutcome,
+    ) -> RequestResult {
         let ok = outcome.ok && outcome.error.is_none();
         let error_message = outcome.error.as_ref().map(|(_, message)| message.clone());
         let error_code = outcome.error.as_ref().map(|(code, _)| *code);
-        let (snapshot_event, resolution_event) = {
-            let mut state = self.state.lock().expect("server state lock");
-            let snapshot_event = state
+        let snapshot = {
+            let mut state = self.lock_state_recover();
+            state
                 .sessions
                 .active_mut()
                 .filter(|session| session.handle().id == pending.session_id)
                 .map(|session| {
                     session.record_outcome(ok);
-                    let snapshot = session.snapshot();
-                    (
-                        snapshot.handle.id.clone(),
-                        serde_json::to_value(snapshot).unwrap_or(Value::Null),
-                    )
-                });
-            let resolution_event = pending.confirmation_id.as_deref().map(|confirmation_id| {
-                state.last_resolution = Some(ConfirmationResolution {
-                    confirmation_id: confirmation_id.to_owned(),
-                    approved: true,
-                    executed: ok,
-                    error: error_message
-                        .as_ref()
-                        .map(|message| sanitize_message(message)),
-                });
-                confirmation_id.to_owned()
-            });
-            (snapshot_event, resolution_event)
+                    serde_json::to_value(session.snapshot()).expect("session snapshot")
+                })
         };
-        // Release the global state lock before journal disk I/O / fsync.
-        if let Some((session_id, data)) = snapshot_event {
-            let _ = self.append_service_journal("session.snapshot", Some(&session_id), data);
+        // Publish success only after both accounting and outcome are durable.
+        let append = |kind: &str, data: Value| {
+            self.append_service_journal(kind, Some(&pending.session_id), data)
+                .inspect_err(|_| self.pause("journal_error"))
+        };
+        if let Some(data) = snapshot {
+            append("session.snapshot", data)?;
         }
         let result_data = json!({
             "action_id": audit_id(&pending.proposal.id),
@@ -2738,33 +2763,37 @@ impl DaemonHandle {
             "error_code": error_code.map(error_code_name),
             "error": error_code.map(error_code_name),
         });
-        let _ =
-            self.append_service_journal("action.result", Some(&pending.session_id), result_data);
+        append("action.result", result_data)?;
         if let Some(code) = error_code {
-            let _ = self.append_service_journal(
+            append(
                 "error",
-                Some(&pending.session_id),
                 json!({
-                    "code": error_code_name(code),
-                    "op": Value::Null,
-                    "request_id": Value::Null,
+                    "code": error_code_name(code), "op": Value::Null, "request_id": Value::Null,
                 }),
-            );
+            )?;
         }
-        if let Some(confirmation_id) = resolution_event {
-            let _ = self.append_service_journal(
+        if let Some(confirmation_id) = &pending.confirmation_id {
+            append(
                 "confirmation.resolved",
-                Some(&pending.session_id),
                 json!({
                     "confirmation_id": confirmation_id,
                     "approved": true,
                     "executed": ok,
                     "error": error_code.map(error_code_name),
                 }),
-            );
+            )?;
+            self.lock_state_recover().last_resolution = Some(ConfirmationResolution {
+                confirmation_id: confirmation_id.clone(),
+                approved: true,
+                executed: ok,
+                error: error_message
+                    .as_ref()
+                    .map(|message| sanitize_message(message)),
+            });
         }
         match outcome.error {
             Some((code, message)) => Err((code, sanitize_message(&message))),
+            None if !ok => fail(ErrorCode::Internal, "execution failed"),
             None => {
                 let mut result = json!({
                     "decision": pending.decision,
@@ -2784,6 +2813,20 @@ impl DaemonHandle {
         }
     }
 
+    fn record_request_error(&self, request: Option<&Request>, code: ErrorCode) {
+        // A rejected handle or diagnostic can contain arbitrary peer-supplied text.
+        let session_id = self.lock_state_recover().active_session_id();
+        let _ = self.append_service_journal(
+            "error",
+            session_id.as_deref(),
+            json!({
+                "code": error_code_name(code),
+                "op": request.map(|request| format!("{:?}", request.op)),
+                "request_id": request.map(|request| audit_id(&request.id)),
+            }),
+        );
+    }
+
     fn process_request(
         &self,
         connection_id: u64,
@@ -2791,7 +2834,30 @@ impl DaemonHandle {
         validated: ValidatedPayload,
         notify_stream: Option<UnixStream>,
     ) -> RequestOutcome {
-        self.heartbeat();
+        // A different socket or a failed authorization must never renew the lease.
+        if !matches!(
+            request.op,
+            Op::SessionStart | Op::SessionRebind | Op::SessionEnd
+        ) {
+            let state = self.lock_state_recover();
+            if state
+                .verify_connection(connection_id, request.session_handle.as_deref())
+                .is_ok()
+                && let Some(clock) = &self.watchdog
+            {
+                if clock.expired()
+                    && state.paused.is_none()
+                    && !state.confirmation.injection_suspended()
+                    && !state.confirmation_starting
+                {
+                    drop(state);
+                    self.pause("watchdog_heartbeat_timeout");
+                    self.record_stop(StopSource::Watchdog);
+                } else {
+                    clock.heartbeat();
+                }
+            }
+        }
         let _ = self.poll_confirmation(Duration::from_millis(1));
         if matches!(request.op, Op::ContextGet | Op::FrameGet) && !self.desktop_ready() {
             return RequestOutcome::Reply(fail(
@@ -2805,37 +2871,11 @@ impl DaemonHandle {
                 let op_decision = state.policy.engine().evaluate_op(request.op);
                 if !op_decision.is_allow() {
                     let err = (ErrorCode::PolicyDenied, "op_not_allowed".to_owned());
-                    let session_id = request
-                        .session_handle
-                        .clone()
-                        .or_else(|| state.active_session_id());
-                    state.journal_error_best_effort(
-                        session_id.as_deref(),
-                        Some(request),
-                        err.0,
-                        &err.1,
-                    );
-                    let pending_journal = state.take_pending_journal();
-                    drop(state);
-                    self.flush_journal_records(pending_journal);
                     return RequestOutcome::Reply(Err(err));
                 }
                 if let Err((code, message)) =
                     state.verify_connection(connection_id, request.session_handle.as_deref())
                 {
-                    let session_id = request
-                        .session_handle
-                        .clone()
-                        .or_else(|| state.active_session_id());
-                    state.journal_error_best_effort(
-                        session_id.as_deref(),
-                        Some(request),
-                        code,
-                        &message,
-                    );
-                    let pending_journal = state.take_pending_journal();
-                    drop(state);
-                    self.flush_journal_records(pending_journal);
                     return RequestOutcome::Reply(Err((code, message)));
                 }
                 if state.paused.is_some() || state.guard.assert_session().is_err() {
@@ -2897,6 +2937,15 @@ impl DaemonHandle {
         }
         let (focus_check, generation, model) = match &validated {
             ValidatedPayload::ActionPropose { action } => {
+                let session_id = self.lock_state_recover().active_session_id();
+                if let Err(error) = self.append_service_journal(
+                    "action.proposed",
+                    session_id.as_deref(),
+                    redacted_action(action),
+                ) {
+                    self.pause("journal_error");
+                    return RequestOutcome::Reply(Err(error));
+                }
                 // Only the active lease may trigger desktop and adapter queries.
                 let Some(handle) = request.session_handle.as_deref() else {
                     return RequestOutcome::Reply(fail(
@@ -2950,18 +2999,6 @@ impl DaemonHandle {
                 focus_check,
                 model,
             );
-            if let Err((code, message)) = &result {
-                let session_id = request
-                    .session_handle
-                    .clone()
-                    .or_else(|| state.active_session_id());
-                state.journal_error_best_effort(
-                    session_id.as_deref(),
-                    Some(request),
-                    *code,
-                    message,
-                );
-            }
             (
                 result,
                 state.deferred_execution.take(),
@@ -2970,19 +3007,19 @@ impl DaemonHandle {
             )
         };
         // Release the global state lock before journal disk I/O / fsync.
-        if request.op == Op::ActionPropose && result.is_ok() {
+        if result.is_ok() && matches!(request.op, Op::SessionStart | Op::SessionRebind) {
+            self.heartbeat();
+        }
+        if result.is_ok() {
             if let Err((code, message)) = self.flush_journal_records_strict(pending_journal) {
+                if deferred_execution.is_some() {
+                    self.lock_state_recover().executing = false;
+                }
+                self.pause("journal_error");
                 if deferred_confirmation.is_some() {
                     let pending_journal = {
                         let mut state = self.state.lock().expect("server state lock");
                         state.confirmation_starting = false;
-                        let session_id = state.active_session_id();
-                        state.journal_error_best_effort(
-                            session_id.as_deref(),
-                            Some(request),
-                            code,
-                            &message,
-                        );
                         state.take_pending_journal()
                     };
                     self.flush_journal_records(pending_journal);
@@ -3072,14 +3109,6 @@ impl DaemonHandle {
                         }
                     }
                 };
-                if let Err((code, message)) = &outcome {
-                    state.journal_error_best_effort(
-                        Some(pending.session_id.as_str()),
-                        Some(request),
-                        *code,
-                        message,
-                    );
-                }
                 (outcome, confirm_record, state.take_pending_journal())
             };
             self.flush_journal_records(pending_journal);
@@ -3089,12 +3118,6 @@ impl DaemonHandle {
                 let rollback_journal = {
                     let mut state = self.state.lock().expect("server state lock");
                     state.cancel_pending_confirmation("journal_error");
-                    state.journal_error_best_effort(
-                        Some(pending.session_id.as_str()),
-                        Some(request),
-                        code,
-                        &message,
-                    );
                     state.take_pending_journal()
                 };
                 self.flush_journal_records(rollback_journal);
@@ -3273,6 +3296,7 @@ fn handle_connection(stream: UnixStream, handle: DaemonHandle, allowed_uid: u32)
             Ok(None) | Err(FrameReadError::Eof) => break,
             Err(FrameReadError::Io(_)) => break,
             Err(FrameReadError::Protocol(error)) => {
+                handle.record_request_error(None, error.code);
                 let response = Response::error("invalid", error.code, error.message);
                 let _ = write_frame(&stream, &response, None);
                 break;
@@ -3280,6 +3304,7 @@ fn handle_connection(stream: UnixStream, handle: DaemonHandle, allowed_uid: u32)
         };
         if !frame.fds.is_empty() {
             drop(frame.fds);
+            handle.record_request_error(None, ErrorCode::UnsupportedDescriptor);
             let response = Response::error(
                 "invalid",
                 ErrorCode::UnsupportedDescriptor,
@@ -3293,6 +3318,7 @@ fn handle_connection(stream: UnixStream, handle: DaemonHandle, allowed_uid: u32)
         let request = match skynet_protocol::wire::parse_request_value(&frame.value) {
             Ok(request) => request,
             Err((id, error)) => {
+                handle.record_request_error(None, error.code);
                 let id = id.unwrap_or_else(|| "invalid".to_owned());
                 let response = Response::error(id, error.code, error.message);
                 if write_frame(&stream, &response, None).is_err() || error.fatal {
@@ -3302,6 +3328,7 @@ fn handle_connection(stream: UnixStream, handle: DaemonHandle, allowed_uid: u32)
             }
         };
         if !seen_ids.insert(request.id.clone()) {
+            handle.record_request_error(Some(&request), ErrorCode::DuplicateId);
             let response = Response::error(
                 request.id.clone(),
                 ErrorCode::DuplicateId,
@@ -3315,6 +3342,7 @@ fn handle_connection(stream: UnixStream, handle: DaemonHandle, allowed_uid: u32)
         let validated = match request.validate_payload() {
             Ok(validated) => validated,
             Err(error) => {
+                handle.record_request_error(Some(&request), error.code);
                 let response = Response::error(request.id.clone(), error.code, error.message);
                 if write_frame(&stream, &response, None).is_err() {
                     break;
@@ -3329,7 +3357,12 @@ fn handle_connection(stream: UnixStream, handle: DaemonHandle, allowed_uid: u32)
             notify.as_ref().and_then(|stream| stream.try_clone().ok()),
         );
         let result = match outcome {
-            RequestOutcome::Reply(result) => result,
+            RequestOutcome::Reply(result) => {
+                if let Err((code, _)) = &result {
+                    handle.record_request_error(Some(&request), *code);
+                }
+                result
+            }
             RequestOutcome::Execute(pending) => {
                 let pending_connection = pending.connection_id;
                 let watcher = spawn_disconnect_watcher(

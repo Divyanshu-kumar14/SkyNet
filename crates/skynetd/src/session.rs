@@ -222,6 +222,13 @@ impl SessionState {
         snapshot
     }
 
+    /// A reserved step may finish at the count limit, but never past the deadline.
+    pub(crate) fn expired(&self) -> bool {
+        self.elapsed_offset_seconds
+            .saturating_add(self.created.elapsed().as_secs())
+            >= self.handle.budget.max_seconds
+    }
+
     /// Record one proposed/executed action against the step and rate budgets.
     pub fn record_step(&mut self) -> Result<(), SessionError> {
         let snapshot = self.budget_snapshot();
@@ -415,7 +422,7 @@ impl SessionManager {
     ///
     /// The restored session has no connection lease until an explicit
     /// user-authorized rebind with the matching recovery token succeeds.
-    pub fn restore(&mut self, snapshot: SessionSnapshot) -> Result<(), SessionError> {
+    pub fn restore(&mut self, mut snapshot: SessionSnapshot) -> Result<(), SessionError> {
         if self.active.is_some() {
             return Err(SessionError::AlreadyActive);
         }
@@ -423,6 +430,7 @@ impl SessionManager {
             .handle
             .validate()
             .map_err(|_| SessionError::InvalidHandle)?;
+        snapshot.handle.budget = self.clamp_budget(&snapshot.handle.budget);
         self.active = Some(SessionState::from_snapshot(snapshot));
         Ok(())
     }
