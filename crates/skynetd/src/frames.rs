@@ -124,6 +124,7 @@ pub struct FrameRegistry {
     slots: Vec<Slot>,
     next_seq: u64,
     next_lease: u64,
+    limit: u64,
 }
 
 impl Default for FrameRegistry {
@@ -147,6 +148,17 @@ impl FrameRegistry {
             slots: Vec::new(),
             next_seq: 1,
             next_lease: 1,
+            limit: u64::MAX,
+        }
+    }
+
+    pub(crate) fn for_epoch(epoch: u32) -> Self {
+        let base = u64::from(epoch) << 32;
+        Self {
+            next_seq: base + 1,
+            next_lease: base + 1,
+            limit: base | u64::from(u32::MAX),
+            ..Self::new()
         }
     }
 
@@ -336,7 +348,7 @@ impl FrameRegistry {
 
         let seq = self.next_seq;
         let lease = LeaseId(self.next_lease);
-        if seq == u64::MAX || self.next_lease == u64::MAX {
+        if seq >= self.limit || self.next_lease >= self.limit {
             return Err(FrameError::InvalidFrame("frame identifiers exhausted"));
         }
         self.next_seq += 1;
@@ -395,7 +407,11 @@ impl FrameRegistry {
 
     /// Sequence number of the most recently published frame, or 0 if none.
     pub fn latest_seq(&self) -> u64 {
-        self.next_seq.saturating_sub(1)
+        if self.slots.is_empty() {
+            0
+        } else {
+            self.next_seq - 1
+        }
     }
 
     /// Number of still-open sealed slot descriptors. Used by disconnect and

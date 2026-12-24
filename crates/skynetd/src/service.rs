@@ -81,11 +81,10 @@ pub fn handle_logind_event(
             guard.prepare_sleep(false);
             None
         }
-        LogindEvent::SessionActive(false) => {
-            guard.set_active_vt(None);
-            Some(("vt_changed", "session_inactive".to_owned()))
+        LogindEvent::SessionActive(active) => {
+            guard.set_session_active(active);
+            (!active).then(|| ("vt_changed", "session_inactive".to_owned()))
         }
-        LogindEvent::SessionActive(true) => None,
         LogindEvent::ActiveVt(vt) => {
             guard.set_active_vt(vt);
             match guard.assert_actionable() {
@@ -794,7 +793,6 @@ impl ServiceInner {
             return;
         }
         self.handle.record_stop_with_detail(source, detail);
-        self.handle.clear_stale_target();
         *self
             .latest_observation
             .lock()
@@ -825,12 +823,6 @@ impl ServiceInner {
                 return false;
             }
             self.watchdog.heartbeat();
-            let session_id = self.handle.active_session_id();
-            let _ = self.handle.append_service_journal(
-                "resumed",
-                session_id.as_deref(),
-                json!({"source": "explicit_user_action"}),
-            );
         }
         resumed
     }
@@ -893,7 +885,7 @@ impl DaemonService {
             &journal_dir,
             journal_max_bytes,
         )?));
-        let (boot_epoch, restored_session, recovered_count) = {
+        let (boot_epoch, frame_epoch, restored_session, recovered_count) = {
             let mut guard = journal
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -917,7 +909,7 @@ impl DaemonService {
                 )?;
             }
             let live = guard.recovery_state()?;
-            (epoch, live.session, live.doubts.len())
+            (epoch, live.frame_epoch, live.session, live.doubts.len())
         };
         let cancel = CancellationToken::new();
         let watchdog = Arc::new(Watchdog::new(watchdog_timeout));
@@ -947,7 +939,11 @@ impl DaemonService {
         server.journal = Some(journal);
         server.watchdog = Some(watchdog.clone());
         server.executor = executor;
-        let server = Arc::new(DaemonServer::bind(&socket_path, server)?);
+        let server = Arc::new(DaemonServer::bind_with_epoch(
+            &socket_path,
+            server,
+            frame_epoch,
+        )?);
         let handle = server.handle();
         if let Some(ref target) = capture_target {
             handle.set_expected_target(Some(target_identity(target)));
@@ -1003,11 +999,16 @@ impl DaemonService {
     }
 
     pub fn latest_observation(&self) -> Option<Observation> {
-        self.inner
+        let observation = self
+            .inner
             .latest_observation
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .clone()
+            .clone()?;
+        // The server invalidates its generation synchronously on disconnect;
+        // the capture worker may still be returning from the old request.
+        (self.inner.handle.current_observation_seq() == Some(observation.seq))
+            .then_some(observation)
     }
 
     pub fn set_capture_target(&self, target: Option<Target>) {
@@ -1070,16 +1071,10 @@ impl DaemonService {
     /// Apply a `org.freedesktop.login1` event fail-closed to the daemon guard
     /// and pause state. Never auto-resumes on unlock, wake, or VT return.
     pub fn apply_logind_event(&self, event: LogindEvent) {
-        let pause = match event {
-            LogindEvent::SessionActive(true) => {
-                self.inner.handle.restore_expected_vt_active();
-                None
-            }
-            other => self
-                .inner
-                .handle
-                .with_guard_mut(|guard| handle_logind_event(guard, other)),
-        };
+        let pause = self
+            .inner
+            .handle
+            .with_guard_mut(|guard| handle_logind_event(guard, event));
         if let Some((reason, detail)) = pause {
             self.inner
                 .trigger_pause(reason, StopSource::Lock, Some(&detail));
@@ -1353,7 +1348,8 @@ fn capture_loop(inner: Arc<ServiceInner>, mut backend: Box<dyn ServiceCapture + 
     // Only wait for damage after a successful publication in this session.
     let mut previous = None;
     let clear_target = |inner: &ServiceInner| {
-        inner.handle.clear_stale_target();
+        // Clear only the service cache here. The transition already invalidated
+        // the server generation. Repeated invalidation can race a slow resume.
         *inner
             .latest_observation
             .lock()
@@ -1485,6 +1481,7 @@ fn capture_loop(inner: Arc<ServiceInner>, mut backend: Box<dyn ServiceCapture + 
                         continue;
                     }
                     Err(error) => {
+                        inner.handle.clear_stale_target();
                         clear_target(&inner);
                         let session_id = inner.handle.active_session_id();
                         let _ = inner.handle.append_service_journal(

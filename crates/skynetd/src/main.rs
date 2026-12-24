@@ -335,7 +335,7 @@ fn resolve_logind_session(conn: &Connection) -> Result<(String, String), String>
     Ok((id, path_str))
 }
 
-fn desktop_actionable(conn: &Connection, id: &str, path: &str, vt: u32) -> bool {
+fn desktop_actionable(conn: &Connection, id: &str, path: &str, vt: u32, seat: &str) -> bool {
     let property = |name| get_dbus_property(conn, path, LOGIND_SESSION_IFACE, name).ok();
     property("User")
         .and_then(|v| <(u32, OwnedObjectPath)>::try_from(v).ok())
@@ -355,6 +355,10 @@ fn desktop_actionable(conn: &Connection, id: &str, path: &str, vt: u32) -> bool 
             == Some(id)
         && property("VTNr").and_then(|v| u32::try_from(v).ok()) == Some(vt)
         && property("Active").and_then(|v| bool::try_from(v).ok()) == Some(true)
+        && get_dbus_property(conn, seat, LOGIND_SEAT_IFACE, "ActiveSession")
+            .ok()
+            .and_then(|v| <(String, OwnedObjectPath)>::try_from(v).ok())
+            .is_some_and(|(active_id, active_path)| active_id == id && active_path.as_str() == path)
         && property("LockedHint").and_then(|v| bool::try_from(v).ok()) == Some(false)
         && get_dbus_property(
             conn,
@@ -369,22 +373,29 @@ fn desktop_actionable(conn: &Connection, id: &str, path: &str, vt: u32) -> bool 
 
 fn run_logind_session(
     service: &DaemonService,
-    pinned: &mut Option<(String, String, u32)>,
+    pinned: &mut Option<(String, String, u32, String)>,
 ) -> Result<(), String> {
     let conn = Connection::system().map_err(|error| format!("logind system bus: {error}"))?;
     let (session_id, session_path) = resolve_logind_session(&conn)?;
     let seat_path = get_dbus_property(&conn, &session_path, LOGIND_SESSION_IFACE, "Seat")
         .ok()
         .and_then(|value| <(String, OwnedObjectPath)>::try_from(value).ok())
-        .map(|(_, path)| path.to_string());
+        .filter(|(id, _)| !id.is_empty())
+        .map(|(_, path)| path.to_string())
+        .ok_or("missing logind seat")?;
     let vtnr = get_dbus_property(&conn, &session_path, LOGIND_SESSION_IFACE, "VTNr")
         .ok()
         .and_then(|value| u32::try_from(value).ok())
         .filter(|vt| *vt != 0)
         .ok_or("missing logind VT")?;
-    let identity = (session_id.clone(), session_path.clone(), vtnr);
+    let identity = (
+        session_id.clone(),
+        session_path.clone(),
+        vtnr,
+        seat_path.clone(),
+    );
     if pinned.get_or_insert_with(|| identity.clone()) != &identity {
-        return Err("logind session or VT changed".into());
+        return Err("logind session, seat or VT changed".into());
     }
     service.set_expected_vt(Some(vtnr));
 
@@ -424,7 +435,13 @@ fn run_logind_session(
     service.apply_logind_event(LogindEvent::SessionActive(initial_active));
     service.apply_logind_event(LogindEvent::LockChanged(initial_locked));
     service.handle().set_desktop_check(move || {
-        desktop_actionable(&probe_conn, &identity.0, &identity.1, identity.2)
+        desktop_actionable(
+            &probe_conn,
+            &identity.0,
+            &identity.1,
+            identity.2,
+            &identity.3,
+        )
     });
 
     for message in iterator {
@@ -465,8 +482,12 @@ fn run_logind_session(
                 {
                     if path == session_path && changed_iface == LOGIND_SESSION_IFACE {
                         if invalidated.iter().any(|key| {
-                            matches!(key.as_str(), "LockedHint" | "Active" | "VTNr" | "Id")
+                            matches!(
+                                key.as_str(),
+                                "LockedHint" | "Active" | "VTNr" | "Id" | "Seat"
+                            )
                         }) || changed.contains_key("Id")
+                            || changed.contains_key("Seat")
                         {
                             return Err("logind session invalidated".into());
                         }
@@ -485,15 +506,18 @@ fn run_logind_session(
                         {
                             service.apply_logind_event(LogindEvent::SessionActive(active));
                         }
-                    } else if seat_path.as_deref() == Some(path)
-                        && changed_iface == LOGIND_SEAT_IFACE
-                        && let Some(value) = changed.get("ActiveSession")
-                        && let Ok((active_id, _)) =
-                            <(String, OwnedObjectPath)>::try_from(value.clone())
-                    {
-                        service.apply_logind_event(LogindEvent::SessionActive(
-                            active_id == session_id,
-                        ));
+                    } else if seat_path == path && changed_iface == LOGIND_SEAT_IFACE {
+                        if invalidated.iter().any(|key| key == "ActiveSession") {
+                            return Err("logind active session invalidated".into());
+                        }
+                        if let Some(value) = changed.get("ActiveSession") {
+                            let (active_id, active_path) =
+                                <(String, OwnedObjectPath)>::try_from(value.clone())
+                                    .map_err(|_| "invalid logind active session")?;
+                            service.apply_logind_event(LogindEvent::SessionActive(
+                                active_id == session_id && active_path.as_str() == session_path,
+                            ));
+                        }
                     }
                 }
             }

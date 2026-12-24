@@ -604,7 +604,6 @@ struct ServerState {
     context_cancels: HashMap<u64, CancellationToken>,
     watchdog: Option<Arc<Watchdog>>,
     guard: SessionGuard,
-    expected_vt: Option<u32>,
     desktop_check: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
     model_socket: Option<PathBuf>,
     expected_target: Option<String>,
@@ -730,13 +729,13 @@ fn assemble_context_payload(
 pub(crate) const CAPTURE_SUSPENDED_MSG: &str = "capture suspended during confirmation";
 
 impl ServerState {
-    fn new(config: &ServerConfig, allowed_uid: u32) -> Result<Self, ServerError> {
+    fn new(config: &ServerConfig, allowed_uid: u32, frame_epoch: u32) -> Result<Self, ServerError> {
         let sessions = SessionManager::new(config.mode, config.budget.clone())
             .map_err(ServerError::Session)?;
         Ok(Self {
             sessions,
             policy: DaemonPolicy::new(config.policy.clone()),
-            frames: FrameRegistry::new(),
+            frames: FrameRegistry::for_epoch(frame_epoch),
             pending_frames: VecDeque::new(),
             generation: 0,
             observation: None,
@@ -761,7 +760,6 @@ impl ServerState {
             context_cancels: HashMap::new(),
             watchdog: config.watchdog.clone(),
             guard: SessionGuard::new(None, None, None),
-            expected_vt: None,
             desktop_check: config.desktop_check.clone(),
             model_socket: config.model_socket.clone(),
             expected_target: None,
@@ -1482,8 +1480,13 @@ impl ServerState {
                 if rebound.revoked_connection_id == connection_id {
                     // Even on the same socket the old lease's prompt and frames are stale.
                     self.retire_lease(connection_id, "session_rebound");
-                } else if rebound.revoked_connection_id != 0 {
-                    self.revoke_connection(rebound.revoked_connection_id, "connection_revoked");
+                } else {
+                    // A rebind may beat EOF cleanup or follow a daemon restart.
+                    // Authorization changes the owner, never acknowledges a pause.
+                    if rebound.revoked_connection_id != 0 {
+                        self.revoke_connection(rebound.revoked_connection_id, "connection_revoked");
+                    }
+                    self.paused.get_or_insert_with(|| "session_rebound".into());
                 }
                 if let Some(stream) = notify_stream {
                     self.connections.insert(
@@ -1495,6 +1498,7 @@ impl ServerState {
                     );
                 }
                 self.clear_stale_target_and_frames();
+                self.rebuild_guard(Some(handle_id));
                 self.queue_journal(
                     "session.rebound",
                     Some(&rebound.handle.id),
@@ -1968,7 +1972,6 @@ impl DaemonHandle {
 
     pub fn set_expected_vt(&self, vt: Option<u32>) {
         let mut state = self.lock_state_recover();
-        state.expected_vt = vt;
         state.guard.expect_vt(vt);
     }
 
@@ -1978,10 +1981,7 @@ impl DaemonHandle {
     }
 
     pub fn restore_expected_vt_active(&self) {
-        let mut state = self.lock_state_recover();
-        if let Some(vt) = state.expected_vt {
-            state.guard.set_active_vt(Some(vt));
-        }
+        self.lock_state_recover().guard.set_session_active(true);
     }
 
     pub fn set_expected_target(&self, target: Option<String>) {
@@ -2073,7 +2073,12 @@ impl DaemonHandle {
     pub fn resume(&self) -> bool {
         let generation = {
             let state = self.lock_state_recover();
-            if matches!(state.paused.as_deref(), None | Some("daemon_stopped")) {
+            if matches!(
+                state.paused.as_deref(),
+                None | Some("daemon_stopped" | "journal_error")
+            ) || (state.paused.as_deref() == Some("agent_disconnect")
+                && !state.has_bound_session())
+            {
                 return false;
             }
             state.generation
@@ -2085,12 +2090,31 @@ impl DaemonHandle {
         if generation != state.generation || state.guard.resume_after_user_ack().is_err() {
             return false;
         }
-        let was_paused = state.paused.take().is_some();
+        // Keep capture and dispatch gated until the review is durable. Leave
+        // the state lock available for stop and disconnect during fsync.
+        let session_id = state.active_session_id();
         drop(state);
-        if was_paused {
-            self.heartbeat();
+        if self
+            .append_service_journal(
+                "resumed",
+                session_id.as_deref(),
+                json!({"source": "explicit_user_action"}),
+            )
+            .is_err()
+        {
+            self.pause("journal_error");
+            return false;
         }
-        was_paused
+        let mut state = self.lock_state_recover();
+        if generation != state.generation
+            || state.guard.assert_session().is_err()
+            || state.paused.is_none()
+        {
+            return false;
+        }
+        self.heartbeat();
+        state.paused = None;
+        true
     }
 
     pub fn is_paused(&self) -> Option<String> {
@@ -2240,6 +2264,13 @@ impl DaemonHandle {
     pub fn publish_frame(&self, frame: BgraFrame) -> Result<u64, FrameError> {
         let mut state = self.state.lock().expect("server state lock");
         state.publish_frame(frame)
+    }
+
+    pub(crate) fn current_observation_seq(&self) -> Option<u64> {
+        self.lock_state_recover()
+            .observation
+            .as_ref()
+            .map(|obs| obs.seq)
     }
 
     pub(crate) fn capture_generation(&self) -> Option<u64> {
@@ -2589,14 +2620,21 @@ impl DaemonHandle {
     }
 
     pub(crate) fn focus_changed(&self, address: &str) {
-        let stale = self
-            .lock_state_recover()
-            .pending_action
-            .as_ref()
-            .and_then(|action| action.focus.as_ref())
-            .is_some_and(|window| {
-                window.address.trim_start_matches("0x") != address.trim_start_matches("0x")
-            });
+        let stale = {
+            let state = self.lock_state_recover();
+            // Also latch changes before a prompt is installed and after it is
+            // redeemed. Focus returning to the same address cannot revive it.
+            let focused = state
+                .pending_action
+                .as_ref()
+                .and_then(|action| action.focus.as_ref())
+                .map(|window| window.address.as_str())
+                .or_else(|| state.observation.as_ref()?.target.address.as_deref());
+            state.has_bound_session()
+                && focused.is_some_and(|expected| {
+                    expected.trim_start_matches("0x") != address.trim_start_matches("0x")
+                })
+        };
         if stale {
             self.pause("focus_changed");
         }
@@ -3167,6 +3205,14 @@ impl DaemonServer {
     /// Bind the control socket. Creates missing parent directories with mode
     /// `0700` and sets the socket to `0600`.
     pub fn bind(path: impl AsRef<Path>, config: ServerConfig) -> Result<Self, ServerError> {
+        Self::bind_with_epoch(path, config, 0)
+    }
+
+    pub(crate) fn bind_with_epoch(
+        path: impl AsRef<Path>,
+        config: ServerConfig,
+        frame_epoch: u32,
+    ) -> Result<Self, ServerError> {
         let socket_path = path.as_ref().to_path_buf();
         if socket_path.exists() {
             let metadata = fs::symlink_metadata(&socket_path)?;
@@ -3187,7 +3233,7 @@ impl DaemonServer {
         let listener = UnixListener::bind(&socket_path)?;
         fs::set_permissions(&socket_path, fs::Permissions::from_mode(0o600))?;
         let allowed_uid = config.allowed_uid.unwrap_or_else(process_effective_uid);
-        let state = ServerState::new(&config, allowed_uid)?;
+        let state = ServerState::new(&config, allowed_uid, frame_epoch)?;
         let handle = DaemonHandle::new(state, allowed_uid);
         Ok(Self {
             listener,

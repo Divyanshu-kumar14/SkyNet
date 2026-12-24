@@ -566,6 +566,11 @@ fn descriptor_transport_release_disconnect_and_reconnect_budget_preservation() {
             && server.handle.live_frame_descriptor_count() == 0
     }));
 
+    assert!(
+        !server.handle.resume(),
+        "cannot resume a disconnected agent"
+    );
+
     // Connection 2: reconnect and rebind; budgets are preserved, not reset.
     let mut client2 = server.connect();
     server.handle.authorize_session_rebind(&session_id);
@@ -1093,6 +1098,12 @@ fn concurrent_sessions_rejected_and_rebind_atomically_revokes_old_connection() {
         server.handle.active_connection_lease().as_deref(),
         Some(new_lease.as_str())
     );
+
+    assert_eq!(
+        server.handle.is_paused().as_deref(),
+        Some("session_rebound")
+    );
+    assert!(server.handle.resume());
 
     // The old connection is revoked; its next request fails or sees a closed socket.
     let old_request = json!({

@@ -130,7 +130,7 @@ def check(stack, disconnect, gtk):
     )
     stack.callback(life.stop_process, process)
     journal = Path(ready["journal_dir"])
-    client, session, _ = life.begin_session(
+    client, session, token, _ = life.begin_session_with_token(
         skynetd_bin=daemon, socket_path=socket, control_socket=control, address=address
     )
     stack.callback(client.close)
@@ -155,6 +155,7 @@ def check(stack, disconnect, gtk):
         )
 
     for reason, disrupt in [
+        ("agent_disconnect", client.close),
         ("focus_changed", lambda: life.focus_window(alternate)),
         ("monitor_removed", remove_output),
         ("window_closed", lambda: life.stop_process(target)),
@@ -177,10 +178,16 @@ def check(stack, disconnect, gtk):
             life.wait_confirmation_layer_gone()
         else:
             decision.write_text("approve\n", encoding="utf-8")
-        result = life.wait_journal_confirmation(
-            journal, confirmation, approved=False, error=f"paused:{reason}"
-        )
+        error = "connection_closed" if reason == "agent_disconnect" else f"paused:{reason}"
+        result = life.wait_journal_confirmation(journal, confirmation, approved=False, error=error)
         assert result["executed"] is False, result
+        if reason == "agent_disconnect":
+            assert not life.control(daemon, control, "resume")["resumed"]
+            client = life.DaemonClient(socket)
+            stack.callback(client.close)
+            life.control(daemon, control, "authorize-rebind", session)
+            assert client.request("session.rebind", session, {"recovery_token": token})["ok"]
+            assert paused() == reason
         for op in ("context.get", "frame.get", "action.propose"):
             response = client.request(
                 op, session, {"action": action} if op == "action.propose" else {}
@@ -193,6 +200,9 @@ def check(stack, disconnect, gtk):
             assert resumed["resumed"]
             seq = action["target"]["observation_seq"]
             assert life.wait_daemon_observation(client, session, address) > seq
+            stale = client.request("action.propose", session, {"action": action})
+            assert not stale["ok"] and stale["error"]["code"] == "stale_target", stale
+            assert paused() is None
         else:
             assert target.poll() is not None and paused() == reason
         if not gtk:

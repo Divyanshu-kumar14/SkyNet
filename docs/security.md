@@ -59,6 +59,30 @@ under the deployed restrictions. A transient copy of unit settings is insufficie
 
 ## Task 16 verification
 
+### Batch 6 source checks
+
+The isolated checkout based on `684001d` passed these host-safe checks.
+The older guest and staging measurements below describe earlier builds.
+
+| Command | Exit | Evidence |
+| --- | ---: | --- |
+| `cargo test --locked -p skynetd --test lifecycle --test session_guard --test confirmation` | 0 | 60 tests. Pending clicks cancelled on disconnect, focus change, monitor removal and window closure. Late approval produced no dispatch. Rebind required explicit resume, preserved budget and rejected an old lease and observation. |
+| `cargo test --locked -p skynetd --lib` | 0 | 63 tests, including frame identifiers surviving journal rotation across three boots. |
+| `uv run --frozen pytest tests/security/test_lock_crash.py -q --tb=short` | 0 | Seven tests covering source unit directives, guard and model-loss behavior. The unit syntax test permits absent installed executables. |
+
+The daemon reserves a separate frame sequence and lease range per boot in
+the same journal directory. After a socket replacement, authorize the rebind,
+present the saved token, review any unknown outcome, explicitly resume and
+request a fresh observation. Never retry the original action on a new target.
+
+**UNVERIFIED for Batch 6.** No disposable graphical VM was available. Real GTK
+approval, compositor teardown during held input, installed services, live seat
+and hardware behavior still require the [VM runbook](#disposable-vm-runbook)
+and [live checks](#live-crash-and-lock-checks). A process killed by SIGKILL
+cannot release its own input. The forced-death gate tests compositor cleanup.
+
+### Earlier guest diagnostics
+
 **Diagnostic entry point.** Task 16 uses `skynet doctor` for the original
 `scripts/doctor` reference. The `pyproject.toml` entry point invokes
 `skynet_agent.cli`, whose doctor subcommand calls `run_doctor` in
@@ -218,6 +242,8 @@ cargo build --workspace --locked
 ./scripts/test-session --timeout 120 -- ./scripts/test-session-stale-target --gtk
 ./scripts/test-session --timeout 120 -- ./scripts/test-session-stale-target --disconnect
 ./scripts/test-session --timeout 600 -- ./scripts/test-agent-service
+./scripts/test-session --timeout 140 -- ./scripts/test-lifecycle --confirmation-only
+./scripts/test-session --timeout 1500 -- ./scripts/test-lifecycle
 # Install the matching daemon, agent, model runtime and user units before continuing.
 systemd-analyze verify config/skynetd.service
 systemctl --user import-environment XDG_SESSION_ID WAYLAND_DISPLAY HYPRLAND_INSTANCE_SIGNATURE

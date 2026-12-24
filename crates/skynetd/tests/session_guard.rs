@@ -137,6 +137,20 @@ fn logind_events_fail_closed_and_never_auto_resume() {
         handle_logind_event(&mut guard, LogindEvent::ActiveVt(Some(1))),
         Some(("vt_changed", "active_vt:Some(1)".to_owned()))
     );
+    assert!(
+        guard.resume_after_user_ack().is_err(),
+        "VT alone cannot restore an inactive seat"
+    );
+    handle_logind_event(&mut guard, LogindEvent::ActiveVt(Some(2)));
+    handle_logind_event(&mut guard, LogindEvent::SessionActive(true));
+    assert_eq!(
+        guard.resume_after_user_ack(),
+        Err(GuardBlock::VtMismatch {
+            expected: 1,
+            actual: Some(2)
+        })
+    );
+    handle_logind_event(&mut guard, LogindEvent::ActiveVt(Some(1)));
     assert!(matches!(
         guard.assert_actionable(),
         Err(GuardBlock::Paused(_))

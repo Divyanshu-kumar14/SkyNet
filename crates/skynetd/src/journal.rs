@@ -223,6 +223,9 @@ pub fn redacted_target(target: &skynet_protocol::Target) -> Value {
 /// before this record is synced leaves the preceding generation intact.
 #[derive(Default, Serialize, Deserialize)]
 pub(crate) struct RecoveryState {
+    // Reserve disjoint frame and lease ranges across boots, even after rotation.
+    #[serde(default)]
+    pub frame_epoch: u32,
     pub session: Option<SessionSnapshot>,
     pending: Vec<JournalRecord>,
     pub doubts: Vec<JournalRecord>,
@@ -234,6 +237,12 @@ impl RecoveryState {
         for record in records {
             match record.kind.as_str() {
                 "journal.checkpoint" => state = serde_json::from_value(record.data.clone())?,
+                "daemon.started" => {
+                    state.frame_epoch = state
+                        .frame_epoch
+                        .checked_add(1)
+                        .ok_or_else(|| JournalError::new("frame epochs exhausted"))?;
+                }
                 "session.snapshot" => {
                     state.session = Some(serde_json::from_value(record.data.clone())?);
                 }
@@ -418,7 +427,11 @@ impl DaemonJournal {
         }
         if self.current_bytes == 0 && !self.records.is_empty() {
             let live = self.recovery_state()?;
-            if live.session.is_some() || !live.pending.is_empty() || !live.doubts.is_empty() {
+            if live.frame_epoch != 0
+                || live.session.is_some()
+                || !live.pending.is_empty()
+                || !live.doubts.is_empty()
+            {
                 let checkpoint = JournalRecord {
                     kind: "journal.checkpoint".into(),
                     session_id: None,
@@ -647,6 +660,23 @@ mod tests {
             PathBuf::from("/tmp/h/.local/state/skynet/daemon-journal")
         );
         assert!(resolve_journal_dir_from(None, None, None).is_err());
+    }
+
+    #[test]
+    fn frame_epoch_survives_rotation_even_without_a_live_session() {
+        let dir = temp_dir("frame-epoch");
+        for epoch in 1..=3 {
+            let mut journal = DaemonJournal::open(&dir, 1024).unwrap();
+            journal.append("daemon.started", None, json!({})).unwrap();
+            for _ in 0..12 {
+                journal
+                    .append("stop", None, json!({"source":"cli"}))
+                    .unwrap();
+            }
+            assert!(journal.previous_path().exists());
+            assert_eq!(journal.recovery_state().unwrap().frame_epoch, epoch);
+        }
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

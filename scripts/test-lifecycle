@@ -1389,7 +1389,8 @@ def main() -> int:
         )
         summary["watchdog_held_input_release"] = True
         resumed_started = time.monotonic()
-        control(skynetd_bin, control_socket, "resume")
+        if not control(skynetd_bin, control_socket, "resume")["resumed"]:
+            fail("explicit resume rejected after watchdog pause")
         wait_for(
             lambda: control(skynetd_bin, control_socket, "status").get("paused") is None,
             1.5,
@@ -1535,7 +1536,11 @@ def main() -> int:
         steps_used = int(rebound_status["result"]["budget"]["steps_used"])
         if steps_used < 2:
             fail(f"budget accounting did not survive restart: steps_used={steps_used}")
-        rebound.close()
+        for op in ("context.get", "frame.get", "action.propose"):
+            payload = {"action": wait_action} if op == "action.propose" else {}
+            blocked = rebound.request(op, session_id, payload)
+            if blocked.get("ok") or blocked["error"]["code"] != "injection_suspended":
+                fail(f"in_doubt allowed {op} before review")
         summary["restart_budget_preserved"] = True
 
         audit_path = base_state / "agent-audit.jsonl"
@@ -1595,7 +1600,10 @@ def main() -> int:
             or audit_payload.get("after_restart_blocked") is not False
         ):
             fail(f"agent audit replay did not block/resolve correctly: {audit_payload}")
-        control(skynetd_bin, control_socket, "resume")
+        if not control(skynetd_bin, control_socket, "resume")["resumed"]:
+            fail("explicit review did not resume the rebound session")
+        wait_fresh_observation(rebound, session_id, address, seq)
+        rebound.close()
         control(skynetd_bin, control_socket, "stop")
         process.wait(timeout=8)
         active_daemons.remove(process)

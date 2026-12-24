@@ -1192,6 +1192,7 @@ fn consecutive_failure_budget_and_typed_chars_are_enforced_in_daemon() {
     );
     assert!(rebound.ok, "rebind: {:?}", rebound.error);
     drop(client);
+    assert!(service.resume_after_user_review());
     let rebound_status = rebound_client.request("session.status", Some(&session_id), json!({}));
     assert!(rebound_status.ok);
     let rebound_budget = &rebound_status.result.expect("status")["budget"];
@@ -1581,6 +1582,12 @@ fn daemon_restart_restores_session_budget_and_requires_user_authorized_rebind() 
         json!({"action": wait_action(0)}),
     );
     assert!(first.ok, "first action: {:?}", first.error);
+    wait_for_observation(&service);
+    let old = client
+        .request("frame.get", Some(&session_id), json!({}))
+        .result
+        .unwrap();
+    assert_eq!(service.handle().outstanding_lease_count(), 1);
     stop_service(&service, serve_handle);
     drop(client);
 
@@ -1636,6 +1643,44 @@ fn daemon_restart_restores_session_budget_and_requires_user_authorized_rebind() 
         json!({"recovery_token": recovery_token}),
     );
     assert!(rebound.ok, "rebind after restart: {:?}", rebound.error);
+    assert_eq!(restarted.is_paused().as_deref(), Some("session_rebound"));
+    for (op, payload) in [
+        ("context.get", json!({})),
+        ("frame.get", json!({})),
+        ("action.propose", json!({"action":wait_action(0)})),
+    ] {
+        let response = rebound_client.request(op, Some(&session_id), payload);
+        assert_eq!(response.error.unwrap().code, ErrorCode::InjectionSuspended);
+    }
+    assert_eq!(restarted.handle().outstanding_lease_count(), 0);
+    assert!(restarted.resume_after_user_review());
+    wait_for_observation(&restarted);
+    let fresh = rebound_client
+        .request(
+            "frame.get",
+            Some(&session_id),
+            json!({"fresh_after_seq":old["seq"]}),
+        )
+        .result
+        .unwrap();
+    assert!(fresh["seq"].as_u64().unwrap() > old["seq"].as_u64().unwrap());
+    assert_ne!(old["lease"], fresh["lease"]);
+    let release = |frame: &Value| json!({"seq": frame["seq"], "lease": frame["lease"]});
+    let stale = rebound_client.request("frame.release", Some(&session_id), release(&old));
+    assert_eq!(stale.error.unwrap().code, ErrorCode::UnknownLease);
+    assert_eq!(restarted.handle().outstanding_lease_count(), 1);
+    assert!(
+        rebound_client
+            .request("frame.release", Some(&session_id), release(&fresh))
+            .ok
+    );
+    let stale = rebound_client.request(
+        "action.propose",
+        Some(&session_id),
+        json!({"action":click_action(old["seq"].as_u64().unwrap())}),
+    );
+    assert_eq!(stale.error.unwrap().code, ErrorCode::StaleTarget);
+    assert!(!restarted.handle().injection_suspended());
     let status = rebound_client.request("session.status", Some(&session_id), json!({}));
     assert!(status.ok);
     let budget = &status.result.expect("status")["budget"];
@@ -2208,6 +2253,79 @@ fn check_model_loss(replace: bool) {
 }
 
 #[test]
+fn pending_approval_is_retired_across_target_loss_and_disconnect() {
+    use skynetd::context::HyprlandEvent;
+
+    for (reason, event) in [
+        ("focus_changed", "activewindowv2>>def"),
+        ("monitor_removed", "monitorremoved>>HEADLESS-1"),
+        ("window_closed", "closewindow>>abc"),
+        ("agent_disconnect", ""),
+    ] {
+        let target = entity_target();
+        let (capture, _) = FakeCapture::new(target.clone());
+        let (executor, _) = FakeExecutor::new();
+        let (mut config, dir) = base_config(reason, executor.clone(), capture, target);
+        let decision = dir.join("decision.txt");
+        config.server.surface_launcher = actor_launcher(&decision, "none");
+        config.capture_max_fps = 2;
+        let service = DaemonService::start(config).unwrap();
+        let serving = service.clone();
+        let server = thread::spawn(move || serving.serve());
+        let socket = service.server().socket_path().to_path_buf();
+        wait_socket(&socket);
+        let mut client = LifeClient::connect(&socket).unwrap();
+        let handle = service.handle();
+        let (id, token) = start_session_full(&mut client, &handle);
+        let seq = wait_for_observation(&service).seq;
+        let payload = json!({"action":click_action(seq)});
+        let response = client.request("action.propose", Some(&id), payload.clone());
+        assert_eq!(response.result.unwrap()["decision"], "confirm");
+        let pending = handle.pending_confirmation_view().unwrap();
+        if event.is_empty() {
+            drop(client);
+            assert!(wait_until(1500, || service.is_paused().is_some()));
+            assert!(!service.resume_after_user_review());
+            client = LifeClient::connect(&socket).unwrap();
+            handle.authorize_session_rebind(&id);
+            assert!(
+                client
+                    .request("session.rebind", Some(&id), json!({"recovery_token":token}))
+                    .ok
+            );
+        } else {
+            service.apply_compositor_event(HyprlandEvent::parse(event).unwrap());
+            service.apply_compositor_event(HyprlandEvent::parse("activewindowv2>>abc").unwrap());
+        }
+        assert_eq!(service.is_paused().as_deref(), Some(reason));
+        assert!(service.latest_observation().is_none());
+        assert!(!handle.injection_suspended());
+        let cancelled = handle.last_confirmation_resolution().unwrap();
+        assert_eq!(cancelled.confirmation_id, pending.confirmation_id);
+        assert!(!cancelled.approved && !cancelled.executed);
+        fs::write(&decision, "approve\n").unwrap();
+        let blocked = client.request("action.propose", Some(&id), payload.clone());
+        assert_eq!(blocked.error.unwrap().code, ErrorCode::InjectionSuspended);
+        if reason != "window_closed" {
+            assert!(service.resume_after_user_review());
+            assert!(wait_for_observation(&service).seq > seq);
+            let stale = client.request("action.propose", Some(&id), payload);
+            assert_eq!(stale.error.unwrap().code, ErrorCode::StaleTarget);
+        }
+        assert!(handle.pending_confirmation_view().is_none());
+        assert_eq!(executor.call_count(), 0);
+        stop_service(&service, server);
+        let records = read_records(service.journal_dir()).unwrap();
+        assert!(!records.iter().any(|r| r.kind == "action.dispatch"));
+        assert!(records.iter().any(|r| r.kind == "confirmation.resolved"
+            && r.data["confirmation_id"] == pending.confirmation_id
+            && r.data["approved"] == false
+            && r.data["executed"] == false));
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
 fn focus_change_without_a_new_frame_blocks_confirmed_pointer() {
     use skynetd::context::{CompositorState, ContextProvider};
     struct Focus(AtomicBool);
@@ -2401,6 +2519,7 @@ fn default_budget_limits_survive_rotation_downtime_and_authorized_rebind() {
                 )
                 .ok
         );
+        assert!(service.resume_after_user_review());
         if limit == "steps" {
             let last = client.request("action.propose", Some(id), json!({"action":wait_action(0)}));
             assert!(last.ok, "step 40: {:?}", last.error);

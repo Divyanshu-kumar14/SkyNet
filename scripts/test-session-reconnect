@@ -79,7 +79,19 @@ def connect(stack, env):
 
     run = Path(env["XDG_RUNTIME_DIR"])
     ready = run / "ready"
-    daemon = child(stack, [DAEMON, "serve", "--disable-logind", "--ready-file", ready], env)
+    daemon = child(
+        stack,
+        [
+            DAEMON,
+            "serve",
+            "--disable-logind",
+            "--watchdog-timeout-ms",
+            "30000",
+            "--ready-file",
+            ready,
+        ],
+        env,
+    )
     wait_for(ready.exists, "daemon")
     sock = stack.enter_context(socket.socket(socket.AF_UNIX))
     sock.settimeout(4)
@@ -112,29 +124,47 @@ def connect(stack, env):
                     assert seals & required == required
                 return reply["result"]
 
-    return daemon, request
+    return daemon, request, json.loads(ready.read_text())
 
 
-def capture(request, sid):
-    wait_for(lambda: request("context.get", sid).get("observation"), "fresh observation")
-    frame = request("frame.get", sid)
-    request("frame.release", sid, {"seq": frame["seq"], "lease": frame["lease"]})
+def capture(request, sid, after=0):
+    obs = wait_for(lambda: request("context.get", sid).get("observation"), "fresh observation")
+    assert obs["seq"] > after and obs["target"]["observation_seq"] == obs["seq"]
+    frame = request("frame.get", sid, {"fresh_after_seq": after})
+    assert frame["seq"] >= obs["seq"] and frame["target"]["observation_seq"] == frame["seq"]
+    return frame
+
+
+def release(frame):
+    return {"seq": frame["seq"], "lease": frame["lease"]}
 
 
 def main():
     subprocess.run([sys.executable, ROOT / "scripts/session-preflight.py"], check=True)
     if os.getuid() != 1001 or sys.flags.optimize:
         raise RuntimeError("requires test-session with assertions enabled")
-    sys.path[:0] = [str(ROOT / "agent"), str(ROOT / ".venv/lib/python3.14/site-packages")]
+    version = f"python{sys.version_info.major}.{sys.version_info.minor}"
+    sys.path[:0] = [str(ROOT / "agent"), str(ROOT / ".venv/lib" / version / "site-packages")]
     with ExitStack() as stack:
         hypr, env = compositor(stack, Path("/tmp/first"))
-        daemon, request = connect(stack, env)
+        daemon, request, first = connect(stack, env)
         control(env, "authorize-start")
         started = request("session.start")
         sid = started["session_handle"]["id"]
         recovery = {"recovery_token": started["recovery_token"]}
-        capture(request, sid)
-        print("first sealed frame received and released", flush=True)
+        old = capture(request, sid)
+        # Keep the old daemon-side lease outstanding across the restart.
+        action = {
+            "v": 1,
+            "id": "reconnect-wait",
+            "target": old["target"],
+            "effect": "unknown",
+            "timeout_ms": 1000,
+            "action": "wait",
+            "ms": 1,
+        }
+        request("action.propose", sid, {"action": action})
+        assert request("session.status", sid)["budget"]["steps_used"] == 1
         hypr.kill()
         hypr.wait(timeout=3)
         reason = wait_for(lambda: control(env, "status")["paused"], "compositor pause")
@@ -148,13 +178,26 @@ def main():
 
         _, replacement = compositor(stack, Path("/tmp/second"))
         assert replacement["HYPRLAND_INSTANCE_SIGNATURE"] != env["HYPRLAND_INSTANCE_SIGNATURE"]
-        _, rebound = connect(stack, replacement)
+        _, rebound, second = connect(stack, replacement)
+        assert first["journal_dir"] == second["journal_dir"]
+        assert first["boot_epoch"] != second["boot_epoch"]
         assert control(replacement, "status")["active_session_id"] == sid
         rebound("session.rebind", sid, recovery, error="rebind_unauthorized")
         control(replacement, "authorize-rebind", sid)
-        rebound("session.rebind", sid, recovery)
-        capture(rebound, sid)
-        print("fresh compositor, authorized rebind and new sealed frame verified")
+        rebound("session.rebind", sid, {"recovery_token": "0" * 64}, error="recovery_rejected")
+        bound = rebound("session.rebind", sid, recovery)
+        assert bound["connection_lease"] != started["connection_lease"]
+        assert rebound("session.status", sid)["budget"]["steps_used"] == 1
+        assert control(replacement, "status")["paused"] == "session_rebound"
+        rebound("context.get", sid, error="injection_suspended")
+        rebound("frame.get", sid, error="injection_suspended")
+        rebound("action.propose", sid, {"action": action}, error="injection_suspended")
+        assert control(replacement, "resume")["resumed"]
+        fresh = capture(rebound, sid, old["seq"])
+        assert fresh["lease"] != old["lease"]
+        rebound("frame.release", sid, release(old), error="unknown_lease")
+        rebound("frame.release", sid, release(fresh))
+        print("rebind preserved budget, required resume and retired the old sealed frame")
 
 
 if __name__ == "__main__":
