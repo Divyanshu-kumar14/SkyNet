@@ -7,6 +7,7 @@ import os
 import re
 import select
 import socket
+import stat
 import threading
 import time
 from collections.abc import Callable, Mapping
@@ -418,22 +419,61 @@ def _process_identity(pid: int) -> tuple[int, int, int] | None:
         return None
 
 
+def _wrapper_owner(executable: Path, owner: int, identity: tuple[int, int]) -> bool:
+    try:
+        with executable.open("rb") as script:
+            contents = script.read(4097)
+        shebang, _, body = contents.partition(b"\n")
+        if len(contents) > 4096 or not re.fullmatch(
+            rb"#![ \t]*/(?:usr/)?bin/(?:sh|bash|dash)", shebang
+        ):
+            return False
+        # Only a literal shell exec binds the launcher to another executable.
+        lines = [
+            line
+            for line in map(bytes.strip, body.splitlines())
+            if line and not line.startswith(b"#")
+        ]
+        if len(lines) != 1:
+            return False
+        command = re.fullmatch(rb'exec[ \t]+(/[\w./+-]+)(?:[ \t]+"\$@")?', lines[0])
+        if command is None:
+            return False
+        delegate = Path(os.fsdecode(command[1])).resolve(strict=True)
+        argv0 = Path(os.fsdecode(Path(f"/proc/{owner}/cmdline").read_bytes().split(b"\0", 1)[0]))
+        if not argv0.is_absolute() or argv0.resolve(strict=True) != delegate:
+            return False
+        exe = delegate.stat()
+        if (exe.st_dev, exe.st_ino) == identity:
+            return True
+        # Arch's Firefox trampoline execs its -bin sibling with argv unchanged.
+        binary = delegate.with_name(delegate.name + "-bin").stat()
+        return (binary.st_dev, binary.st_ino) == identity
+    except OSError, ValueError:
+        return False
+
+
 @dataclass(frozen=True)
 class _LaunchHandoff:
     command: str
     owners: dict[int, tuple[int, int, int]]
+    classes: dict[str, set[int]]
     addresses: frozenset[str]
 
     @classmethod
     def capture(cls, context: dict[str, Any], command: str) -> _LaunchHandoff:
         clients = [c for c in context.get("clients", []) if isinstance(c, dict)]
-        pids = {
-            c["pid"]
-            for c in clients
-            if c.get("mapped", True) and type(c.get("pid")) is int and c["pid"] > 0
+        classes: dict[str, set[int]] = {}
+        for client in clients:
+            pid = client.get("pid")
+            if client.get("mapped", True) and type(pid) is int and pid > 0:
+                classes.setdefault(str(client.get("class")).lower(), set()).add(pid)
+        owners = {
+            pid: identity
+            for pid in set().union(*classes.values())
+            if (identity := _process_identity(pid))
         }
-        owners = {pid: identity for pid in pids if (identity := _process_identity(pid))}
-        return cls(command, owners, frozenset(str(c.get("address")) for c in clients))
+        return cls(command, owners, classes, frozenset(str(c.get("address")) for c in clients))
 
     def match(
         self, context: dict[str, Any], detail: dict[str, Any], workspace: int, window_class: str
@@ -455,8 +495,9 @@ class _LaunchHandoff:
             or active.get("workspace") != workspace
         ):
             return None
+        launcher = Path(executable)
         try:
-            exe = Path(executable).stat()
+            exe = launcher.stat()
         except OSError:
             return None
         owners = [
@@ -464,9 +505,16 @@ class _LaunchHandoff:
             for owner, identity in self.owners.items()
             if identity[1:] == (exe.st_dev, exe.st_ino)
         ]
+        if not owners and stat.S_ISREG(exe.st_mode):
+            candidates = self.classes.get(window_class.lower(), set())
+            if len(candidates) == 1:
+                (owner,) = candidates
+                identity = self.owners.get(owner)
+                if identity is not None and _wrapper_owner(launcher, owner, identity[1:]):
+                    owners.append(owner)
         if len(owners) != 1:
             return None
-        owner = owners[0]
+        (owner,) = owners
         if _process_identity(owner) != self.owners[owner]:
             return None
 

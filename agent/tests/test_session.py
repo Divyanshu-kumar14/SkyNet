@@ -1143,6 +1143,12 @@ def test_launch_verifies_mapped_address_even_if_focus_changes(
         "other_pid",
         "spoof",
         "gone",
+        "wrapper",
+        "wrapper_trampoline",
+        "wrapper_ambiguous",
+        "wrapper_pid_swap",
+        "wrapper_inode_swap",
+        "wrapper_wrong_argv",
         "wrong_workspace",
         "background",
         "hidden",
@@ -1154,18 +1160,49 @@ def test_single_instance_launch_handoff(
 ) -> None:
     owner = os.getpid()
     exe = tmp_path / "nautilus"
+    running_exe = Path("/proc/self/exe").resolve()
+    delegate = tmp_path / "app"
     if case == "spoof":
         exe.touch()
+    elif case.startswith("wrapper"):
+        exe.write_text(f'#!/bin/sh\nexec {delegate} "$@"\n')
+        if case == "wrapper_trampoline":
+            delegate.touch()
+            (tmp_path / "app-bin").symlink_to(running_exe)
+        else:
+            delegate.symlink_to(running_exe)
     else:
-        exe.symlink_to(Path("/proc/self/exe").resolve())
+        exe.symlink_to(running_exe)
     stat = Path.stat
+    read_bytes = Path.read_bytes
+    owner_proc = Path(f"/proc/{owner}")
 
     def proc_stat(path: Path, **kwargs: Any) -> os.stat_result:
-        if path == Path(f"/proc/{owner}/exe") and case == "gone" and daemon.requests:
-            raise FileNotFoundError
+        if case == "wrapper_ambiguous" and path in {
+            Path(f"/proc/{owner + 1}"),
+            Path(f"/proc/{owner + 1}/exe"),
+        }:
+            path = owner_proc / "exe" if path.name == "exe" else owner_proc
+        if daemon.requests:
+            if path == owner_proc / "exe" and case == "gone":
+                raise FileNotFoundError
+            if path == owner_proc / "exe" and case == "wrapper_inode_swap":
+                path = exe
+            if path == owner_proc and case == "wrapper_pid_swap":
+                path = tmp_path
         return stat(path, **kwargs)
 
+    def proc_read(path: Path) -> bytes:
+        if case.startswith("wrapper") and path in {
+            owner_proc / "cmdline",
+            Path(f"/proc/{owner + 1}/cmdline"),
+        }:
+            argv0 = exe if case == "wrapper_wrong_argv" else delegate
+            return os.fsencode(argv0) + b"\0--new-window\0"
+        return read_bytes(path)
+
     monkeypatch.setattr(Path, "stat", proc_stat)
+    monkeypatch.setattr(Path, "read_bytes", proc_read)
 
     class RunningApp(MonitorDaemon):
         def propose(self, action: dict[str, Any]) -> dict[str, Any]:
@@ -1186,6 +1223,8 @@ def test_single_instance_launch_handoff(
             new = dict(old, address="0xdef")
             ctx["clients"] = [old]
             ctx["active"] = old
+            if case == "wrapper_ambiguous":
+                ctx["clients"].append(dict(old, address="0xaaa", pid=owner + 1))
             if self.requests:
                 if case == "other_pid":
                     new["pid"] = owner + 1
@@ -1213,7 +1252,7 @@ def test_single_instance_launch_handoff(
 
         session.set_pre_dispatch_context_probe(probe)
     result = session.run_instruction("open nautilus on workspace 3")
-    assert result.ok == (case in {"child", "unit"})
+    assert result.ok == (case in {"child", "unit", "wrapper", "wrapper_trampoline"})
     assert len(daemon.requests) == result.executed_actions == 1
     assert result.model_calls == 0
 
