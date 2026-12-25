@@ -644,6 +644,44 @@ def test_check_model_self_test_passes() -> None:
     assert '"failed": 0' in result.stdout
 
 
+def test_check_model_removes_only_stale_sockets(tmp_path: Path) -> None:
+    import runpy
+
+    ns = runpy.run_path(str(ROOT / "scripts" / "check-model"))
+    remove_stale = ns["_remove_stale_socket"]
+
+    # Dead Unix socket is removed cleanly.
+    stale = tmp_path / "stale.sock"
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as srv:
+        srv.bind(str(stale))
+    assert stale.exists()
+    remove_stale(stale)
+    assert not stale.exists()
+
+    # Live listening socket is refused.
+    live = tmp_path / "live.sock"
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as srv:
+        srv.bind(str(live))
+        srv.listen(1)
+        with pytest.raises(ModelRuntimeError, match="already active"):
+            remove_stale(live)
+    assert live.exists()
+
+    # Regular file is refused.
+    regular = tmp_path / "regular.sock"
+    regular.write_text("not a socket", encoding="utf-8")
+    with pytest.raises(ModelRuntimeError, match="non-socket"):
+        remove_stale(regular)
+    assert regular.exists()
+
+    # Symlink is refused.
+    link = tmp_path / "link.sock"
+    link.symlink_to(regular)
+    with pytest.raises(ModelRuntimeError, match="non-socket"):
+        remove_stale(link)
+    assert link.is_symlink()
+
+
 # ---------------------------------------------------------------------------
 # UDS client behaviour
 # ---------------------------------------------------------------------------

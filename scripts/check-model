@@ -8,6 +8,8 @@ import hashlib
 import json
 import os
 import shutil
+import socket
+import stat
 import sys
 import tempfile
 from pathlib import Path
@@ -354,6 +356,28 @@ def run_checks(args: argparse.Namespace) -> dict[str, Any]:
     }
 
 
+def _remove_stale_socket(socket_path: Path) -> None:
+    """Remove a leftover dead Unix socket owned by the current user."""
+    try:
+        info = socket_path.lstat()
+    except FileNotFoundError:
+        return
+    if not stat.S_ISSOCK(info.st_mode):
+        raise ModelRuntimeError(f"refusing to replace non-socket path: {socket_path}")
+    if info.st_uid != os.getuid():
+        raise ModelRuntimeError(f"refusing to replace foreign socket: {socket_path}")
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as probe:
+        probe.settimeout(0.5)
+        try:
+            probe.connect(str(socket_path))
+        except ConnectionRefusedError:
+            socket_path.unlink(missing_ok=True)
+        except OSError:
+            return
+        else:
+            raise ModelRuntimeError(f"model socket is already active: {socket_path}")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--manifest", type=Path)
@@ -394,6 +418,7 @@ def main() -> int:
         )
         if command != args.serve:
             parser.error("service invocation does not match the verified model and socket")
+        _remove_stale_socket(default_socket_path())
         os.execv(command[0], command)
     except (ModelError, OSError, RuntimeError) as exc:
         print(json.dumps({"ok": False, "error": str(exc)}), file=sys.stderr)
