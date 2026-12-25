@@ -27,6 +27,8 @@ UMask=0077
 
 # Network isolation: only the shared runtime Unix socket is reachable.
 PrivateNetwork=yes
+UnsetEnvironment=HTTP_PROXY HTTPS_PROXY ALL_PROXY http_proxy https_proxy all_proxy SKYNET_LLAMA_SOCKET SKYNET_MODELS_LOCK
+Environment=SKYNET_NETWORK_POLICY=local_only
 IPAddressDeny=any
 RestrictAddressFamilies=AF_UNIX
 

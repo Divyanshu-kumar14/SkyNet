@@ -34,6 +34,10 @@ SENSITIVE_KEYS = frozenset(
         "instruction",
         "history",
         "image_base64",
+        "frame",
+        "pixels",
+        "label",
+        "recovery_token_hash",
         "prompt",
         "command",
         "credentials",
@@ -73,12 +77,13 @@ class InDoubtError(AuditError):
 
 @dataclass(frozen=True)
 class InDoubt:
-    daemon_boot_epoch: str
+    daemon_boot_epoch: str | None
     session_id: str | None
     seq: int | None
     action_id: str | None
     target: Mapping[str, Any] | None
     reason: str
+    intent_ts: str | None = None
 
 
 @dataclass(frozen=True)
@@ -242,7 +247,7 @@ def _safe_target(target: Mapping[str, Any] | None) -> dict[str, Any] | None:
     return safe
 
 
-def load_daemon_records(journal_dir: Path) -> list[dict[str, Any]]:
+def load_daemon_records(journal_dir: Path, *, strict: bool = False) -> list[dict[str, Any]]:
     """Read rotated and current daemon journal files in replay order.
 
     A crash can leave an incomplete trailing line or partial object; such
@@ -256,24 +261,25 @@ def load_daemon_records(journal_dir: Path) -> list[dict[str, Any]]:
             text = path.read_text(encoding="utf-8", errors="replace")
         except FileNotFoundError:
             continue
-        for raw_line in text.splitlines():
+        for raw_line in text.split("\n")[:-1]:
             line = raw_line.strip()
             if not line:
                 continue
             try:
                 value = json.loads(line)
             except json.JSONDecodeError:
-                continue
-            if not isinstance(value, dict):
-                continue
-            required = ("v", "daemon_boot_epoch", "seq", "kind")
-            if any(key not in value for key in required):
-                continue
-            if not isinstance(value.get("daemon_boot_epoch"), str):
-                continue
-            if not isinstance(value.get("seq"), int) or isinstance(value.get("seq"), bool):
-                continue
-            if not isinstance(value.get("kind"), str):
+                value = None
+            if not (
+                isinstance(value, dict)
+                and value.get("v") == 1
+                and isinstance(value.get("daemon_boot_epoch"), str)
+                and type(value.get("seq")) is int
+                and value["seq"] > 0
+                and isinstance(value.get("kind"), str)
+                and isinstance(value.get("data", {}), dict)
+            ):
+                if strict:
+                    raise AuditError("invalid committed daemon journal record")
                 continue
             value.setdefault("session_id", None)
             value.setdefault("data", {})
@@ -300,16 +306,17 @@ def _read_audit(path: Path) -> list[dict[str, Any]]:
             raise AuditError("audit file must be a private regular file")
         text = stream.read()
     records: list[dict[str, Any]] = []
-    for raw_line in text.splitlines():
+    for raw_line in text.split("\n")[:-1]:
         line = raw_line.strip()
         if not line:
             continue
         try:
             value = json.loads(line)
-        except json.JSONDecodeError:
-            continue
-        if isinstance(value, dict):
-            records.append(value)
+        except json.JSONDecodeError as exc:
+            raise AuditError("invalid committed audit record") from exc
+        if not isinstance(value, dict) or not isinstance(value.get("kind"), str):
+            raise AuditError("invalid committed audit record")
+        records.append(value)
     return records
 
 
@@ -337,14 +344,27 @@ def append_private_record(path: Path, record: Mapping[str, Any], *, preserve: bo
     parent = path.parent
     parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     os.chmod(parent, 0o700)
-    flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_CLOEXEC | os.O_NOFOLLOW | os.O_NONBLOCK
+    flags = os.O_RDWR | os.O_CREAT | os.O_APPEND | os.O_CLOEXEC | os.O_NOFOLLOW | os.O_NONBLOCK
     fd = os.open(path, flags, 0o600)
     try:
         info = os.fstat(fd)
         if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_uid != os.geteuid():
             raise AuditError("audit file must be a private regular file")
         os.fchmod(fd, 0o600)
-        if info.st_size + len(encoded) > MAX_AUDIT_BYTES and not preserve:
+        size = info.st_size
+        if size and os.pread(fd, 1, size - 1) != b"\n":
+            # Only newline-terminated records are committed. Never join a torn
+            # final object to the next (possibly blocking) recovery record.
+            while size:
+                start = max(0, size - 4096)
+                chunk = os.pread(fd, size - start, start)
+                if b"\n" in chunk:
+                    size = start + chunk.rindex(b"\n") + 1
+                    break
+                size = start
+            os.ftruncate(fd, size)
+            os.fsync(fd)
+        if size + len(encoded) > MAX_AUDIT_BYTES and not preserve:
             os.fsync(fd)
             path.replace(_previous(path))
             fresh = os.open(path, flags | os.O_EXCL, 0o600)
@@ -376,7 +396,7 @@ class AgentAudit:
     ) -> None:
         self._path = path if path is not None else resolve_audit_path()
         self._journal_dir = journal_dir if journal_dir is not None else resolve_journal_dir()
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
         self._start_monotonic_ns = time.monotonic_ns()
         self._blocked = self._recover_blocked_state()
         # Reconcile the daemon journal on agent startup so a daemon restart or
@@ -396,14 +416,12 @@ class AgentAudit:
         return self._blocked
 
     def _recover_blocked_state(self) -> bool:
-        blocked = False
-        for record in _existing_audit_records(self._path):
-            kind = record.get("kind")
-            if kind == "in_doubt":
-                blocked = True
-            elif kind == "in_doubt.resolved":
-                blocked = False
-        return blocked
+        records = _existing_audit_records(self._path)
+        resolved = _resolved_audit_keys(records)
+        return any(
+            record.get("kind") == "in_doubt" and _record_doubt_key(record) not in resolved
+            for record in records
+        )
 
     def ensure_actionable(self) -> None:
         if self._blocked:
@@ -437,10 +455,12 @@ class AgentAudit:
         daemon_seq: int | None = None,
     ) -> dict[str, Any]:
         with self._lock:
-            if self._blocked:
-                raise InDoubtError(
-                    "unresolved in_doubt journal gap blocks further action pending user review"
-                )
+            # A daemon may have restarted while this agent stayed alive.
+            replay = self.replay()
+            self.ensure_actionable()
+            if daemon_boot_epoch is None and replay.epochs_seen:
+                daemon_boot_epoch = replay.epochs_seen[-1]
+                daemon_seq = replay.last_seq_by_epoch[daemon_boot_epoch]
             fields: dict[str, Any] = {
                 "session_id": session_id,
                 "action_id": action_id,
@@ -505,7 +525,7 @@ class AgentAudit:
     def replay(self, journal_dir: Path | None = None) -> ReplayOutcome:
         directory = journal_dir if journal_dir is not None else self._journal_dir
         with self._lock:
-            records = load_daemon_records(directory)
+            records = load_daemon_records(directory, strict=True)
             existing = _existing_audit_records(self._path)
             resolved_keys = _resolved_audit_keys(existing)
             existing_in_doubt = {
@@ -514,84 +534,154 @@ class AgentAudit:
             doubts: list[InDoubt] = []
             epochs: list[str] = []
             last_by_epoch: dict[str, int] = {}
-            by_epoch: dict[str, list[dict[str, Any]]] = {}
+            previous: dict[str, Any] = next(
+                (entry for entry in reversed(existing) if entry.get("kind") == "daemon.replayed"),
+                {},
+            )
+            prior_epochs = previous.get("epochs_seen", [])
+            cursor = previous.get("last_seq_by_epoch", {})
+            pending: dict[tuple[str, str | None, str, int], Mapping[str, Any]] = {}
+
+            # Proposals are serialized. Only the last intent can still be
+            # waiting for a reply, including if the agent itself was killed.
+            intent = next(
+                (
+                    entry
+                    for entry in reversed(existing)
+                    if entry.get("kind")
+                    in {"action.intent", "action.result", "confirmation.requested", "in_doubt"}
+                ),
+                None,
+            )
+            if intent and intent["kind"] != "action.intent":
+                intent = None
+            receipts: list[Mapping[str, Any]] = []
+
+            def track(record: Mapping[str, Any]) -> None:
+                data = record.get("data")
+                if not isinstance(data, Mapping):
+                    raise AuditError("invalid daemon event data")
+                kind = record["kind"]
+                if kind == "journal.checkpoint":
+                    for carried in (*data["pending"], *data["doubts"]):
+                        track(carried)
+                    return
+                if kind not in {"action.dispatch", "action.result", "action.in_doubt"}:
+                    return
+                action_id = _str_or_none(data.get("action_id"))
+                if not action_id:
+                    raise AuditError("missing journal action identifier")
+                boot = str(record["daemon_boot_epoch"])
+                session = _str_or_none(record.get("session_id"))
+                if kind == "action.dispatch":
+                    pending[boot, session, action_id, record["seq"]] = data
+                    return
+                if kind == "action.in_doubt":
+                    boot = _str_or_none(data.get("previous_boot_epoch")) or boot
+                dispatch_seq = _int_or_none(data.get("dispatch_seq"))
+                # Older records omitted dispatch_seq. A mismatched or null
+                # sequence must never consume a different dispatch.
+                if "dispatch_seq" not in data:
+                    dispatch_seq = next(
+                        (key[3] for key in pending if key[:3] == (boot, session, action_id)), None
+                    )
+                if kind == "action.result":
+                    if dispatch_seq is not None:
+                        dispatched = pending.pop((boot, session, action_id, dispatch_seq), None)
+                        if (
+                            dispatched is not None
+                            and intent
+                            and session == intent.get("session_id")
+                            and action_id == intent.get("action_id")
+                            and boot == intent.get("daemon_boot_epoch")
+                            and dispatch_seq > intent.get("daemon_seq", 0)
+                            and isinstance(data.get("ok"), bool)
+                        ):
+                            receipts.append(record)
+                else:
+                    doubts.append(
+                        InDoubt(
+                            boot,
+                            session,
+                            dispatch_seq,
+                            action_id,
+                            _mapping_or_none(data.get("target")),
+                            "unknown_outcome",
+                        )
+                    )
 
             for record in records:
                 epoch = str(record["daemon_boot_epoch"])
-                if epoch not in by_epoch:
-                    by_epoch[epoch] = []
+                seq = int(record["seq"])
+                reason = None
+                if not epochs or epochs[-1] != epoch:
+                    if epoch in last_by_epoch or (epochs and seq != 1):
+                        reason = "epoch_gap"
+                    elif seq > cursor.get(epoch, seq - 1) + 1:
+                        reason = "sequence_gap"
                     epochs.append(epoch)
-                by_epoch[epoch].append(record)
-
-            for epoch in epochs:
-                epoch_records = by_epoch[epoch]
-                expected = int(epoch_records[0]["seq"])
-                for record in epoch_records:
-                    seq = int(record["seq"])
-                    data = record.get("data")
-                    data_map: dict[str, Any] = data if isinstance(data, dict) else {}
-                    session_id = record.get("session_id")
-                    if seq != expected:
-                        doubts.append(
-                            InDoubt(
-                                daemon_boot_epoch=epoch,
-                                session_id=session_id if isinstance(session_id, str) else None,
-                                seq=seq,
-                                action_id=_str_or_none(data_map.get("action_id")),
-                                target=_mapping_or_none(data_map.get("target")),
-                                reason="sequence_gap",
-                            )
+                elif seq != last_by_epoch[epoch] + 1:
+                    reason = "sequence_gap"
+                last_by_epoch[epoch] = seq
+                if reason:
+                    data_map = record["data"]
+                    doubts.append(
+                        InDoubt(
+                            epoch,
+                            _str_or_none(record.get("session_id")),
+                            seq,
+                            _str_or_none(data_map.get("action_id")),
+                            _mapping_or_none(data_map.get("target")),
+                            reason,
                         )
-                    expected = max(expected, seq + 1)
-                    last_by_epoch[epoch] = max(last_by_epoch.get(epoch, 0), seq)
+                    )
+                track(record)
 
-                pending: dict[tuple[str | None, str], list[tuple[int, dict[str, Any]]]] = {}
-                for record in epoch_records:
-                    data = record.get("data")
-                    data_map = data if isinstance(data, dict) else {}
-                    action_id = _str_or_none(data_map.get("action_id"))
-                    session_id = _str_or_none(record.get("session_id"))
-                    if record.get("kind") == "action.dispatch" and action_id is not None:
-                        record_seq = record.get("seq")
-                        seq_number = record_seq if isinstance(record_seq, int) else 0
-                        pending.setdefault((session_id, action_id), []).append(
-                            (seq_number, data_map)
-                        )
-                    elif (
-                        record.get("kind") in {"action.result", "action.in_doubt"}
-                        and action_id is not None
-                    ):
-                        matches = pending.get((session_id, action_id))
-                        if not matches:
-                            continue
-                        dispatch_seq = data_map.get("dispatch_seq")
-                        if isinstance(dispatch_seq, int):
-                            index = next(
-                                (
-                                    position
-                                    for position, (seq_number, _) in enumerate(matches)
-                                    if seq_number == dispatch_seq
-                                ),
-                                None,
-                            )
-                            if index is not None:
-                                matches.pop(index)
-                                continue
-                        if matches:
-                            matches.pop(0)
-                for (session_id, action_id), entries in pending.items():
-                    for seq_number, data_map in entries:
-                        doubts.append(
-                            InDoubt(
-                                daemon_boot_epoch=epoch,
-                                session_id=session_id,
-                                seq=seq_number if seq_number > 0 else None,
-                                action_id=action_id,
-                                target=_mapping_or_none(data_map.get("target")),
-                                reason="unknown_outcome",
-                            )
-                        )
+            if prior_epochs:
+                latest = prior_epochs[-1]
+                if latest not in last_by_epoch or last_by_epoch[latest] < cursor[latest]:
+                    doubts.append(InDoubt(latest, None, cursor[latest], None, None, "epoch_gap"))
+            for (epoch, session_id, action_id, seq), data in pending.items():
+                doubts.append(
+                    InDoubt(
+                        epoch,
+                        session_id,
+                        seq,
+                        action_id,
+                        _mapping_or_none(data.get("target")),
+                        "unknown_outcome",
+                    )
+                )
 
+            if intent and not any(
+                d.session_id == intent["session_id"] and d.action_id == intent["action_id"]
+                for d in doubts
+            ):
+                if len(receipts) == 1 and not doubts:
+                    receipt = receipts[0]
+                    self.after_result(
+                        session_id=intent["session_id"],
+                        action_id=intent["action_id"],
+                        ok=receipt["data"]["ok"],
+                        daemon_boot_epoch=receipt["daemon_boot_epoch"],
+                        daemon_seq=receipt["seq"],
+                    )
+                else:
+                    doubts.append(
+                        InDoubt(
+                            intent.get("daemon_boot_epoch"),
+                            intent["session_id"],
+                            intent.get("daemon_seq"),
+                            intent["action_id"],
+                            intent.get("target"),
+                            "missing_receipt",
+                            intent["ts"],
+                        )
+                    )
+
+            # A surviving dispatch and its cross-boot reconciliation describe
+            # the same unknown outcome, including when carried by a checkpoint.
+            doubts = list({_doubt_key(item): item for item in doubts}.values())
             unresolved_doubts = [
                 doubt for doubt in doubts if _doubt_key(doubt) not in resolved_keys
             ]
@@ -608,6 +698,8 @@ class AgentAudit:
                     "presented_as_success": False,
                     "reason": doubt.reason,
                 }
+                if doubt.intent_ts is not None:
+                    fields["intent_ts"] = doubt.intent_ts
                 if doubt.seq is not None:
                     fields["daemon_seq"] = doubt.seq
                 if doubt.action_id is not None:
@@ -660,13 +752,15 @@ class AgentAudit:
                 key = _record_doubt_key(record)
                 if key in resolved_keys:
                     continue
-                epoch, session_id, daemon_seq, action_id, reason = key
+                epoch, session_id, daemon_seq, action_id, reason, intent_ts = key
                 resolve_entry: dict[str, Any] = {
                     "daemon_boot_epoch": epoch,
                     "session_id": session_id,
                     "action_id": action_id,
                     "reason": reason,
                 }
+                if intent_ts is not None:
+                    resolve_entry["intent_ts"] = intent_ts
                 if daemon_seq is not None:
                     resolve_entry["daemon_seq"] = daemon_seq
                 resolves.append(resolve_entry)
@@ -695,7 +789,7 @@ def _mapping_or_none(value: Any) -> Mapping[str, Any] | None:
     return value if isinstance(value, Mapping) else None
 
 
-type DoubtKey = tuple[str | None, str | None, int | None, str | None, str | None]
+type DoubtKey = tuple[str | None, str | None, int | None, str | None, str | None, str | None]
 
 
 def _in_doubt_key(
@@ -704,6 +798,7 @@ def _in_doubt_key(
     seq: Any,
     action_id: Any,
     reason: Any,
+    intent_ts: Any,
 ) -> DoubtKey:
     return (
         _str_or_none(epoch),
@@ -711,6 +806,7 @@ def _in_doubt_key(
         _int_or_none(seq),
         _str_or_none(action_id),
         _str_or_none(reason),
+        _str_or_none(intent_ts),
     )
 
 
@@ -721,6 +817,7 @@ def _doubt_key(doubt: InDoubt) -> DoubtKey:
         doubt.seq,
         doubt.action_id,
         doubt.reason,
+        doubt.intent_ts,
     )
 
 
@@ -731,6 +828,7 @@ def _record_doubt_key(record: Mapping[str, Any]) -> DoubtKey:
         record.get("daemon_seq"),
         record.get("action_id"),
         record.get("reason"),
+        record.get("intent_ts"),
     )
 
 

@@ -12,7 +12,7 @@
 //! There is intentionally no API for the agent to approve; attempts through
 //! the agent transport are rejected.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::io::Write;
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd};
@@ -136,6 +136,7 @@ impl std::error::Error for ConfirmationError {}
 /// Immutable parameters needed to spawn a confirmation surface outside locks.
 #[derive(Debug, Clone)]
 pub struct ConfirmationSpawnSpec {
+    pub(crate) prompt_generation: Option<String>,
     launcher: SurfaceLauncher,
     proposal: ActionProposal,
     ttl_seconds: u64,
@@ -167,7 +168,10 @@ pub fn spawn_confirmation(
     let nonce = random_hex(32).map_err(|error| ConfirmationError::Protocol(error.to_string()))?;
     let ttl = spec.ttl_seconds.max(1);
     let expires_at = unix_now_seconds().saturating_add(ttl);
-    let summary = summarize_action(proposal);
+    let mut summary = summarize_action(proposal);
+    if let Some(generation) = &spec.prompt_generation {
+        summary.push_str(&format!(", clean prompt {generation}"));
+    }
     let (daemon_end, surface_end) =
         UnixStream::pair().map_err(|error| ConfirmationError::Io(error.to_string()))?;
     let mut child = spec
@@ -184,7 +188,8 @@ pub fn spawn_confirmation(
         }
     };
     let card = ConfirmationCard {
-        action_id: proposal.id.clone(),
+        // The model's action id is not a fact to display to the approver.
+        action_id: confirmation_id.clone(),
         action_hash: action_hash.clone(),
         target: proposal.target.clone(),
         observation_seq: proposal.target.observation_seq,
@@ -473,6 +478,9 @@ impl SurfaceChannel {
             .map_err(|error| ConfirmationError::Protocol(error.message))?;
         let message: SurfaceMessage = serde_json::from_value(value)
             .map_err(|error| ConfirmationError::Protocol(error.to_string()))?;
+        message
+            .validate()
+            .map_err(|error| ConfirmationError::Protocol(error.message))?;
         Ok(Some(message))
     }
 }
@@ -538,7 +546,7 @@ pub struct ConfirmationBroker {
     timeout: Duration,
     pending: Option<ConfirmationSession>,
     issued: HashMap<String, ApprovalCapability>,
-    consumed: HashMap<String, ApprovalCapability>,
+    consumed: HashSet<String>,
 }
 
 impl fmt::Debug for ConfirmationBroker {
@@ -566,7 +574,7 @@ impl ConfirmationBroker {
             timeout,
             pending: None,
             issued: HashMap::new(),
-            consumed: HashMap::new(),
+            consumed: HashSet::new(),
         }
     }
 
@@ -590,6 +598,7 @@ impl ConfirmationBroker {
             return Err(ConfirmationError::PendingExists);
         }
         Ok(ConfirmationSpawnSpec {
+            prompt_generation: None,
             launcher: self.launcher.clone(),
             proposal: proposal.clone(),
             ttl_seconds,
@@ -748,14 +757,16 @@ impl ConfirmationBroker {
         observation_seq: u64,
         now: u64,
     ) -> Result<(), ConfirmationError> {
-        if self.consumed.contains_key(&capability.nonce) {
+        if self.consumed.contains(&capability.nonce) {
             return Err(ConfirmationError::ReplayedApproval);
         }
-        let Some(issued) = self.issued.get(&capability.nonce).cloned() else {
+        let Some(issued) = self.issued.remove(&capability.nonce) else {
             return Err(ConfirmationError::CapabilityInvalid(
                 "capability was not issued by this daemon".to_owned(),
             ));
         };
+        // A failed binding or expiry check also spends the capability.
+        self.consumed.insert(issued.nonce.clone());
         if !constant_time_eq(issued.nonce.as_bytes(), capability.nonce.as_bytes()) {
             return Err(ConfirmationError::CapabilityInvalid(
                 "capability nonce mismatch".to_owned(),
@@ -778,17 +789,15 @@ impl ConfirmationBroker {
         {
             return Err(ConfirmationError::ObservationChanged);
         }
-        self.issued.remove(&issued.nonce);
-        self.consumed.insert(issued.nonce.clone(), issued);
         Ok(())
     }
 
     /// Permanently consume/invalidate an issued capability (for example when
     /// the observation or target changed before execution).
     pub fn invalidate(&mut self, capability: &ApprovalCapability) {
-        self.issued.remove(&capability.nonce);
-        self.consumed
-            .insert(capability.nonce.clone(), capability.clone());
+        if self.issued.remove(&capability.nonce).is_some() {
+            self.consumed.insert(capability.nonce.clone());
+        }
     }
 
     /// There is no agent approval channel. Any attempt is rejected.

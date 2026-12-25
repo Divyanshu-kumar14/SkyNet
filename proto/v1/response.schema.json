@@ -14,7 +14,7 @@
     "ok": {
       "type": "boolean"
     },
-    "result": {},
+    "result": {"not": {"type": "null"}},
     "error": {
       "$ref": "#/$defs/error"
     }
@@ -27,7 +27,7 @@
         "ok": {
           "const": true
         },
-        "result": {}
+        "result": {"not": {"type": "null"}}
       },
       "required": ["id", "ok", "result"],
       "not": {

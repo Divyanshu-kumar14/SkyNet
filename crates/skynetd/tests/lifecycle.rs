@@ -137,6 +137,7 @@ fn observation(target: &Target, seq: u64) -> Observation {
 }
 
 struct FakeCapture {
+    requests: Option<Sender<CaptureRequest>>,
     target: Target,
     calls: Arc<AtomicUsize>,
     entered: Option<Sender<()>>,
@@ -151,6 +152,7 @@ impl FakeCapture {
             Self {
                 target,
                 calls: calls.clone(),
+                requests: None,
                 entered: None,
                 release: None,
                 fail: Arc::new(AtomicBool::new(false)),
@@ -167,6 +169,7 @@ impl FakeCapture {
             Self {
                 target,
                 calls: calls.clone(),
+                requests: None,
                 entered: Some(tx),
                 release: Some(release.clone()),
                 fail: Arc::new(AtomicBool::new(false)),
@@ -179,7 +182,10 @@ impl FakeCapture {
 }
 
 impl ServiceCapture for FakeCapture {
-    fn capture(&mut self, _request: CaptureRequest) -> Result<CapturedObservation, CaptureError> {
+    fn capture(&mut self, request: CaptureRequest) -> Result<CapturedObservation, CaptureError> {
+        if let Some(tx) = &self.requests {
+            tx.send(request).unwrap();
+        }
         let call_index = self.calls.fetch_add(1, Ordering::SeqCst);
         if let Some(entered) = &self.entered {
             let _ = entered.send(());
@@ -211,7 +217,7 @@ impl ServiceCapture for FakeCapture {
             stride: 16,
             timestamp: 1_766_000_000.123 + call_index as f64,
         };
-        let observation = observation(&target, 0);
+        let observation = observation(&target, 1000 + call_index as u64);
         Ok(CapturedObservation {
             observation,
             frame: CapturedFrameData::Pixels(frame),
@@ -585,6 +591,18 @@ fn service_journals_boot_session_and_action_with_contiguous_sequences() {
         json!({"action": wait_action(0)}),
     );
     assert!(response.ok, "wait action: {:?}", response.error);
+    let rejected = client.request(
+        "action.propose",
+        Some("sess_0123456789abcdef0123456789abcdef"),
+        json!({"action":wait_action(0)}),
+    );
+    assert!(!rejected.ok);
+    let invalid = client.request(
+        "action.propose",
+        Some(&session_id),
+        json!({"action":{"text":"private-invalid-payload"}}),
+    );
+    assert!(!invalid.ok);
 
     let records = service.handle().journal_records().expect("journal");
     assert!(records.len() >= 3);
@@ -596,7 +614,24 @@ fn service_journals_boot_session_and_action_with_contiguous_sequences() {
     let kinds: Vec<&str> = records.iter().map(|record| record.kind.as_str()).collect();
     assert_eq!(kinds[0], "daemon.started");
     assert!(kinds.contains(&"session.started"));
-    assert!(kinds.contains(&"action.proposed"));
+    assert_eq!(
+        kinds
+            .iter()
+            .filter(|kind| **kind == "action.proposed")
+            .count(),
+        2
+    );
+    assert_eq!(kinds.iter().filter(|kind| **kind == "error").count(), 2);
+    assert_eq!(
+        kinds
+            .iter()
+            .filter(|kind| **kind == "action.dispatch")
+            .count(),
+        1
+    );
+    let raw = serde_json::to_string(&records).unwrap();
+    assert!(!raw.contains("sess_0123456789abcdef0123456789abcdef"));
+    assert!(!raw.contains("private-invalid-payload"));
     assert!(kinds.contains(&"policy.decision"));
     assert!(kinds.contains(&"action.dispatch"));
     assert!(kinds.contains(&"action.result"));
@@ -688,7 +723,9 @@ fn stop_while_capture_is_waiting_returns_promptly() {
 #[test]
 fn capture_pauses_when_idle_and_publishes_when_session_starts() {
     let target = entity_target();
-    let (capture, calls) = FakeCapture::new(target.clone());
+    let (mut capture, calls) = FakeCapture::new(target.clone());
+    let (tx, requests) = mpsc::channel();
+    capture.requests = Some(tx);
     let (executor, _started) = FakeExecutor::new();
     let (config, dir) = base_config("capture-idle", executor, capture, target.clone());
     let service = DaemonService::start(config).expect("start");
@@ -709,6 +746,29 @@ fn capture_pauses_when_idle_and_publishes_when_session_starts() {
     let observation = wait_for_observation(&service);
     assert!(observation.seq >= 1);
     assert_eq!(observation.target.observation_seq, observation.seq);
+
+    let first = requests.recv_timeout(Duration::from_secs(1)).unwrap();
+    let next = requests.recv_timeout(Duration::from_secs(1)).unwrap();
+    assert_eq!(first.fresh_after_seq, None);
+    assert_eq!(next.fresh_after_seq, Some(1001));
+    assert!(next.deadline.is_some());
+
+    // The backend continues returning the old window after replacement.
+    let mut replacement = target.clone();
+    replacement.address = Some("0xdef".into());
+    service.set_capture_target(Some(replacement));
+    let prior = calls.load(Ordering::SeqCst);
+    assert!(wait_until(1_000, || calls.load(Ordering::SeqCst) >= prior + 2));
+    assert!(service.latest_observation().is_none());
+    let changed = requests
+        .try_iter()
+        .find(|r| r.target.address.as_deref() == Some("0xdef"))
+        .unwrap();
+    assert_eq!(changed.fresh_after_seq, None);
+    let context = client.request("context.get", Some(&session_id), json!({}));
+    assert!(context.result.unwrap()["observation"].is_null());
+    service.set_capture_target(Some(target));
+    assert!(wait_for_observation(&service).seq > observation.seq);
 
     service.handle().authorize_session_end(&session_id);
     let ended = client.request("session.end", Some(&session_id), json!({}));
@@ -1132,6 +1192,7 @@ fn consecutive_failure_budget_and_typed_chars_are_enforced_in_daemon() {
     );
     assert!(rebound.ok, "rebind: {:?}", rebound.error);
     drop(client);
+    assert!(service.resume_after_user_review());
     let rebound_status = rebound_client.request("session.status", Some(&session_id), json!({}));
     assert!(rebound_status.ok);
     let rebound_budget = &rebound_status.result.expect("status")["budget"];
@@ -1474,9 +1535,24 @@ fn forced_kill_replays_pre_dispatch_record_as_in_doubt_after_restart() {
         Some("in_doubt_reconciliation"),
         "recovered in_doubt must block further action until user review"
     );
+    restarted.stop();
+    // Reconciliation is idempotent, but its review gate must survive further boots.
+    let restart = || {
+        let mut config = ServiceConfig::new(dir.join("again.sock"));
+        config.journal_dir = Some(journal_dir.clone());
+        DaemonService::start(config).unwrap()
+    };
+    let restarted = restart();
+    assert_eq!(
+        restarted.is_paused().as_deref(),
+        Some("in_doubt_reconciliation")
+    );
     assert!(restarted.resume_after_user_review());
     assert!(restarted.is_paused().is_none());
     restarted.stop();
+    let reviewed = restart();
+    assert!(reviewed.is_paused().is_none());
+    reviewed.stop();
     let _ = fs::remove_dir_all(&dir);
 }
 
@@ -1506,6 +1582,12 @@ fn daemon_restart_restores_session_budget_and_requires_user_authorized_rebind() 
         json!({"action": wait_action(0)}),
     );
     assert!(first.ok, "first action: {:?}", first.error);
+    wait_for_observation(&service);
+    let old = client
+        .request("frame.get", Some(&session_id), json!({}))
+        .result
+        .unwrap();
+    assert_eq!(service.handle().outstanding_lease_count(), 1);
     stop_service(&service, serve_handle);
     drop(client);
 
@@ -1541,13 +1623,64 @@ fn daemon_restart_restores_session_budget_and_requires_user_authorized_rebind() 
         concurrent.error.expect("session exists").code,
         ErrorCode::SessionExists
     );
+    let stolen = rebound_client.request(
+        "session.rebind",
+        Some(&session_id),
+        json!({"recovery_token": recovery_token}),
+    );
+    assert_eq!(stolen.error.unwrap().code, ErrorCode::RebindUnauthorized);
     restarted.handle().authorize_session_rebind(&session_id);
+    let wrong = rebound_client.request(
+        "session.rebind",
+        Some(&session_id),
+        json!({"recovery_token": "0".repeat(64)}),
+    );
+    assert_eq!(wrong.error.unwrap().code, ErrorCode::RecoveryRejected);
+    assert!(!restarted.handle().has_bound_active_session());
     let rebound = rebound_client.request(
         "session.rebind",
         Some(&session_id),
         json!({"recovery_token": recovery_token}),
     );
     assert!(rebound.ok, "rebind after restart: {:?}", rebound.error);
+    assert_eq!(restarted.is_paused().as_deref(), Some("session_rebound"));
+    for (op, payload) in [
+        ("context.get", json!({})),
+        ("frame.get", json!({})),
+        ("action.propose", json!({"action":wait_action(0)})),
+    ] {
+        let response = rebound_client.request(op, Some(&session_id), payload);
+        assert_eq!(response.error.unwrap().code, ErrorCode::InjectionSuspended);
+    }
+    assert_eq!(restarted.handle().outstanding_lease_count(), 0);
+    assert!(restarted.resume_after_user_review());
+    wait_for_observation(&restarted);
+    let fresh = rebound_client
+        .request(
+            "frame.get",
+            Some(&session_id),
+            json!({"fresh_after_seq":old["seq"]}),
+        )
+        .result
+        .unwrap();
+    assert!(fresh["seq"].as_u64().unwrap() > old["seq"].as_u64().unwrap());
+    assert_ne!(old["lease"], fresh["lease"]);
+    let release = |frame: &Value| json!({"seq": frame["seq"], "lease": frame["lease"]});
+    let stale = rebound_client.request("frame.release", Some(&session_id), release(&old));
+    assert_eq!(stale.error.unwrap().code, ErrorCode::UnknownLease);
+    assert_eq!(restarted.handle().outstanding_lease_count(), 1);
+    assert!(
+        rebound_client
+            .request("frame.release", Some(&session_id), release(&fresh))
+            .ok
+    );
+    let stale = rebound_client.request(
+        "action.propose",
+        Some(&session_id),
+        json!({"action":click_action(old["seq"].as_u64().unwrap())}),
+    );
+    assert_eq!(stale.error.unwrap().code, ErrorCode::StaleTarget);
+    assert!(!restarted.handle().injection_suspended());
     let status = rebound_client.request("session.status", Some(&session_id), json!({}));
     assert!(status.ok);
     let budget = &status.result.expect("status")["budget"];
@@ -1648,6 +1781,12 @@ fn session_end_during_confirmed_execution_cancels_dispatch() {
 
 #[test]
 fn service_executor_releases_owned_input_on_cancellation() {
+    for interruption in ["stop", "disconnect", "rebind", "replace_target", "watchdog"] {
+        interrupt_held_input(interruption);
+    }
+}
+
+fn interrupt_held_input(interruption: &str) {
     struct ReleasingInput {
         pressed: Arc<AtomicBool>,
         released: Arc<AtomicBool>,
@@ -1685,6 +1824,9 @@ fn service_executor_releases_owned_input_on_cancellation() {
     config.capture_max_fps = 2;
     config.server.surface_launcher = actor_launcher(&decision_file, "none");
     config.server.confirmation_ttl_seconds = 5;
+    if interruption == "watchdog" {
+        config.watchdog_timeout = Duration::from_millis(400);
+    }
     let pressed = Arc::new(AtomicBool::new(false));
     let released = Arc::new(AtomicBool::new(false));
     let (entered_tx, entered_rx) = mpsc::channel();
@@ -1706,7 +1848,7 @@ fn service_executor_releases_owned_input_on_cancellation() {
     let serve_handle = thread::spawn(move || serving.serve());
     wait_socket(&socket);
     let mut client = LifeClient::connect(&socket).expect("connect");
-    let session_id = start_session(&mut client, &service.handle());
+    let (session_id, token) = start_session_full(&mut client, &service.handle());
     let observation = wait_for_observation(&service);
     let response = client.request(
         "action.propose",
@@ -1731,13 +1873,43 @@ fn service_executor_releases_owned_input_on_cancellation() {
         "input should be held during execute"
     );
     let started = Instant::now();
-    service.stop();
+    match interruption {
+        "stop" => service.stop(),
+        "disconnect" => drop(client),
+        "replace_target" => service.set_capture_target(Some(Target {
+            address: Some("0xdef".into()),
+            ..entity_target()
+        })),
+        "rebind" => {
+            service.handle().authorize_session_rebind(&session_id);
+            assert!(
+                client
+                    .request(
+                        "session.rebind",
+                        Some(&session_id),
+                        json!({"recovery_token":token})
+                    )
+                    .ok
+            );
+        }
+        "watchdog" => assert!(wait_until(850, || service.is_paused().as_deref()
+            == Some("watchdog_heartbeat_timeout"))),
+        _ => unreachable!(),
+    }
     assert!(
         wait_until(1_500, || released.load(Ordering::SeqCst)),
-        "stop did not release held input"
+        "{interruption} did not release held input"
     );
     assert!(!pressed.load(Ordering::SeqCst));
     assert!(started.elapsed() < Duration::from_secs(1));
+    if interruption == "replace_target" {
+        thread::sleep(Duration::from_millis(550));
+        assert!(
+            service.latest_observation().is_none(),
+            "old target republished"
+        );
+    }
+    service.stop();
     serve_handle.join().expect("join").expect("serve");
     let records = read_records(service.journal_dir()).expect("records");
     assert!(
@@ -1905,8 +2077,15 @@ fn compositor_eof_is_not_an_idle_stream() {
     let (writer, reader) = UnixStream::pair().unwrap();
     let mut events = skynetd::context::EventStream::from_stream(reader).unwrap();
     assert!(events.read_available().unwrap().is_empty());
+    // Concurrent fixture launches can inherit the descriptor until exec.
+    // Shut down the socket itself so the nonblocking read sees EOF immediately.
+    writer.shutdown(std::net::Shutdown::Write).unwrap();
     drop(writer);
-    assert!(events.read_available().is_err());
+    assert!(matches!(
+        events.read_available(),
+        Err(skynetd::context::ContextError::Io(error))
+            if error.kind() == io::ErrorKind::UnexpectedEof
+    ));
 }
 
 #[test]
@@ -2074,6 +2253,79 @@ fn check_model_loss(replace: bool) {
 }
 
 #[test]
+fn pending_approval_is_retired_across_target_loss_and_disconnect() {
+    use skynetd::context::HyprlandEvent;
+
+    for (reason, event) in [
+        ("focus_changed", "activewindowv2>>def"),
+        ("monitor_removed", "monitorremoved>>HEADLESS-1"),
+        ("window_closed", "closewindow>>abc"),
+        ("agent_disconnect", ""),
+    ] {
+        let target = entity_target();
+        let (capture, _) = FakeCapture::new(target.clone());
+        let (executor, _) = FakeExecutor::new();
+        let (mut config, dir) = base_config(reason, executor.clone(), capture, target);
+        let decision = dir.join("decision.txt");
+        config.server.surface_launcher = actor_launcher(&decision, "none");
+        config.capture_max_fps = 2;
+        let service = DaemonService::start(config).unwrap();
+        let serving = service.clone();
+        let server = thread::spawn(move || serving.serve());
+        let socket = service.server().socket_path().to_path_buf();
+        wait_socket(&socket);
+        let mut client = LifeClient::connect(&socket).unwrap();
+        let handle = service.handle();
+        let (id, token) = start_session_full(&mut client, &handle);
+        let seq = wait_for_observation(&service).seq;
+        let payload = json!({"action":click_action(seq)});
+        let response = client.request("action.propose", Some(&id), payload.clone());
+        assert_eq!(response.result.unwrap()["decision"], "confirm");
+        let pending = handle.pending_confirmation_view().unwrap();
+        if event.is_empty() {
+            drop(client);
+            assert!(wait_until(1500, || service.is_paused().is_some()));
+            assert!(!service.resume_after_user_review());
+            client = LifeClient::connect(&socket).unwrap();
+            handle.authorize_session_rebind(&id);
+            assert!(
+                client
+                    .request("session.rebind", Some(&id), json!({"recovery_token":token}))
+                    .ok
+            );
+        } else {
+            service.apply_compositor_event(HyprlandEvent::parse(event).unwrap());
+            service.apply_compositor_event(HyprlandEvent::parse("activewindowv2>>abc").unwrap());
+        }
+        assert_eq!(service.is_paused().as_deref(), Some(reason));
+        assert!(service.latest_observation().is_none());
+        assert!(!handle.injection_suspended());
+        let cancelled = handle.last_confirmation_resolution().unwrap();
+        assert_eq!(cancelled.confirmation_id, pending.confirmation_id);
+        assert!(!cancelled.approved && !cancelled.executed);
+        fs::write(&decision, "approve\n").unwrap();
+        let blocked = client.request("action.propose", Some(&id), payload.clone());
+        assert_eq!(blocked.error.unwrap().code, ErrorCode::InjectionSuspended);
+        if reason != "window_closed" {
+            assert!(service.resume_after_user_review());
+            assert!(wait_for_observation(&service).seq > seq);
+            let stale = client.request("action.propose", Some(&id), payload);
+            assert_eq!(stale.error.unwrap().code, ErrorCode::StaleTarget);
+        }
+        assert!(handle.pending_confirmation_view().is_none());
+        assert_eq!(executor.call_count(), 0);
+        stop_service(&service, server);
+        let records = read_records(service.journal_dir()).unwrap();
+        assert!(!records.iter().any(|r| r.kind == "action.dispatch"));
+        assert!(records.iter().any(|r| r.kind == "confirmation.resolved"
+            && r.data["confirmation_id"] == pending.confirmation_id
+            && r.data["approved"] == false
+            && r.data["executed"] == false));
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
 fn focus_change_without_a_new_frame_blocks_confirmed_pointer() {
     use skynetd::context::{CompositorState, ContextProvider};
     struct Focus(AtomicBool);
@@ -2129,4 +2381,213 @@ fn focus_change_without_a_new_frame_blocks_confirmed_pointer() {
     assert_eq!(executor.call_count(), 0);
     stop_service(&service, server);
     fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn rotated_journal_preserves_distinct_intents_and_review() {
+    let dir = fresh_dir("rotate-doubt");
+    let mut journal = DaemonJournal::open(&dir, 4096).unwrap();
+    let emit = |journal: &mut DaemonJournal| {
+        for _ in 0..80 {
+            journal
+                .append("error", None, json!({"code":"fixture"}))
+                .unwrap();
+        }
+        assert_eq!(journal.records(), read_records(&dir).unwrap());
+    };
+    let first = journal
+        .append("action.dispatch", Some("one"), json!({"action_id":"same"}))
+        .unwrap();
+    journal
+        .append(
+            "action.result",
+            Some("one"),
+            json!({"action_id":"same","dispatch_seq":first.seq,"ok":true}),
+        )
+        .unwrap();
+    let second = journal
+        .append("action.dispatch", Some("one"), json!({"action_id":"same"}))
+        .unwrap();
+    journal
+        .append(
+            "action.result",
+            Some("two"),
+            json!({"action_id":"same","dispatch_seq":second.seq,"ok":true}),
+        )
+        .unwrap();
+    emit(&mut journal);
+    drop(journal);
+    let mut journal = DaemonJournal::open(&dir, 4096).unwrap();
+    let recovered = journal.recover_unresolved_intents().unwrap();
+    assert_eq!(recovered.len(), 1);
+    assert_eq!(recovered[0].data["dispatch_seq"], second.seq);
+    emit(&mut journal);
+    drop(journal);
+    let mut config = ServiceConfig::new(dir.join("daemon.sock"));
+    config.journal_dir = Some(dir.clone());
+    let service = DaemonService::start(config).unwrap();
+    assert_eq!(
+        service.is_paused().as_deref(),
+        Some("in_doubt_reconciliation")
+    );
+    service.stop();
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn default_budget_limits_survive_rotation_downtime_and_authorized_rebind() {
+    use skynet_protocol::SessionMode;
+    use skynetd::session::SessionManager;
+    for limit in [
+        "steps",
+        "seconds",
+        "cloud",
+        "rate",
+        "failures",
+        "typing",
+        "typing_lower",
+    ] {
+        let mut sessions =
+            SessionManager::new(SessionMode::Balanced, SessionBudget::default()).unwrap();
+        let started = sessions.start(1, true).unwrap();
+        let session = sessions.active_mut().unwrap();
+        let mut snapshot = session.snapshot();
+        match limit {
+            "steps" => snapshot.steps_used = 39,
+            "seconds" => snapshot.handle.started_at -= 301,
+            "cloud" => {
+                for _ in 0..10 {
+                    session.record_cloud_call().unwrap();
+                }
+                assert!(session.record_cloud_call().is_err());
+                snapshot = session.snapshot();
+            }
+            "rate" => {
+                for _ in 0..10 {
+                    session.record_step().unwrap();
+                }
+                assert!(session.record_step().is_err());
+                snapshot = session.snapshot();
+            }
+            "failures" => {
+                for _ in 0..3 {
+                    session.record_outcome(false);
+                }
+                snapshot = session.snapshot();
+            }
+            "typing" => snapshot.handle.budget.max_typed_chars_per_action = 9999,
+            "typing_lower" => snapshot.handle.budget.max_typed_chars_per_action = 3999,
+            _ => unreachable!(),
+        }
+        let target = entity_target();
+        let (capture, _) = FakeCapture::new(target.clone());
+        let (executor, _) = FakeExecutor::new();
+        let (mut config, dir) = base_config(limit, executor.clone(), capture, target);
+        let id = &started.handle.id;
+        let mut journal = DaemonJournal::open(config.journal_dir.as_ref().unwrap(), 4096).unwrap();
+        journal
+            .append("session.snapshot", Some(id), json!(snapshot))
+            .unwrap();
+        for _ in 0..60 {
+            journal
+                .append("error", None, json!({"code":"fixture"}))
+                .unwrap();
+        }
+        drop(journal);
+        let socket = config.socket_path.clone();
+        config.journal_max_bytes = 4096;
+        let service = DaemonService::start(config).unwrap();
+        let serving = service.clone();
+        let worker = thread::spawn(move || serving.serve());
+        let mut client = LifeClient::connect(&socket).unwrap();
+        service.handle().authorize_session_start();
+        assert_eq!(
+            client
+                .request("session.start", None, json!({}))
+                .error
+                .unwrap()
+                .code,
+            ErrorCode::SessionExists
+        );
+        service.handle().authorize_session_rebind(id);
+        assert!(
+            client
+                .request(
+                    "session.rebind",
+                    Some(id),
+                    json!({"recovery_token":started.recovery_token})
+                )
+                .ok
+        );
+        assert!(service.resume_after_user_review());
+        if limit == "steps" {
+            let last = client.request("action.propose", Some(id), json!({"action":wait_action(0)}));
+            assert!(last.ok, "step 40: {:?}", last.error);
+            assert_eq!(executor.call_count(), 1);
+        }
+        let action = if limit.starts_with("typing") {
+            let status = client
+                .request("session.status", Some(id), json!({}))
+                .result
+                .unwrap();
+            let max = if limit == "typing" { 4000 } else { 3999 };
+            assert_eq!(status["budget"]["max_typed_chars_per_action"], max);
+            type_action(wait_for_observation(&service).seq, &"x".repeat(max + 1))
+        } else {
+            wait_action(0)
+        };
+        let denied = client.request("action.propose", Some(id), json!({"action":action}));
+        let error = denied.error.unwrap();
+        if limit == "typing" {
+            // The wire format enforces the absolute ceiling before session accounting.
+            assert_eq!(error.code, ErrorCode::OutOfRange);
+            assert!(error.message.contains("4000"), "{}", error.message);
+        } else {
+            assert_eq!(error.code, ErrorCode::BudgetExhausted, "{limit}");
+        }
+        assert_eq!(
+            executor.call_count(),
+            usize::from(limit == "steps"),
+            "{limit}"
+        );
+        assert!(!service.handle().injection_suspended());
+        stop_service(&service, worker);
+        let _ = fs::remove_dir_all(dir);
+    }
+}
+
+#[test]
+fn unauthorized_traffic_cannot_keep_an_idle_lease_alive() {
+    let target = entity_target();
+    let (capture, _) = FakeCapture::new(target.clone());
+    let (executor, _) = FakeExecutor::new();
+    let (mut config, dir) = base_config("idle-lease", executor.clone(), capture, target);
+    config.watchdog_timeout = Duration::from_millis(200);
+    let socket = config.socket_path.clone();
+    let service = DaemonService::start(config).unwrap();
+    let serving = service.clone();
+    let worker = thread::spawn(move || serving.serve());
+    let mut client = LifeClient::connect(&socket).unwrap();
+    let id = start_session(&mut client, &service.handle());
+    let mut other = LifeClient::connect(&socket).unwrap();
+    for _ in 0..12 {
+        assert!(!other.request("session.status", Some(&id), json!({})).ok);
+        thread::sleep(Duration::from_millis(25));
+    }
+    assert_eq!(
+        service.is_paused().as_deref(),
+        Some("watchdog_heartbeat_timeout")
+    );
+    assert!(
+        !client
+            .request(
+                "action.propose",
+                Some(&id),
+                json!({"action":wait_action(0)})
+            )
+            .ok
+    );
+    assert_eq!(executor.call_count(), 0);
+    stop_service(&service, worker);
+    let _ = fs::remove_dir_all(dir);
 }

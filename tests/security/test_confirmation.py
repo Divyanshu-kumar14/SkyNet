@@ -74,6 +74,22 @@ def test_raw_click_cannot_claim_send_label_and_still_confirms_in_all_modes() -> 
         assert decision.reason == ConfirmReason.UNKNOWN_RAW_INPUT.value
 
 
+@pytest.mark.parametrize(
+    ("action", "fields"),
+    [
+        ("move", {"x": 0.2, "y": 0.3}),
+        ("click", {"x": 0.2, "y": 0.3, "button": "left", "count": 1}),
+        ("scroll", {"x": 0.2, "y": 0.3, "dx": 0, "dy": 1}),
+        ("type", {"text": "ordinary text"}),
+        ("key", {"keys": ["ENTER"]}),
+        ("drag", {"from": {"x": 0.1, "y": 0.2}, "to": {"x": 0.5, "y": 0.6}, "duration_ms": 50}),
+    ],
+)
+def test_permissive_mode_never_auto_allows_raw_effects(action: str, fields: dict[str, Any]) -> None:
+    decision = PolicyEngine().evaluate_proposal(_proposal(action, **fields), _context("permissive"))
+    assert decision.kind in {DecisionKind.CONFIRM, DecisionKind.DENY}
+
+
 def test_stale_target_fails_closed_before_confirmation() -> None:
     engine = PolicyEngine()
     click = _proposal("click", x=0.5, y=0.5, button="left", count=1, effect="unknown")

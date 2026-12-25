@@ -124,6 +124,7 @@ pub struct FrameRegistry {
     slots: Vec<Slot>,
     next_seq: u64,
     next_lease: u64,
+    limit: u64,
 }
 
 impl Default for FrameRegistry {
@@ -147,6 +148,17 @@ impl FrameRegistry {
             slots: Vec::new(),
             next_seq: 1,
             next_lease: 1,
+            limit: u64::MAX,
+        }
+    }
+
+    pub(crate) fn for_epoch(epoch: u32) -> Self {
+        let base = u64::from(epoch) << 32;
+        Self {
+            next_seq: base + 1,
+            next_lease: base + 1,
+            limit: base | u64::from(u32::MAX),
+            ..Self::new()
         }
     }
 
@@ -336,8 +348,11 @@ impl FrameRegistry {
 
         let seq = self.next_seq;
         let lease = LeaseId(self.next_lease);
-        self.next_seq = self.next_seq.saturating_add(1);
-        self.next_lease = self.next_lease.saturating_add(1);
+        if seq >= self.limit || self.next_lease >= self.limit {
+            return Err(FrameError::InvalidFrame("frame identifiers exhausted"));
+        }
+        self.next_seq += 1;
+        self.next_lease += 1;
 
         let slot = Slot {
             fd: Some(fd),
@@ -392,7 +407,11 @@ impl FrameRegistry {
 
     /// Sequence number of the most recently published frame, or 0 if none.
     pub fn latest_seq(&self) -> u64 {
-        self.next_seq.saturating_sub(1)
+        if self.slots.is_empty() {
+            0
+        } else {
+            self.next_seq - 1
+        }
     }
 
     /// Number of still-open sealed slot descriptors. Used by disconnect and
@@ -658,6 +677,20 @@ mod tests {
                     .unwrap_or(false)
             })
             .count()
+    }
+
+    #[test]
+    fn exhausted_identifiers_cannot_reuse_a_live_lease() {
+        let mut registry = FrameRegistry::new();
+        registry.next_seq = u64::MAX - 1;
+        registry.next_lease = u64::MAX - 1;
+        let live = registry.publish(frame()).unwrap();
+        assert!(matches!(
+            registry.publish(frame()),
+            Err(FrameError::InvalidFrame(_))
+        ));
+        assert_eq!(registry.live_descriptor_count(), 1);
+        registry.release(live.seq(), live.lease()).unwrap();
     }
 
     #[test]

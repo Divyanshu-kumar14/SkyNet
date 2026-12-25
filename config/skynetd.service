@@ -30,6 +30,8 @@ PrivateDevices=yes
 # Filesystem sockets still reach Wayland and both buses. AF_UNIX alone
 # does not remove routes. Require a separate network namespace as well.
 PrivateNetwork=yes
+UnsetEnvironment=HTTP_PROXY HTTPS_PROXY ALL_PROXY http_proxy https_proxy all_proxy
+Environment=SKYNET_NETWORK_POLICY=local_only
 Environment=SKYNET_REQUIRE_PRIVATE_NETWORK=1
 IPAddressDeny=any
 ProtectKernelTunables=yes

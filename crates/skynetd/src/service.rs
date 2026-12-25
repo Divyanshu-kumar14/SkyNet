@@ -25,14 +25,12 @@ use crate::coordinates::{CurrentTarget, LayoutBounds};
 use crate::frames::{BgraFrame, Frame};
 use crate::input::{CancellationToken, InputBackend, InputError, InputReceipt, NativeAction};
 use crate::journal::{
-    DEFAULT_MAX_JOURNAL_BYTES, DaemonJournal, JournalError, JournalRecord, resolve_journal_dir,
-    sanitize_message,
+    DEFAULT_MAX_JOURNAL_BYTES, DaemonJournal, JournalError, resolve_journal_dir, sanitize_message,
 };
 use crate::server::{
     ActionExecutor, DaemonHandle, DaemonServer, ExecutionOutcome, ServerConfig, ServerError,
     target_identity,
 };
-use crate::session::SessionSnapshot;
 use crate::session_guard::{GuardBlock, SessionGuard};
 use crate::stop::{StopSource, StopSubscription};
 use crate::watchdog::{DEFAULT_WATCHDOG_TIMEOUT, Watchdog};
@@ -83,11 +81,10 @@ pub fn handle_logind_event(
             guard.prepare_sleep(false);
             None
         }
-        LogindEvent::SessionActive(false) => {
-            guard.set_active_vt(None);
-            Some(("vt_changed", "session_inactive".to_owned()))
+        LogindEvent::SessionActive(active) => {
+            guard.set_session_active(active);
+            (!active).then(|| ("vt_changed", "session_inactive".to_owned()))
         }
-        LogindEvent::SessionActive(true) => None,
         LogindEvent::ActiveVt(vt) => {
             guard.set_active_vt(vt);
             match guard.assert_actionable() {
@@ -796,7 +793,6 @@ impl ServiceInner {
             return;
         }
         self.handle.record_stop_with_detail(source, detail);
-        self.handle.clear_stale_target();
         *self
             .latest_observation
             .lock()
@@ -827,12 +823,6 @@ impl ServiceInner {
                 return false;
             }
             self.watchdog.heartbeat();
-            let session_id = self.handle.active_session_id();
-            let _ = self.handle.append_service_journal(
-                "resumed",
-                session_id.as_deref(),
-                json!({"source": "explicit_user_action"}),
-            );
         }
         resumed
     }
@@ -865,29 +855,6 @@ pub struct DaemonService {
     inner: Arc<ServiceInner>,
 }
 
-fn restore_session_snapshot(records: &[JournalRecord]) -> Option<SessionSnapshot> {
-    let mut active: Option<SessionSnapshot> = None;
-    for record in records {
-        match record.kind.as_str() {
-            "session.snapshot" => {
-                if let Ok(snapshot) = serde_json::from_value::<SessionSnapshot>(record.data.clone())
-                {
-                    active = Some(snapshot);
-                }
-            }
-            "session.ended" => {
-                if let (Some(current), Some(ended)) = (&active, record.session_id.as_deref())
-                    && current.handle.id == ended
-                {
-                    active = None;
-                }
-            }
-            _ => {}
-        }
-    }
-    active
-}
-
 impl DaemonService {
     /// Bind the daemon socket, open the durable journal, reconcile any
     /// pre-dispatch records from previous boots, and prepare the executor.
@@ -918,11 +885,10 @@ impl DaemonService {
             &journal_dir,
             journal_max_bytes,
         )?));
-        let (boot_epoch, restored_session, recovered_count) = {
+        let (boot_epoch, frame_epoch, restored_session, recovered_count) = {
             let mut guard = journal
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            let restored = restore_session_snapshot(guard.records());
             let epoch = guard.boot_epoch().to_owned();
             guard.append(
                 "daemon.started",
@@ -942,7 +908,8 @@ impl DaemonService {
                     json!({"in_doubt_count": recovered_count}),
                 )?;
             }
-            (epoch, restored, recovered_count)
+            let live = guard.recovery_state()?;
+            (epoch, live.frame_epoch, live.session, live.doubts.len())
         };
         let cancel = CancellationToken::new();
         let watchdog = Arc::new(Watchdog::new(watchdog_timeout));
@@ -972,7 +939,11 @@ impl DaemonService {
         server.journal = Some(journal);
         server.watchdog = Some(watchdog.clone());
         server.executor = executor;
-        let server = Arc::new(DaemonServer::bind(&socket_path, server)?);
+        let server = Arc::new(DaemonServer::bind_with_epoch(
+            &socket_path,
+            server,
+            frame_epoch,
+        )?);
         let handle = server.handle();
         if let Some(ref target) = capture_target {
             handle.set_expected_target(Some(target_identity(target)));
@@ -1028,22 +999,40 @@ impl DaemonService {
     }
 
     pub fn latest_observation(&self) -> Option<Observation> {
-        self.inner
+        let observation = self
+            .inner
             .latest_observation
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .clone()
+            .clone()?;
+        // The server invalidates its generation synchronously on disconnect;
+        // the capture worker may still be returning from the old request.
+        (self.inner.handle.current_observation_seq() == Some(observation.seq))
+            .then_some(observation)
     }
 
     pub fn set_capture_target(&self, target: Option<Target>) {
-        self.inner
-            .handle
-            .set_expected_target(target.as_ref().map(target_identity));
-        *self
+        let mut current = self
             .inner
             .capture_target
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = target;
+            .unwrap_or_else(|p| p.into_inner());
+        if *current != target {
+            self.inner
+                .handle
+                .set_expected_target(target.as_ref().map(target_identity));
+            *current = target;
+            *self
+                .inner
+                .latest_observation
+                .lock()
+                .unwrap_or_else(|p| p.into_inner()) = None;
+            self.inner
+                .recent_observations
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .clear();
+        }
     }
 
     pub fn is_paused(&self) -> Option<String> {
@@ -1082,16 +1071,10 @@ impl DaemonService {
     /// Apply a `org.freedesktop.login1` event fail-closed to the daemon guard
     /// and pause state. Never auto-resumes on unlock, wake, or VT return.
     pub fn apply_logind_event(&self, event: LogindEvent) {
-        let pause = match event {
-            LogindEvent::SessionActive(true) => {
-                self.inner.handle.restore_expected_vt_active();
-                None
-            }
-            other => self
-                .inner
-                .handle
-                .with_guard_mut(|guard| handle_logind_event(guard, other)),
-        };
+        let pause = self
+            .inner
+            .handle
+            .with_guard_mut(|guard| handle_logind_event(guard, event));
         if let Some((reason, detail)) = pause {
             self.inner
                 .trigger_pause(reason, StopSource::Lock, Some(&detail));
@@ -1216,7 +1199,7 @@ impl DaemonService {
         let _ = self.inner.handle.append_service_journal(
             "daemon.stopping",
             session_id.as_deref(),
-            json!({"reason": detail}),
+            json!({"reason": sanitize_message(detail)}),
         );
         self.inner.handle.shutdown_all_connections();
         let _ = fs::remove_file(&self.inner.socket_path);
@@ -1329,15 +1312,12 @@ fn watchdog_loop(inner: Arc<ServiceInner>) {
             inner.watchdog.heartbeat();
             continue;
         }
-        if inner.watchdog.expired() {
-            inner.watchdog.heartbeat();
-            if inner.handle.is_paused().is_none() {
-                inner.trigger_pause(
-                    "watchdog_heartbeat_timeout",
-                    StopSource::Watchdog,
-                    Some("heartbeat_timeout"),
-                );
-            }
+        if inner.watchdog.expired() && inner.handle.is_paused().is_none() {
+            inner.trigger_pause(
+                "watchdog_heartbeat_timeout",
+                StopSource::Watchdog,
+                Some("heartbeat_timeout"),
+            );
         }
     }
 }
@@ -1364,8 +1344,12 @@ fn stop_subscription_loop(inner: Arc<ServiceInner>, socket_path: PathBuf) {
 
 fn capture_loop(inner: Arc<ServiceInner>, mut backend: Box<dyn ServiceCapture + Send>) {
     let mut gate = SamplingGate::with_max_fps(inner.capture_max_fps);
+    // The backend and daemon registries allocate independent sequences.
+    // Only wait for damage after a successful publication in this session.
+    let mut previous = None;
     let clear_target = |inner: &ServiceInner| {
-        inner.handle.clear_stale_target();
+        // Clear only the service cache here. The transition already invalidated
+        // the server generation. Repeated invalidation can race a slow resume.
         *inner
             .latest_observation
             .lock()
@@ -1381,6 +1365,7 @@ fn capture_loop(inner: Arc<ServiceInner>, mut backend: Box<dyn ServiceCapture + 
             break;
         }
         if !inner.handle.has_bound_active_session() || inner.handle.is_paused().is_some() {
+            previous = None;
             gate.pause();
             clear_target(&inner);
             if inner.cancel.wait_timeout(SERVICE_POLL_INTERVAL) {
@@ -1402,6 +1387,7 @@ fn capture_loop(inner: Arc<ServiceInner>, mut backend: Box<dyn ServiceCapture + 
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .clone();
         let Some(target) = target else {
+            previous = None;
             gate.pause();
             if inner.cancel.wait_timeout(SERVICE_POLL_INTERVAL) {
                 break;
@@ -1410,12 +1396,12 @@ fn capture_loop(inner: Arc<ServiceInner>, mut backend: Box<dyn ServiceCapture + 
         };
         let now = Instant::now();
         let request = CaptureRequest {
-            target,
+            target: target.clone(),
             fresh_after_seq: None,
             max_width: inner.capture_max_width,
             deadline: Some(now + CAPTURE_REQUEST_DEADLINE),
         };
-        let Some(request) = gate.offer(request, true, now) else {
+        let Some(mut request) = gate.offer(request, true, now) else {
             let delay = gate
                 .time_until_ready(Instant::now())
                 .min(Duration::from_millis(20));
@@ -1431,6 +1417,12 @@ fn capture_loop(inner: Arc<ServiceInner>, mut backend: Box<dyn ServiceCapture + 
         let Some(generation) = inner.handle.capture_generation() else {
             continue;
         };
+        if let Some((epoch, last_target, seq)) = previous.take()
+            && generation == epoch
+            && target == last_target
+        {
+            request.fresh_after_seq = Some(seq);
+        }
         match backend.capture(request) {
             Ok(captured) => {
                 if inner.cancel.is_cancelled() {
@@ -1447,9 +1439,24 @@ fn capture_loop(inner: Arc<ServiceInner>, mut backend: Box<dyn ServiceCapture + 
                     continue;
                 }
                 let CapturedObservation { observation, frame } = captured;
+                let current = inner
+                    .capture_target
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner());
+                let frame_target = match &frame {
+                    CapturedFrameData::Pixels(pixels) => &pixels.target,
+                    CapturedFrameData::Sealed(sealed) => &sealed.target,
+                };
+                if current.as_ref() != Some(&target)
+                    || target_identity(&observation.target) != target_identity(&target)
+                    || target_identity(frame_target) != target_identity(&target)
+                {
+                    continue;
+                }
                 let published = inner.handle.publish_capture(generation, frame);
                 match published {
                     Ok(seq) => {
+                        previous = Some((generation, target, observation.seq));
                         let mut observation = observation;
                         observation.seq = seq;
                         observation.target.observation_seq = seq;
@@ -1474,6 +1481,7 @@ fn capture_loop(inner: Arc<ServiceInner>, mut backend: Box<dyn ServiceCapture + 
                         continue;
                     }
                     Err(error) => {
+                        inner.handle.clear_stale_target();
                         clear_target(&inner);
                         let session_id = inner.handle.active_session_id();
                         let _ = inner.handle.append_service_journal(

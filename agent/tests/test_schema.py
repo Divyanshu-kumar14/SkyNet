@@ -170,6 +170,12 @@ def test_schema_version_must_be_one() -> None:
             ActionProposal.model_validate(click_with(v=version))
 
 
+def test_non_finite_nested_adapter_numbers_are_rejected() -> None:
+    for value in (float("nan"), float("inf"), float("-inf")):
+        with pytest.raises(ValidationError):
+            ActionProposal.model_validate(adapter_send(parameters={"nested": [value]}))
+
+
 def test_schema_document_is_valid_json() -> None:
     assert SCHEMA_PATH.exists(), "proto/v1/action.schema.json is missing"
     schema = json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))

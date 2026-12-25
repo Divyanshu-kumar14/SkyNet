@@ -4,7 +4,7 @@ hl.config({
     disable_hyprland_logo = true,
     disable_splash_rendering = true,
     force_default_wallpaper = 0,
-    name_vk_after_proc = false,
+    name_vk_after_proc = true,
   },
   input = {
     virtualkeyboard = {
@@ -37,8 +37,19 @@ hl.monitor({
 -- SkyNet's virtual keyboard must not trigger compositor keybinds/global
 -- shortcuts (stop or confirmation chords); it still delivers text to apps.
 hl.device({
-  name = "hl-virtual-keyboard",
+  name = "hl-virtual-keyboard-skynet-input",
   keybinds = false,
   release_pressed_on_close = true,
+})
+hl.device({
+  name = "hl-virtual-keyboard-skynetd",
+  keybinds = false,
+  release_pressed_on_close = true,
+})
+-- The independent test driver must exercise the compositor binding.
+hl.device({
+  name = "hl-virtual-keyboard-wtype",
+  keybinds = true,
+  resolve_binds_by_sym = true,
 })
 hl.bind("SUPER + SHIFT + SPACE", hl.dsp.global("skynet:stop"))

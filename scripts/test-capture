@@ -126,6 +126,21 @@ def _hyprctl_json(query: str) -> Any:
     return json.loads(result.stdout)
 
 
+def _setup_monitor() -> None:
+    # A nested WAYLAND output follows the parent window's changing geometry.
+    for operation in (["create", "headless"], ["remove", "WAYLAND-1"]):
+        subprocess.run(["hyprctl", "output", *operation], check=True, timeout=10)
+        if operation[0] == "create":
+            _wait_for(
+                lambda: any(m["name"] == "HEADLESS-1" for m in _hyprctl_json("monitors")),
+                "headless output",
+            )
+    _wait_for(
+        lambda: [m["name"] for m in _hyprctl_json("monitors")] == ["HEADLESS-1"],
+        "single headless output",
+    )
+
+
 def _dispatch(expression: str) -> None:
     result = subprocess.run(
         ["hyprctl", "dispatch", expression],
@@ -220,8 +235,8 @@ def _client_by_address(address: str) -> dict[str, Any] | None:
     return None
 
 
-def _settle_checksum(capture_binary: Path, address: str, *, attempts: int = 12) -> int:
-    """Wait until a static window's export checksum stops changing.
+def _settle_checksum(capture_binary: Path, address: str, *, monitor: bool = False, attempts: int = 12) -> int:
+    """Wait until a static target's checksum stops changing.
 
     A GTK window can finish its first full draw (and late layout passes)
     after its state file reports it as presented; under host load that
@@ -236,7 +251,7 @@ def _settle_checksum(capture_binary: Path, address: str, *, attempts: int = 12) 
             result = subprocess.run(
                 [
                     str(capture_binary),
-                    "--window",
+                    "--monitor" if monitor else "--window",
                     address,
                     "--checksum",
                     "--deadline-ms",
@@ -267,7 +282,7 @@ def _settle_checksum(capture_binary: Path, address: str, *, attempts: int = 12) 
             last = checksum
         time.sleep(0.15)
     raise SystemExit(
-        f"test-capture: window {address} checksum never stabilized (last {last})"
+        f"test-capture: target {address} checksum never stabilized (last {last})"
     )
 
 
@@ -387,6 +402,8 @@ def _check_benchmark_report(
     frames = int(report.get("frames", 0))
     if frames <= 0:
         raise SystemExit(f"test-capture: {label} benchmark captured no frames")
+    if report.get("frame_sizes") != [[1920, 1080]]:
+        raise SystemExit(f"test-capture: {label} expected only 1920x1080 frames: {report}")
     if report.get("nonblank_frames") != frames:
         raise SystemExit(f"test-capture: {label} benchmark had blank frames: {report}")
     if report.get("unique_seqs") != frames:
@@ -428,6 +445,13 @@ def main() -> int:
         raise SystemExit("test-capture: SKYNET_CAPTURE_BENCH_SECONDS must be positive")
     bench_timeout = max(30.0, bench_seconds * 2.0 + 30.0)
 
+    # Keep the focused GTK entry's caret static for monitor checksum comparisons.
+    settings = Path(os.environ["XDG_CONFIG_HOME"]) / "gtk-4.0" / "settings.ini"
+    settings.parent.mkdir(exist_ok=True)
+    settings.write_text("[Settings]\ngtk-cursor-blink=false\n", encoding="utf-8")
+    _setup_monitor()
+    # Startup notification progress bars continuously damage the top of the output.
+    subprocess.run(["hyprctl", "dismissnotify", "-1"], check=True, timeout=10)
     fixtures: list[subprocess.Popen[str]] = []
     images_before = _image_files(base_state.parent)
     try:
@@ -441,6 +465,7 @@ def main() -> int:
             lambda: (_client_by_address(address_a) or {}).get("floating") is True,
             "window A to float",
         )
+        _dispatch("hl.dsp.window.resize({ x = 1536, y = 864, relative = false })")
         time.sleep(0.25)
 
         fixture_b, state_b = _spawn_fixture(fixture_binary, base_state, "b", "basic")
@@ -461,6 +486,8 @@ def main() -> int:
         monitor = enabled_monitors[0]
         monitor_name = str(monitor["name"])
         monitor_physical = (int(monitor["width"]), int(monitor["height"]))
+        if monitor_physical != (1920, 1080) or monitor["scale"] != 1.25:
+            raise SystemExit(f"test-capture: expected 1920x1080 @1.25: {monitor}")
         monitor_logical = (
             float(monitor["x"]),
             float(monitor["y"]),
@@ -545,10 +572,13 @@ def main() -> int:
             )
         if fresh_window.get("unchanged_checksum") is not True:
             raise SystemExit(f"test-capture: window changed during unchanged check: {fresh_window}")
+        _settle_checksum(capture_binary, monitor_name, monitor=True, attempts=40)
         fresh_monitor = _capture(
             capture_binary,
             ["--monitor", monitor_name, "--fresh-check", "--deadline-ms", "300"],
         )
+        if fresh_monitor.get("unchanged_checksum") is not True:
+            raise SystemExit(f"test-capture: monitor changed during fresh check: {fresh_monitor}")
         if fresh_monitor.get("deadline_met") is not True:
             raise SystemExit(f"test-capture: monitor fresh check missed deadline: {fresh_monitor}")
         if fresh_monitor.get("seq_advanced") is not True:
@@ -651,8 +681,12 @@ def main() -> int:
             lambda: (_client_by_address(address_c) or {}).get("floating") is True,
             "window C to float",
         )
+        _dispatch("hl.dsp.window.resize({ x = 1536, y = 864, relative = false })")
         time.sleep(0.35)
         _settle_checksum(capture_binary, address_c)
+        sample = _capture(capture_binary, ["--window", address_c, "--deadline-ms", "1000"])
+        if sample["pixel_geometry"] != {"width": 1920, "height": 1080}:
+            raise SystemExit(f"test-capture: wrong window size: {sample['pixel_geometry']}")
         window_bench = _capture(
             capture_binary,
             [
@@ -664,12 +698,6 @@ def main() -> int:
                 "12",
             ],
             timeout=bench_timeout,
-        )
-        _check_benchmark_report(
-            window_bench,
-            label="window",
-            expected_seconds=bench_seconds,
-            strict_perf=strict_perf,
         )
         monitor_bench = _capture(
             capture_binary,
@@ -683,17 +711,28 @@ def main() -> int:
             ],
             timeout=bench_timeout,
         )
+        images_after = _image_files(base_state.parent)
+        new_images = sorted(images_after - images_before)
+        if new_images:
+            raise SystemExit(f"test-capture: routine image files were created: {new_images}")
+
+        print("test-capture: samples " + json.dumps({
+            "window": window_bench, "monitor": monitor_bench, "strict": strict_perf,
+            "fresh_ms": [fresh_window["elapsed_ms"], fresh_monitor["elapsed_ms"]],
+            "new_images": len(new_images),
+        }), flush=True)
+        _check_benchmark_report(
+            window_bench,
+            label="window",
+            expected_seconds=bench_seconds,
+            strict_perf=strict_perf,
+        )
         _check_benchmark_report(
             monitor_bench,
             label="monitor",
             expected_seconds=bench_seconds,
             strict_perf=strict_perf,
         )
-
-        images_after = _image_files(base_state.parent)
-        new_images = sorted(images_after - images_before)
-        if new_images:
-            raise SystemExit(f"test-capture: routine image files were created: {new_images}")
 
         perf_miss = (
             float(window_bench["p95_ms"]) >= PERF_TARGET_MS
@@ -715,7 +754,7 @@ def main() -> int:
             "binary": str(capture_binary),
             "profile": "release" if release_binary else "debug",
             "window": {
-                "pixel_geometry": window_size,
+                "pixel_geometry": window_bench["frame_sizes"][0],
                 "p95_ms": window_bench["p95_ms"],
                 "p99_ms": window_bench["p99_ms"],
                 "p50_ms": window_bench["p50_ms"],

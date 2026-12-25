@@ -15,8 +15,7 @@ use crate::input::CancellationToken;
 
 const MAX_CAPTURED_BYTES: u64 = 64 * 1024;
 const POLL_SLICE: Duration = Duration::from_millis(5);
-const SAFE_ENV_KEYS: [&str; 15] = [
-    "PATH",
+const SAFE_ENV_KEYS: [&str; 14] = [
     "HOME",
     "XDG_RUNTIME_DIR",
     "XDG_CONFIG_HOME",
@@ -80,9 +79,7 @@ pub fn build_sanitized_command(executable: &Path, argv: &[String]) -> Command {
             cmd.env(key, val);
         }
     }
-    if std::env::var_os("PATH").is_none() {
-        cmd.env("PATH", "/usr/bin:/bin");
-    }
+    cmd.env("PATH", "/usr/bin:/bin");
     cmd
 }
 
@@ -142,7 +139,12 @@ pub fn run_program(
             "executable must be an absolute path",
         ));
     }
-    if !allowed_executables.contains(executable) {
+    // A bare executable allowlist grants only the empty argument vector.
+    if !argv.is_empty()
+        || skynet_protocol::policy::is_dangerous_program(executable, argv)
+        || executable == "/usr/bin/grim"
+        || !allowed_executables.contains(executable)
+    {
         return Err(ProgramError::new(
             ErrorCode::PolicyDenied,
             format!("executable {executable:?} is not allowlisted"),
@@ -158,6 +160,65 @@ pub(crate) fn execute_sanitized_blocking(
     timeout: Duration,
     cancel: &CancellationToken,
 ) -> Result<ProgramOutput, ProgramError> {
+    execute_with_stdout(exe_path, argv, timeout, cancel, Stdio::piped())
+}
+
+fn check_cancel(cancel: &CancellationToken) -> Result<(), ProgramError> {
+    if cancel.is_cancelled() {
+        return Err(ProgramError::new(
+            ErrorCode::InjectionSuspended,
+            "cancelled before side effect",
+        ));
+    }
+    Ok(())
+}
+
+/// Do not let grim open a model-supplied path or overwrite an existing file.
+/// Its fixed stdout mode writes to a new file opened exclusively by the daemon.
+pub(super) fn screenshot(
+    argv: &[String],
+    timeout: Duration,
+    cancel: &CancellationToken,
+) -> Result<ProgramOutput, ProgramError> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let [flag, output, path] = argv else {
+        return Err(ProgramError::new(
+            ErrorCode::PolicyDenied,
+            "invalid screenshot template",
+        ));
+    };
+    let parent = Path::new(path).parent().ok_or_else(|| {
+        ProgramError::new(ErrorCode::PolicyDenied, "missing screenshot directory")
+    })?;
+    if !parent.canonicalize().is_ok_and(|dir| dir == parent) {
+        return Err(ProgramError::new(
+            ErrorCode::PolicyDenied,
+            "unsafe screenshot directory",
+        ));
+    }
+    check_cancel(cancel)?;
+    let file = std::fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .mode(0o600)
+        .open(path)
+        .map_err(|_| ProgramError::new(ErrorCode::PolicyDenied, "cannot create screenshot"))?;
+    execute_with_stdout(
+        Path::new("/usr/bin/grim"),
+        &[flag.clone(), output.clone(), "-".into()],
+        timeout,
+        cancel,
+        file.into(),
+    )
+}
+
+fn execute_with_stdout(
+    exe_path: &Path,
+    argv: &[String],
+    timeout: Duration,
+    cancel: &CancellationToken,
+    stdout: Stdio,
+) -> Result<ProgramOutput, ProgramError> {
     if cancel.is_cancelled() {
         return Err(ProgramError::new(
             ErrorCode::InjectionSuspended,
@@ -169,11 +230,12 @@ pub(crate) fn execute_sanitized_blocking(
     })?;
     let mut cmd = build_sanitized_command(exe_path, argv);
     cmd.stdin(Stdio::null());
-    cmd.stdout(Stdio::piped());
+    cmd.stdout(stdout);
     cmd.stderr(Stdio::piped());
     // Own process group so cancellation kills the full process subtree and
     // closes inherited pipes immediately.
     cmd.process_group(0);
+    check_cancel(cancel)?;
     let mut child = cmd.spawn().map_err(|error| {
         ProgramError::new(
             ErrorCode::Internal,
@@ -252,10 +314,12 @@ pub(crate) fn spawn_detached(
             "cancelled before launch",
         ));
     }
-    if !exe_path.is_absolute() {
+    if !exe_path.is_absolute()
+        || skynet_protocol::policy::is_dangerous_program(&exe_path.to_string_lossy(), argv)
+    {
         return Err(ProgramError::new(
             ErrorCode::PolicyDenied,
-            "launch executable must be an absolute path",
+            "launch executable is forbidden or not absolute",
         ));
     }
     validate_no_nul(&exe_path.to_string_lossy(), "executable")?;
@@ -269,11 +333,16 @@ pub(crate) fn spawn_detached(
     // Isolate launched GUI app into its own process group so daemon stop does
     // not terminate user applications implicitly.
     cmd.process_group(0);
-    let child = cmd.spawn().map_err(|error| {
+    check_cancel(cancel)?;
+    let mut child = cmd.spawn().map_err(|error| {
         ProgramError::new(
             ErrorCode::Internal,
             format!("failed to launch {}: {error}", exe_path.display()),
         )
     })?;
-    Ok(child.id())
+    let pid = child.id();
+    thread::spawn(move || {
+        let _ = child.wait();
+    });
+    Ok(pid)
 }

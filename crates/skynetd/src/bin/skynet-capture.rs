@@ -327,6 +327,7 @@ fn run_sample(options: &Options) -> Result<Value, CaptureError> {
     let mut latencies = Vec::new();
     let mut frames = 0_u64;
     let mut nonblank_frames = 0_u64;
+    let mut frame_sizes = std::collections::BTreeSet::new();
     let mut deadline_misses = 0_u64;
     let mut errors = 0_u64;
     let mut error_codes = HashSet::new();
@@ -372,6 +373,7 @@ fn run_sample(options: &Options) -> Result<Value, CaptureError> {
                     deadline_misses += 1;
                 }
                 if let Some(lease) = backend.take_frame(observation.seq) {
+                    frame_sizes.insert((lease.frame().width, lease.frame().height));
                     match inspect_frame(&lease, false) {
                         Ok(stats) if stats.nonblank => nonblank_frames += 1,
                         Ok(_) => {
@@ -430,6 +432,7 @@ fn run_sample(options: &Options) -> Result<Value, CaptureError> {
         "frames": frames,
         "unique_seqs": frames,
         "nonblank_frames": nonblank_frames,
+        "frame_sizes": frame_sizes,
         "errors": errors,
         "error_codes": error_codes,
         "error_samples": error_samples,

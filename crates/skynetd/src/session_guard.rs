@@ -29,6 +29,7 @@ pub enum GuardBlock {
 pub struct SessionGuard {
     expected_vt: Option<u32>,
     active_vt: Option<u32>,
+    session_active: bool,
     expected_session_id: Option<String>,
     active_session_id: Option<String>,
     expected_target: Option<String>,
@@ -50,6 +51,7 @@ impl SessionGuard {
         Self {
             expected_vt,
             active_vt: expected_vt,
+            session_active: true,
             expected_session_id: expected_session_id.clone(),
             active_session_id: expected_session_id,
             expected_target: expected_target.clone(),
@@ -121,6 +123,27 @@ impl SessionGuard {
         self.paused_reason = Some("system_suspended".to_owned());
     }
 
+    // Session.Active and VTNr arrive separately. Neither can prove the other.
+    pub(crate) fn set_session_active(&mut self, active: bool) {
+        self.session_active = active;
+        if !active {
+            self.paused_reason = Some("session_inactive".into());
+        }
+    }
+
+    fn check_vt(&self) -> Result<(), GuardBlock> {
+        let actual = self.active_vt.filter(|_| self.session_active);
+        if let Some(expected) = self.expected_vt
+            && actual != Some(expected)
+        {
+            return Err(GuardBlock::VtMismatch { expected, actual });
+        }
+        if !self.session_active {
+            return Err(GuardBlock::Paused("session_inactive".into()));
+        }
+        Ok(())
+    }
+
     pub fn set_active_vt(&mut self, vt: Option<u32>) {
         self.active_vt = vt;
         if self.expected_vt.is_some() && self.expected_vt != self.active_vt {
@@ -149,14 +172,7 @@ impl SessionGuard {
         if self.preparing_sleep {
             return Err(GuardBlock::Suspended);
         }
-        if let Some(expected) = self.expected_vt
-            && self.active_vt != Some(expected)
-        {
-            return Err(GuardBlock::VtMismatch {
-                expected,
-                actual: self.active_vt,
-            });
-        }
+        self.check_vt()?;
         if let Some(expected) = &self.expected_session_id
             && self.active_session_id.as_ref() != Some(expected)
         {
@@ -191,14 +207,7 @@ impl SessionGuard {
         if self.preparing_sleep {
             return Err(GuardBlock::Suspended);
         }
-        if let Some(expected) = self.expected_vt
-            && self.active_vt != Some(expected)
-        {
-            return Err(GuardBlock::VtMismatch {
-                expected,
-                actual: self.active_vt,
-            });
-        }
+        self.check_vt()?;
         if let Some(expected) = &self.expected_session_id
             && self.active_session_id.as_ref() != Some(expected)
         {

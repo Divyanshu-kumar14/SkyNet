@@ -2,7 +2,7 @@
 name = "skynet-agent"
 version = "0.1.0"
 description = "SkyNet local-first structured desktop agent"
-requires-python = ">=3.14"
+requires-python = ">=3.14,<3.15"
 dependencies = [
     "faster-whisper>=1.2.1",
     "httpx>=0.29.0",

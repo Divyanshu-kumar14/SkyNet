@@ -412,7 +412,7 @@ def _spawn_fixture(
     if state_file.exists():
         state_file.unlink()
     process = subprocess.Popen(
-        [str(binary), "--scenario", scenario],
+        [str(binary), "--scenario", scenario, "--non-unique"],
         env=_fixture_env(state_dir),
         stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
@@ -537,7 +537,7 @@ def _canvas_clicks(
     input_bin: Path,
     capture_bin: Path,
     base_state: Path,
-) -> tuple[dict[str, Any], list[str]]:
+) -> dict[str, Any]:
     process, _state_dir, state_file = _spawn_fixture(fixture_bin, base_state, "canvas", "canvas")
     image_before = _find_image_files(base_state)
     summary: dict[str, Any] = {}
@@ -666,7 +666,7 @@ def _canvas_clicks(
         drag_latency = cancel_drag.get("cancel_latency_ms")
         if not isinstance(drag_latency, (int, float)):
             fail(f"mid-drag cancellation has no latency: {cancel_drag}")
-        if float(drag_latency) > CANCEL_LIMIT_MS:
+        if float(drag_latency) >= CANCEL_LIMIT_MS:
             fail(f"mid-drag cancellation latency {drag_latency:.3f}ms exceeds {CANCEL_LIMIT_MS}ms")
         time.sleep(0.2)
         before_post_cancel = _read_state(state_file)
@@ -690,6 +690,26 @@ def _canvas_clicks(
                 "mid_drag_cancel_ms": round(float(drag_latency), 3),
             }
         )
+
+        # Neither the old window nor the new focus may receive a stale action.
+        other, _, other_state = _spawn_fixture(fixture_bin, base_state, "focus", "basic")
+        try:
+            focused = _fixture_window(_read_state(other_state)["window_title"])["address"]
+            if focused == address:
+                fail("second fixture did not take focus")
+            fields = _read_state(other_state)["fields"]
+            rejected = _run_input(
+                input_bin, observation, "--action", "type", "--text", "stale", expect_ok=False
+            )
+            if rejected.get("code") != "stale_target" or "focus" not in rejected.get("error", ""):
+                fail(f"unfocused window did not fail the focus check: {rejected}")
+            if _hyprctl_json("activewindow").get("address") != focused:
+                fail("stale typing changed focus")
+            if _read_state(other_state)["fields"] != fields:
+                fail("stale typing reached the newly focused fixture")
+            summary["unfocused_window_rejected"] = True
+        finally:
+            _stop_process(other)
 
         # Stale window observation after the fixture closes must reject before
         # moving the pointer.
@@ -720,9 +740,7 @@ def _canvas_clicks(
     new_images = sorted(set(image_after) - set(image_before))
     if new_images:
         fail(f"input run created routine image files: {new_images}")
-    return summary, [
-        "overlay-underlay click exclusion is not claimed until the Task 6 overlay suite"
-    ]
+    return summary
 
 
 def _typing_checks(
@@ -827,7 +845,7 @@ def _typing_checks(
         typing_latency = cancelled.get("cancel_latency_ms")
         if not isinstance(typing_latency, (int, float)):
             fail(f"typing cancellation has no latency: {cancelled}")
-        if float(typing_latency) > CANCEL_LIMIT_MS:
+        if float(typing_latency) >= CANCEL_LIMIT_MS:
             fail(f"typing cancellation latency {typing_latency:.3f}ms exceeds {CANCEL_LIMIT_MS}ms")
         time.sleep(0.2)
         after_cancel = _read_state(state_file)
@@ -865,7 +883,7 @@ def main() -> int:
     _setup_monitors()
     observations = {name: _capture_monitor(capture_bin, name) for name in MONITOR_SPECS}
     accuracy = _pointer_accuracy(input_bin, capture_bin, observations)
-    canvas, blockers = _canvas_clicks(fixture_bin, input_bin, capture_bin, base_state)
+    canvas = _canvas_clicks(fixture_bin, input_bin, capture_bin, base_state)
     typing = _typing_checks(fixture_bin, input_bin, capture_bin, base_state)
 
     image_files = _find_image_files(Path(os.environ["HOME"]))
@@ -880,7 +898,6 @@ def main() -> int:
         "blockers": [
             "arbitrary Unicode/IME typing is not claimed; "
             "us layout rejects unsupported characters explicitly",
-            *blockers,
         ],
     }
     print(json.dumps(summary, ensure_ascii=False, sort_keys=True))

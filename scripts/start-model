@@ -22,6 +22,7 @@ from skynet_agent.models.base import (  # noqa: E402
     default_models_dir,
     default_socket_path,
     load_model_manifest,
+    resolve_models_lock,
     verify_model_files,
 )
 from skynet_agent.models.runtime import (  # noqa: E402
@@ -110,7 +111,7 @@ def _prepare_socket(socket_path: Path) -> None:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--manifest", default=str(ROOT / "config" / "models.lock"))
+    parser.add_argument("--manifest", type=Path)
     parser.add_argument("--model", default=None)
     parser.add_argument("--models-dir", default=None)
     parser.add_argument("--llama-server", default=None)
@@ -119,8 +120,16 @@ def main() -> int:
     parser.add_argument("--dev-tcp", action="store_true", help="dev only: 127.0.0.1:8081")
     parser.add_argument("--print-command", action="store_true")
     args = parser.parse_args()
+    for key in tuple(os.environ):
+        if key.lower() in {"http_proxy", "https_proxy", "all_proxy"}:
+            del os.environ[key]
     try:
-        manifest_path = Path(args.manifest)
+        if not (args.print_command or network_namespace_isolated()):
+            raise ModelRuntimeError(
+                "refusing to launch outside a loopback-only network namespace",
+                code="isolation_required",
+            )
+        manifest_path = args.manifest or resolve_models_lock()
         model_id = args.model or default_model_id(manifest_path)
         manifest = load_model_manifest(manifest_path, model_id)
         models_dir = Path(args.models_dir) if args.models_dir else default_models_dir()
@@ -152,17 +161,9 @@ def main() -> int:
                 file=sys.stderr,
             )
         else:
-            if not network_namespace_isolated():
-                raise ModelRuntimeError(
-                    "refusing to launch llama-server outside an isolated network namespace; "
-                    "run the pinned config/llama-server.service (PrivateNetwork=yes) or use "
-                    "--dev-tcp only for same-namespace development",
-                    code="isolation_required",
-                )
             gpu = probe_gpu()
             print(
-                f"launching {model_id} on {gpu.name} "
-                f"({gpu.free_mb}/{gpu.total_mb} MiB free)",
+                f"launching {model_id} on {gpu.name} ({gpu.free_mb}/{gpu.total_mb} MiB free)",
                 file=sys.stderr,
             )
             assert socket_path is not None

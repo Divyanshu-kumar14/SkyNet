@@ -343,6 +343,32 @@ def test_jsonl_roundtrip_and_scm_rights_ownership() -> None:
         right.close()
 
 
+def test_descriptors_belong_to_their_line_even_when_both_are_queued() -> None:
+    left, right = socket.socketpair()
+    with left, right:
+        sender, receiver = JsonlConnection(left), JsonlConnection(right)
+        sender.send_frame({"plain": True})
+        sender.send_frame({"frame": True}, [left.fileno()])
+        with receiver.recv_frame() as first:
+            assert first.fds == []
+        with receiver.recv_frame() as second:
+            assert len(second.fds) == 1
+            assert not os.get_inheritable(second.fds[0])
+            assert os.fstat(second.fds[0]) == os.fstat(left.fileno())
+
+
+@pytest.mark.parametrize("raw", [b"1e999", b"[" * 2000 + b"]" * 2000])
+def test_numeric_overflow_and_decoder_recursion_close_descriptors(raw: bytes) -> None:
+    left, right = socket.socketpair()
+    with left, right:
+        baseline = fd_count()
+        send_raw_with_fds(left, raw + b"\n", [left.fileno()])
+        with pytest.raises(ProtocolError) as error:
+            JsonlConnection(right).recv_frame()
+        assert error.value.fatal
+        assert fd_count() == baseline
+
+
 def test_malformed_json_with_fd_closes_receiver_descriptor() -> None:
     left, right = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
     receiver = JsonlConnection(right)

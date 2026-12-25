@@ -169,6 +169,7 @@ unverified.
 The final temporary harness
 `python3 -u target/task16-install-4oUQXB/release2/check_units.py`
 exited 0. This local staging path is specific to this run.
+The temporary staging harness exited 0.
 Earlier staging attempts returned 1 for mount setup, executable lookup,
 namespace visibility from a sibling user namespace, a long Hyprland socket
 path and missing end authorization. The runbook below uses installed paths.
@@ -191,13 +192,9 @@ real lock during dispatch remain unverified.
 
 ### Nested target and disconnect checks
 
-**Reproduction prerequisites.** These results came from a working tree with
-additional Task 16 changes. The test commit excludes the daemon's isolated
-`--disable-logind` option, session event and disconnect handling, and
-`scripts/test-lifecycle` helpers including `wait_fresh_observation`,
-`propose_confirmation` and `wait_confirmation_layer`. A clean checkout of
-that commit cannot reproduce these results. Use the matching daemon and
-lifecycle harness together before running the commands below.
+**Reproduction prerequisites.** Build the daemon and overlay from this checkout
+with `cargo build --workspace --locked`. Use the accompanying
+`scripts/test-lifecycle` helpers with `scripts/test-session-stale-target`.
 
 These checks use the existing lifecycle harness inside disposable Hyprland.
 They run the native daemon with `--disable-logind`, which also disables the
@@ -277,7 +274,7 @@ greeter and hardware-loss checks. The nested tests exercise simulated events.
 Use a snapshot of a clean, adequately provisioned Arch guest with console
 access, two disposable graphical logins, a synthetic counting greeter, working
 suspend/wake, the pinned Hyprland setup, render node and model GPU. Follow
-[testing prerequisites](testing.md) and [installation](install.md). Transfer
+[testing prerequisites](testing.md). Transfer
 only the needed source and locked build inputs with SSH forwarding disabled.
 Never transfer secrets. Run from the guest graphical terminal, outside any
 nested sandbox, with a fixture window focused when starting the daemon.
@@ -291,16 +288,28 @@ cargo build --workspace --locked
 ./scripts/test-session --timeout 120 -- ./scripts/test-session-stale-target --gtk
 ./scripts/test-session --timeout 120 -- ./scripts/test-session-stale-target --disconnect
 ./scripts/test-session --timeout 600 -- ./scripts/test-agent-service
-(cd packaging && makepkg && sudo pacman -U ./skynet-0.1.0-1-x86_64.pkg.tar.zst)
-systemd-analyze verify config/skynetd.service
+./scripts/test-session --timeout 140 -- ./scripts/test-lifecycle --confirmation-only
+./scripts/test-session --timeout 1500 -- ./scripts/test-lifecycle
+# Stop here unless the matching installed artifacts are already present.
+set -eu
+for binary in /usr/bin/skynet /usr/bin/skynetd /usr/bin/skynet-overlay /usr/bin/skynet-probe \
+    /usr/bin/skynet-cloud-broker "$HOME/.local/bin/skynet-model-check" "$HOME/.local/bin/llama-server"; do
+    test -x "$binary"
+done
+cmp config/models.lock /usr/share/skynet/config/models.lock
+cmp scripts/check-model "$HOME/.local/bin/skynet-model-check"
+test "$(command -v skynet)" = /usr/bin/skynet
+test "$(command -v skynetd)" = /usr/bin/skynetd
+systemd-analyze verify config/skynetd.service config/skynet-agent-local.service config/llama-server.service
+systemd-analyze --user verify config/skynet-cloud-broker.service
 systemctl --user import-environment XDG_SESSION_ID WAYLAND_DISPLAY HYPRLAND_INSTANCE_SIGNATURE
 systemctl --user daemon-reload
-# Record initial diagnostics before model setup and service startup.
-skynet doctor --json
-skynet doctor --report
-# Install the pinned llama.cpp runtime per docs/models.md before setup.
-skynet-setup-models --dry-run
-skynet-setup-models --yes
+for unit in skynetd.service skynet-agent-local.service llama-server.service skynet-cloud-broker.service; do
+    fragment=$(systemctl --user show "$unit" -p FragmentPath --value)
+    cmp "config/$unit" "$fragment"
+    test -z "$(systemctl --user show "$unit" -p DropInPaths --value)"
+done
+# Configure the pinned model per docs/models.md. Wait for HTTP readiness before acceptance.
 systemctl --user start llama-server.service skynetd.service skynet-agent-local.service
 systemctl --user is-active skynetd.service skynet-agent-local.service llama-server.service
 skynetd status
@@ -310,9 +319,8 @@ skynet doctor --report
 skynet doctor --services --report
 ```
 
-Require exit 0 for every command. Record the initial unconfigured model
-state and socket warnings. Follow any reported remediation and rerun the
-diagnostic before claiming a clean installation. Strict mode treats
+Require exit 0 for every command. Record any loading or isolation failure.
+Rerun the checks after remediation before claiming a clean installation. Strict mode treats
 warnings as failures and requires an HTTP 200 healthy model on the private
 Unix socket, reachable daemon and agent sockets, an actionable daemon,
 stable running PIDs and distinct loopback-only namespaces. Check that reports
@@ -336,27 +344,31 @@ for unit in skynet-agent-local.service llama-server.service skynetd.service; do
 done
 ```
 
-On the guest start a benign control listener in a separate terminal with
-`python -m http.server 18761 --bind 127.0.0.1 --directory /var/empty`.
-Use an existing empty directory if necessary. Disable proxy variables for these local control checks. Require a successful control
-before and after each negative test. Check for connection refusal in each
-service namespace, rejecting tool errors, invalid PIDs or listener failure.
+In the offline guest, keep a disconnected non-loopback adapter for the
+positive control. Run the transient policy probes and actual namespace
+probes against the same installed units. The latter use `sudo nsenter`
+with a UID and GID drop. They measure routes independently of the unit's
+seccomp filter. They cannot attest the behavior of arbitrary Unix peers.
 
 ```sh
-for unit in skynet-agent-local.service llama-server.service; do
-    pid=$(systemctl --user show "$unit" -p MainPID --value)
-    test "$pid" -gt 0 || exit 1
-    curl --noproxy '*' -fsS --max-time 2 http://127.0.0.1:18761/ >/dev/null || exit 1
-    sudo nsenter -t "$pid" -n curl --noproxy '*' -fsS --max-time 2 http://127.0.0.1:18761/ >/dev/null
-    test "$?" -eq 7 || exit 1
-    curl --noproxy '*' -fsS --max-time 2 http://127.0.0.1:18761/ >/dev/null || exit 1
-    test "$pid" = "$(systemctl --user show "$unit" -p MainPID --value)" || exit 1
+for unit in skynetd.service skynet-agent-local.service llama-server.service; do
+    ./scripts/test-agent-unit-network --installed --unit "config/$unit" || exit 1
 done
+skynetd authorize-start
+skynet do "Inspect the fixture window" --json
+skynet status --json | jq -e '.ok and .result.running and .result.healthy and
+    .result.active_connections >= 1 and .result.sealed_frames_received > 0'
+skynetd status | jq -e '.ok and .running and .healthy and .active_connections >= 1'
+skynet doctor --services --report
 ```
 
-This tests network namespace reachability. The probe does not inherit service
-seccomp or prove application behavior. Keep the actual agent and model active
-and verify local socket work throughout. Record each PID and exit code.
+Use a fresh agent with zero initial frames and a focused synthetic target.
+Require an increased frame count, the expected fixture outcome and stable
+PIDs across the exercise. Confirm access to the graphical session and user
+bus using the installed structured route in the guest. Repeat the directory
+checks with a separate guest login configured with an absolute nondefault
+`XDG_STATE_HOME` before its user manager starts. For the opt-in test follow
+the [broker procedure](threat-test-matrix.md#installed-broker-probe).
 
 ### Live crash and lock checks
 

@@ -23,7 +23,7 @@ from pathlib import Path
 from typing import Any
 
 from skynet_agent.action import ActionProposal
-from skynet_agent.audit import AgentAudit
+from skynet_agent.audit import AgentAudit, AuditError
 from skynet_agent.models.base import (
     MAX_IMAGE_BYTES,
     ModelCancelledError,
@@ -555,20 +555,59 @@ class AgentService:
             session = self._session
             session_id = self._session_id
             stopped = self._stopped_flag.is_set()
+            running = self._listener is not None and not self._shutdown_event.is_set()
+            connections = sum(worker.is_alive() for worker in self._workers)
+            daemon = self._daemon
         default_state = "paused" if stopped else "idle"
+        state = session.state if session is not None else default_state
+        blocked = self._audit.is_blocked
         return {
             "id": req_id,
             "ok": True,
             "result": {
-                "state": session.state if session is not None else default_state,
+                "state": "paused" if blocked and state != "stopped" else state,
+                "running": running,
+                "healthy": running
+                and not blocked
+                and not stopped
+                and state not in {"paused", "stopped"},
+                "active_connections": connections,
+                "sealed_frames_received": (
+                    daemon.sealed_frames_received if isinstance(daemon, SocketDaemonPeer) else 0
+                ),
+                "journal_dir": str(self._audit.journal_dir),
+                "state_dir": str(self._audit.path.parent),
+                "in_doubt": blocked,
                 "stopped": stopped,
                 "session_id": session_id,
                 "model_calls": session.model_calls if session is not None else 0,
             },
         }
 
+    def _audit_gate(self, req_id: str) -> dict[str, Any] | None:
+        # Called under _do_lock, never while a proposal awaits its reply.
+        try:
+            if not self._audit.replay().blocked:
+                return None
+        except AuditError, OSError:
+            return {
+                "id": req_id,
+                "ok": False,
+                "error": {"code": "audit_error", "message": "cannot verify the audit journal"},
+            }
+        return {
+            "id": req_id,
+            "ok": False,
+            "error": {
+                "code": "in_doubt",
+                "message": "unknown outcome requires explicit audit review",
+            },
+        }
+
     def _handle_resume(self, req_id: str) -> dict[str, Any]:
         with self._do_lock:
+            if error := self._audit_gate(req_id):
+                return error
             with self._control_lock:
                 session = self._session
                 if session is not None and session.state == "stopped":
@@ -831,6 +870,8 @@ class AgentService:
                         )
                     ),
                 }
+            if error := self._audit_gate(req_id):
+                return error
             try:
                 session = self._ensure_session_locked()
             except Exception as exc:

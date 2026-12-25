@@ -160,6 +160,46 @@ fn sealing_fails_closed_on_a_memfd_that_cannot_accept_seals() {
 }
 
 #[test]
+fn adoption_rejects_each_missing_seal_and_wrong_lengths_before_publication() {
+    let mut registry = FrameRegistry::new();
+    let adopt = |registry: &mut FrameRegistry, seals, length| {
+        let fd = memfd_create(
+            "adopt-frame",
+            MemfdFlags::ALLOW_SEALING | MemfdFlags::CLOEXEC,
+        )
+        .unwrap();
+        ftruncate(&fd, length).unwrap();
+        fcntl_add_seals(&fd, seals).unwrap();
+        registry.adopt_sealed_fd(fd, target(), WIDTH, HEIGHT, STRIDE, TIMESTAMP)
+    };
+    for missing in [
+        SealFlags::SEAL,
+        SealFlags::WRITE,
+        SealFlags::GROW,
+        SealFlags::SHRINK,
+    ] {
+        assert!(matches!(
+            adopt(&mut registry, MANDATORY_SEALS - missing, LEN as u64),
+            Err(FrameError::MissingSeals(_))
+        ));
+    }
+    for length in [LEN - 1, LEN + 1] {
+        assert!(matches!(
+            adopt(&mut registry, MANDATORY_SEALS, length as u64),
+            Err(FrameError::MappingMismatch)
+        ));
+    }
+    assert_eq!(registry.live_descriptor_count(), 0);
+    assert_eq!(registry.slot_count(), 0);
+    assert_eq!(
+        adopt(&mut registry, MANDATORY_SEALS, LEN as u64)
+            .unwrap()
+            .seq(),
+        1
+    );
+}
+
+#[test]
 fn duplicate_or_foreign_lease_release_is_rejected() {
     let mut registry = FrameRegistry::new();
     let first = registry.publish(frame(0x11)).expect("first publish");
@@ -323,6 +363,24 @@ fn frame_schema_documents_the_wire_metadata() {
         "https://json-schema.org/draft/2020-12/schema"
     );
     assert_eq!(schema["$id"], "urn:skynet:proto:v1:frame");
+    let fixture: Value =
+        serde_json::from_str(include_str!("../../../proto/fixtures/valid-frame.json")).unwrap();
+    let lease = FrameRegistry::new().publish(frame(0x10)).unwrap();
+    let published = lease.frame();
+    assert_eq!(
+        fixture,
+        serde_json::json!({
+            "fd_index": 0,
+            "seq": published.seq,
+            "lease": published.lease.to_string(),
+            "target": published.target,
+            "width": published.width,
+            "height": published.height,
+            "stride": published.stride,
+            "format": "BGRA",
+            "ts": published.timestamp,
+        })
+    );
     assert_eq!(schema["properties"]["format"]["const"], "BGRA");
     for field in [
         "fd_index", "seq", "lease", "target", "width", "height", "stride", "format", "ts",

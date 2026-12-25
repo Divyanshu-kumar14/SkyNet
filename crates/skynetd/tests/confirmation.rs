@@ -473,7 +473,7 @@ fn malformed_json_depth_size_unknown_op_and_invalid_actions_are_rejected() {
 
 #[test]
 fn descriptor_transport_release_disconnect_and_reconnect_budget_preservation() {
-    let server = TestServer::start("descriptors", ServerConfig::default(), 2);
+    let server = TestServer::start("descriptors", ServerConfig::default(), 3);
 
     // Connection 1: start session, consume one budget step, fetch frame, release it.
     let (session_id, recovery_token) = {
@@ -518,6 +518,16 @@ fn descriptor_transport_release_disconnect_and_reconnect_budget_preservation() {
         assert_eq!(server.handle.live_frame_descriptor_count(), 1);
         drop(fds);
 
+        let mut foreign = server.connect();
+        let rejected = foreign.request(
+            "frame.release",
+            Some(&session_id),
+            json!({"seq": 1, "lease": lease}),
+        );
+        assert_error_code(&rejected, ErrorCode::SessionInvalid);
+        assert_eq!(server.handle.outstanding_lease_count(), 1);
+        drop(foreign);
+
         let released = client.request(
             "frame.release",
             Some(&session_id),
@@ -555,6 +565,11 @@ fn descriptor_transport_release_disconnect_and_reconnect_budget_preservation() {
         server.handle.outstanding_lease_count() == 0
             && server.handle.live_frame_descriptor_count() == 0
     }));
+
+    assert!(
+        !server.handle.resume(),
+        "cannot resume a disconnected agent"
+    );
 
     // Connection 2: reconnect and rebind; budgets are preserved, not reset.
     let mut client2 = server.connect();
@@ -826,6 +841,22 @@ fn confirmation_broker_rejects_replay_content_target_observation_and_expiry() {
         }
     };
 
+    // Altering the expiry must spend the authentic nonce too.
+    {
+        let mut broker = ConfirmationBroker::new(launcher.clone(), uid, Duration::from_secs(2));
+        let capability = approve_once(&mut broker);
+        let mut altered = capability.clone();
+        altered.expires_at += 1;
+        let now = skynetd::server::now_seconds();
+        assert_eq!(
+            broker.redeem(&altered, &proposal, observation_seq, now),
+            Err(ConfirmationError::CapabilityExpired)
+        );
+        assert_eq!(
+            broker.redeem(&capability, &proposal, observation_seq, now),
+            Err(ConfirmationError::ReplayedApproval)
+        );
+    }
     // Replay rejected, then content/target/observation/expiry rejection.
     {
         let mut broker = ConfirmationBroker::new(launcher.clone(), uid, Duration::from_secs(2));
@@ -853,6 +884,16 @@ fn confirmation_broker_rejects_replay_content_target_observation_and_expiry() {
             ),
             Err(ConfirmationError::ContentChanged)
         );
+        assert_eq!(broker.issued_count(), 0);
+        assert_eq!(
+            broker.redeem(
+                &capability,
+                &proposal,
+                observation_seq,
+                skynetd::server::now_seconds()
+            ),
+            Err(ConfirmationError::ReplayedApproval)
+        );
     }
     {
         let mut broker = ConfirmationBroker::new(launcher.clone(), uid, Duration::from_secs(2));
@@ -868,6 +909,16 @@ fn confirmation_broker_rejects_replay_content_target_observation_and_expiry() {
             ),
             Err(ConfirmationError::TargetChanged)
         );
+        assert_eq!(broker.issued_count(), 0);
+        assert_eq!(
+            broker.redeem(
+                &capability,
+                &proposal,
+                observation_seq,
+                skynetd::server::now_seconds()
+            ),
+            Err(ConfirmationError::ReplayedApproval)
+        );
     }
     {
         let mut broker = ConfirmationBroker::new(launcher.clone(), uid, Duration::from_secs(2));
@@ -881,6 +932,16 @@ fn confirmation_broker_rejects_replay_content_target_observation_and_expiry() {
             ),
             Err(ConfirmationError::ObservationChanged)
         );
+        assert_eq!(broker.issued_count(), 0);
+        assert_eq!(
+            broker.redeem(
+                &capability,
+                &proposal,
+                observation_seq,
+                skynetd::server::now_seconds()
+            ),
+            Err(ConfirmationError::ReplayedApproval)
+        );
     }
     {
         let mut broker = ConfirmationBroker::new(launcher.clone(), uid, Duration::from_secs(2));
@@ -893,6 +954,16 @@ fn confirmation_broker_rejects_replay_content_target_observation_and_expiry() {
                 capability.expires_at + 1
             ),
             Err(ConfirmationError::CapabilityExpired)
+        );
+        assert_eq!(broker.issued_count(), 0);
+        assert_eq!(
+            broker.redeem(
+                &capability,
+                &proposal,
+                observation_seq,
+                skynetd::server::now_seconds()
+            ),
+            Err(ConfirmationError::ReplayedApproval)
         );
     }
 
@@ -1041,6 +1112,12 @@ fn concurrent_sessions_rejected_and_rebind_atomically_revokes_old_connection() {
         server.handle.active_connection_lease().as_deref(),
         Some(new_lease.as_str())
     );
+
+    assert_eq!(
+        server.handle.is_paused().as_deref(),
+        Some("session_rebound")
+    );
+    assert!(server.handle.resume());
 
     // The old connection is revoked; its next request fails or sees a closed socket.
     let old_request = json!({
@@ -1751,6 +1828,20 @@ fn reviewed_folder_trash_is_exact_and_single_use() {
         "target":action_target_value(), "timeout_ms":2000,
         "parameters":{"path":folder, "mode":"trash"}
     }});
+    for forbidden in [
+        "~",
+        "$HOME",
+        "/home",
+        "/home/fixture/",
+        "/home/fixture/*",
+        "/root",
+    ] {
+        let mut dangerous = payload.clone();
+        dangerous["action"]["parameters"]["path"] = json!(forbidden);
+        let denied = client.request("action.propose", Some(&session), dangerous);
+        assert_error_code(&denied, ErrorCode::PolicyDenied);
+        assert!(server.handle.pending_confirmation_view().is_none());
+    }
     let result = client.request("action.propose", Some(&session), payload);
     assert_eq!(result.result.unwrap()["decision"], "confirm");
     let view = server.handle.pending_confirmation_view().unwrap();
@@ -1848,6 +1939,310 @@ fn raw_text_focus_change_and_desktop_pause_block_dispatch() {
     server.handle.set_expected_vt(Some(2));
     assert!(server.handle.is_paused().is_some());
     assert!(server.handle.resume());
+    drop(client);
+    server.finish();
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn surface_disconnect_restart_pins_pid_and_discards_session() {
+    let root = fresh_dir("surface-restart");
+    let decision = root.join("choice");
+    let mut broker = ConfirmationBroker::new(
+        actor_launcher(&decision, "none"),
+        effective_uid(),
+        Duration::from_secs(2),
+    );
+    let proposal = valid_proposal();
+    let old = broker.request(&proposal, 20).unwrap();
+    fs::write(&decision, "exit\n").unwrap();
+    // Until the broker closes the private channel it owns an unreaped child.
+    // Linux cannot reuse this PID for a different sender during authentication.
+    let stat = format!("/proc/{}/stat", old.surface_pid);
+    assert!(wait_until(2000, || fs::read_to_string(&stat)
+        .is_ok_and(|s| s.contains(") Z "))));
+    assert!(broker.poll_decision(Some(Duration::from_secs(1))).is_err());
+    assert!(!broker.injection_suspended());
+    assert_eq!(broker.issued_count(), 0);
+    fs::write(&decision, "deny\n").unwrap();
+    let new = broker.request(&proposal, 20).unwrap();
+    assert_ne!(old.confirmation_id, new.confirmation_id);
+    assert_ne!(old.nonce, new.nonce);
+    assert_eq!(
+        broker.poll_decision(None).unwrap(),
+        Some(ConfirmationOutcome::Denied)
+    );
+    assert_eq!(broker.issued_count(), 0);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn consequential_approvals_are_fresh_even_for_identical_actions() {
+    let root = fresh_dir("per-action");
+    let choice = root.join("choice");
+    let mut broker = ConfirmationBroker::new(
+        actor_launcher(&choice, "none"),
+        effective_uid(),
+        Duration::from_secs(2),
+    );
+    let mut config = PolicyConfig::default();
+    config.confirm_effects.clear();
+    for (name, effect, parameters) in [
+        (
+            "send",
+            Effect::Send,
+            json!({"draft_id":"a","recipient":"test@example.invalid"}),
+        ),
+        ("delete", Effect::Delete, json!({"path":"draft.txt"})),
+        (
+            "trash",
+            Effect::Delete,
+            json!({"path":"fixture/draft.txt","mode":"trash"}),
+        ),
+        (
+            "upload",
+            Effect::Upload,
+            json!({"path":"draft.txt","destination":"fixture"}),
+        ),
+    ] {
+        // Even a mistakenly routine registration must not waive approval.
+        config = config.trust_adapter(name, TrustedAdapter::routine(effect));
+        let engine = skynet_protocol::PolicyEngine::new(config.clone());
+        let proposal: ActionProposal = serde_json::from_value(json!({
+            "v":1,"id":"same","action":format!("adapter.{name}"),"effect":effect,
+            "target":action_target_value(),"parameters":parameters,"timeout_ms":1000
+        }))
+        .unwrap();
+        let observation = ObservationState::new(target());
+        let ctx = PolicyContext::new(
+            SessionMode::Permissive,
+            true,
+            BudgetSnapshot::from_budget(&SessionBudget::default()),
+            Some(&observation),
+        );
+        let mut previous = None;
+        for _ in 0..2 {
+            assert!(engine.evaluate_proposal(&proposal, &ctx).is_confirm());
+            let view = broker.request(&proposal, 20).unwrap();
+            assert_eq!(view.action_hash, action_hash(&proposal).unwrap());
+            assert!(
+                view.summary.contains(&format!("effect {name}"))
+                    || (name == "trash" && view.summary.contains("effect delete"))
+            );
+            assert_ne!(previous.as_ref(), Some(&view.nonce));
+            previous = Some(view.nonce);
+            assert!(broker.injection_suspended());
+            fs::write(&choice, "approve\n").unwrap();
+            let Some(ConfirmationOutcome::Approved(cap)) = broker.poll_decision(None).unwrap()
+            else {
+                panic!("missing decision")
+            };
+            fs::remove_file(&choice).unwrap();
+            let now = skynetd::server::now_seconds();
+            broker
+                .redeem(&cap, &proposal, target().observation_seq, now)
+                .unwrap();
+            assert_eq!(
+                broker.redeem(&cap, &proposal, target().observation_seq, now),
+                Err(ConfirmationError::ReplayedApproval)
+            );
+        }
+    }
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn restricted_prompt_uses_one_child_per_approval_and_rechecks_focus() {
+    use skynetd::context::{CompositorState, ContextProvider};
+    use std::sync::{Arc, Mutex};
+
+    struct Focus(Mutex<String>);
+    impl ContextProvider for Focus {
+        fn snapshot(&self) -> Result<CompositorState, String> {
+            let active =
+                json!({"address":"0xabc","mapped":true,"class":*self.0.lock().unwrap(),"pid":123});
+            CompositorState::from_hyprctl_with_active(
+                &json!([active]).to_string(),
+                "[]",
+                None,
+                Some(&active.to_string()),
+            )
+            .map_err(|err| err.to_string())
+        }
+    }
+    let root = fresh_dir("restricted");
+    let choice = root.join("choice");
+    let focus = Arc::new(Focus(Mutex::new("fixture".to_owned())));
+    let mut policy = skynetd::policy::rules::production(&target(), true);
+    policy.restricted_terminal = Some(env!("CARGO_BIN_EXE_skynetd").into());
+    let journal = skynetd::journal::DaemonJournal::open(root.join("audit"), 128 * 1024).unwrap();
+    let log = journal.current_path().to_owned();
+    let server = TestServer::start(
+        "restricted",
+        ServerConfig {
+            journal: Some(Arc::new(Mutex::new(journal))),
+            policy,
+            context_provider: Some(focus.clone()),
+            surface_launcher: actor_launcher(&choice, "none"),
+            ..ServerConfig::default()
+        },
+        1,
+    );
+    let mut client = server.connect();
+    let (session, token) = start_session(&mut client, &server.handle);
+    server.handle.set_observation(target());
+    let payload = |command: &str| {
+        json!({"action":{
+            "v":1,"id":"token=fixture-canary","action":"terminal.command","effect":"unknown",
+            "target":action_target_value(),"timeout_ms":2000,"utf8_command_with_enter":command
+        }})
+    };
+    for command in [
+        "",
+        "status\n",
+        "status\r",
+        "status\0",
+        "echo $(id)",
+        "echo 'quoted'",
+        "sh",
+    ] {
+        assert!(
+            !client
+                .request("action.propose", Some(&session), payload(command))
+                .ok
+        );
+        assert!(!server.handle.injection_suspended());
+    }
+    *focus.0.lock().unwrap() = "kitty".into();
+    assert!(
+        !client
+            .request("action.propose", Some(&session), payload("status"))
+            .ok
+    );
+    *focus.0.lock().unwrap() = "fixture".into();
+    let pending = client.request("action.propose", Some(&session), payload("status"));
+    assert_eq!(pending.result.unwrap()["decision"], "confirm");
+    assert!(server.handle.injection_suspended());
+    server.handle.authorize_session_rebind(&session);
+    let rebound = client.request(
+        "session.rebind",
+        Some(&session),
+        json!({"recovery_token":token}),
+    );
+    assert!(rebound.ok, "{rebound:?}");
+    assert!(!server.handle.injection_suspended());
+    let cancelled = server.handle.last_confirmation_resolution().unwrap();
+    assert!(!cancelled.approved && !cancelled.executed);
+    assert_eq!(cancelled.error.as_deref(), Some("session_rebound"));
+    server.handle.set_observation(target());
+    let mut previous = None;
+    for change_focus in [false, true] {
+        let payload = payload("echo café");
+        let response = client.request("action.propose", Some(&session), payload.clone());
+        assert_eq!(response.result.unwrap()["decision"], "confirm");
+        let view = server.handle.pending_confirmation_view().unwrap();
+        assert!(view.summary.contains("\"echo café\" + Enter"));
+        let generation = view
+            .summary
+            .split_once("clean prompt ")
+            .unwrap()
+            .1
+            .to_owned();
+        assert_eq!(generation.len(), 32);
+        assert_ne!(previous.as_ref(), Some(&generation));
+        previous = Some(generation);
+        let proposal: ActionProposal = serde_json::from_value(payload["action"].clone()).unwrap();
+        assert_eq!(view.action_hash, action_hash(&proposal).unwrap());
+        if change_focus {
+            *focus.0.lock().unwrap() = "different".into();
+        }
+        fs::write(&choice, "approve\n").unwrap();
+        assert!(matches!(
+            wait_for_decision(&server.handle, Duration::from_secs(2)),
+            Ok(Some(ConfirmationOutcome::Approved(_)))
+        ));
+        fs::remove_file(&choice).unwrap();
+        let resolution = server.handle.last_confirmation_resolution().unwrap();
+        assert_eq!(resolution.executed, !change_focus, "{resolution:?}");
+    }
+    drop(client);
+    server.finish();
+    let audit = fs::read_to_string(log).unwrap();
+    for event in [
+        "action.proposed",
+        "policy.decision",
+        "action.result",
+        "confirmation.resolved",
+    ] {
+        assert!(audit.contains(event), "{event} missing");
+    }
+    for secret in ["fixture-canary", "café", &token] {
+        assert!(!audit.contains(secret));
+    }
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn scoped_workspace_requires_a_focused_output_but_no_existing_window() {
+    use skynetd::context::{CompositorState, ContextProvider};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+
+    struct Output(AtomicBool);
+    impl ContextProvider for Output {
+        fn snapshot(&self) -> Result<CompositorState, String> {
+            let monitors = json!([{"id":0, "name":"HEADLESS-1", "width":1920, "height":1080,
+                "x":0, "y":0, "scale":1.0, "transform":0, "disabled":false,
+                "focused":self.0.load(Ordering::SeqCst)}]);
+            CompositorState::from_hyprctl("[]", &monitors.to_string(), None)
+                .map_err(|err| err.to_string())
+        }
+    }
+    let output = Arc::new(Output(AtomicBool::new(false)));
+    let target = Target {
+        kind: TargetKind::Monitor,
+        address: None,
+        connector: Some("HEADLESS-1".into()),
+        observation_seq: 1,
+    };
+    let root = fresh_dir("monitor-focus");
+    let choice = root.join("choice");
+    let policy = skynetd::policy::rules::production(&target, false)
+        .trust_adapter("workspace", TrustedAdapter::routine(Effect::Workspace));
+    let server = TestServer::start(
+        "monitor-focus",
+        ServerConfig {
+            policy,
+            mode: SessionMode::Strict,
+            context_provider: Some(output.clone()),
+            surface_launcher: actor_launcher(&choice, "none"),
+            ..ServerConfig::default()
+        },
+        1,
+    );
+    let mut client = server.connect();
+    let (session, _) = start_session(&mut client, &server.handle);
+    server.handle.set_observation(target.clone());
+    let payload = json!({"action":{
+        "v":1,"id":"ws","action":"adapter.workspace","effect":"workspace",
+        "target":target,"timeout_ms":2000,"parameters":{"workspace":2}
+    }});
+    let denied = client.request("action.propose", Some(&session), payload.clone());
+    assert_error_code(&denied, ErrorCode::StaleTarget);
+    output.0.store(true, Ordering::SeqCst);
+    let pending = client.request("action.propose", Some(&session), payload);
+    assert_eq!(pending.result.unwrap()["decision"], "confirm");
+    output.0.store(false, Ordering::SeqCst);
+    fs::write(&choice, "approve\n").unwrap();
+    assert!(matches!(
+        wait_for_decision(&server.handle, Duration::from_secs(2)),
+        Ok(Some(ConfirmationOutcome::Approved(_)))
+    ));
+    let resolution = server.handle.last_confirmation_resolution().unwrap();
+    assert!(!resolution.executed);
+    assert_eq!(resolution.error.as_deref(), Some("stale_target"));
     drop(client);
     server.finish();
     fs::remove_dir_all(root).unwrap();

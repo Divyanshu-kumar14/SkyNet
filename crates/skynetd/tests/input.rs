@@ -764,6 +764,42 @@ fn scroll_emits_axis_events_and_click_count_is_validated() {
 }
 
 #[test]
+fn panic_unwind_releases_held_keys_and_buttons() {
+    let mut sink = RecordingSink::default();
+    let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let mut guard = InputGuard::new(&mut sink);
+        guard.key_down(30).unwrap();
+        guard.button_down(272).unwrap();
+        panic!("fixture panic during drag");
+    }));
+    assert!(panic.is_err());
+    assert_eq!(
+        sink.events,
+        [
+            Event::Key {
+                keycode: 30,
+                pressed: true
+            },
+            Event::Button {
+                button: 272,
+                pressed: true
+            },
+            Event::Button {
+                button: 272,
+                pressed: false
+            },
+            Event::Key {
+                keycode: 30,
+                pressed: false
+            },
+            Event::Flush,
+        ]
+    );
+    assert!(sink.pressed_keys.is_empty());
+    assert!(sink.pressed_buttons.is_empty());
+}
+
+#[test]
 fn input_guard_releases_only_inputs_it_pressed() {
     let mut sink = RecordingSink::default();
     {

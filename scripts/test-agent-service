@@ -2,7 +2,8 @@
 set -euo pipefail
 
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
-export PYTHONPATH="${ROOT}/agent:${ROOT}/.venv/lib/python3.14/site-packages"
+version=$(/usr/bin/python3 -c 'import sys; print("python%d.%d" % sys.version_info[:2])')
+export PYTHONPATH="${ROOT}/agent:${ROOT}/.venv/lib/${version}/site-packages"
 export SKYNET_PROBE_BIN="${ROOT}/target/debug/skynet-probe"
 export SKYNET_OVERLAY_BIN="${ROOT}/target/debug/skynet-overlay"
 
@@ -12,6 +13,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import runpy
 import shutil
 import socket
 import subprocess
@@ -188,6 +190,8 @@ def start_pair(
 
 
 def main() -> int:
+    if not __debug__:
+        raise RuntimeError("requires Python assertions")
     preflight = run_cmd([PYTHON, str(ROOT / "scripts" / "session-preflight.py")])
     assert preflight.returncode == 0, f"preflight failed: {preflight.stdout}\n{preflight.stderr}"
 
@@ -196,10 +200,11 @@ def main() -> int:
 
     monitors = hyprctl_json(["monitors"])
     assert isinstance(monitors, list) and monitors, f"expected monitors, got {monitors!r}"
-    monitor_name = str(monitors[0]["name"])
+    monitor_name = next(m["name"] for m in monitors if m["focused"] and not m.get("disabled", False))
 
     temp_root = Path(tempfile.mkdtemp(prefix="skynet-t9-"))
     os.chmod(temp_root, 0o700)
+    fixture = None
     try:
         state_home = temp_root / "state"
         fixture_state = temp_root / "fixture-state"
@@ -212,6 +217,7 @@ def main() -> int:
 
         env = os.environ.copy()
         env["PATH"] = f"{ROOT / 'target' / 'debug'}:{env.get('PATH', '/usr/bin:/bin')}"
+        env["SKYNET_CONFIRMATION_SURFACE"] = str(ROOT / "target/debug/skynet-overlay")
         env["XDG_STATE_HOME"] = str(state_home)
         env["SKYNET_FIXTURE_STATE_DIR"] = str(fixture_state)
         for k in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"):
@@ -362,6 +368,11 @@ def main() -> int:
         os.chmod(slow_script, 0o700)
 
         p2_dir = temp_root / "phase2"
+        # The daemon checks the actual focused client before opening a prompt.
+        # Firefox has exited, so provide a fresh, known window for this phase.
+        life = runpy.run_path(str(ROOT / "scripts/test-lifecycle"))
+        fixture, _, _, address = life["spawn_fixture"](ROOT / "target/debug/fixture-gui", temp_root)
+        life["focus_window"](address)
         paths2, d2, a2 = start_pair(
             p2_dir,
             mode="balanced",
@@ -385,6 +396,7 @@ def main() -> int:
             assert json.loads(unconfirmed.stdout)["result"]["error"] == "confirmation_pending"
             assert not slow_marker.exists(), "unconfirmed run_program executed without approval!"
 
+            life["wait_confirmation_layer"](Path(env["SKYNET_CONFIRMATION_SURFACE"]))
             # Live overlay prompt should now be cleared cleanly by `skynet stop`.
             stop_res = run_skynet(
                 ["stop", "--agent-socket", str(paths2["agent_sock"]), "--json"],
@@ -406,6 +418,7 @@ def main() -> int:
                 env=env,
             )
             assert blocked.returncode == 1, f"expected post-stop refusal: {blocked.stdout}"
+            assert not slow_marker.exists(), "stopped confirmation released a side effect"
         finally:
             terminate_proc(a2)
             terminate_proc(d2)
@@ -431,6 +444,7 @@ def main() -> int:
         )
         return 0
     finally:
+        terminate_proc(fixture)
         shutil.rmtree(temp_root, ignore_errors=True)
 
 

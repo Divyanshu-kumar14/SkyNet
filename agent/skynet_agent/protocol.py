@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import re
 from typing import Annotated, Any, Literal, Self, cast
 
@@ -126,6 +127,12 @@ class SessionHandle(_StrictModel):
     started_at: Annotated[int, Field(ge=0, le=JSON_U64_MAX)]
     budget: SessionBudget
 
+    @model_validator(mode="after")
+    def _complete_budget(self) -> Self:
+        if self.budget.model_fields_set != set(SessionBudget.model_fields):
+            raise ValueError("daemon session budget must include every limit")
+        return self
+
 
 class ApprovalCapability(_StrictModel):
     """Single-use daemon-issued approval capability."""
@@ -176,9 +183,9 @@ class Response(_StrictModel):
     @model_validator(mode="after")
     def _exactly_one(self) -> Self:
         if self.ok:
-            if self.result is None or self.error is not None:
+            if self.result is None or "error" in self.model_fields_set:
                 raise ValueError("successful response must contain result and no error")
-        elif self.result is not None or self.error is None:
+        elif "result" in self.model_fields_set or self.error is None:
             raise ValueError("failed response must contain error and no result")
         return self
 
@@ -352,20 +359,29 @@ def _reject_constant(value: str) -> Any:
     raise ValueError(f"non-finite JSON constant {value}")
 
 
-def parse_json_bounded(line: str) -> Any:
+def _finite_float(token: str) -> float:
+    value = float(token)
+    if not math.isfinite(value):
+        raise ValueError("JSON number outside finite range")
+    return value
+
+
+def parse_json_bounded(line: str, *, max_frame_bytes: int = MAX_FRAME_BYTES) -> Any:
     """Parse a bounded JSONL frame, rejecting invalid JSON, excess depth, and oversize input."""
 
     encoded = line.encode("utf-8")
-    if len(encoded) > MAX_FRAME_BYTES:
+    if len(encoded) > max_frame_bytes:
         raise ProtocolError(
             "frame_too_large",
-            f"frame is {len(encoded)} bytes (max {MAX_FRAME_BYTES})",
+            f"frame is {len(encoded)} bytes (max {max_frame_bytes})",
             fatal=True,
         )
     if not line.strip():
         raise ProtocolError("invalid_json", "empty frame", fatal=True)
     try:
-        value = json.loads(line, parse_constant=_reject_constant)
+        value = json.loads(line, parse_constant=_reject_constant, parse_float=_finite_float)
+    except RecursionError as exc:
+        raise ProtocolError("depth_exceeded", "JSON exceeds decoder depth", fatal=True) from exc
     except (json.JSONDecodeError, ValueError) as exc:
         raise ProtocolError("invalid_json", str(exc), fatal=True) from exc
     depth = json_depth(value)
@@ -385,8 +401,10 @@ def encode_frame(
 ) -> str:
     """Encode a value as one compact JSON frame without the trailing newline."""
 
-    if isinstance(value, BaseModel):
-        payload: Any = value.model_dump(mode="json", exclude_none=True)
+    if isinstance(value, Request):
+        payload: Any = value.to_json()
+    elif isinstance(value, BaseModel):
+        payload = value.model_dump(mode="json", by_alias=True, exclude_none=True)
     else:
         payload = value
     try:
@@ -623,7 +641,7 @@ def _normalized_value(value: Any) -> bool:
         return False
     if not isinstance(value, (int, float)):
         return False
-    return 0.0 <= float(value) <= 1.0
+    return 0.0 <= value <= 1.0
 
 
 def _classify_action_error(exc: ValidationError) -> ErrorCode:

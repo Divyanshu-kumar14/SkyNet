@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import ctypes
 import json
 import os
 import stat
@@ -228,11 +229,54 @@ def _run_scenario(binary: Path, base_state: Path, scenario: str) -> None:
                 stream.close()
 
 
+def _refuse_missing_input(daemon: Path) -> None:
+    """Probe a real, empty libwayland registry with neither injection protocol."""
+    server = ctypes.CDLL("libwayland-server.so.0")
+    ptr = ctypes.c_void_p
+    server.wl_display_create.restype = ptr
+    server.wl_display_add_socket_auto.restype = ctypes.c_char_p
+    server.wl_display_get_event_loop.restype = ptr
+    display = ptr(server.wl_display_create())
+    if not display:
+        raise SystemExit("test-native: cannot create empty display")
+    try:
+        name = server.wl_display_add_socket_auto(display)
+        if not name:
+            raise SystemExit("test-native: cannot open empty display socket")
+        loop = ptr(server.wl_display_get_event_loop(display))
+        with subprocess.Popen(
+            [str(daemon), "serve"],
+            env={**os.environ, "WAYLAND_DISPLAY": name.decode()},
+            stderr=subprocess.PIPE,
+            text=True,
+        ) as process:
+            deadline = time.monotonic() + 10
+            try:
+                while process.poll() is None:
+                    if time.monotonic() >= deadline or server.wl_event_loop_dispatch(loop, 20) < 0:
+                        raise SystemExit("test-native: empty display probe failed")
+                    server.wl_display_flush_clients(display)
+                _, error = process.communicate()
+            finally:
+                if process.poll() is None:
+                    process.kill()
+        expected = (
+            "missing native input protocols: zwlr_virtual_pointer_manager_v1, "
+            "zwp_virtual_keyboard_manager_v1"
+        )
+        if process.returncode != 1 or expected not in error:
+            raise SystemExit(f"test-native: expected missing input refusal, got {error!r}")
+        print(f"test-native: daemon refused {expected}")
+    finally:
+        server.wl_display_destroy(display)
+
+
 def main() -> int:
     _run_preflight()
     base_state = _check_session()
     binary = _fixture_binary()
     _fixture_refuses_without_guard(binary)
+    _refuse_missing_input(binary.with_name("skynetd"))
     for scenario in SCENARIOS:
         _run_scenario(binary, base_state, scenario)
     print(f"test-native: {len(SCENARIOS)} fixture scenarios passed")

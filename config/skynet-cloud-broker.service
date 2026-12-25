@@ -14,9 +14,8 @@ Environment=PYTHONUNBUFFERED=1
 Environment=SKYNET_NETWORK_POLICY=hybrid_consented
 Environment=PYTHONPATH=/usr/lib/skynet
 Environment=XDG_STATE_HOME=%S
-ExecStart=/usr/bin/skynet-cloud-broker --mode hybrid --provider-config %h/.config/skynet/cloud-provider.json
-Restart=on-failure
-RestartSec=2
+ExecStart=/usr/bin/skynet-cloud-broker --mode hybrid --provider-config %h/.config/skynet/cloud-provider.json --consent-file %S/skynet-cloud/consent.json --audit-log %S/skynet-cloud/audit.jsonl
+Restart=no
 UMask=0077
 
 # This is the one opt-in process allowed to reach a configured provider. Do not
@@ -25,6 +24,8 @@ UMask=0077
 # Operator-provisioned, dedicated namespace. Missing namespace fails startup.
 NetworkNamespacePath=/run/netns/skynet-cloud
 InaccessiblePaths=-%t/skynet
+TemporaryFileSystem=%t:ro
+BindPaths=%t/skynet-cloud
 UnsetEnvironment=HTTP_PROXY HTTPS_PROXY ALL_PROXY http_proxy https_proxy all_proxy
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
 IPAddressDeny=
@@ -56,9 +57,6 @@ SystemCallErrorNumber=EPERM
 RuntimeDirectory=skynet-cloud
 RuntimeDirectoryMode=0700
 RuntimeDirectoryPreserve=yes
-StateDirectory=skynet
+StateDirectory=skynet-cloud
 StateDirectoryMode=0700
-ReadWritePaths=%t/skynet-cloud %S/skynet
-
-[Install]
-WantedBy=graphical-session.target
+ReadWritePaths=%t/skynet-cloud %S/skynet-cloud

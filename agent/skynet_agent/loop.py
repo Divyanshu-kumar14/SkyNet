@@ -968,6 +968,39 @@ class VisualLoop:
         last_no_change_sig: tuple[str, float | None, float | None] | None = None
         repeat_no_change_count = 0
 
+        def audit_failed(packet: ObservationPacket) -> LoopResult:
+            self._release(packet)
+            self._call_state("paused")
+            return LoopResult(
+                ok=False,
+                state="paused",
+                model_calls=model_calls,
+                executed_actions=executed_actions,
+                error="audit_error: cannot persist action outcome",
+                needs_user=True,
+                latency_ms=self._elapsed_ms(started),
+            )
+
+        def unknown_outcome(packet: ObservationPacket, message: str) -> LoopResult:
+            if self._audit is not None and hasattr(self._audit, "replay"):
+                try:
+                    self._audit.replay()
+                except Exception:
+                    return audit_failed(packet)
+            self._release(packet)
+            self._call_state("paused")
+            return LoopResult(
+                ok=False,
+                state="paused",
+                model_calls=model_calls,
+                executed_actions=executed_actions,
+                retries=max(0, attempt),
+                error=message,
+                needs_user=True,
+                approvals=approvals,
+                latency_ms=self._elapsed_ms(started),
+            )
+
         def model_down(packet: ObservationPacket) -> LoopResult:
             self._release(packet)
             self._call_state("paused")
@@ -1406,6 +1439,7 @@ class VisualLoop:
                             executed_actions=executed_actions,
                             retries=max(0, attempt),
                             route_kind=route_kind,
+                            state="paused",
                             error=f"audit_error: {exc}",
                             approvals=approvals,
                             latency_ms=self._elapsed_ms(started),
@@ -1434,23 +1468,11 @@ class VisualLoop:
                     )
                 try:
                     response = self._daemon.propose(wire_action)
-                    request = response.get("id") if isinstance(response, Mapping) else None
-                    request_id = request if isinstance(request, str) else None
-                    self.metrics.bind_frame(
-                        str(packet.target.observation_seq), proposal.id, request_id
-                    )
                 except Exception as exc:
-                    self._release(packet)
-                    return LoopResult(
-                        ok=False,
-                        model_calls=model_calls,
-                        executed_actions=executed_actions,
-                        retries=max(0, attempt),
-                        route_kind=route_kind,
-                        error=f"daemon_error: {exc}",
-                        approvals=approvals,
-                        latency_ms=self._elapsed_ms(started),
-                    )
+                    return unknown_outcome(packet, f"daemon_error: {type(exc).__name__}")
+                request = response.get("id") if isinstance(response, Mapping) else None
+                request_id = request if isinstance(request, str) else None
+                self.metrics.bind_frame(str(packet.target.observation_seq), proposal.id, request_id)
                 if self._stopped():
                     self._release(packet)
                     return LoopResult(
@@ -1482,7 +1504,7 @@ class VisualLoop:
                                 error_code=code,
                             )
                         except Exception:
-                            pass
+                            return audit_failed(packet)
                     if (
                         code == "stale_target"
                         and stale_retries < self._max_retries
@@ -1559,7 +1581,7 @@ class VisualLoop:
                                 confirmation_id=result_map.get("confirmation_session_id"),
                             )
                         except Exception:
-                            pass
+                            return audit_failed(packet)
                     wait_result = self._wait_confirmation(result_map.get("confirmation_session_id"))
                     if wait_result is None:
                         self._release(packet)
@@ -1624,7 +1646,7 @@ class VisualLoop:
                                     error_code=error_code,
                                 )
                             except Exception:
-                                pass
+                                return audit_failed(packet)
                         self._release(packet)
                         return LoopResult(
                             ok=False,
@@ -1649,20 +1671,23 @@ class VisualLoop:
                     result_map = {
                         "decision": "allow",
                         "approval": True,
-                        "executed": bool(wait_data.get("executed", True)),
+                        "executed": wait_data.get("executed") is True,
                         "confirmation_id": result_map.get("confirmation_session_id"),
                     }
-                else:
-                    if self._audit is not None and hasattr(self._audit, "after_result"):
-                        try:
-                            self._audit.after_result(
-                                session_id=self._session_id,
-                                action_id=proposal.id,
-                                ok=True,
-                                decision=str(result_map.get("decision", "allow")),
-                            )
-                        except Exception:
-                            pass
+                if result_map.get("executed") is not True:
+                    return unknown_outcome(packet, "unknown execution outcome")
+                if self._audit is not None and hasattr(self._audit, "after_result"):
+                    try:
+                        self._audit.after_result(
+                            session_id=self._session_id,
+                            action_id=proposal.id,
+                            ok=True,
+                            decision="confirm"
+                            if approved_this_action
+                            else str(result_map.get("decision", "allow")),
+                        )
+                    except Exception:
+                        return audit_failed(packet)
                 last_result_map = result_map
                 stale_retries = 0
                 executed_actions += 1

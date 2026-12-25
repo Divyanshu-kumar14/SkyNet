@@ -124,7 +124,8 @@ impl HyprlandContext {
         CompositorState::from_hyprctl_with_active(&clients, &monitors, Some(&layers), Some(&active))
     }
 
-    /// Issue a Hyprland 0.57+ `dispatch` expression via the command socket or `hyprctl`.
+    /// A missing response does not establish that a mutation failed. Never
+    /// replay a dispatch through hyprctl after a timeout or ambiguous reply.
     pub fn dispatch(&self, expression: &str) -> Result<String, ContextError> {
         if expression.is_empty()
             || expression
@@ -135,12 +136,14 @@ impl HyprlandContext {
                 "invalid dispatch expression".to_owned(),
             ));
         }
-        if let Ok(response) = self.command_query(&format!("dispatch {expression}"))
-            && response.trim() == "ok"
-        {
-            return Ok(response);
+        let response = self.command_query(&format!("dispatch {expression}"))?;
+        if response.trim() != "ok" {
+            return Err(ContextError::Command {
+                program: "Hyprland".to_owned(),
+                message: "dispatch not acknowledged".to_owned(),
+            });
         }
-        self.hyprctl_spawn(&["dispatch", expression])
+        Ok(response)
     }
 
     /// Issue a Hyprland `eval` Lua string via `hyprctl` or command socket.

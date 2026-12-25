@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import fcntl
 import os
 import socket
 import threading
@@ -12,7 +13,7 @@ from pathlib import Path
 from typing import Any, Literal, Protocol
 
 from skynet_agent.action import ActionProposal, Expectation
-from skynet_agent.audit import AgentAudit, InDoubtError
+from skynet_agent.audit import AgentAudit, AuditError
 from skynet_agent.eval.metrics import SpanRecorder
 from skynet_agent.loop import VisualLoop
 from skynet_agent.observe import DaemonObserver
@@ -20,6 +21,10 @@ from skynet_agent.protocol import ProtocolError, parse_response
 from skynet_agent.router import Router
 from skynet_agent.transport import JsonlConnection, verify_same_uid
 from skynet_agent.verify import Expect
+
+# Linux UAPI (linux/fcntl.h). Some standalone CPython builds omit these names.
+_GET_SEALS = getattr(fcntl, "F_GET_SEALS", 1034)
+_REQUIRED_SEALS = 0x01 | 0x02 | 0x04 | 0x08  # SEAL, SHRINK, GROW, WRITE
 
 SessionState = Literal[
     "idle",
@@ -63,6 +68,7 @@ class SocketDaemonPeer:
         self._conn: JsonlConnection | None = None
         self._session_id: str | None = None
         self._seq = 0
+        self.sealed_frames_received = 0
 
     @property
     def session_id(self) -> str | None:
@@ -165,8 +171,12 @@ class SocketDaemonPeer:
                     val = frame.value
                 if isinstance(val, dict) and "event" in val:
                     continue
-                if isinstance(val, dict) and "ok" in val:
-                    return val
+                if not isinstance(val, dict):
+                    raise ProtocolError("schema_invalid", "action response must be an object")
+                response = parse_response(val)
+                if response.id != req_id:
+                    raise ProtocolError("transport_error", "unexpected action response id")
+                return val
 
     def heartbeat(self) -> None:
         """Send a valid daemon request to refresh the agent watchdog clock."""
@@ -280,6 +290,8 @@ class SocketDaemonPeer:
                 raw_target = raw_target_value
                 seq_for_release = seq
                 lease_for_release = lease_value
+                if fcntl.fcntl(fd, _GET_SEALS) & _REQUIRED_SEALS != _REQUIRED_SEALS:
+                    raise ProtocolError("unsupported_descriptor", "missing mandatory frame seals")
                 offset = 0
                 while len(chunks) < byte_len:
                     chunk = os.pread(fd, byte_len - len(chunks), offset)
@@ -298,16 +310,19 @@ class SocketDaemonPeer:
                 os.close(fd)
             if seq_for_release is not None and lease_for_release is not None:
                 try:
-                    self._request_locked(
+                    released = self._request_locked(
                         "frame.release",
                         self._session_id,
                         {"seq": seq_for_release, "lease": lease_for_release},
                     )
+                    if released.get("released") is not True:
+                        raise ProtocolError("transport_error", "frame lease was not released")
                 except Exception:
                     if frame_error is None:
                         raise
             if frame_error is not None:
                 raise frame_error
+            self.sealed_frames_received += 1
             return {
                 "image": bytes(chunks),
                 "width": width,
@@ -509,6 +524,27 @@ class AgentSession:
         max_steps: int = 12,
         max_seconds: int = 300,
     ) -> SessionResult:
+        try:
+            return self._run_instruction(
+                instruction, expects=expects, max_steps=max_steps, max_seconds=max_seconds
+            )
+        except (AuditError, OSError, ProtocolError, EOFError) as exc:
+            self._transition_unless_stopped("paused")
+            return SessionResult(
+                ok=False,
+                state=self.state,
+                model_calls=self.model_calls,
+                error=f"audit or daemon communication failed: {type(exc).__name__}",
+            )
+
+    def _run_instruction(
+        self,
+        instruction: str,
+        *,
+        expects: tuple[Expect, ...] | None,
+        max_steps: int,
+        max_seconds: int,
+    ) -> SessionResult:
         if type(max_steps) is not int or not 1 <= max_steps <= 12:
             raise ValueError("max_steps must be between 1 and 12")
         if type(max_seconds) is not int or not 1 <= max_seconds <= 300:
@@ -530,7 +566,7 @@ class AgentSession:
         self.metrics.clear()
         try:
             self._audit.ensure_actionable()
-        except InDoubtError as exc:
+        except (AuditError, OSError) as exc:
             self._transition("paused")
             return SessionResult(
                 ok=False,
@@ -760,12 +796,22 @@ class AgentSession:
                 latency_ms=elapsed_ms(),
             )
         wire_action = proposal.model_dump(by_alias=True, exclude_none=True, mode="json")
-        self._audit.before_propose(
-            session_id=self._session_id,
-            action_id=proposal.id,
-            action=wire_action,
-            target=target,
-        )
+        try:
+            self._audit.before_propose(
+                session_id=self._session_id,
+                action_id=proposal.id,
+                action=wire_action,
+                target=target,
+            )
+        except (AuditError, OSError) as exc:
+            self._transition_unless_stopped("paused")
+            return SessionResult(
+                ok=False,
+                state=self.state,
+                error=f"audit_error: {exc}",
+                model_calls=self.model_calls,
+                latency_ms=elapsed_ms(),
+            )
         # A stop may have arrived while the audit record was being persisted.
         if self._stop_event.is_set() or self.state in {"paused", "stopped"}:
             self._audit.after_result(
@@ -785,7 +831,11 @@ class AgentSession:
         with self.metrics.span(
             "structured", action_id=proposal.id, frame_id=str(proposal.target.observation_seq)
         ) as span:
-            response = self._daemon.propose(wire_action)
+            try:
+                response = self._daemon.propose(wire_action)
+            except OSError, ProtocolError, EOFError:
+                self._audit.replay()
+                raise
             request_id = response.get("id") if isinstance(response, Mapping) else None
             span.request_id = request_id if isinstance(request_id, str) else None
             span.attributes["ok"] = isinstance(response, Mapping) and response.get("ok") is True
@@ -860,6 +910,16 @@ class AgentSession:
                 details=result_map,
             )
 
+        if result_map.get("executed") is not True:
+            self._audit.replay()
+            self._transition_unless_stopped("paused")
+            return SessionResult(
+                ok=False,
+                state=self.state,
+                error="unknown execution outcome",
+                model_calls=self.model_calls,
+                latency_ms=elapsed_ms(),
+            )
         self._audit.after_result(
             session_id=self._session_id,
             action_id=proposal.id,

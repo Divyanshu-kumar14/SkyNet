@@ -83,7 +83,7 @@ impl NetworkPolicy {
                 policy: self,
                 role,
                 allow_external_route: false,
-                requires_private_network: false,
+                requires_private_network: true,
                 requires_loopback_only: true,
                 allowed_address_families: &["AF_UNIX"],
             }),
@@ -128,120 +128,105 @@ impl NetworkPolicy {
         let boundary = self.boundary_for(role)?;
         let directives = parse_service_directives(unit_text);
 
-        match role {
-            ProcessRole::Daemon => {
-                let families = address_families(&directives);
-                if families.as_deref() != Some(&["AF_UNIX".to_owned()]) {
-                    return Err(NetworkPolicyError::UnitBoundary {
-                        role,
-                        detail: "daemon RestrictAddressFamilies must be exactly AF_UNIX".to_owned(),
-                    });
-                }
-                if directives
-                    .get("IPAddressAllow")
-                    .is_some_and(|values| !values.is_empty())
-                {
-                    return Err(NetworkPolicyError::UnitBoundary {
-                        role,
-                        detail: "daemon must not have IPAddressAllow entries".to_owned(),
-                    });
-                }
+        let invalid = |detail: &str| NetworkPolicyError::UnitBoundary {
+            role,
+            detail: detail.to_owned(),
+        };
+        let last = |key: &str| directives.get(key)?.last().map(String::as_str);
+        for (key, value) in [
+            ("NoNewPrivileges", "yes"),
+            ("ProtectHome", "read-only"),
+            ("ProtectSystem", "strict"),
+            ("RestrictNamespaces", "yes"),
+        ] {
+            if last(key) != Some(value) {
+                return Err(invalid(&format!("requires {key}={value}")));
             }
-            ProcessRole::LocalAgent => {
-                require_private_isolated(role, &directives)?;
-                let families = address_families(&directives);
-                if families.as_deref()
-                    != Some(&[
-                        "AF_UNIX".to_owned(),
-                        "AF_INET".to_owned(),
-                        "AF_INET6".to_owned(),
-                    ])
-                {
-                    return Err(NetworkPolicyError::UnitBoundary {
-                        role,
-                        detail: "local agent must allow only AF_UNIX, AF_INET, AF_INET6 for loopback and UDS".to_owned(),
-                    });
-                }
-                let allows = directives
-                    .get("IPAddressAllow")
-                    .cloned()
-                    .unwrap_or_default();
-                if allows.is_empty() || allows.iter().any(|value| !is_loopback_host(value)) {
-                    return Err(NetworkPolicyError::UnitBoundary {
-                        role,
-                        detail: "local agent IPAddressAllow must be loopback-only".to_owned(),
-                    });
-                }
+        }
+        if unit_text.lines().any(|line| {
+            line.split_once('=')
+                .is_some_and(|(key, _)| key.trim() == "JoinsNamespaceOf")
+        }) {
+            return Err(invalid("shared namespaces are forbidden"));
+        }
+        let families = address_families(&directives).unwrap_or_default();
+        if families != boundary.allowed_address_families {
+            return Err(invalid("unexpected RestrictAddressFamilies"));
+        }
+        let unset: Vec<_> = directives
+            .get("UnsetEnvironment")
+            .into_iter()
+            .flatten()
+            .flat_map(|line| line.split_whitespace())
+            .collect();
+        for proxy in [
+            "HTTP_PROXY",
+            "HTTPS_PROXY",
+            "ALL_PROXY",
+            "http_proxy",
+            "https_proxy",
+            "all_proxy",
+        ] {
+            if !unset.contains(&proxy) {
+                return Err(invalid(&format!("must unset {proxy}")));
             }
-            ProcessRole::ModelServer => {
-                require_private_isolated(role, &directives)?;
-                let families = address_families(&directives);
-                if families.as_deref() != Some(&["AF_UNIX".to_owned()]) {
-                    return Err(NetworkPolicyError::UnitBoundary {
-                        role,
-                        detail: "model server RestrictAddressFamilies must be exactly AF_UNIX"
-                            .to_owned(),
-                    });
-                }
+        }
+
+        let broker = role == ProcessRole::CloudBroker;
+        let policy = if broker {
+            "hybrid_consented"
+        } else {
+            "local_only"
+        };
+        let configured_policy = directives
+            .get("Environment")
+            .into_iter()
+            .flatten()
+            .flat_map(|line| line.split_whitespace())
+            .filter_map(|entry| entry.strip_prefix("SKYNET_NETWORK_POLICY="))
+            .next_back();
+        if configured_policy != Some(policy) || unset.contains(&"SKYNET_NETWORK_POLICY") {
+            return Err(invalid("wrong or missing service network policy"));
+        }
+        if broker {
+            if last("NetworkNamespacePath") != Some("/run/netns/skynet-cloud")
+                || directives.contains_key("PrivateNetwork")
+                || last("InaccessiblePaths") != Some("-%t/skynet")
+                || last("TemporaryFileSystem") != Some("%t:ro")
+                || !directives
+                    .get("BindPaths")
+                    .is_some_and(|paths| paths == &["%t/skynet-cloud"])
+                || directives.contains_key("BindReadOnlyPaths")
+                || last("StateDirectory") != Some("skynet-cloud")
+                || last("Restart") != Some("no")
+            {
+                return Err(invalid(
+                    "broker requires a dedicated namespace and isolated runtime",
+                ));
             }
-            ProcessRole::CloudBroker => {
-                if directives
-                    .get("NetworkNamespacePath")
-                    .and_then(|v| v.last())
-                    .map(String::as_str)
-                    != Some("/run/netns/skynet-cloud")
-                    || !directives
-                        .get("InaccessiblePaths")
-                        .is_some_and(|v| v.iter().any(|entry| entry == "-%t/skynet"))
+        } else {
+            require_private_isolated(role, &directives)?;
+            let allows = directives
+                .get("IPAddressAllow")
+                .map(Vec::as_slice)
+                .unwrap_or_default();
+            if role == ProcessRole::LocalAgent {
+                if allows.is_empty() || !allows.iter().all(|value| is_loopback_host(value)) {
+                    return Err(invalid("agent must allow only loopback"));
+                }
+            } else if !allows.is_empty() {
+                return Err(invalid("unexpected IPAddressAllow"));
+            }
+            if role == ProcessRole::ModelServer {
+                let argv: Vec<_> = last("ExecStart")
+                    .unwrap_or_default()
+                    .split_whitespace()
+                    .collect();
+                if !argv.ends_with(&["--host", "%t/skynet/llama.sock"])
+                    || argv.iter().filter(|arg| arg.starts_with("--host")).count() != 1
+                    || argv.iter().any(|arg| arg.starts_with("--port"))
                 {
-                    return Err(NetworkPolicyError::UnitBoundary {
-                        role,
-                        detail:
-                            "broker requires dedicated namespace and isolated runtime directory"
-                                .to_owned(),
-                    });
-                }
-                if directives
-                    .get("PrivateNetwork")
-                    .is_some_and(|values| values.iter().any(|value| value == "yes"))
-                {
-                    return Err(NetworkPolicyError::UnitBoundary {
-                        role,
-                        detail: "cloud broker cannot reach a provider with PrivateNetwork=yes"
-                            .to_owned(),
-                    });
-                }
-                let families = address_families(&directives);
-                let Some(families) = families else {
-                    return Err(NetworkPolicyError::UnitBoundary {
-                        role,
-                        detail: "cloud broker requires RestrictAddressFamilies".to_owned(),
-                    });
-                };
-                for required in ["AF_UNIX", "AF_INET", "AF_INET6"] {
-                    if !families.iter().any(|family| family == required) {
-                        return Err(NetworkPolicyError::UnitBoundary {
-                            role,
-                            detail: format!("cloud broker missing {required}"),
-                        });
-                    }
-                }
-                for required in ["NoNewPrivileges", "ProtectSystem", "ProtectHome"] {
-                    if !directives.contains_key(required) {
-                        return Err(NetworkPolicyError::UnitBoundary {
-                            role,
-                            detail: format!("cloud broker missing {required}"),
-                        });
-                    }
-                }
-                if directives
-                    .get("NoNewPrivileges")
-                    .is_none_or(|values| values.iter().all(|v| v != "yes"))
-                {
-                    return Err(NetworkPolicyError::UnitBoundary {
-                        role,
-                        detail: "cloud broker requires NoNewPrivileges=yes".to_owned(),
-                    });
+                    return Err(invalid("model requires the runtime Unix socket"));
                 }
             }
         }
@@ -359,10 +344,13 @@ pub fn parse_service_directives(unit_text: &str) -> BTreeMap<String, Vec<String>
             continue;
         }
         if let Some((key, value)) = trimmed.split_once('=') {
-            directives
-                .entry(key.trim().to_owned())
-                .or_default()
-                .push(value.trim().to_owned());
+            let values = directives.entry(key.trim().to_owned()).or_default();
+            // Empty assignments reset accumulated list directives in systemd.
+            if value.trim().is_empty() {
+                values.clear();
+            } else {
+                values.push(value.trim().to_owned());
+            }
         }
     }
     directives
@@ -409,37 +397,10 @@ fn is_loopback_host(value: &str) -> bool {
 mod tests {
     use super::*;
 
-    const DAEMON_UNIT: &str = r#"
-[Unit]
-Description=test
-[Service]
-RestrictAddressFamilies=AF_UNIX
-"#;
-
-    const AGENT_UNIT: &str = r#"
-[Service]
-PrivateNetwork=yes
-IPAddressDeny=any
-IPAddressAllow=localhost
-RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
-"#;
-
-    const MODEL_UNIT: &str = r#"
-[Service]
-PrivateNetwork=yes
-IPAddressDeny=any
-RestrictAddressFamilies=AF_UNIX
-"#;
-
-    const BROKER_UNIT: &str = r#"
-[Service]
-NetworkNamespacePath=/run/netns/skynet-cloud
-InaccessiblePaths=-%t/skynet
-NoNewPrivileges=yes
-ProtectSystem=strict
-ProtectHome=read-only
-RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
-"#;
+    const DAEMON_UNIT: &str = include_str!("../../../../config/skynetd.service");
+    const AGENT_UNIT: &str = include_str!("../../../../config/skynet-agent-local.service");
+    const MODEL_UNIT: &str = include_str!("../../../../config/llama-server.service");
+    const BROKER_UNIT: &str = include_str!("../../../../config/skynet-cloud-broker.service");
 
     #[test]
     fn local_is_default_and_cloud_requires_consent_even_when_enabled() {
