@@ -6,6 +6,7 @@ import asyncio
 import inspect
 import io
 import json
+import math
 import re
 import threading
 import time
@@ -44,7 +45,6 @@ from skynet_agent.router import Router
 from skynet_agent.verify import (
     ActionReceipt,
     Expect,
-    FirefoxAddressBar,
     FixtureState,
     FrameStable,
     Mismatch,
@@ -52,6 +52,7 @@ from skynet_agent.verify import (
     Unknown,
     Verified,
     Verifier,
+    VerifierResult,
     WindowClass,
     Workspace,
     expectations_from_wire,
@@ -89,11 +90,6 @@ _PLAN_MAX_ACTIONS = 2
 _MUTATION_SETTLE_SECONDS = 0.2
 _SETTLE_POLL_SECONDS = 0.15
 _SETTLE_MAX_POLLS = 3
-_FIREFOX_ADDRESS_BAR = re.compile(
-    r"click (?:on )?(?:the )?(?:(?:mozilla )?firefox(?:'s)? (?:address|url|location) bar"
-    r"|(?:address|url|location) bar (?:in|of) (?:mozilla )?firefox)[.!]?",
-    re.IGNORECASE,
-)
 _ATSPI_SCROLL_NOTCHES = 2.0
 _ATSPI_SCROLL_INTENT = re.compile(
     r"\b(scroll(?:ing)?|select|choose|pick)\b",
@@ -886,6 +882,81 @@ class VisualLoop:
         return ()
 
     @classmethod
+    def _click_focused_control(
+        cls, click: ActionProposal, before: ObservationPacket, fresh: ObservationPacket
+    ) -> bool:
+        if (
+            click.button != "left"
+            or click.x is None
+            or click.y is None
+            or not cls._same_target_identity(before.target, fresh.target)
+        ):
+            return False
+        active = fresh.context.get("active")
+        previous = before.context.get("active")
+        if not isinstance(active, Mapping) or not isinstance(previous, Mapping):
+            return False
+        address = active.get("address")
+        if not address or previous.get("address") != address:
+            return False
+        nodes = cls._atspi_nodes(fresh)
+        size = cls._atspi_window_size(nodes, fresh.untrusted_screen)
+        if size is None:
+            return False
+        width, height = size
+        target = fresh.target
+        if target.kind == "window" and target.address == address:
+            x, y = click.x * width, click.y * height
+        elif target.kind == "monitor":
+            rect = active.get("rect")
+            if (
+                not isinstance(rect, list)
+                or len(rect) != 4
+                or not all(type(v) is int for v in rect)
+            ):
+                return False
+            left, top, window_width, window_height = rect
+            monitors = before.context.get("monitors")
+            if not isinstance(monitors, list) or window_width <= 0 or window_height <= 0:
+                return False
+            monitor = next(
+                (
+                    m
+                    for m in monitors
+                    if isinstance(m, Mapping) and m.get("name") == target.connector
+                ),
+                None,
+            )
+            if not monitor or not all(type(monitor.get(k)) is int for k in ("x", "y", "w", "h")):
+                return False
+            scale = monitor.get("scale")
+            if not isinstance(scale, (int, float)) or not math.isfinite(scale) or scale <= 0:
+                return False
+            w, h = monitor["w"] / scale, monitor["h"] / scale
+            if monitor.get("transform", 0) in (1, 3, 5, 7):
+                w, h = h, w
+            x = (monitor["x"] + click.x * w - left) * width / window_width
+            y = (monitor["y"] + click.y * h - top) * height / window_height
+        else:
+            return False
+        if not (0 <= x < width and 0 <= y < height):
+            return False
+
+        def focused_at_point(candidates: Sequence[UiNode]) -> list[UiNode]:
+            return [
+                node
+                for node in candidates
+                if node.bounds
+                and not node.sensitive
+                and node.role not in {"frame", "window", "application", "panel"}
+                and "focused" in node.state
+                and node.bounds.x <= x < node.bounds.x + node.bounds.width
+                and node.bounds.y <= y < node.bounds.y + node.bounds.height
+            ]
+
+        return len(focused_at_point(nodes)) == 1 and not focused_at_point(cls._atspi_nodes(before))
+
+    @classmethod
     def _atspi_scroll_fallback(
         cls,
         packet: ObservationPacket,
@@ -1017,15 +1088,12 @@ class VisualLoop:
             expected_list = ()
         elif isinstance(
             expects,
-            (WindowClass, TitleContains, Workspace, FixtureState, FrameStable, FirefoxAddressBar),
+            (WindowClass, TitleContains, Workspace, FixtureState, FrameStable),
         ):
             expected_list = (expects,)
         else:
             expected_list = tuple(expects)
 
-        address_bar_request = not expected_list and bool(
-            _FIREFOX_ADDRESS_BAR.fullmatch(" ".join(instruction.split()))
-        )
         reset_pointer = getattr(self._model, "reset_jedi_pointer", None)
         if callable(reset_pointer):
             reset_pointer()
@@ -1043,6 +1111,7 @@ class VisualLoop:
         prior_satisfied: set[str] = set()
         last_no_change_sig: tuple[str, float | None, float | None] | None = None
         repeat_no_change_count = 0
+        unverified_click = False
 
         def audit_failed(packet: ObservationPacket) -> LoopResult:
             self._release(packet)
@@ -1478,15 +1547,6 @@ class VisualLoop:
                         latency_ms=self._elapsed_ms(started),
                     )
 
-                address_bar = None
-                if address_bar_request:
-                    address_bar = FirefoxAddressBar.locate(packet, proposal)
-                    if address_bar is None:
-                        plan_failure = Mismatch(
-                            "could not match the click to the Firefox address bar"
-                        )
-                        break
-
                 # A cached plan may outlive the model process between steps.
                 health = getattr(self._model, "health", None)
                 if route_kind != "structured" and callable(health):
@@ -1837,15 +1897,18 @@ class VisualLoop:
                     after_packet=None if proposal.action == "type" else fresh_observation,
                 )
                 made_progress = made_progress or step_visual_change
-                if task_mode:
-                    action_expects: tuple[Expect, ...] = expected_list
-                elif address_bar is not None:
-                    action_expects = (address_bar,)
-                else:
-                    action_expects = expectations_from_wire(proposal.expect)
-                    if not action_expects and plan_index == len(plan) - 1:
-                        action_expects = (FrameStable(),)
-                if not action_expects:
+                action_expects = (
+                    expected_list if task_mode else expectations_from_wire(proposal.expect)
+                )
+                last_in_plan = plan_index == len(plan) - 1
+                raw_click = proposal.action == "click" and not action_expects
+                focused_control = raw_click and self._click_focused_control(
+                    proposal, packet, fresh_observation
+                )
+                unverified_click = unverified_click or (raw_click and not focused_control)
+                if not action_expects and last_in_plan and not (raw_click or unverified_click):
+                    action_expects = (FrameStable(),)
+                if not action_expects and not last_in_plan:
                     history.append(
                         self._history_entry(
                             proposal,
@@ -1878,11 +1941,19 @@ class VisualLoop:
                     request_id=request_id,
                     frame_id=str(fresh_observation.target.observation_seq),
                 ) as verification_span:
-                    verification = self._verifier.check(
-                        receipt,
-                        fresh_observation,
-                        after_fixture_state,
-                    )
+                    verification: VerifierResult
+                    if focused_control and not unverified_click:
+                        verification = Verified(
+                            "AT-SPI confirmed focus at the click target",
+                            predicates=("atspi_focused_control",),
+                            approval=approved_this_action,
+                        )
+                    else:
+                        verification = self._verifier.check(
+                            receipt,
+                            fresh_observation,
+                            after_fixture_state,
+                        )
                     verification_span.attributes["result"] = type(verification).__name__
                 newly_satisfied = set(verification.predicates) - prior_satisfied
                 prior_satisfied.update(verification.predicates)
@@ -1992,18 +2063,16 @@ class VisualLoop:
                 if plan_failure is not None
                 else "plan ended without a verifiable expectation"
             )
-            # An onboarding repaint can look like progress. Hand back control
-            # after a single unverified address-bar attempt.
-            if plan_failure is None or (made_progress and not address_bar_request):
+            if not unverified_click and (plan_failure is None or made_progress):
                 error_retries = 0
                 current_observation = packet
                 continue
             # A final verification failure can exhaust both limits at once.
             # Report the hard step stop consistently, even on the last retry.
-            if step + 1 >= self._max_steps:
+            if not unverified_click and step + 1 >= self._max_steps:
                 self._release(packet)
                 break
-            if not address_bar_request and error_retries < self._max_retries:
+            if not unverified_click and error_retries < self._max_retries:
                 error_retries += 1
                 current_observation = packet
                 continue

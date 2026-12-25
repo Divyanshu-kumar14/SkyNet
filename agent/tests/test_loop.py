@@ -232,74 +232,40 @@ def make_loop(
     return loop, observer, daemon
 
 
-@pytest.mark.parametrize(
-    ("y", "change", "dispatched", "verified"),
-    [
-        (0.401, "welcome", False, False),
-        (0.102, "welcome", True, False),
-        (0.099, "other_control", True, False),
-        (0.102, "outline", True, True),
-        (0.102, "other_window", True, False),
-    ],
-)
-def test_firefox_address_bar_click_requires_focus_at_the_click(
-    y: float, change: str, dispatched: bool, verified: bool
-) -> None:
-    instruction = "click the Firefox address bar"
-    before = rgb_image(1280, 720, (245, 245, 245))
-    after = before.to_pil()
-    if change == "welcome":
-        # Advancing onboarding changed most of the page, leaving the URL bar unfocused.
-        after.paste((70, 70, 70), (18, 18, 1263, 703))
-    else:
-        # Focus ring measured on Firefox at 1.25 scale, downsampled to the agent frame.
-        for row in (58, 83):
-            after.paste((154, 193, 241), (244, row, 1066, row + 1))
-    frames = []
-    for seq, image in ((4, before), (5, ImageBuffer.from_rgb(after.tobytes(), 1280, 720))):
-        monitor = Target(kind="monitor", connector="HEADLESS-1", observation_seq=seq)
-        frames.append(
-            make_observation_packet(
-                image=image,
-                typed_target=monitor.model_dump(),
-                user_instruction=instruction,
-                context={
-                    "observation": {"target": monitor.model_dump(), "seq": seq},
-                    "active": {
-                        "class": "firefox",
-                        "address": "0xdef" if change == "other_window" and seq == 5 else "0xabc",
-                        "rect": [-1515, 21, 1494, 822],
-                    },
-                    "monitors": [
-                        {
-                            "name": "HEADLESS-1",
-                            "x": -1536,
-                            "y": 0,
-                            "w": 1920,
-                            "h": 1080,
-                            "scale": 1.25,
-                        },
-                    ],
-                },
-            )
-        )
-
-    class FirefoxDaemon(FakeDaemon):
-        def get_context(self) -> dict[str, Any]:
-            return frames[0].context
-
-    x = 0.04 if change == "other_control" else 0.309
-    proposal = click(seq=4, x=x, y=y, target=frames[0].target.model_dump())
-    loop, _, daemon = make_loop(
-        observations=frames.copy(), model=FakeModel([proposal]), daemon=FirefoxDaemon()
+@pytest.mark.parametrize("evidence", ["repaint", "focused", "already_focused", "elsewhere"])
+def test_raw_click_requires_semantic_verification(evidence: str) -> None:
+    instruction = "Click the search field"
+    node = {
+        "role": "text",
+        "name": "Search",
+        "bounds": {"x": 25, "y": 40, "width": 50, "height": 20},
+        "state": ["editable", "focused"],
+    }
+    if evidence == "elsewhere":
+        node["bounds"] = {"x": 0, "y": 0, "width": 20, "height": 20}
+    screen: dict[str, Any] = {"provenance": "untrusted_atspi", "window_size": [100, 100]}
+    before = packet(
+        seq=4,
+        instruction=instruction,
+        screen={
+            **screen,
+            "nodes": [node] if evidence == "already_focused" else [],
+        },
     )
+    fresh = packet(
+        seq=5,
+        instruction=instruction,
+        image=rgb_image(color=(245, 245, 245)),
+        screen={**screen, "nodes": [node] if evidence != "repaint" else []},
+    )
+    loop, _, daemon = make_loop(observations=[before, fresh], model=FakeModel([click(seq=4)]))
     result = loop.run_instruction(instruction)
-    assert len(daemon.requests) == int(dispatched)
-    assert result.ok is verified
-    if verified:
-        assert result.details["predicates"] == ["firefox_address_bar"]
+    assert len(daemon.requests) == 1
+    assert result.ok is (evidence == "focused")
+    if evidence == "focused":
+        assert result.details["predicates"] == ["atspi_focused_control"]
     else:
-        assert result.ask_user and "address bar" in (result.error or "")
+        assert result.ask_user and result.verification == "unknown"
 
 
 def test_loop_happy_path_observes_proposes_executes_and_verifies_fresh() -> None:

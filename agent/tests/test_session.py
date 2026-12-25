@@ -1149,25 +1149,31 @@ def test_launch_verifies_mapped_address_even_if_focus_changes(
         "two_new",
     ],
 )
-def test_firefox_launch_handoff(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str) -> None:
+def test_single_instance_launch_handoff(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
     owner = os.getpid()
+    exe = tmp_path / "nautilus"
+    if case == "spoof":
+        exe.touch()
+    else:
+        exe.symlink_to(Path("/proc/self/exe").resolve())
+    stat = Path.stat
 
-    def samefile(path: Path, other: str | Path) -> bool:
-        assert path == Path(f"/proc/{owner}/exe")
-        assert Path(other) == Path("/usr/lib/firefox/firefox-bin")
-        if case == "gone" and daemon.requests:
+    def proc_stat(path: Path, **kwargs: Any) -> os.stat_result:
+        if path == Path(f"/proc/{owner}/exe") and case == "gone" and daemon.requests:
             raise FileNotFoundError
-        return case != "spoof"
+        return stat(path, **kwargs)
 
-    monkeypatch.setattr(Path, "samefile", samefile)
+    monkeypatch.setattr(Path, "stat", proc_stat)
 
-    class RunningFirefox(MonitorDaemon):
+    class RunningApp(MonitorDaemon):
         def propose(self, action: dict[str, Any]) -> dict[str, Any]:
             assert action["action"] == "adapter.launch"
             response = super().propose(action)
             response["result"]["detail"] = {
-                "command": "firefox",
-                "executable": "/usr/bin/firefox",
+                "command": "nautilus",
+                "executable": str(exe),
                 "workspace": 3,
                 "pid": 0 if case in {"unit", "no_receipt"} else owner + 10,
                 "unit": "skynet-launch-123-456-1.service" if case == "unit" else None,
@@ -1176,7 +1182,7 @@ def test_firefox_launch_handoff(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 
         def get_context(self) -> dict[str, Any]:
             ctx = super().get_context()
-            old = {"address": "0xabc", "class": "firefox", "workspace": 3, "pid": owner}
+            old = {"address": "0xabc", "class": "nautilus", "workspace": 3, "pid": owner}
             new = dict(old, address="0xdef")
             ctx["clients"] = [old]
             ctx["active"] = old
@@ -1194,7 +1200,7 @@ def test_firefox_launch_handoff(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
                     ctx["active"] = new
             return ctx
 
-    daemon = RunningFirefox()
+    daemon = RunningApp()
     session = AgentSession(
         daemon=daemon, router=Router(), audit=make_audit(tmp_path), max_launch_wait_s=0
     )
@@ -1206,7 +1212,7 @@ def test_firefox_launch_handoff(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
             return ctx
 
         session.set_pre_dispatch_context_probe(probe)
-    result = session.run_instruction("open firefox on workspace 3")
+    result = session.run_instruction("open nautilus on workspace 3")
     assert result.ok == (case in {"child", "unit"})
     assert len(daemon.requests) == result.executed_actions == 1
     assert result.model_calls == 0

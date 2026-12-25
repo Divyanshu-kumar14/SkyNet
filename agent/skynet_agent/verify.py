@@ -7,9 +7,9 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
-from PIL import Image, ImageChops
+from PIL import Image
 
-from skynet_agent.action import ActionProposal, Expectation, Target
+from skynet_agent.action import Expectation, Target
 from skynet_agent.observe import ImageBuffer, ObservationPacket
 
 
@@ -90,111 +90,7 @@ class FrameStable:
             raise ValueError("threshold must be within 0..255")
 
 
-@dataclass(frozen=True)
-class FirefoxAddressBar:
-    """Visual evidence for a click in the active Firefox window's toolbar."""
-
-    click: ActionProposal
-    address: str
-    toolbar: tuple[int, int, int, int]
-
-    @classmethod
-    def locate(cls, packet: ObservationPacket, click: ActionProposal) -> FirefoxAddressBar | None:
-        active = packet.context.get("active")
-        if not isinstance(active, Mapping) or str(active.get("class")).lower() != "firefox":
-            return None
-        address = active.get("address")
-        rect = active.get("rect")
-        image = _to_image_buffer(packet.image)
-        if not isinstance(address, str) or not address or image is None:
-            return None
-        if not isinstance(rect, list) or len(rect) != 4 or not all(type(v) is int for v in rect):
-            return None
-        if click.action != "click" or click.button != "left" or click.x is None or click.y is None:
-            return None
-        # Hyprland reports window rectangles in logical desktop coordinates.
-        # A monitor frame can be scaled, downsampled and offset from the origin.
-        left, top, width, height = rect
-        target = packet.target
-        if target.kind == "window" and target.address == address == click.target.address:
-            ox, oy, w, h = rect
-        elif target.kind == "monitor" and target.connector == click.target.connector:
-            monitors = packet.context.get("monitors")
-            if not isinstance(monitors, list):
-                return None
-            monitor = next(
-                (
-                    m
-                    for m in monitors
-                    if isinstance(m, Mapping) and m.get("name") == target.connector
-                ),
-                None,
-            )
-            if not monitor or not all(type(monitor.get(k)) is int for k in ("x", "y", "w", "h")):
-                return None
-            scale = monitor.get("scale")
-            if not isinstance(scale, (int, float)) or scale <= 0:
-                return None
-            ox, oy = monitor["x"], monitor["y"]
-            w, h = monitor["w"] / scale, monitor["h"] / scale
-            if monitor.get("transform", 0) in (1, 3, 5, 7):
-                w, h = h, w
-        else:
-            return None
-        if w <= 0 or h <= 0:
-            return None
-        # Allow space for tabs and navigation controls. Page clicks must not
-        # advance first-run dialogs in response to an address-bar request.
-        bottom = top + min(height, 120)
-        if not (left <= ox + click.x * w < left + width and top <= oy + click.y * h < bottom):
-            return None
-        bounds = (
-            max(0, round((left - ox) * image.width / w)),
-            max(0, round((top - oy) * image.height / h)),
-            min(image.width, round((left + width - ox) * image.width / w)),
-            min(image.height, round((bottom - oy) * image.height / h)),
-        )
-        return cls(click, address, bounds)
-
-    def focused(self, before: ImageBuffer | bytes | None, fresh: ObservationPacket) -> bool:
-        if fresh.target.observation_seq <= self.click.target.observation_seq:
-            return False
-        if self.locate(fresh, self.click) != self:
-            return False
-        first, second = _to_image_buffer(before), _to_image_buffer(fresh.image)
-        if (
-            first is None
-            or second is None
-            or (first.width, first.height) != (second.width, second.height)
-        ):
-            return False
-        assert self.click.x is not None and self.click.y is not None
-        left, top, right, bottom = self.toolbar
-        x, y = int(self.click.x * first.width) - left, int(self.click.y * first.height) - top
-        if not (0 <= x < right - left and 0 <= y < bottom - top):
-            return False
-        old = first.to_pil().crop(self.toolbar).convert("RGB")
-        new = second.to_pil().crop(self.toolbar).convert("RGB")
-        # The focus outline adds two long horizontal edges enclosing the click.
-        # A page repaint or a tab highlight alone is insufficient.
-        changed = ImageChops.difference(old, new).convert("L").point(lambda v: 255 if v > 32 else 0)
-        edges = []
-        for row in range(changed.height):
-            line = changed.crop((0, row, changed.width, row + 1)).tobytes()
-            if line[x]:
-                start = line.rfind(b"\x00", 0, x) + 1
-                end = (line + b"\x00").index(b"\x00", x)
-                if end - start >= changed.width / 3:
-                    edges.append(row)
-        if not edges or not edges[0] < y < edges[-1]:
-            return False
-        # A solid changed block has no gap between its upper and lower edges.
-        return len(edges) < (edges[-1] - edges[0]) / 2
-
-
-type Expect = (
-    WindowClass | TitleContains | Workspace | FixtureState | FrameStable | FirefoxAddressBar
-)
+type Expect = WindowClass | TitleContains | Workspace | FixtureState | FrameStable
 
 
 @dataclass(frozen=True)
@@ -462,14 +358,7 @@ class Verifier:
         verified_predicates: list[str] = []
         unknown_reason: str | None = None
         for predicate in deterministic:
-            if isinstance(predicate, FirefoxAddressBar):
-                if not isinstance(fresh_observation, ObservationPacket) or not predicate.focused(
-                    receipt.before_image, fresh_observation
-                ):
-                    unknown_reason = "Firefox address bar focus could not be verified"
-                    continue
-                verified_predicates.append("firefox_address_bar")
-            elif isinstance(predicate, WindowClass):
+            if isinstance(predicate, WindowClass):
                 if active_map is None or not isinstance(active_map.get("class"), str):
                     unknown_reason = "active window class is unavailable"
                     continue
