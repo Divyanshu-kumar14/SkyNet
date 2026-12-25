@@ -1,0 +1,126 @@
+2026-12-25T09:03:35+00:00
+
+$ sha256sum ./skynet-0.1.0-1-x86_64.pkg.tar.zst ./skynet-cloud-broker-0.1.0-1-x86_64.pkg.tar.zst
+8b2127b74c7f7b89c55dbcde1f33bf740a27ea25cd7b73283ebc5e6088ac8d01  ./skynet-0.1.0-1-x86_64.pkg.tar.zst
+8d94517d5d5c16147545ef28a2565d463ca92b2ab99b5fafef117728db3028b9  ./skynet-cloud-broker-0.1.0-1-x86_64.pkg.tar.zst
+exit=0
+
+$ bash -o pipefail -c bsdtar -tvf skynet-0.1.0-1-x86_64.pkg.tar.zst | awk '/usr\/share\/skynet\/proto\/v1\/(action.schema.json)?$/ {print}'
+drwxr-xr-x  0 root   root        0 Dec 25 09:02 usr/share/skynet/proto/v1/
+-rw-r--r--  0 root   root    23171 Dec 25 09:02 usr/share/skynet/proto/v1/action.schema.json
+exit=0
+
+$ stat -c %a %n /usr/share/skynet/proto /usr/share/skynet/proto/v1 /usr/share/skynet/proto/v1/action.schema.json
+700 /usr/share/skynet/proto
+stat: cannot statx '/usr/share/skynet/proto/v1': Permission denied
+stat: cannot statx '/usr/share/skynet/proto/v1/action.schema.json': Permission denied
+exit=1
+
+$ systemctl --user stop skynet-agent-local.service skynetd.service llama-server.service
+exit=0
+
+$ guest_root pacman -R --noconfirm skynet-cloud-broker skynet
+checking dependencies...
+
+Package (2)          Old Version  Net Change
+
+skynet               0.1.0-1      -391.94 MiB
+skynet-cloud-broker  0.1.0-1         0.00 MiB
+
+Total Removed Size:  391.94 MiB
+
+:: Do you want to remove these packages? [Y/n]
+:: Processing package changes...
+removing skynet-cloud-broker...
+removing skynet...
+:: Running post-transaction hooks...
+(1/2) Reloading user manager configuration...
+(2/2) Arming ConditionNeedsUpdate...
+exit=0
+
+$ pacman -Q skynet skynet-cloud-broker
+error: package 'skynet' was not found
+error: package 'skynet-cloud-broker' was not found
+exit=1
+
+$ guest_root pacman -U --noconfirm ./skynet-0.1.0-1-x86_64.pkg.tar.zst
+loading packages...
+resolving dependencies...
+looking for conflicting packages...
+
+Package (1)  New Version  Net Change
+
+skynet       0.1.0-1      391.94 MiB
+
+Total Installed Size:  391.94 MiB
+
+:: Proceed with installation? [Y/n]
+checking keyring...
+checking package integrity...
+loading package files...
+checking for file conflicts...
+checking available disk space...
+:: Processing package changes...
+installing skynet...
+Run skynet doctor --report from a Hyprland session.
+See /usr/share/doc/skynet/install.md for user services and optional local model setup.
+Optional dependencies for skynet
+    wireplumber: volume controls [installed]
+    nvidia-utils: local GPU inference
+:: Running post-transaction hooks...
+(1/2) Reloading user manager configuration...
+(2/2) Arming ConditionNeedsUpdate...
+exit=0
+
+$ pacman -Q skynet-cloud-broker
+error: package 'skynet-cloud-broker' was not found
+exit=1
+
+$ guest_root pacman -U --noconfirm ./skynet-cloud-broker-0.1.0-1-x86_64.pkg.tar.zst
+loading packages...
+resolving dependencies...
+looking for conflicting packages...
+
+Package (1)          New Version  Net Change
+
+skynet-cloud-broker  0.1.0-1        0.00 MiB
+
+Total Installed Size:  0.00 MiB
+
+:: Proceed with installation? [Y/n]
+checking keyring...
+checking package integrity...
+loading package files...
+checking for file conflicts...
+checking available disk space...
+:: Processing package changes...
+installing skynet-cloud-broker...
+:: Running post-transaction hooks...
+(1/1) Arming ConditionNeedsUpdate...
+exit=0
+
+$ stat -c %a %n /usr/share/skynet/proto /usr/share/skynet/proto/v1 /usr/share/skynet/proto/v1/action.schema.json
+755 /usr/share/skynet/proto
+755 /usr/share/skynet/proto/v1
+644 /usr/share/skynet/proto/v1/action.schema.json
+exit=0
+
+$ pacman -Qk skynet skynet-cloud-broker
+skynet: 3017 total files, 0 missing files
+skynet-cloud-broker: 7 total files, 0 missing files
+exit=0
+
+$ /usr/bin/python3 -ISB -c import sys; sys.path.insert(0, "/usr/lib/skynet/agent"); from skynet_agent.router import Router; from skynet_agent.models.base import load_action_schema, resolve_models_lock; assert Router().intents and load_action_schema() and resolve_models_lock().is_file(); print("installed intents, action schema, and model manifest readable")
+installed intents, action schema, and model manifest readable
+exit=0
+
+$ systemctl --user daemon-reload
+exit=0
+
+$ systemctl --user start skynetd.service skynet-agent-local.service
+exit=0
+
+$ systemctl --user is-active skynetd.service skynet-agent-local.service
+active
+active
+exit=0

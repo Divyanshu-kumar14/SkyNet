@@ -405,6 +405,23 @@ the reported state and issue a fresh request. After logout use a fresh login
 and authorization. Recovery of a journaled session also requires explicit
 `skynetd authorize-rebind SESSION_ID` and a matching client recovery capability.
 
+## 2026-12-25 Arch clean-install evidence (Task 19)
+
+A fresh Omarchy 4.6.3 overlay built both Arch packages from `69aac6c`.
+After correcting protocol-file permissions in the recipe, clean
+installation and unprivileged package checks passed. The installed Python
+runtime loaded the intents, action schema and model manifest. The separately
+installed broker template remained outside the user unit search path and was
+inactive. All four units passed `systemd-analyze --user verify`.
+
+On the guest's real Hyprland 0.57.2 seat, the installed daemon and local
+agent started and answered status requests. `skynet doctor --report` passed
+in structured-only mode. Strict service doctor failed because the packaged
+model preflight could not find NVIDIA/CUDA, model artifacts or the pinned
+llama.cpp runtime. Model setup and health and the packaged visual smoke
+remain **BLOCKED**. This run covered Task 19 package and startup checks.
+[Commands and measured outputs](../results/2026-12-25-vm/commands.md).
+
 ## Other limits
 
 The [threat matrix](threat-test-matrix.md) remains authoritative for Task 15.

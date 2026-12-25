@@ -1,0 +1,541 @@
+2026-12-25T09:00:36+00:00
+
+$ makepkg --noconfirm
+==> Making package: skynet 0.1.0-1 (Fri Dec 25 09:00:36 2026)
+==> Checking runtime dependencies...
+==> Checking buildtime dependencies...
+==> Retrieving sources...
+==> Extracting sources...
+==> Starting build()...
+   Compiling winnow v1.0.5
+   Compiling toml_datetime v1.1.3+spec-1.1.0
+   Compiling pkg-config v0.3.34
+   Compiling quote v1.0.47
+   Compiling proc-macro2 v1.0.107
+   Compiling unicode-ident v1.0.27
+   Compiling target-lexicon v0.13.5
+   Compiling serde_spanned v1.1.3
+   Compiling system-deps v9.0.1
+   Compiling smallvec v1.16.6
+   Compiling heck v0.5.0
+   Compiling version-compare v0.2.1
+   Compiling libc v0.2.191
+   Compiling pin-project-lite v0.2.19
+   Compiling futures-core v0.3.34
+   Compiling serde_core v1.0.230
+   Compiling bitflags v2.13.2
+   Compiling serde v1.0.230
+   Compiling slab v0.4.12
+   Compiling cfg-expr v0.20.11
+   Compiling futures-io v0.3.34
+   Compiling hashbrown v0.17.2
+   Compiling syn v3.0.10
+   Compiling equivalent v1.0.3
+   Compiling autocfg v1.5.2
+   Compiling memchr v2.8.4
+   Compiling toml_parser v1.1.7+spec-1.1.0
+   Compiling indexmap v2.15.0
+   Compiling rustix v1.1.6
+   Compiling parking v2.2.1
+   Compiling syn v2.0.119
+   Compiling linux-raw-sys v0.12.1
+   Compiling toml v1.2.3+spec-1.1.0
+   Compiling toml_edit v0.25.21+spec-1.1.0
+   Compiling proc-macro-crate v3.5.0
+   Compiling crossbeam-utils v0.8.23
+   Compiling glib-sys v0.22.11
+   Compiling gobject-sys v0.22.9
+   Compiling gio-sys v0.22.11
+   Compiling fastrand v2.5.0
+   Compiling find-msvc-tools v0.1.18
+   Compiling shlex v2.0.1
+   Compiling futures-task v0.3.34
+   Compiling cc v1.14.0
+   Compiling concurrent-queue v2.5.0
+   Compiling cairo-sys-rs v0.22.9
+   Compiling gdk-pixbuf-sys v0.22.9
+   Compiling pango-sys v0.22.11
+   Compiling event-listener v5.4.2
+   Compiling wayland-sys v0.31.11
+   Compiling event-listener-strategy v0.5.4
+   Compiling futures-lite v2.7.0
+   Compiling futures-channel v0.3.34
+   Compiling zmij v1.0.23
+   Compiling quick-xml v0.41.0
+   Compiling wayland-backend v0.3.17
+   Compiling serde_derive v1.0.230
+   Compiling futures-macro v0.3.34
+   Compiling glib-macros v0.22.11
+   Compiling gdk4-sys v0.11.5
+   Compiling enumflags2_derive v0.7.12
+   Compiling graphene-sys v0.22.9
+   Compiling async-io v2.6.0
+   Compiling serde_json v1.0.157
+   Compiling downcast-rs v1.2.1
+   Compiling cfg-if v1.0.5
+   Compiling wayland-client v0.31.15
+   Compiling futures-util v0.3.34
+   Compiling wayland-scanner v0.31.11
+   Compiling polling v3.12.0
+   Compiling errno v0.3.15
+   Compiling endi v1.1.1
+   Compiling async-task v4.8.0
+   Compiling itoa v1.0.19
+   Compiling zvariant_utils v4.2.0
+   Compiling futures-executor v0.3.34
+   Compiling glib v0.22.11
+   Compiling enumflags2 v0.7.12
+   Compiling zcheapstr v1.4.0
+   Compiling zvariant_derive v5.15.1
+   Compiling signal-hook-registry v1.4.9
+   Compiling zvariant v5.15.1
+   Compiling async-channel v2.5.0
+   Compiling gsk4-sys v0.11.5
+   Compiling atomic-waker v1.1.2
+   Compiling once_cell v1.21.4
+   Compiling piper v0.2.5
+   Compiling wayland-protocols v0.32.13
+   Compiling tracing-core v0.1.36
+   Compiling zbus_names v4.3.5
+   Compiling async-signal v0.2.15
+   Compiling tracing-attributes v0.1.31
+   Compiling async-lock v3.5.0
+   Compiling gtk4-sys v0.11.5
+   Compiling semver v1.0.28
+   Compiling rustc_version v0.4.1
+   Compiling tracing v0.1.44
+   Compiling async-process v2.6.0
+   Compiling zbus_macros v5.19.0
+   Compiling blocking v1.7.0
+   Compiling gio v0.22.11
+   Compiling async-executor v1.14.1
+   Compiling serde_repr v0.1.21
+   Compiling async-recursion v1.2.0
+   Compiling async-trait v0.1.92
+   Compiling async-broadcast v0.7.2
+   Compiling uuid v1.29.3
+   Compiling memoffset v0.9.1
+   Compiling ordered-stream v0.2.0
+   Compiling xkeysym v0.2.1
+   Compiling hex v0.4.3
+   Compiling cairo-rs v0.22.11
+   Compiling zbus v5.19.0
+   Compiling xkbcommon v0.9.0
+   Compiling wayland-protocols-wlr v0.3.12
+   Compiling wayland-protocols-misc v0.3.12
+   Compiling field-offset v0.3.6
+   Compiling skynet-protocol v0.1.0 (/home/omarchy/SkyNet/crates/protocol)
+   Compiling graphene-rs v0.22.8
+   Compiling gtk4-layer-shell-sys v0.7.0
+   Compiling skynetd v0.1.0 (/home/omarchy/SkyNet/crates/skynetd)
+   Compiling gtk4-macros v0.11.5
+   Compiling gdk-pixbuf v0.22.11
+   Compiling pango v0.22.9
+   Compiling gdk4 v0.11.5
+   Compiling gsk4 v0.11.5
+   Compiling gtk4 v0.11.5
+   Compiling gtk4-layer-shell v0.9.0
+   Compiling skynet-overlay v0.1.0 (/home/omarchy/SkyNet/crates/overlay)
+    Finished `release` profile [optimized] target(s) in 56.50s
+Building wheel...
+warning: `build_system.requires = ["uv-build>=0.12.17,<0.13.0"]` does not contain the current uv version 0.13.12
+Successfully built packaging/src/wheels/skynet_agent-0.1.0-py3-none-any.whl
+Using CPython 3.14.10 interpreter at: /usr/bin/python3
+Resolved 32 packages in 3.57s
+Installed 32 packages in 108ms
+ + annotated-types==0.8.0
+ + anyio==4.16.0
+ + av==19.1.0
+ + certifi==2026.11.20
+ + click==8.5.1
+ + ctranslate2==4.9.4
+ + faster-whisper==1.2.1
+ + filelock==4.7.0
+ + flatbuffers==26.12.11
+ + fsspec==2026.9.0
+ + h11==0.16.0
+ + hf-xet==1.8.2
+ + httpcore==1.0.9
+ + httpcore2==2.18.2
+ + httpx==0.29.0
+ + httpx2==2.18.2
+ + huggingface-hub==2.8.0
+ + idna==3.22
+ + numpy==2.5.5
+ + onnxruntime==1.32.0
+ + packaging==26.4
+ + pillow==13.0.0
+ + platformdirs==4.15.1
+ + protobuf==7.37.1
+ + pydantic==2.14.4
+ + pydantic-core==2.50.5
+ + pyyaml==6.0.5
+ + tokenizers==0.23.3
+ + tqdm==4.70.2
+ + truststore==0.10.5
+ + typing-extensions==4.16.0
+ + typing-inspection==0.4.5
+Using CPython 3.14.10 interpreter at: /usr/bin/python3
+Resolved 1 package in 0.98ms
+Prepared 1 package in 2ms
+Installed 1 package in 9ms
+ + skynet-agent==0.1.0 (from file:///home/omarchy/SkyNet/packaging/src/wheels/skynet_agent-0.1.0-py3-none-any.whl)
+==> Entering fakeroot environment...
+==> Starting package_skynet()...
+==> Tidying install...
+  -> Removing libtool files...
+  -> Purging unreproducible ruby files...
+  -> Removing static library files...
+  -> Purging unwanted files...
+  -> Compressing man and info pages...
+==> Checking for packaging issues...
+==> WARNING: Package contains reference to $srcdir
+usr/share/licenses/skynet/runtime.txt
+==> Creating package "skynet"...
+  -> Generating .PKGINFO file...
+  -> Generating .BUILDINFO file...
+  -> Adding install file...
+  -> Generating .MTREE file...
+  -> Compressing package...
+==> Starting package_skynet-cloud-broker()...
+==> Tidying install...
+  -> Removing libtool files...
+  -> Purging unreproducible ruby files...
+  -> Removing static library files...
+  -> Purging unwanted files...
+  -> Compressing man and info pages...
+==> Checking for packaging issues...
+==> Creating package "skynet-cloud-broker"...
+  -> Generating .PKGINFO file...
+  -> Generating .BUILDINFO file...
+  -> Generating .MTREE file...
+  -> Compressing package...
+==> Leaving fakeroot environment.
+==> Finished making: skynet 0.1.0-1 (Fri Dec 25 09:01:40 2026)
+exit=0
+
+$ sha256sum ./skynet-0.1.0-1-x86_64.pkg.tar.zst ./skynet-cloud-broker-0.1.0-1-x86_64.pkg.tar.zst
+3aa4cf7fc0d20eebc9fcf31b74fb86fb14c2e57e122faf7592d82fbe94b696f7  ./skynet-0.1.0-1-x86_64.pkg.tar.zst
+4e0f9a0db1226058bcb76a82164e8ec50223c376abb6d48e9887640f66956daf  ./skynet-cloud-broker-0.1.0-1-x86_64.pkg.tar.zst
+exit=0
+
+$ guest_root pacman -U --noconfirm ./skynet-0.1.0-1-x86_64.pkg.tar.zst
+loading packages...
+resolving dependencies...
+looking for conflicting packages...
+
+Package (1)  New Version  Net Change
+
+skynet       0.1.0-1      391.94 MiB
+
+Total Installed Size:  391.94 MiB
+
+:: Proceed with installation? [Y/n]
+checking keyring...
+checking package integrity...
+loading package files...
+checking for file conflicts...
+checking available disk space...
+:: Processing package changes...
+installing skynet...
+Run skynet doctor --report from a Hyprland session.
+See /usr/share/doc/skynet/install.md for user services and optional local model setup.
+Optional dependencies for skynet
+    wireplumber: volume controls [installed]
+    nvidia-utils: local GPU inference
+:: Running post-transaction hooks...
+(1/2) Reloading user manager configuration...
+(2/2) Arming ConditionNeedsUpdate...
+exit=0
+
+$ pacman -Q skynet
+skynet 0.1.0-1
+exit=0
+
+$ pacman -Q skynet-cloud-broker
+error: package 'skynet-cloud-broker' was not found
+exit=1
+
+$ pacman -Qlp ./skynet-cloud-broker-0.1.0-1-x86_64.pkg.tar.zst
+skynet-cloud-broker /usr/
+skynet-cloud-broker /usr/bin/
+skynet-cloud-broker /usr/bin/skynet-cloud-broker
+skynet-cloud-broker /usr/share/
+skynet-cloud-broker /usr/share/skynet/
+skynet-cloud-broker /usr/share/skynet/cloud/
+skynet-cloud-broker /usr/share/skynet/cloud/skynet-cloud-broker.service
+exit=0
+
+$ guest_root pacman -U --noconfirm ./skynet-cloud-broker-0.1.0-1-x86_64.pkg.tar.zst
+loading packages...
+resolving dependencies...
+looking for conflicting packages...
+
+Package (1)          New Version  Net Change
+
+skynet-cloud-broker  0.1.0-1        0.00 MiB
+
+Total Installed Size:  0.00 MiB
+
+:: Proceed with installation? [Y/n]
+checking keyring...
+checking package integrity...
+loading package files...
+checking for file conflicts...
+checking available disk space...
+:: Processing package changes...
+installing skynet-cloud-broker...
+:: Running post-transaction hooks...
+(1/1) Arming ConditionNeedsUpdate...
+exit=0
+
+$ pacman -Qk skynet skynet-cloud-broker
+warning: skynet: /usr/share/skynet/proto/fixtures/ (Permission denied)
+warning: skynet: /usr/share/skynet/proto/fixtures/canonical-action.json (Permission denied)
+warning: skynet: /usr/share/skynet/proto/fixtures/invalid-action.json (Permission denied)
+warning: skynet: /usr/share/skynet/proto/fixtures/valid-action.json (Permission denied)
+warning: skynet: /usr/share/skynet/proto/fixtures/valid-approval.json (Permission denied)
+warning: skynet: /usr/share/skynet/proto/fixtures/valid-event.json (Permission denied)
+warning: skynet: /usr/share/skynet/proto/fixtures/valid-request.json (Permission denied)
+warning: skynet: /usr/share/skynet/proto/fixtures/valid-response.json (Permission denied)
+warning: skynet: /usr/share/skynet/proto/v1/ (Permission denied)
+warning: skynet: /usr/share/skynet/proto/v1/action.schema.json (Permission denied)
+warning: skynet: /usr/share/skynet/proto/v1/approval.schema.json (Permission denied)
+warning: skynet: /usr/share/skynet/proto/v1/event.schema.json (Permission denied)
+warning: skynet: /usr/share/skynet/proto/v1/frame.schema.json (Permission denied)
+warning: skynet: /usr/share/skynet/proto/v1/request.schema.json (Permission denied)
+warning: skynet: /usr/share/skynet/proto/v1/response.schema.json (Permission denied)
+warning: skynet: /usr/share/skynet/proto/xml/ (Permission denied)
+warning: skynet: /usr/share/skynet/proto/xml/LICENSE-hyprland-protocols.txt (Permission denied)
+warning: skynet: /usr/share/skynet/proto/xml/LICENSE-wayland-rs.txt (Permission denied)
+warning: skynet: /usr/share/skynet/proto/xml/README.md (Permission denied)
+warning: skynet: /usr/share/skynet/proto/xml/hyprland-global-shortcuts-v1.xml (Permission denied)
+warning: skynet: /usr/share/skynet/proto/xml/hyprland-toplevel-export-v1.xml (Permission denied)
+warning: skynet: /usr/share/skynet/proto/xml/virtual-keyboard-unstable-v1.xml (Permission denied)
+warning: skynet: /usr/share/skynet/proto/xml/wlr-screencopy-unstable-v1.xml (Permission denied)
+warning: skynet: /usr/share/skynet/proto/xml/wlr-virtual-pointer-unstable-v1.xml (Permission denied)
+skynet: 3017 total files, 24 missing files
+skynet-cloud-broker: 7 total files, 0 missing files
+exit=1
+
+$ systemctl --user daemon-reload
+exit=0
+
+$ systemctl --user is-enabled skynet-cloud-broker.service
+not-found
+exit=4
+
+$ systemctl --user is-active skynet-cloud-broker.service
+inactive
+exit=4
+
+$ systemd-analyze --user verify /usr/lib/systemd/user/skynetd.service /usr/lib/systemd/user/skynet-agent-local.service /usr/lib/systemd/user/llama-server.service /usr/share/skynet/cloud/skynet-cloud-broker.service
+exit=0
+seat=1 compositor_pid=1209 display=wayland-1 instance=11cbc6c577b84ffb1edf4df3fc5b6128c3ae6947_1798188873_728004013
+
+$ hyprctl version
+Hyprland 0.57.2 built from branch v0.57.2 at commit 11cbc6c577b84ffb1edf4df3fc5b6128c3ae6947 clean (VERSION: bump to 0.57.2).
+Date: Mon Nov 9 11:05:46 2026
+Tag: v0.57.2, commits: 8015
+
+Libraries:
+Hyprgraphics: built against 0.7.0, system has 0.7.0
+Hyprutils: built against 0.14.4, system has 0.14.4
+Hyprcursor: built against 0.1.14, system has 0.1.14
+Hyprlang: built against 0.6.8, system has 0.6.8
+Aquamarine: built against 0.16.0, system has 0.16.0
+
+Version ABI string: 11cbc6c577b84ffb1edf4df3fc5b6128c3ae6947_aq_0.16_hu_0.14_hg_0.7_hc_0.1_hlg_0.6
+no flags were set
+
+exit=0
+
+$ loginctl show-session 1 -p Type -p Class -p State -p Active -p VTNr -p LockedHint
+VTNr=1
+Type=wayland
+Class=user
+Active=yes
+State=active
+LockedHint=no
+exit=0
+
+$ systemctl --user import-environment XDG_SESSION_ID WAYLAND_DISPLAY HYPRLAND_INSTANCE_SIGNATURE
+exit=0
+
+$ /usr/bin/skynet --version
+0.1.0
+exit=0
+
+$ /usr/bin/skynet doctor --report
+{"checks": {"capture_and_overlay": {"capture_available": true, "layer_shell_available": true, "overlay_binary_found": true, "status": "pass"}, "isolation": {"issues": [], "no_new_privs": "0", "non_loopback_proxy_env": [], "seccomp": "0", "status": "pass", "systemd_ip_address_deny": "0.0.0.0/0 ::/0", "systemd_load_state": "loaded", "systemd_private_network": "yes", "systemd_protect_system": "strict"}, "model": {"default_model": "gui-owl-1.5-4b-instruct", "detail": "no local VLM configured (structured-first mode)", "mode": "structured_only", "models_lock": "<workspace>/config/models.lock", "status": "pass"}, "protocols_and_input": {"capabilities": {"global_shortcuts": 1, "screencopy": 3, "toplevel_export": 2, "virtual_keyboard": 1, "virtual_pointer": 2}, "detail": "native Wayland protocols and input available", "missing_native_input": [], "probe_exit_code": 0, "status": "pass"}, "sockets": {"detail": "runtime skynet directory does not exist yet", "dir_present": false, "entries": {}, "status": "warn"}, "wayland_hyprland": {"hyprland_signature_set": true, "hyprland_version": "0.57.2", "status": "pass", "wayland_display_set": true, "wayland_socket_present": true}}, "ok": true, "redacted": true, "summary": {"fail": 0, "pass": 5, "warn": 1}}
+exit=0
+
+$ /usr/bin/skynet-setup-models --dry-run
+model repo: mradermacher/GUI-Owl-1.5-4B-Instruct-GGUF
+model revision: f77e8a457158e773d9f3135ff0cac5811878d3b7
+model license: MIT
+runtime: llama.cpp v1.2.0@7b923e60af99239b876f33c192b736623ab573cf
+models directory: /home/omarchy/.local/share/skynet/models
+weights file: GUI-Owl-1.5-4B-Instruct.Q4_K_M.gguf
+weights sha256: 8e1793b69bb4064671ab6529b43f5b943850f73a9244ad139c16e93a44709232
+weights size: 2497282208
+weights url: https://huggingface.co/mradermacher/GUI-Owl-1.5-4B-Instruct-GGUF/resolve/f77e8a457158e773d9f3135ff0cac5811878d3b7/GUI-Owl-1.5-4B-Instruct.Q4_K_M.gguf
+weights target: /home/omarchy/.local/share/skynet/models/GUI-Owl-1.5-4B-Instruct.Q4_K_M.gguf
+mmproj file: GUI-Owl-1.5-4B-Instruct.mmproj-Q8_0.gguf
+mmproj sha256: b705d940e9b7f212235a16c9c4b8cc9dd9053a1ccf549b99fc069a0ae694b073
+mmproj size: 453974336
+mmproj url: https://huggingface.co/mradermacher/GUI-Owl-1.5-4B-Instruct-GGUF/resolve/f77e8a457158e773d9f3135ff0cac5811878d3b7/GUI-Owl-1.5-4B-Instruct.mmproj-Q8_0.gguf
+mmproj target: /home/omarchy/.local/share/skynet/models/GUI-Owl-1.5-4B-Instruct.mmproj-Q8_0.gguf
+exit=0
+
+$ /usr/bin/skynet-model-check
+{
+  "checks": [
+    {
+      "detail": {
+        "model": "gui-owl-1.5-4b-instruct",
+        "revision": "f77e8a457158e773d9f3135ff0cac5811878d3b7",
+        "validated_models": [
+          "jedi-3b-1080p",
+          "qwen3-vl-4b-instruct",
+          "gui-owl-1.5-4b-instruct"
+        ]
+      },
+      "name": "manifest",
+      "ok": true
+    },
+    {
+      "error": "missing models directory: /home/omarchy/.local/share/skynet/models",
+      "name": "artifacts",
+      "ok": false
+    },
+    {
+      "error": "GPU unavailable: cannot run nvidia-smi ([Errno 2] No such file or directory: 'nvidia-smi')",
+      "name": "gpu",
+      "ok": false
+    },
+    {
+      "error": "llama-server not found",
+      "name": "runtime",
+      "ok": false
+    }
+  ],
+  "failed": 3,
+  "manifest": "/usr/share/skynet/config/models.lock",
+  "model": "gui-owl-1.5-4b-instruct",
+  "models_dir": "/home/omarchy/.local/share/skynet/models",
+  "passed": 1,
+  "self-test": false
+}
+exit=1
+
+$ systemctl --user start skynetd.service
+exit=0
+
+$ systemctl --user start skynet-agent-local.service
+exit=0
+
+$ systemctl --user start llama-server.service
+exit=0
+
+$ systemctl --user show skynetd.service skynet-agent-local.service llama-server.service -p Id -p FragmentPath -p MainPID -p Result -p ActiveState -p SubState -p ExecMainStatus -p PrivateNetwork -p RestrictAddressFamilies
+Id=skynetd.service
+ActiveState=active
+SubState=running
+FragmentPath=/usr/lib/systemd/user/skynetd.service
+MainPID=18451
+Result=success
+ExecMainStatus=0
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+
+Id=skynet-agent-local.service
+ActiveState=active
+SubState=running
+FragmentPath=/usr/lib/systemd/user/skynet-agent-local.service
+MainPID=18466
+Result=success
+ExecMainStatus=0
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+
+Id=llama-server.service
+ActiveState=activating
+SubState=auto-restart
+FragmentPath=/usr/lib/systemd/user/llama-server.service
+MainPID=0
+Result=exit-code
+ExecMainStatus=1
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+exit=0
+
+$ /usr/bin/skynetd status
+{
+  "active_session_id": null,
+  "boot_epoch": "boot_07834728aa335c1573a657031999bd7a",
+  "command": "status",
+  "desktop_actionable": true,
+  "journal_dir": "/home/omarchy/.local/state/skynet/daemon-journal",
+  "ok": true,
+  "paused": null,
+  "stopped": false
+}
+exit=0
+
+$ /usr/bin/skynet status --json
+{"id": "cli-436812788398", "ok": true, "result": {"model_calls": 0, "session_id": null, "state": "idle", "stopped": false}}
+exit=0
+
+$ /usr/bin/skynet doctor --report
+{"checks": {"capture_and_overlay": {"capture_available": true, "layer_shell_available": true, "overlay_binary_found": true, "status": "pass"}, "isolation": {"issues": [], "no_new_privs": "0", "non_loopback_proxy_env": [], "seccomp": "0", "status": "pass", "systemd_ip_address_deny": "0.0.0.0/0 ::/0", "systemd_load_state": "loaded", "systemd_private_network": "yes", "systemd_protect_system": "strict"}, "model": {"default_model": "gui-owl-1.5-4b-instruct", "detail": "no local VLM configured (structured-first mode)", "mode": "structured_only", "models_lock": "<workspace>/config/models.lock", "status": "pass"}, "protocols_and_input": {"capabilities": {"global_shortcuts": 1, "screencopy": 3, "toplevel_export": 2, "virtual_keyboard": 1, "virtual_pointer": 2}, "detail": "native Wayland protocols and input available", "missing_native_input": [], "probe_exit_code": 0, "status": "pass"}, "sockets": {"dir_mode": "0o700", "dir_present": true, "dir_same_uid": true, "entries": {"agent": {"mode": "0o600", "ok": true, "path": "<runtime>/skynet/agent.sock", "present": true, "same_uid": true}, "control": {"mode": "0o600", "ok": true, "path": "<runtime>/skynet/control.sock", "present": true, "same_uid": true}, "daemon": {"mode": "0o600", "ok": true, "path": "<runtime>/skynet/daemon.sock", "present": true, "same_uid": true}, "stop": {"ok": true, "present": false}}, "status": "pass"}, "wayland_hyprland": {"hyprland_signature_set": true, "hyprland_version": "0.57.2", "status": "pass", "wayland_display_set": true, "wayland_socket_present": true}}, "ok": true, "redacted": true, "summary": {"fail": 0, "pass": 6, "warn": 0}}
+exit=0
+
+$ /usr/bin/skynet doctor --services --report
+{"checks": {"capture_and_overlay": {"capture_available": true, "layer_shell_available": true, "overlay_binary_found": true, "status": "pass"}, "isolation": {"issues": [], "no_new_privs": "0", "non_loopback_proxy_env": [], "seccomp": "0", "status": "pass", "systemd_ip_address_deny": "0.0.0.0/0 ::/0", "systemd_load_state": "loaded", "systemd_private_network": "yes", "systemd_protect_system": "strict"}, "model": {"default_model": "gui-owl-1.5-4b-instruct", "detail": "no local VLM configured (structured-first mode)", "mode": "structured_only", "models_lock": "<workspace>/config/models.lock", "status": "pass"}, "protocols_and_input": {"capabilities": {"global_shortcuts": 1, "screencopy": 3, "toplevel_export": 2, "virtual_keyboard": 1, "virtual_pointer": 2}, "detail": "native Wayland protocols and input available", "missing_native_input": [], "probe_exit_code": 0, "status": "pass"}, "services": {"issues": ["llama.sock did not report a healthy local model"], "status": "fail"}, "sockets": {"dir_mode": "0o700", "dir_present": true, "dir_same_uid": true, "entries": {"agent": {"mode": "0o600", "ok": true, "path": "<runtime>/skynet/agent.sock", "present": true, "same_uid": true}, "control": {"mode": "0o600", "ok": true, "path": "<runtime>/skynet/control.sock", "present": true, "same_uid": true}, "daemon": {"mode": "0o600", "ok": true, "path": "<runtime>/skynet/daemon.sock", "present": true, "same_uid": true}, "stop": {"ok": true, "present": false}}, "status": "pass"}, "wayland_hyprland": {"hyprland_signature_set": true, "hyprland_version": "0.57.2", "status": "pass", "wayland_display_set": true, "wayland_socket_present": true}}, "ok": false, "redacted": true, "summary": {"fail": 1, "pass": 6, "warn": 0}}
+exit=1
+
+$ curl --max-time 2 --unix-socket /run/user/1000/skynet/llama.sock -fsS http://localhost/health
+curl: (7) Failed to connect to localhost:80 over unix:///run/user/1000/skynet/llama.sock after 0 ms: Could not connect to server
+exit=7
+
+$ journalctl --user -b -u skynetd.service -u skynet-agent-local.service -u llama-server.service --no-pager -n 35
+Dec 25 09:01:45 skynet-vm skynet-model-check[18599]:           "jedi-3b-1080p",
+Dec 25 09:01:45 skynet-vm skynet-model-check[18599]:           "qwen3-vl-4b-instruct",
+Dec 25 09:01:45 skynet-vm skynet-model-check[18599]:           "gui-owl-1.5-4b-instruct"
+Dec 25 09:01:45 skynet-vm skynet-model-check[18599]:         ]
+Dec 25 09:01:45 skynet-vm skynet-model-check[18599]:       },
+Dec 25 09:01:45 skynet-vm skynet-model-check[18599]:       "name": "manifest",
+Dec 25 09:01:45 skynet-vm skynet-model-check[18599]:       "ok": true
+Dec 25 09:01:45 skynet-vm skynet-model-check[18599]:     },
+Dec 25 09:01:45 skynet-vm skynet-model-check[18599]:     {
+Dec 25 09:01:45 skynet-vm skynet-model-check[18599]:       "error": "missing models directory: /home/omarchy/.local/share/skynet/models",
+Dec 25 09:01:45 skynet-vm skynet-model-check[18599]:       "name": "artifacts",
+Dec 25 09:01:45 skynet-vm skynet-model-check[18599]:       "ok": false
+Dec 25 09:01:45 skynet-vm skynet-model-check[18599]:     },
+Dec 25 09:01:45 skynet-vm skynet-model-check[18599]:     {
+Dec 25 09:01:45 skynet-vm skynet-model-check[18599]:       "error": "GPU unavailable: cannot run nvidia-smi ([Errno 2] No such file or directory: 'nvidia-smi')",
+Dec 25 09:01:45 skynet-vm skynet-model-check[18599]:       "name": "gpu",
+Dec 25 09:01:45 skynet-vm skynet-model-check[18599]:       "ok": false
+Dec 25 09:01:45 skynet-vm skynet-model-check[18599]:     },
+Dec 25 09:01:45 skynet-vm skynet-model-check[18599]:     {
+Dec 25 09:01:45 skynet-vm skynet-model-check[18599]:       "error": "llama.cpp runtime is missing: /home/omarchy/.local/bin/llama-server",
+Dec 25 09:01:45 skynet-vm skynet-model-check[18599]:       "name": "runtime",
+Dec 25 09:01:45 skynet-vm skynet-model-check[18599]:       "ok": false
+Dec 25 09:01:45 skynet-vm skynet-model-check[18599]:     }
+Dec 25 09:01:45 skynet-vm skynet-model-check[18599]:   ],
+Dec 25 09:01:45 skynet-vm skynet-model-check[18599]:   "failed": 3,
+Dec 25 09:01:45 skynet-vm skynet-model-check[18599]:   "manifest": "/usr/share/skynet/config/models.lock",
+Dec 25 09:01:45 skynet-vm skynet-model-check[18599]:   "model": "gui-owl-1.5-4b-instruct",
+Dec 25 09:01:45 skynet-vm skynet-model-check[18599]:   "models_dir": "/home/omarchy/.local/share/skynet/models",
+Dec 25 09:01:45 skynet-vm skynet-model-check[18599]:   "passed": 1,
+Dec 25 09:01:45 skynet-vm skynet-model-check[18599]:   "self-test": false
+Dec 25 09:01:45 skynet-vm skynet-model-check[18599]: }
+Dec 25 09:01:45 skynet-vm systemd[993]: llama-server.service: Main process exited, code=exited, status=1/FAILURE
+Dec 25 09:01:45 skynet-vm systemd[993]: llama-server.service: Failed with result 'exit-code'.
+Dec 25 09:01:47 skynet-vm systemd[993]: llama-server.service: Scheduled restart job, restart counter is at 2.
+Dec 25 09:01:47 skynet-vm systemd[993]: Started SkyNet local GUI-Owl-1.5-4B-Instruct llama.cpp server (Unix socket only).
+exit=0
+
+$ systemctl --user stop llama-server.service
+exit=0

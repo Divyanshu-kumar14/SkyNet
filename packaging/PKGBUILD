@@ -37,6 +37,7 @@ package_skynet() {
     install -Dm644 tasks/intents.yaml -t "$share/tasks"
     install -Dm644 config/{models.lock,voice.lock,example.yaml} -t "$share/config"
     cp -a proto "$share/"
+    chmod -R a+rX "$share/proto"
     for directory in config tasks proto; do
         ln -s "../../share/skynet/$directory" "$private/$directory"
     done

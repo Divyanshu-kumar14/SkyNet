@@ -495,7 +495,7 @@ The [2026-12-25 continuation suite](RESULTS.md#2026-12-25-continuation--blocked)
 
 ### Task 19: Arch package, first-run doctor, and clean-install test
 
-The [continuation package smoke](results/2026-12-25-continuation/commands.md#build-and-isolated-checks) passed offline in a disposable filesystem. **BLOCKED** pending installation and startup of the packaged units in a clean Arch snapshot.
+The [clean Arch VM](results/2026-12-25-vm/commands.md#task-19-clean-install) built both packages and verified installation, removal, unprivileged schema access, the inactive optional broker, unit syntax, and startup of the packaged daemon and local agent. Structured-only doctor passed. **BLOCKED** on strict model health and the packaged visual smoke. The guest lacks NVIDIA/CUDA, the pinned llama.cpp runtime, and model artifacts.
 
 **Files:**
 - Create `packaging/PKGBUILD`, `packaging/skynet.install`, `scripts/test-package`.

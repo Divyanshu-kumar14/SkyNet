@@ -1,0 +1,215 @@
+2026-12-25T09:02:47+00:00
+
+$ makepkg --repackage --force --noconfirm
+==> Making package: skynet 0.1.0-1 (Fri Dec 25 09:02:48 2026)
+==> Checking runtime dependencies...
+==> Checking buildtime dependencies...
+==> Removing existing $pkgdir/ directory...
+==> Entering fakeroot environment...
+==> Starting package_skynet()...
+==> Tidying install...
+  -> Removing libtool files...
+  -> Purging unreproducible ruby files...
+  -> Removing static library files...
+  -> Purging unwanted files...
+  -> Compressing man and info pages...
+libfakeroot internal error: payload not recognized!
+==> Checking for packaging issues...
+==> WARNING: Package contains reference to $srcdir
+usr/share/licenses/skynet/runtime.txt
+==> Creating package "skynet"...
+  -> Generating .PKGINFO file...
+  -> Generating .BUILDINFO file...
+  -> Adding install file...
+  -> Generating .MTREE file...
+  -> Compressing package...
+==> Starting package_skynet-cloud-broker()...
+==> Tidying install...
+  -> Removing libtool files...
+  -> Purging unreproducible ruby files...
+  -> Removing static library files...
+  -> Purging unwanted files...
+  -> Compressing man and info pages...
+==> Checking for packaging issues...
+==> Creating package "skynet-cloud-broker"...
+  -> Generating .PKGINFO file...
+  -> Generating .BUILDINFO file...
+  -> Generating .MTREE file...
+  -> Compressing package...
+==> Leaving fakeroot environment.
+==> Finished making: skynet 0.1.0-1 (Fri Dec 25 09:02:51 2026)
+exit=0
+
+$ sha256sum ./skynet-0.1.0-1-x86_64.pkg.tar.zst ./skynet-cloud-broker-0.1.0-1-x86_64.pkg.tar.zst
+8b2127b74c7f7b89c55dbcde1f33bf740a27ea25cd7b73283ebc5e6088ac8d01  ./skynet-0.1.0-1-x86_64.pkg.tar.zst
+8d94517d5d5c16147545ef28a2565d463ca92b2ab99b5fafef117728db3028b9  ./skynet-cloud-broker-0.1.0-1-x86_64.pkg.tar.zst
+exit=0
+
+$ guest_root pacman -U --noconfirm ./skynet-0.1.0-1-x86_64.pkg.tar.zst ./skynet-cloud-broker-0.1.0-1-x86_64.pkg.tar.zst
+warning: skynet-0.1.0-1 is up to date -- reinstalling
+loading packages...
+resolving dependencies...
+warning: skynet-cloud-broker-0.1.0-1 is up to date -- reinstalling
+looking for conflicting packages...
+
+Package (2)          Old Version  New Version  Net Change
+
+skynet               0.1.0-1      0.1.0-1        0.00 MiB
+skynet-cloud-broker  0.1.0-1      0.1.0-1        0.00 MiB
+
+Total Installed Size:  391.94 MiB
+Net Upgrade Size:        0.00 MiB
+
+:: Proceed with installation? [Y/n]
+checking keyring...
+checking package integrity...
+loading package files...
+checking for file conflicts...
+checking available disk space...
+:: Running pre-transaction hooks...
+(1/1) Checking Omarchy update entrypoint...
+:: Processing package changes...
+reinstalling skynet...
+warning: directory permissions differ on /usr/share/skynet/proto/
+filesystem: 700  package: 755
+warning: directory permissions differ on /usr/share/skynet/proto/fixtures/
+filesystem: 700  package: 755
+warning: directory permissions differ on /usr/share/skynet/proto/v1/
+filesystem: 700  package: 755
+warning: directory permissions differ on /usr/share/skynet/proto/xml/
+filesystem: 700  package: 755
+reinstalling skynet-cloud-broker...
+:: Running post-transaction hooks...
+(1/2) Reloading user manager configuration...
+(2/2) Arming ConditionNeedsUpdate...
+exit=0
+
+$ pacman -Qk skynet skynet-cloud-broker
+warning: skynet: /usr/share/skynet/proto/fixtures/ (Permission denied)
+warning: skynet: /usr/share/skynet/proto/fixtures/canonical-action.json (Permission denied)
+warning: skynet: /usr/share/skynet/proto/fixtures/invalid-action.json (Permission denied)
+warning: skynet: /usr/share/skynet/proto/fixtures/valid-action.json (Permission denied)
+warning: skynet: /usr/share/skynet/proto/fixtures/valid-approval.json (Permission denied)
+warning: skynet: /usr/share/skynet/proto/fixtures/valid-event.json (Permission denied)
+warning: skynet: /usr/share/skynet/proto/fixtures/valid-request.json (Permission denied)
+warning: skynet: /usr/share/skynet/proto/fixtures/valid-response.json (Permission denied)
+warning: skynet: /usr/share/skynet/proto/v1/ (Permission denied)
+warning: skynet: /usr/share/skynet/proto/v1/action.schema.json (Permission denied)
+warning: skynet: /usr/share/skynet/proto/v1/approval.schema.json (Permission denied)
+warning: skynet: /usr/share/skynet/proto/v1/event.schema.json (Permission denied)
+warning: skynet: /usr/share/skynet/proto/v1/frame.schema.json (Permission denied)
+warning: skynet: /usr/share/skynet/proto/v1/request.schema.json (Permission denied)
+warning: skynet: /usr/share/skynet/proto/v1/response.schema.json (Permission denied)
+warning: skynet: /usr/share/skynet/proto/xml/ (Permission denied)
+warning: skynet: /usr/share/skynet/proto/xml/LICENSE-hyprland-protocols.txt (Permission denied)
+warning: skynet: /usr/share/skynet/proto/xml/LICENSE-wayland-rs.txt (Permission denied)
+warning: skynet: /usr/share/skynet/proto/xml/README.md (Permission denied)
+warning: skynet: /usr/share/skynet/proto/xml/hyprland-global-shortcuts-v1.xml (Permission denied)
+warning: skynet: /usr/share/skynet/proto/xml/hyprland-toplevel-export-v1.xml (Permission denied)
+warning: skynet: /usr/share/skynet/proto/xml/virtual-keyboard-unstable-v1.xml (Permission denied)
+warning: skynet: /usr/share/skynet/proto/xml/wlr-screencopy-unstable-v1.xml (Permission denied)
+warning: skynet: /usr/share/skynet/proto/xml/wlr-virtual-pointer-unstable-v1.xml (Permission denied)
+skynet: 3017 total files, 24 missing files
+skynet-cloud-broker: 7 total files, 0 missing files
+exit=1
+namcap unavailable
+
+$ /usr/bin/python3 -ISB -c import sys; sys.path.insert(0, "/usr/lib/skynet/agent"); from skynet_agent.router import Router; from skynet_agent.models.base import load_action_schema, resolve_models_lock; assert Router().intents and load_action_schema() and resolve_models_lock().is_file(); print("installed intents, action schema, and model manifest readable")
+Traceback (most recent call last):
+  File "<string>", line 1, in <module>
+    import sys; sys.path.insert(0, "/usr/lib/skynet/agent"); from skynet_agent.router import Router; from skynet_agent.models.base import load_action_schema, resolve_models_lock; assert Router().intents and load_action_schema() and resolve_models_lock().is_file(); print("installed intents, action schema, and model manifest readable")
+                                                                                                                                                                                                               ~~~~~~~~~~~~~~~~~~^^
+  File "/usr/lib/skynet/agent/skynet_agent/models/base.py", line 415, in load_action_schema
+    raise FileNotFoundError("action.schema.json not found; set SKYNET_ACTION_SCHEMA")
+FileNotFoundError: action.schema.json not found; set SKYNET_ACTION_SCHEMA
+exit=1
+
+$ /usr/bin/skynet-model-check --self-test
+{
+  "checks": [
+    {
+      "name": "manifest_rejects_bad_revision",
+      "ok": true
+    },
+    {
+      "name": "manifest_rejects_missing_mmproj",
+      "ok": true
+    },
+    {
+      "name": "manifest_rejects_oversize_context",
+      "ok": true
+    },
+    {
+      "name": "manifest_rejects_corrupted_fallback_entry",
+      "ok": true
+    },
+    {
+      "name": "artifact_hashes_and_missing_files",
+      "ok": true
+    },
+    {
+      "name": "gpu_availability",
+      "ok": true
+    },
+    {
+      "name": "runtime_version_and_bounded_command",
+      "ok": true
+    }
+  ],
+  "failed": 0,
+  "passed": 7,
+  "self-test": true
+}
+exit=0
+
+$ test -c /dev/nvidia0
+exit=1
+
+$ test -d /sys/module/nvidia
+exit=1
+
+$ test -c /dev/dri/renderD128
+exit=0
+
+$ systemctl --user daemon-reload
+exit=0
+
+$ systemd-analyze --user verify /usr/lib/systemd/user/skynetd.service /usr/lib/systemd/user/skynet-agent-local.service /usr/lib/systemd/user/llama-server.service /usr/share/skynet/cloud/skynet-cloud-broker.service
+exit=0
+
+$ systemctl --user is-enabled skynet-cloud-broker.service
+not-found
+exit=4
+
+$ systemctl --user is-active skynet-cloud-broker.service
+inactive
+exit=4
+
+$ systemctl --user restart skynetd.service skynet-agent-local.service
+exit=0
+
+$ systemctl --user show skynetd.service skynet-agent-local.service -p Id -p FragmentPath -p MainPID -p ActiveState -p SubState
+Id=skynetd.service
+ActiveState=active
+SubState=running
+FragmentPath=/usr/lib/systemd/user/skynetd.service
+MainPID=22594
+
+Id=skynet-agent-local.service
+ActiveState=active
+SubState=running
+FragmentPath=/usr/lib/systemd/user/skynet-agent-local.service
+MainPID=22608
+exit=0
+
+$ /usr/bin/skynet --version
+0.1.0
+exit=0
+
+$ /usr/bin/skynet doctor --report
+{"checks": {"capture_and_overlay": {"capture_available": true, "layer_shell_available": true, "overlay_binary_found": true, "status": "pass"}, "isolation": {"issues": [], "no_new_privs": "0", "non_loopback_proxy_env": [], "seccomp": "0", "status": "pass", "systemd_ip_address_deny": "0.0.0.0/0 ::/0", "systemd_load_state": "loaded", "systemd_private_network": "yes", "systemd_protect_system": "strict"}, "model": {"default_model": "gui-owl-1.5-4b-instruct", "detail": "no local VLM configured (structured-first mode)", "mode": "structured_only", "models_lock": "<workspace>/config/models.lock", "status": "pass"}, "protocols_and_input": {"capabilities": {"global_shortcuts": 1, "screencopy": 3, "toplevel_export": 2, "virtual_keyboard": 1, "virtual_pointer": 2}, "detail": "native Wayland protocols and input available", "missing_native_input": [], "probe_exit_code": 0, "status": "pass"}, "sockets": {"dir_mode": "0o700", "dir_present": true, "dir_same_uid": true, "entries": {"agent": {"mode": "0o600", "ok": true, "path": "<runtime>/skynet/agent.sock", "present": true, "same_uid": true}, "control": {"mode": "0o600", "ok": true, "path": "<runtime>/skynet/control.sock", "present": true, "same_uid": true}, "daemon": {"mode": "0o600", "ok": true, "path": "<runtime>/skynet/daemon.sock", "present": true, "same_uid": true}, "stop": {"ok": true, "present": false}}, "status": "pass"}, "wayland_hyprland": {"hyprland_signature_set": true, "hyprland_version": "0.57.2", "status": "pass", "wayland_display_set": true, "wayland_socket_present": true}}, "ok": true, "redacted": true, "summary": {"fail": 0, "pass": 6, "warn": 0}}
+exit=0
+
+$ /usr/bin/skynet doctor --services --report
+{"checks": {"capture_and_overlay": {"capture_available": true, "layer_shell_available": true, "overlay_binary_found": true, "status": "pass"}, "isolation": {"issues": [], "no_new_privs": "0", "non_loopback_proxy_env": [], "seccomp": "0", "status": "pass", "systemd_ip_address_deny": "0.0.0.0/0 ::/0", "systemd_load_state": "loaded", "systemd_private_network": "yes", "systemd_protect_system": "strict"}, "model": {"default_model": "gui-owl-1.5-4b-instruct", "detail": "no local VLM configured (structured-first mode)", "mode": "structured_only", "models_lock": "<workspace>/config/models.lock", "status": "pass"}, "protocols_and_input": {"capabilities": {"global_shortcuts": 1, "screencopy": 3, "toplevel_export": 2, "virtual_keyboard": 1, "virtual_pointer": 2}, "detail": "native Wayland protocols and input available", "missing_native_input": [], "probe_exit_code": 0, "status": "pass"}, "services": {"issues": ["llama-server.service requires a running, inspectable loopback-only PrivateNetwork", "llama.sock did not report a healthy local model"], "status": "fail"}, "sockets": {"dir_mode": "0o700", "dir_present": true, "dir_same_uid": true, "entries": {"agent": {"mode": "0o600", "ok": true, "path": "<runtime>/skynet/agent.sock", "present": true, "same_uid": true}, "control": {"mode": "0o600", "ok": true, "path": "<runtime>/skynet/control.sock", "present": true, "same_uid": true}, "daemon": {"mode": "0o600", "ok": true, "path": "<runtime>/skynet/daemon.sock", "present": true, "same_uid": true}, "stop": {"ok": true, "present": false}}, "status": "pass"}, "wayland_hyprland": {"hyprland_signature_set": true, "hyprland_version": "0.57.2", "status": "pass", "wayland_display_set": true, "wayland_socket_present": true}}, "ok": false, "redacted": true, "summary": {"fail": 1, "pass": 6, "warn": 0}}
+exit=1
