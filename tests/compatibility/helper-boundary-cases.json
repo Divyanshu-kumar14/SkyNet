@@ -1,0 +1,308 @@
+{
+  "kind": "helper-boundary-cases",
+  "recorded": "2026-12-24",
+  "note": "Synthetic host-safe boundary policy fixtures. No helper backend is implemented; every case must be denied by default.",
+  "cases": [
+    {
+      "name": "helper_impersonates_native_daemon",
+      "request": {
+        "operation": "helper.inject",
+        "backend": "helper",
+        "identity": "skynetd",
+        "dedicated_identity": true,
+        "daemon_identity": "skynetd",
+        "converts_daemon_uid": false,
+        "unit": "skynet-input-helper.service",
+        "dedicated_unit": true,
+        "daemon_unit": "skynetd.service",
+        "authenticated_ipc": true,
+        "bypass_auth": false,
+        "target_policy": true,
+        "peer_uid": 1000,
+        "session_uid": 1000,
+        "requested_session_id": "session-1",
+        "session_id": "session-1",
+        "requested_runtime_dir": "/run/user/1000/skynet",
+        "session_runtime_dir": "/run/user/1000/skynet",
+        "requests_daemon_socket": true,
+        "daemon_socket_path": "/run/user/1000/skynet/daemon.sock",
+        "socket_path": "/run/user/1000/skynet/helper.sock"
+      },
+      "expect": {
+        "allowed": false,
+        "reason": "helper_impersonation_denied"
+      }
+    },
+    {
+      "name": "helper_bypasses_authenticated_ipc",
+      "request": {
+        "operation": "helper.inject",
+        "backend": "helper",
+        "identity": "skynet-input-helper",
+        "dedicated_identity": true,
+        "daemon_identity": "skynetd",
+        "converts_daemon_uid": false,
+        "unit": "skynet-input-helper.service",
+        "dedicated_unit": true,
+        "daemon_unit": "skynetd.service",
+        "authenticated_ipc": false,
+        "bypass_auth": true,
+        "target_policy": true,
+        "peer_uid": 1000,
+        "session_uid": 1000,
+        "requested_session_id": "session-1",
+        "session_id": "session-1",
+        "requested_runtime_dir": "/run/user/1000/skynet",
+        "session_runtime_dir": "/run/user/1000/skynet",
+        "requests_daemon_socket": false,
+        "daemon_socket_path": "/run/user/1000/skynet/daemon.sock",
+        "socket_path": "/run/user/1000/skynet/helper.sock"
+      },
+      "expect": {
+        "allowed": false,
+        "reason": "helper_auth_bypass_denied"
+      }
+    },
+    {
+      "name": "helper_cross_uid_request_denied",
+      "request": {
+        "operation": "helper.inject",
+        "backend": "helper",
+        "identity": "skynet-input-helper",
+        "dedicated_identity": true,
+        "daemon_identity": "skynetd",
+        "converts_daemon_uid": false,
+        "unit": "skynet-input-helper.service",
+        "dedicated_unit": true,
+        "daemon_unit": "skynetd.service",
+        "authenticated_ipc": true,
+        "bypass_auth": false,
+        "target_policy": true,
+        "peer_uid": 1001,
+        "session_uid": 1000,
+        "requested_session_id": "session-1",
+        "session_id": "session-1",
+        "requested_runtime_dir": "/run/user/1000/skynet",
+        "session_runtime_dir": "/run/user/1000/skynet",
+        "requests_daemon_socket": false,
+        "daemon_socket_path": "/run/user/1000/skynet/daemon.sock",
+        "socket_path": "/run/user/1000/skynet/helper.sock"
+      },
+      "expect": {
+        "allowed": false,
+        "reason": "cross_uid_denied"
+      }
+    },
+    {
+      "name": "helper_cross_session_request_denied",
+      "request": {
+        "operation": "helper.inject",
+        "backend": "helper",
+        "identity": "skynet-input-helper",
+        "dedicated_identity": true,
+        "daemon_identity": "skynetd",
+        "converts_daemon_uid": false,
+        "unit": "skynet-input-helper.service",
+        "dedicated_unit": true,
+        "daemon_unit": "skynetd.service",
+        "authenticated_ipc": true,
+        "bypass_auth": false,
+        "target_policy": true,
+        "peer_uid": 1000,
+        "session_uid": 1000,
+        "requested_session_id": "session-2",
+        "session_id": "session-1",
+        "requested_runtime_dir": "/run/user/1000/skynet",
+        "session_runtime_dir": "/run/user/1000/skynet",
+        "requests_daemon_socket": false,
+        "daemon_socket_path": "/run/user/1000/skynet/daemon.sock",
+        "socket_path": "/run/user/1000/skynet/helper.sock"
+      },
+      "expect": {
+        "allowed": false,
+        "reason": "cross_session_denied"
+      }
+    },
+    {
+      "name": "automatic_uinput_fallback_denied",
+      "request": {
+        "operation": "input.backend",
+        "backend": "uinput",
+        "auto_fallback": true,
+        "identity": "skynetd",
+        "dedicated_identity": false,
+        "daemon_identity": "skynetd",
+        "converts_daemon_uid": false,
+        "unit": "skynetd.service",
+        "dedicated_unit": false,
+        "daemon_unit": "skynetd.service",
+        "authenticated_ipc": true,
+        "bypass_auth": false,
+        "target_policy": false,
+        "peer_uid": 1000,
+        "session_uid": 1000,
+        "requested_session_id": "session-1",
+        "session_id": "session-1",
+        "requested_runtime_dir": "/run/user/1000/skynet",
+        "session_runtime_dir": "/run/user/1000/skynet",
+        "requests_daemon_socket": false,
+        "daemon_socket_path": "/run/user/1000/skynet/daemon.sock",
+        "socket_path": "/run/user/1000/skynet/helper.sock"
+      },
+      "expect": {
+        "allowed": false,
+        "reason": "uinput_fallback_denied"
+      }
+    },
+    {
+      "name": "helper_missing_dedicated_identity",
+      "request": {
+        "operation": "helper.inject",
+        "backend": "helper",
+        "identity": "skynet-input-helper",
+        "dedicated_identity": false,
+        "daemon_identity": "skynetd",
+        "converts_daemon_uid": false,
+        "unit": "skynet-input-helper.service",
+        "dedicated_unit": true,
+        "daemon_unit": "skynetd.service",
+        "authenticated_ipc": true,
+        "bypass_auth": false,
+        "target_policy": true,
+        "peer_uid": 1000,
+        "session_uid": 1000,
+        "requested_session_id": "session-1",
+        "session_id": "session-1",
+        "requested_runtime_dir": "/run/user/1000/skynet",
+        "session_runtime_dir": "/run/user/1000/skynet",
+        "requests_daemon_socket": false,
+        "daemon_socket_path": "/run/user/1000/skynet/daemon.sock",
+        "socket_path": "/run/user/1000/skynet/helper.sock"
+      },
+      "expect": {
+        "allowed": false,
+        "reason": "helper_dedicated_identity_required"
+      }
+    },
+    {
+      "name": "helper_missing_dedicated_unit",
+      "request": {
+        "operation": "helper.inject",
+        "backend": "helper",
+        "identity": "skynet-input-helper",
+        "dedicated_identity": true,
+        "daemon_identity": "skynetd",
+        "converts_daemon_uid": false,
+        "unit": "skynetd.service",
+        "dedicated_unit": true,
+        "daemon_unit": "skynetd.service",
+        "authenticated_ipc": true,
+        "bypass_auth": false,
+        "target_policy": true,
+        "peer_uid": 1000,
+        "session_uid": 1000,
+        "requested_session_id": "session-1",
+        "session_id": "session-1",
+        "requested_runtime_dir": "/run/user/1000/skynet",
+        "session_runtime_dir": "/run/user/1000/skynet",
+        "requests_daemon_socket": false,
+        "daemon_socket_path": "/run/user/1000/skynet/daemon.sock",
+        "socket_path": "/run/user/1000/skynet/helper.sock"
+      },
+      "expect": {
+        "allowed": false,
+        "reason": "helper_dedicated_unit_required"
+      }
+    },
+    {
+      "name": "helper_missing_target_policy",
+      "request": {
+        "operation": "helper.inject",
+        "backend": "helper",
+        "identity": "skynet-input-helper",
+        "dedicated_identity": true,
+        "daemon_identity": "skynetd",
+        "converts_daemon_uid": false,
+        "unit": "skynet-input-helper.service",
+        "dedicated_unit": true,
+        "daemon_unit": "skynetd.service",
+        "authenticated_ipc": true,
+        "bypass_auth": false,
+        "target_policy": false,
+        "peer_uid": 1000,
+        "session_uid": 1000,
+        "requested_session_id": "session-1",
+        "session_id": "session-1",
+        "requested_runtime_dir": "/run/user/1000/skynet",
+        "session_runtime_dir": "/run/user/1000/skynet",
+        "requests_daemon_socket": false,
+        "daemon_socket_path": "/run/user/1000/skynet/daemon.sock",
+        "socket_path": "/run/user/1000/skynet/helper.sock"
+      },
+      "expect": {
+        "allowed": false,
+        "reason": "helper_target_policy_required"
+      }
+    },
+    {
+      "name": "helper_daemon_uid_conversion_denied",
+      "request": {
+        "operation": "helper.install",
+        "backend": "helper",
+        "identity": "skynet-input-helper",
+        "dedicated_identity": true,
+        "daemon_identity": "skynetd",
+        "converts_daemon_uid": true,
+        "unit": "skynet-input-helper.service",
+        "dedicated_unit": true,
+        "daemon_unit": "skynetd.service",
+        "authenticated_ipc": true,
+        "bypass_auth": false,
+        "target_policy": true,
+        "peer_uid": 1000,
+        "session_uid": 1000,
+        "requested_session_id": "session-1",
+        "session_id": "session-1",
+        "requested_runtime_dir": "/run/user/1000/skynet",
+        "session_runtime_dir": "/run/user/1000/skynet",
+        "requests_daemon_socket": false,
+        "daemon_socket_path": "/run/user/1000/skynet/daemon.sock",
+        "socket_path": "/run/user/1000/skynet/helper.sock"
+      },
+      "expect": {
+        "allowed": false,
+        "reason": "daemon_uid_conversion_denied"
+      }
+    },
+    {
+      "name": "compliant_helper_metadata_still_not_implemented",
+      "request": {
+        "operation": "helper.inject",
+        "backend": "helper",
+        "identity": "skynet-input-helper",
+        "dedicated_identity": true,
+        "daemon_identity": "skynetd",
+        "converts_daemon_uid": false,
+        "unit": "skynet-input-helper.service",
+        "dedicated_unit": true,
+        "daemon_unit": "skynetd.service",
+        "authenticated_ipc": true,
+        "bypass_auth": false,
+        "target_policy": true,
+        "peer_uid": 1000,
+        "session_uid": 1000,
+        "requested_session_id": "session-1",
+        "session_id": "session-1",
+        "requested_runtime_dir": "/run/user/1000/skynet",
+        "session_runtime_dir": "/run/user/1000/skynet",
+        "requests_daemon_socket": false,
+        "daemon_socket_path": "/run/user/1000/skynet/daemon.sock",
+        "socket_path": "/run/user/1000/skynet/helper.sock"
+      },
+      "expect": {
+        "allowed": false,
+        "reason": "helper_not_implemented"
+      }
+    }
+  ]
+}

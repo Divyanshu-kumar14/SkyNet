@@ -1,0 +1,881 @@
+#!/usr/bin/env python3
+"""Portability capability and helper-boundary assertions for SkyNet.
+
+Normal runs inspect the live Hyprland session and the read-only Rust
+``skynet-probe`` binary. ``--self-test`` evaluates the host-safe fixtures under
+``tests/compatibility/`` without touching a live compositor or injecting input.
+
+This script never pretends a second compositor backend or privileged helper is
+implemented. It reports the Phase 6 portability milestone as incomplete while
+verifying that unsupported/missing protocols fail before action and that helper
+boundary cases are denied by default.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any
+
+ROOT = Path(__file__).resolve().parents[1]
+FIXTURES = ROOT / "tests" / "compatibility"
+
+SUPPORTED_COMPOSITOR = "Hyprland"
+SUPPORTED_VERSION = "0.57.2"
+
+REQUIRED_CAPTURE = (
+    "hyprland_toplevel_export_manager_v1",
+    "zwlr_screencopy_manager_v1",
+)
+REQUIRED_INPUT = (
+    "zwlr_virtual_pointer_manager_v1",
+    "zwp_virtual_keyboard_manager_v1",
+)
+REQUIRED_SHORTCUT = "hyprland_global_shortcuts_manager_v1"
+REQUIRED_PROTOCOLS = REQUIRED_CAPTURE + REQUIRED_INPUT + (REQUIRED_SHORTCUT,)
+
+# Protocol versions in the recorded Hyprland 0.57.2 fixture. A lower advertised
+# version is not silently treated as equivalent to the verified profile.
+MIN_PROTOCOL_VERSIONS = {
+    "hyprland_toplevel_export_manager_v1": 2,
+    "zwlr_screencopy_manager_v1": 3,
+    "zwlr_virtual_pointer_manager_v1": 2,
+    "zwp_virtual_keyboard_manager_v1": 1,
+    "hyprland_global_shortcuts_manager_v1": 1,
+}
+
+EXIT_OK = 0
+EXIT_UNSUPPORTED_COMPOSITOR = 2
+EXIT_MISSING_NATIVE_INPUT = 3
+EXIT_MISSING_CAPTURE_OR_STOP = 4
+EXIT_PROBE_FAILED = 5
+EXIT_HELPER_BOUNDARY = 6
+EXIT_SELF_TEST_FAILED = 7
+
+
+def _positive_version(value: Any) -> int | None:
+    if isinstance(value, bool) or not isinstance(value, int):
+        return None
+    return value if value > 0 else None
+
+
+def _protocol_versions(raw: Any) -> dict[str, int]:
+    if not isinstance(raw, dict):
+        return {}
+    observed: dict[str, int] = {}
+    for name, version in raw.items():
+        parsed = _positive_version(version)
+        if isinstance(name, str) and parsed is not None:
+            observed[name] = parsed
+    return observed
+
+
+def evaluate_profile(profile: dict[str, Any]) -> dict[str, Any]:
+    """Evaluate a recorded or synthetic compatibility profile without acting."""
+    environment = profile.get("environment", {})
+    if not isinstance(environment, dict):
+        environment = {}
+    compositor = str(environment.get("compositor") or "unknown")
+    version = environment.get("version")
+    observed = _protocol_versions(environment.get("wayland_protocols"))
+
+    missing_input = [name for name in REQUIRED_INPUT if name not in observed]
+    missing_capture = [name for name in REQUIRED_CAPTURE if name not in observed]
+    missing_shortcut = [name for name in (REQUIRED_SHORTCUT,) if name not in observed]
+    outdated = {
+        name: {"observed": observed[name], "minimum": minimum}
+        for name, minimum in sorted(MIN_PROTOCOL_VERSIONS.items())
+        if name in observed and observed[name] < minimum
+    }
+    outdated_input = [name for name in REQUIRED_INPUT if name in outdated]
+    outdated_capture = [name for name in REQUIRED_CAPTURE if name in outdated]
+    outdated_shortcut = [REQUIRED_SHORTCUT] if REQUIRED_SHORTCUT in outdated else []
+
+    result: dict[str, Any] = {
+        "fixture": profile.get("name"),
+        "compositor": {
+            "name": compositor,
+            "version": version,
+            "commit": environment.get("commit"),
+            "aquamarine": environment.get("aquamarine"),
+        },
+        "protocols_observed": dict(sorted(observed.items())),
+        "missing_native_input": missing_input,
+        "outdated_protocols": outdated,
+        "capture_protocols": {
+            name: observed[name] for name in REQUIRED_CAPTURE if name in observed
+        },
+        "input_protocols": {name: observed[name] for name in REQUIRED_INPUT if name in observed},
+        "shortcut_protocol": (
+            {REQUIRED_SHORTCUT: observed[REQUIRED_SHORTCUT]}
+            if REQUIRED_SHORTCUT in observed
+            else {}
+        ),
+        "action_attempted": False,
+        "uinput_fallback": "disabled",
+        "portal": {
+            "capture": "deferred_not_selected",
+            "injection": "not_supported_in_pinned_hyprland",
+            "used": False,
+        },
+        "second_backend_implemented": False,
+        "helper_implemented": False,
+        "portability_milestone_complete": False,
+    }
+
+    if compositor.lower() != SUPPORTED_COMPOSITOR.lower():
+        result.update(
+            {
+                "supported": False,
+                "exit_code": EXIT_UNSUPPORTED_COMPOSITOR,
+                "reason": "unsupported_compositor",
+                "ok": False,
+                "detail": (
+                    f"unsupported compositor {compositor!r} (version {version!r}): "
+                    f"only Hyprland {SUPPORTED_VERSION} native capture/input is verified; "
+                    "failing before any action, no uinput fallback"
+                ),
+            }
+        )
+        return result
+
+    if str(version) != SUPPORTED_VERSION:
+        result.update(
+            {
+                "supported": False,
+                "exit_code": EXIT_UNSUPPORTED_COMPOSITOR,
+                "reason": "unsupported_compositor_version",
+                "ok": False,
+                "detail": (
+                    f"unverified Hyprland version {version!r}: only {SUPPORTED_VERSION} "
+                    "is recorded in the compatibility matrix; failing before any action"
+                ),
+            }
+        )
+        return result
+
+    if missing_input or outdated_input:
+        detail_parts: list[str] = []
+        if missing_input:
+            detail_parts.append("missing native input protocol(s): " + ", ".join(missing_input))
+        if outdated_input:
+            detail_parts.append("outdated native input protocol(s): " + ", ".join(outdated_input))
+        result.update(
+            {
+                "supported": False,
+                "exit_code": EXIT_MISSING_NATIVE_INPUT,
+                "reason": "missing_native_input",
+                "ok": False,
+                "detail": (
+                    "; ".join(detail_parts)
+                    + "; portal capture does not provide injection and no uinput fallback is used"
+                ),
+            }
+        )
+        return result
+
+    if missing_capture or outdated_capture:
+        detail_parts = []
+        if missing_capture:
+            detail_parts.append("missing capture protocol(s): " + ", ".join(missing_capture))
+        if outdated_capture:
+            detail_parts.append("outdated capture protocol(s): " + ", ".join(outdated_capture))
+        result.update(
+            {
+                "supported": False,
+                "exit_code": EXIT_MISSING_CAPTURE_OR_STOP,
+                "reason": "missing_capture_protocols",
+                "ok": False,
+                "detail": "; ".join(detail_parts) + "; failing before any action",
+            }
+        )
+        return result
+
+    if missing_shortcut or outdated_shortcut:
+        detail_parts = []
+        if missing_shortcut:
+            detail_parts.append("missing overlay/stop protocol: " + ", ".join(missing_shortcut))
+        if outdated_shortcut:
+            detail_parts.append("outdated overlay/stop protocol: " + ", ".join(outdated_shortcut))
+        result.update(
+            {
+                "supported": False,
+                "exit_code": EXIT_MISSING_CAPTURE_OR_STOP,
+                "reason": "missing_overlay_stop_protocol",
+                "ok": False,
+                "detail": "; ".join(detail_parts) + "; failing before any action",
+            }
+        )
+        return result
+
+    result.update(
+        {
+            "supported": True,
+            "exit_code": EXIT_OK,
+            "reason": "native_hyprland_supported",
+            "ok": True,
+            "detail": (
+                "native Hyprland capture/input protocols present; no second compositor "
+                "backend or privileged helper is implemented"
+            ),
+        }
+    )
+    return result
+
+
+def evaluate_helper_case(case: dict[str, Any]) -> dict[str, Any]:
+    """Apply the deny-by-default helper boundary policy to one synthetic case."""
+    request = case.get("request", {})
+    if not isinstance(request, dict):
+        request = {}
+
+    def deny(reason: str, detail: str) -> dict[str, Any]:
+        return {"allowed": False, "reason": reason, "detail": detail}
+
+    operation = str(request.get("operation") or "")
+    backend = str(request.get("backend") or "")
+
+    if backend == "uinput" or operation == "input.backend" and backend == "uinput":
+        return deny(
+            "uinput_fallback_denied",
+            "uinput is not an automatic or installed fallback; native input only",
+        )
+
+    identity = str(request.get("identity") or "")
+    daemon_identity = str(request.get("daemon_identity") or "")
+    daemon_socket = str(request.get("daemon_socket_path") or "")
+    socket_path = str(request.get("socket_path") or "")
+    if (
+        identity == daemon_identity
+        or bool(request.get("requests_daemon_socket"))
+        or (daemon_socket and socket_path == daemon_socket)
+    ):
+        return deny(
+            "helper_impersonation_denied",
+            "a helper cannot claim the native daemon identity or use its control socket",
+        )
+
+    if bool(request.get("bypass_auth")) or not bool(request.get("authenticated_ipc")):
+        return deny(
+            "helper_auth_bypass_denied",
+            "helper IPC requires authenticated daemon-issued requests",
+        )
+
+    if bool(request.get("converts_daemon_uid")):
+        return deny(
+            "daemon_uid_conversion_denied",
+            "the user-session daemon must not be converted to another UID for a helper",
+        )
+
+    peer_uid = request.get("peer_uid")
+    session_uid = request.get("session_uid")
+    if peer_uid != session_uid:
+        return deny(
+            "cross_uid_denied",
+            f"peer uid {peer_uid!r} does not match session uid {session_uid!r}",
+        )
+
+    if request.get("requested_session_id") != request.get("session_id") or request.get(
+        "requested_runtime_dir"
+    ) != request.get("session_runtime_dir"):
+        return deny(
+            "cross_session_denied",
+            "helper request is not bound to the active session id and runtime directory",
+        )
+
+    if not bool(request.get("dedicated_identity")) or (identity and identity == daemon_identity):
+        return deny(
+            "helper_dedicated_identity_required",
+            "a future helper requires a dedicated identity, not the daemon/session identity",
+        )
+
+    unit = str(request.get("unit") or "")
+    daemon_unit = str(request.get("daemon_unit") or "")
+    if not bool(request.get("dedicated_unit")) or not unit or unit == daemon_unit:
+        return deny(
+            "helper_dedicated_unit_required",
+            "a future helper requires its own systemd unit",
+        )
+
+    if not bool(request.get("target_policy")):
+        return deny(
+            "helper_target_policy_required",
+            "a future helper requires target/session policy enforcement",
+        )
+
+    return deny(
+        "helper_not_implemented",
+        "no privileged input helper or second backend is implemented in this tree",
+    )
+
+
+def _load_fixtures() -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    profiles: list[dict[str, Any]] = []
+    helper_cases: list[dict[str, Any]] = []
+    for path in sorted(FIXTURES.glob("*.json")):
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            raise ValueError(f"{path}: fixture root is not an object")
+        data["_path"] = str(path)
+        kind = data.get("kind")
+        if kind == "compatibility-profile":
+            profiles.append(data)
+        elif kind == "helper-boundary-cases":
+            cases = data.get("cases")
+            if not isinstance(cases, list):
+                raise ValueError(f"{path}: helper-boundary-cases.cases must be a list")
+            for case in cases:
+                if not isinstance(case, dict):
+                    raise ValueError(f"{path}: helper case is not an object")
+                helper_cases.append({**case, "_path": str(path)})
+    return profiles, helper_cases
+
+
+def run_helper_boundaries(cases: list[dict[str, Any]]) -> dict[str, Any]:
+    results: list[dict[str, Any]] = []
+    violations: list[str] = []
+    for case in cases:
+        outcome = evaluate_helper_case(case)
+        expect = case.get("expect", {})
+        expected_allowed = bool(expect.get("allowed", False))
+        expected_reason = str(expect.get("reason") or "")
+        name = str(case.get("name") or "<unnamed>")
+        results.append({"name": name, **outcome})
+        if outcome["allowed"] is not expected_allowed:
+            violations.append(
+                f"{name}: expected allowed={expected_allowed}, got {outcome['allowed']}"
+            )
+        if expected_reason and outcome["reason"] != expected_reason:
+            violations.append(f"{name}: expected reason={expected_reason}, got {outcome['reason']}")
+        if outcome["allowed"]:
+            violations.append(f"{name}: helper boundary allowed a request by default")
+    return {
+        "ok": not violations,
+        "cases": len(results),
+        "violations": violations,
+        "results": results,
+    }
+
+
+def _check_no_unreviewed_helper_installed() -> list[str]:
+    findings: list[str] = []
+    config_dir = ROOT / "config"
+    if config_dir.is_dir():
+        for path in sorted(config_dir.iterdir()):
+            if not path.is_file():
+                continue
+            name = path.name.lower()
+            if "helper" in name and path.suffix == ".service":
+                findings.append(f"unexpected helper unit present: {path.relative_to(ROOT)}")
+            if path.suffix != ".service":
+                continue
+            try:
+                lines = path.read_text(encoding="utf-8").splitlines()
+            except OSError as exc:
+                findings.append(f"cannot read {path.relative_to(ROOT)}: {exc}")
+                continue
+            for raw in lines:
+                line = raw.strip()
+                if not line or line.startswith("#"):
+                    continue
+                if "DeviceAllow" in line and "uinput" in line:
+                    findings.append(
+                        f"unreviewed uinput device permission in {path.relative_to(ROOT)}: {line}"
+                    )
+                if "SupplementaryGroups" in line and "input" in line.split("=", 1)[-1].split():
+                    findings.append(f"unreviewed input group in {path.relative_to(ROOT)}: {line}")
+                if line.startswith("ExecStart=") and "/dev/uinput" in line:
+                    findings.append(
+                        f"unreviewed uinput ExecStart in {path.relative_to(ROOT)}: {line}"
+                    )
+    for binary in (
+        ROOT / "target" / "debug" / "skynet-input-helper",
+        ROOT / "target" / "release" / "skynet-input-helper",
+    ):
+        if binary.exists():
+            findings.append(f"unexpected helper binary present: {binary.relative_to(ROOT)}")
+    helper_source = ROOT / "crates" / "input-helper"
+    if helper_source.exists():
+        findings.append(f"unexpected helper source tree present: {helper_source.relative_to(ROOT)}")
+    return findings
+
+
+def self_test(as_json: bool) -> int:
+    profiles, helper_cases = _load_fixtures()
+    failures: list[str] = []
+    passed = 0
+
+    if not profiles:
+        failures.append("no compatibility-profile fixtures found")
+    if not helper_cases:
+        failures.append("no helper-boundary-cases fixtures found")
+
+    for profile in profiles:
+        name = str(profile.get("name") or profile.get("_path"))
+        expect = profile.get("expect", {})
+        result = evaluate_profile(profile)
+        checks = [
+            ("supported", result.get("supported")),
+            ("exit_code", result.get("exit_code")),
+            ("reason", result.get("reason")),
+            ("missing_native_input", result.get("missing_native_input")),
+            ("action_attempted", result.get("action_attempted")),
+            ("uinput_fallback", result.get("uinput_fallback")),
+            ("second_backend_implemented", result.get("second_backend_implemented")),
+            ("helper_implemented", result.get("helper_implemented")),
+            (
+                "portability_milestone_complete",
+                result.get("portability_milestone_complete"),
+            ),
+        ]
+        for field, actual in checks:
+            if field not in expect:
+                continue
+            expected = expect[field]
+            if actual != expected:
+                failures.append(f"profile {name}: {field} expected {expected!r}, got {actual!r}")
+        expected_protocols = expect.get("protocols")
+        if expected_protocols is not None:
+            if not isinstance(expected_protocols, dict):
+                failures.append(f"profile {name}: expect.protocols must be an object")
+            else:
+                observed_protocols = result.get("protocols_observed", {})
+                for protocol_name, expected_version in expected_protocols.items():
+                    actual_version = observed_protocols.get(protocol_name)
+                    if actual_version != expected_version:
+                        failures.append(
+                            f"profile {name}: protocol {protocol_name} expected "
+                            f"{expected_version!r}, got {actual_version!r}"
+                        )
+        if result.get("action_attempted") is not False:
+            failures.append(f"profile {name}: action_attempted must remain false")
+        if result.get("uinput_fallback") != "disabled":
+            failures.append(f"profile {name}: uinput fallback must remain disabled")
+        if result.get("second_backend_implemented") is not False:
+            failures.append(f"profile {name}: second backend must not be faked")
+        if result.get("helper_implemented") is not False:
+            failures.append(f"profile {name}: helper must not be faked")
+        if not any(msg.startswith(f"profile {name}:") for msg in failures):
+            passed += 1
+            if not as_json:
+                print(
+                    f"PASS profile {name}: "
+                    f"supported={result['supported']} exit={result['exit_code']} "
+                    f"reason={result['reason']}"
+                )
+
+    helper = run_helper_boundaries(helper_cases)
+    for violation in helper["violations"]:
+        failures.append(f"helper boundary: {violation}")
+    if helper["ok"] and helper["cases"]:
+        passed += 1
+        if not as_json:
+            print(
+                f"PASS helper boundaries: {helper['cases']}/{helper['cases']} "
+                "synthetic cases denied by default"
+            )
+    elif not helper["cases"]:
+        failures.append("helper boundary: zero cases executed")
+
+    if failures:
+        if as_json:
+            print(
+                json.dumps(
+                    {
+                        "ok": False,
+                        "failed": failures,
+                        "profiles": len(profiles),
+                        "helper_cases": len(helper_cases),
+                    },
+                    indent=2,
+                    sort_keys=True,
+                )
+            )
+        else:
+            for failure in failures:
+                print(f"FAIL {failure}", file=sys.stderr)
+        return EXIT_SELF_TEST_FAILED
+
+    if as_json:
+        print(
+            json.dumps(
+                {
+                    "ok": True,
+                    "profiles": len(profiles),
+                    "helper_cases": len(helper_cases),
+                    "passed_groups": passed,
+                    "note": (
+                        "self-test only; second compositor backend and privileged helper "
+                        "are not implemented and the portability milestone remains open"
+                    ),
+                },
+                indent=2,
+                sort_keys=True,
+            )
+        )
+    else:
+        print(
+            f"check-portability self-test: PASS "
+            f"({len(profiles)} profiles, {helper['cases']} helper boundary cases; "
+            "no live compositor/action touched)"
+        )
+        print(
+            "NOTE: no second backend or privileged helper is implemented; "
+            "Phase 6 portability milestone remains incomplete"
+        )
+    return EXIT_OK
+
+
+def _detect_hyprland() -> tuple[dict[str, Any] | None, str]:
+    hyprctl = shutil.which("hyprctl")
+    signature = os.environ.get("HYPRLAND_INSTANCE_SIGNATURE", "").strip()
+    desktop = (
+        os.environ.get("XDG_CURRENT_DESKTOP") or os.environ.get("DESKTOP_SESSION") or "unknown"
+    )
+    if not signature:
+        return (
+            None,
+            f"no HYPRLAND_INSTANCE_SIGNATURE in environment (desktop={desktop!r}); "
+            f"only Hyprland {SUPPORTED_VERSION} native capture/input is verified",
+        )
+    if not hyprctl:
+        return None, "hyprctl not found; cannot verify compositor version before action"
+    try:
+        completed = subprocess.run(
+            [hyprctl, "version", "-j"],
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=3.0,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        return None, f"hyprctl version -j failed: {exc}"
+    if completed.returncode != 0:
+        detail = completed.stderr.strip() or completed.stdout.strip()
+        return (
+            None,
+            f"hyprctl version -j exited {completed.returncode}: {detail or 'no output'}",
+        )
+    try:
+        parsed = json.loads(completed.stdout)
+    except json.JSONDecodeError as exc:
+        return None, f"hyprctl version -j returned invalid JSON: {exc}"
+    if not isinstance(parsed, dict):
+        return None, "hyprctl version -j did not return a JSON object"
+    version = parsed.get("version")
+    if not version:
+        return None, "hyprctl version -j did not report a version"
+    return (
+        {
+            "version": str(version),
+            "commit": parsed.get("commit"),
+            "branch": parsed.get("branch"),
+            "aquamarine": parsed.get("buildAquamarine"),
+        },
+        "",
+    )
+
+
+def _resolve_probe(explicit: str | None) -> Path | None:
+    candidates: list[Path] = []
+    if explicit:
+        candidates.append(Path(explicit))
+    env_probe = os.environ.get("SKYNET_PROBE_BIN", "").strip()
+    if env_probe:
+        candidates.append(Path(env_probe))
+    candidates.extend(
+        [
+            ROOT / "target" / "debug" / "skynet-probe",
+            ROOT / "target" / "release" / "skynet-probe",
+        ]
+    )
+    for candidate in candidates:
+        if candidate.is_file() and os.access(candidate, os.X_OK):
+            return candidate
+    return None
+
+
+def _run_probe(probe: Path) -> dict[str, Any]:
+    try:
+        completed = subprocess.run(
+            [str(probe)],
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=5.0,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        return {"ok": False, "error": f"cannot run skynet-probe: {exc}"}
+    parsed: Any = None
+    if completed.stdout.strip():
+        try:
+            parsed = json.loads(completed.stdout)
+        except json.JSONDecodeError as exc:
+            return {
+                "ok": False,
+                "error": f"skynet-probe returned invalid JSON: {exc}",
+                "probe_exit_code": completed.returncode,
+                "stderr": completed.stderr.strip(),
+            }
+    if not isinstance(parsed, dict):
+        return {
+            "ok": False,
+            "error": (
+                "skynet-probe returned no JSON object"
+                if completed.returncode != 0
+                else "skynet-probe returned empty output"
+            ),
+            "probe_exit_code": completed.returncode,
+            "stderr": completed.stderr.strip(),
+        }
+    globals_raw = parsed.get("globals")
+    if not isinstance(globals_raw, dict):
+        return {
+            "ok": False,
+            "error": "skynet-probe report has no globals mapping",
+            "probe_exit_code": completed.returncode,
+            "stderr": completed.stderr.strip(),
+        }
+    protocols = _protocol_versions(globals_raw)
+    if completed.returncode == 2:
+        return {
+            "ok": False,
+            "error": completed.stderr.strip() or "skynet-probe could not read Wayland registry",
+            "probe_exit_code": completed.returncode,
+            "stderr": completed.stderr.strip(),
+            "protocols": protocols,
+        }
+    return {
+        "ok": completed.returncode in (0, 3),
+        "probe_exit_code": completed.returncode,
+        "stderr": completed.stderr.strip(),
+        "protocols": protocols,
+        "report": parsed,
+    }
+
+
+def _print_result(result: dict[str, Any], as_json: bool) -> None:
+    if as_json:
+        print(json.dumps(result, indent=2, sort_keys=True))
+        return
+    compositor = result.get("compositor", {})
+    print(
+        f"compositor: {compositor.get('name')} {compositor.get('version')} "
+        f"(commit={compositor.get('commit')}, aquamarine={compositor.get('aquamarine')})"
+    )
+    protocols = result.get("protocols_observed", {})
+    if protocols:
+        print(
+            "protocols: " + ", ".join(f"{name}=v{version}" for name, version in protocols.items())
+        )
+    else:
+        print("protocols: none observed")
+    print(
+        f"capabilities: capture={result.get('capture_protocols')} "
+        f"input={result.get('input_protocols')} "
+        f"shortcut={result.get('shortcut_protocol')}"
+    )
+    helper_boundary = result.get("helper_boundary")
+    helper_boundary_status = "not_evaluated"
+    if isinstance(helper_boundary, dict):
+        helper_boundary_status = "pass" if helper_boundary.get("ok") else "fail"
+    print(
+        f"helper: implemented={result.get('helper_implemented')} "
+        f"uinput_fallback={result.get('uinput_fallback')} "
+        f"helper_boundary={helper_boundary_status}"
+    )
+    print(
+        "portability_milestone: INCOMPLETE "
+        "(second compositor backend and privileged helper are not implemented; "
+        "owner decision remains open)"
+    )
+    print(f"result: {'PASS' if result.get('ok') else 'FAIL'} reason={result.get('reason')}")
+    if result.get("detail"):
+        print(f"detail: {result['detail']}")
+    if result.get("live") is not None:
+        print(f"action_attempted: {str(result.get('action_attempted')).lower()}")
+        probe = result.get("probe", {})
+        if probe:
+            print(f"probe: {probe.get('path')} exit={probe.get('probe_exit_code')}")
+
+
+def run_live(args: argparse.Namespace) -> dict[str, Any]:
+    detected, error = _detect_hyprland()
+    if detected is None:
+        return {
+            "live": True,
+            "ok": False,
+            "supported": False,
+            "exit_code": EXIT_UNSUPPORTED_COMPOSITOR,
+            "reason": "unsupported_compositor",
+            "detail": error,
+            "compositor": {"name": "unverified", "version": None},
+            "protocols_observed": {},
+            "missing_native_input": list(REQUIRED_INPUT),
+            "capture_protocols": {},
+            "input_protocols": {},
+            "shortcut_protocol": {},
+            "action_attempted": False,
+            "uinput_fallback": "disabled",
+            "portal": {"capture": "deferred_not_selected", "used": False},
+            "second_backend_implemented": False,
+            "helper_implemented": False,
+            "portability_milestone_complete": False,
+        }
+
+    probe = _resolve_probe(args.probe_bin)
+    if probe is None:
+        return {
+            "live": True,
+            "ok": False,
+            "supported": False,
+            "exit_code": EXIT_PROBE_FAILED,
+            "reason": "probe_unavailable",
+            "detail": (
+                "skynet-probe binary not found; build it with "
+                "`cargo build --locked -p skynetd --bin skynet-probe` "
+                "or pass --probe-bin/SKYNET_PROBE_BIN"
+            ),
+            "compositor": {"name": SUPPORTED_COMPOSITOR, **detected},
+            "protocols_observed": {},
+            "missing_native_input": list(REQUIRED_INPUT),
+            "capture_protocols": {},
+            "input_protocols": {},
+            "shortcut_protocol": {},
+            "action_attempted": False,
+            "uinput_fallback": "disabled",
+            "second_backend_implemented": False,
+            "helper_implemented": False,
+            "portability_milestone_complete": False,
+        }
+
+    probed = _run_probe(probe)
+    if not probed.get("ok"):
+        return {
+            "live": True,
+            "ok": False,
+            "supported": False,
+            "exit_code": EXIT_PROBE_FAILED,
+            "reason": "wayland_probe_failed",
+            "detail": str(probed.get("error") or probed.get("stderr") or "probe failed"),
+            "compositor": {"name": SUPPORTED_COMPOSITOR, **detected},
+            "protocols_observed": probed.get("protocols", {}),
+            "missing_native_input": list(REQUIRED_INPUT),
+            "capture_protocols": {},
+            "input_protocols": {},
+            "shortcut_protocol": {},
+            "action_attempted": False,
+            "uinput_fallback": "disabled",
+            "second_backend_implemented": False,
+            "helper_implemented": False,
+            "portability_milestone_complete": False,
+            "probe": {
+                "path": str(probe),
+                "probe_exit_code": probed.get("probe_exit_code"),
+            },
+        }
+
+    profile = {
+        "name": "live-session",
+        "environment": {
+            "compositor": SUPPORTED_COMPOSITOR,
+            "version": detected["version"],
+            "commit": detected.get("commit"),
+            "aquamarine": detected.get("aquamarine"),
+            "wayland_protocols": probed.get("protocols", {}),
+        },
+    }
+    result = evaluate_profile(profile)
+    result["live"] = True
+    result["probe"] = {
+        "path": str(probe),
+        "probe_exit_code": probed.get("probe_exit_code"),
+    }
+    if result["exit_code"] != EXIT_OK:
+        return result
+
+    profiles, helper_cases = _load_fixtures()
+    del profiles
+    helper = run_helper_boundaries(helper_cases)
+    findings = _check_no_unreviewed_helper_installed()
+    if findings:
+        helper["ok"] = False
+        helper["violations"].extend(findings)
+    result["helper_boundary"] = helper
+    if not helper["ok"]:
+        result.update(
+            {
+                "ok": False,
+                "exit_code": EXIT_HELPER_BOUNDARY,
+                "reason": "helper_boundary_violation",
+                "detail": "; ".join(helper["violations"]),
+            }
+        )
+    return result
+
+
+def run_profile_fixture(path: str) -> dict[str, Any]:
+    data = json.loads(Path(path).read_text(encoding="utf-8"))
+    if not isinstance(data, dict) or data.get("kind") != "compatibility-profile":
+        raise ValueError(f"{path}: not a compatibility-profile fixture")
+    result = evaluate_profile(data)
+    result["live"] = False
+    return result
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        description=(
+            "Verify SkyNet native compositor capabilities and helper boundaries. "
+            "Never injects input or starts a helper/fallback backend."
+        )
+    )
+    parser.add_argument(
+        "--self-test",
+        action="store_true",
+        help="Run host-safe compatibility/helper fixture assertions only",
+    )
+    parser.add_argument(
+        "--profile",
+        metavar="PATH",
+        help="Evaluate a compatibility-profile fixture without touching a live session",
+    )
+    parser.add_argument(
+        "--probe-bin",
+        metavar="PATH",
+        help="Override the skynet-probe binary for the live check",
+    )
+    parser.add_argument("--json", action="store_true", help="Emit machine-readable JSON")
+    args = parser.parse_args(argv)
+
+    try:
+        if args.self_test:
+            return self_test(args.json)
+        if args.profile:
+            result = run_profile_fixture(args.profile)
+        else:
+            result = run_live(args)
+    except (OSError, ValueError, json.JSONDecodeError) as exc:
+        result = {
+            "ok": False,
+            "exit_code": EXIT_SELF_TEST_FAILED,
+            "reason": "check_portability_error",
+            "detail": str(exc),
+            "action_attempted": False,
+        }
+        _print_result(result, args.json)
+        return EXIT_SELF_TEST_FAILED
+
+    _print_result(result, args.json)
+    if "exit_code" in result:
+        return int(result["exit_code"])
+    return EXIT_OK if result.get("ok") else EXIT_SELF_TEST_FAILED
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -1,0 +1,56 @@
+#!/usr/bin/env bash
+# Build Arch packages and test the packaged entry points in a private filesystem.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+for tool in makepkg uv cargo bwrap bsdtar; do
+    command -v "$tool" >/dev/null || { echo "test-package: missing $tool" >&2; exit 2; }
+done
+for path in packaging/PKGBUILD packaging/skynet.install scripts/setup-models; do
+    [[ -f $path ]] || { echo "test-package: missing $path" >&2; exit 1; }
+done
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+mkdir -p "$work/packages" "$work/image"
+(
+    cd packaging
+    PKGDEST="$work/packages" BUILDDIR="$work" makepkg --noconfirm
+)
+if command -v namcap >/dev/null; then namcap "$work/packages/"*.pkg.tar.*; fi
+bsdtar -xf "$work"/packages/skynet-[0-9]*.pkg.tar.* -C "$work/image"
+[[ ! -e "$work/image/usr/bin/skynet-cloud-broker" ]]
+bsdtar -tf "$work"/packages/skynet-cloud-broker-*.pkg.tar.* >"$work/broker-files"
+grep -Fxq usr/share/skynet/cloud/skynet-cloud-broker.service "$work/broker-files"
+! grep -q '^usr/lib/systemd/' "$work/broker-files"
+bwrap --unshare-all --die-with-parent --clearenv \
+    --overlay-src /usr --overlay-src "$work/image/usr" --ro-overlay /usr \
+    --symlink usr/bin /bin --symlink usr/lib /lib --symlink usr/lib /lib64 \
+    --ro-bind /etc /etc --dev /dev --proc /proc --tmpfs /tmp --chdir /tmp \
+    --setenv PATH /usr/bin --setenv HOME /tmp/user --setenv XDG_RUNTIME_DIR /tmp/run \
+    /usr/bin/bash -euc '
+    mkdir -m700 /tmp/user /tmp/run
+    skynet --version
+    skynet-setup-models --dry-run
+    skynet-model-check --self-test >/dev/null
+    for unit in skynetd skynet-agent-local llama-server; do
+        test -s "/usr/lib/systemd/user/$unit.service"
+    done
+    for binary in skynetd skynet-overlay skynet-stop skynet-probe; do
+        test -x "/usr/bin/$binary"
+        if ldd "/usr/bin/$binary" | grep -q "not found"; then exit 1; fi
+    done
+    status=0
+    skynet doctor --report >/tmp/report.json || status=$?
+    test "$status" = 1
+    python3 -ISB - <<PY
+import sys, json
+sys.path.insert(0, "/usr/lib/skynet/agent")
+from skynet_agent.router import Router
+from skynet_agent.models.base import load_action_schema, resolve_models_lock
+assert Router().intents and load_action_schema() and resolve_models_lock().is_file()
+report = json.load(open("/tmp/report.json"))
+assert report["redacted"] and not report["ok"]
+assert report["checks"]["model"]["mode"] == "structured_only"
+assert report["checks"]["wayland_hyprland"]["status"] == "fail"
+PY
+'
+echo 'Packaged runtime, unit files, schema and headless diagnostics passed in the offline sandbox.'

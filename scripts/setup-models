@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+# Explicit first-run setup for the default locked model.
+set -euo pipefail
+root="$(dirname "$(dirname "$(readlink -f "$0")")")"
+if [[ $root == /usr/share/skynet ]]; then
+    export PYTHONPATH=/usr/lib/skynet/agent
+    python=/usr/bin/python3
+else
+    python="$root/.venv/bin/python"
+fi
+case "${1:-}" in
+    --yes|--dry-run) ;;
+    *) echo 'usage: skynet-setup-models --dry-run | --yes' >&2; exit 2 ;;
+esac
+models="$HOME/.local/share/skynet/models"
+runtime="$HOME/.local/bin/llama-server"
+if [[ $1 == --yes && ! -x $runtime ]]; then
+    echo 'Install the pinned runtime at ~/.local/bin/llama-server first. See docs/models.md.' >&2
+    exit 1
+fi
+"$python" -sB "$root/scripts/fetch-model" --models-dir "$models" "$1"
+if [[ $1 == --dry-run ]]; then exit 0; fi
+"$python" -sB "$root/scripts/check-model" --llama-server "$runtime" --models-dir "$models"
+umask 077
+config="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/llama-server.service.d"
+mkdir -p "$config"
+file=$(mktemp "$config/.skynet-XXXXXX")
+trap 'rm -f "$file"' EXIT
+cat >"$file" <<'EOF'
+[Service]
+Environment=SKYNET_MODELS_DIR=%h/.local/share/skynet/models
+EOF
+mv -f "$file" "$config/10-skynet-models.conf"
+systemctl --user daemon-reload
+systemctl --user restart llama-server.service
+for attempt in {1..60}; do
+    if curl --silent --fail --max-time 2 --unix-socket "$XDG_RUNTIME_DIR/skynet/llama.sock" http://localhost/health; then
+        exit 0
+    fi
+    sleep 1
+done
+echo 'Model service health check timed out. Inspect journalctl --user -u llama-server.service.' >&2
+exit 1

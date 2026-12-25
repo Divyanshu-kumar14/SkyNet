@@ -1,0 +1,28 @@
+capture:
+  target: focused-window
+  max_fps: 12
+  max_width: 1280
+  transport: memfd
+  pause_when_idle: true
+input:
+  backend: native
+  animate_pointer: false
+  terminal_mode: disabled
+  restore_focus: true
+model:
+  provider: llama.cpp
+  socket: ${XDG_RUNTIME_DIR}/skynet/llama.sock
+  name: GUI-Owl-1.5-4B-Instruct
+  context: 8192
+policy:
+  mode: balanced
+  max_steps: 40
+  max_seconds: 300
+  max_cloud_calls: 10
+  unknown_raw_input: confirm_or_deny
+privacy:
+  mode: local
+  debug_recording: false
+voice:
+  enabled: false
+  backend: faster-whisper-cpu-int8

@@ -1,0 +1,24 @@
+{
+  "kind": "compatibility-profile",
+  "name": "gnome-mutter-unsupported",
+  "recorded": "2026-12-24",
+  "environment": {
+    "compositor": "GNOME",
+    "version": "unverified",
+    "wayland_protocols": {}
+  },
+  "expect": {
+    "supported": false,
+    "exit_code": 2,
+    "reason": "unsupported_compositor",
+    "missing_native_input": [
+      "zwlr_virtual_pointer_manager_v1",
+      "zwp_virtual_keyboard_manager_v1"
+    ],
+    "action_attempted": false,
+    "uinput_fallback": "disabled",
+    "second_backend_implemented": false,
+    "helper_implemented": false,
+    "portability_milestone_complete": false
+  }
+}

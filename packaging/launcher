@@ -1,0 +1,16 @@
+#!/usr/bin/bash
+set -eu
+case "${0##*/}" in
+    skynet-model-check) target=/usr/share/skynet/scripts/check-model ;;
+    skynet-cloud-broker) target=skynet_agent.cloud_broker ;;
+    *) target=skynet_agent.cli ;;
+esac
+exec /usr/bin/python3 -ISB -c '
+import runpy, sys
+sys.path.insert(0, "/usr/lib/skynet/agent")
+target = sys.argv.pop(1)
+if target.startswith("/"):
+    runpy.run_path(target, run_name="__main__")
+else:
+    runpy.run_module(target, run_name="__main__", alter_sys=True)
+' "$target" "$@"

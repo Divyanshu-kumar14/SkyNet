@@ -1,0 +1,62 @@
+# Build from the packaging directory of a SkyNet checkout.
+pkgbase=skynet
+pkgname=(skynet skynet-cloud-broker)
+pkgver=0.1.0
+pkgrel=1
+arch=(x86_64)
+url=https://github.com/Divyanshu-kumar14/SkyNet
+license=(MIT)
+makedepends=(cargo uv python gtk4-layer-shell libxkbcommon)
+options=(!debug !lto !strip)
+
+build() {
+    cd "$startdir/.."
+    cargo build --release --locked -p skynetd -p skynet-overlay
+    uv export --frozen --no-dev --no-emit-project --format requirements-txt -o "$srcdir/runtime.txt" --quiet
+    # uv build lacks --frozen. Install the wheel without resolving its dependencies.
+    uv build --wheel --out-dir "$srcdir/wheels"
+    uv pip install --python /usr/bin/python3 --target "$srcdir/runtime" --link-mode copy \
+        --no-deps --require-hashes --only-binary :all: -r "$srcdir/runtime.txt"
+    uv pip install --python /usr/bin/python3 --target "$srcdir/runtime" --link-mode copy \
+        --no-deps "$srcdir/wheels/skynet_agent-$pkgver-py3-none-any.whl"
+}
+
+package_skynet() {
+    pkgdesc="Local desktop agent and native Hyprland daemon"
+    depends=('python>=3.14' 'python<3.15' gtk4-layer-shell libxkbcommon hyprland grim)
+    optdepends=('wireplumber: volume controls' 'nvidia-utils: local GPU inference')
+    install=skynet.install
+    cd "$startdir/.."
+    local share="$pkgdir/usr/share/skynet" private="$pkgdir/usr/lib/skynet"
+    local target="${CARGO_TARGET_DIR:-$PWD/target}/release"
+    install -d "$private/agent" "$share" "$pkgdir/usr/bin"
+    cp -a "$srcdir/runtime/." "$private/agent/"
+    # Only the explicit SkyNet launchers are public entry points.
+    rm -rf "$private/agent/bin"
+    find "$private/agent" -name direct_url.json -delete
+    install -Dm644 tasks/intents.yaml -t "$share/tasks"
+    install -Dm644 config/{models.lock,voice.lock,example.yaml} -t "$share/config"
+    cp -a proto "$share/"
+    for directory in config tasks proto; do
+        ln -s "../../share/skynet/$directory" "$private/$directory"
+    done
+    install -m755 "$target"/{skynetd,skynet-overlay,skynet-probe,skynet-stop} "$pkgdir/usr/bin/"
+    install -Dm755 packaging/launcher "$pkgdir/usr/bin/skynet"
+    install -Dm755 scripts/{fetch-model,check-model,setup-models} -t "$share/scripts"
+    ln -s skynet "$pkgdir/usr/bin/skynet-model-check"
+    ln -s ../share/skynet/scripts/setup-models "$pkgdir/usr/bin/skynet-setup-models"
+    install -Dm644 config/{skynetd,skynet-agent-local,llama-server}.service -t "$pkgdir/usr/lib/systemd/user"
+    sed -i 's|%h/.local/bin/skynet-model-check|/usr/bin/skynet-model-check|g' \
+        "$pkgdir/usr/lib/systemd/user/llama-server.service"
+    install -Dm644 README.md SAFETY.md docs/{install,models,troubleshooting,compatibility}.md -t "$pkgdir/usr/share/doc/skynet"
+    install -Dm644 LICENSE proto/xml/LICENSE* "$srcdir/runtime.txt" Cargo.lock -t "$pkgdir/usr/share/licenses/skynet"
+}
+
+package_skynet-cloud-broker() {
+    pkgdesc="Optional SkyNet cloud broker launcher and inactive unit template"
+    depends=("skynet=$pkgver-$pkgrel")
+    cd "$startdir/.."
+    install -Dm644 config/skynet-cloud-broker.service -t "$pkgdir/usr/share/skynet/cloud"
+    install -d "$pkgdir/usr/bin"
+    ln -s skynet "$pkgdir/usr/bin/skynet-cloud-broker"
+}

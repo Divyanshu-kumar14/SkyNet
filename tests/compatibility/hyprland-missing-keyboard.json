@@ -1,0 +1,29 @@
+{
+  "kind": "compatibility-profile",
+  "name": "hyprland-0.57.2-missing-virtual-keyboard",
+  "recorded": "2026-12-24",
+  "environment": {
+    "compositor": "Hyprland",
+    "version": "0.57.2",
+    "commit": "11cbc6c577b84ffb1edf4df3fc5b6128c3ae6947",
+    "wayland_protocols": {
+      "hyprland_toplevel_export_manager_v1": 2,
+      "zwlr_screencopy_manager_v1": 3,
+      "zwlr_virtual_pointer_manager_v1": 2,
+      "hyprland_global_shortcuts_manager_v1": 1
+    }
+  },
+  "expect": {
+    "supported": false,
+    "exit_code": 3,
+    "reason": "missing_native_input",
+    "missing_native_input": [
+      "zwp_virtual_keyboard_manager_v1"
+    ],
+    "action_attempted": false,
+    "uinput_fallback": "disabled",
+    "second_backend_implemented": false,
+    "helper_implemented": false,
+    "portability_milestone_complete": false
+  }
+}
