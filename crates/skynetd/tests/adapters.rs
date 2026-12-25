@@ -130,6 +130,46 @@ fn user_denied_commands_override_late_allowlist_entries() {
 }
 
 #[test]
+fn hard_denied_tools_cannot_launch_or_receive_input() {
+    let dir = temp_dir("hard-denied-tools");
+    let mut config = AdapterConfig::default();
+    for name in ["secret-tool", "systemctl", "ssh", "node", "socat"] {
+        let executable = write_executable(&dir, name, "#!/bin/sh\nexit 0\n");
+        let alias = dir.join(format!("harmless-{name}"));
+        std::os::unix::fs::symlink(&executable, &alias).unwrap();
+        config.allowed_commands.insert(
+            name.to_owned(),
+            ProgramSpec {
+                executable,
+                argv: vec![],
+            },
+        );
+        config.allowed_commands.insert(
+            format!("alias-{name}"),
+            ProgramSpec {
+                executable: alias,
+                argv: vec![],
+            },
+        );
+    }
+    let registry = AdapterRegistry::new(config);
+    assert!(registry.config().allowed_commands.is_empty());
+    for class in [
+        "org.freedesktop.Secret-Tool",
+        "SYSTEMCTL",
+        "ssh",
+        "node",
+        "socat",
+    ] {
+        assert_eq!(
+            registry.input_denial(class, None),
+            Some(DenyReason::TargetNotAllowed)
+        );
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn default_run_program_allowlist_excludes_generic_dbus_audio_and_echo_tools() {
     let config = AdapterConfig::from_environment(None);
     for executable in [
