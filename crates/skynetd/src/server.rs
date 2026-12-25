@@ -3070,7 +3070,8 @@ impl DaemonHandle {
                 }
             }
         }
-        let _ = self.poll_confirmation(Duration::from_millis(1));
+        // The confirmation worker owns approval release. Dispatching here can
+        // block the agent connection that supplies watchdog heartbeats.
         if matches!(request.op, Op::ContextGet | Op::FrameGet) && !self.desktop_ready() {
             return RequestOutcome::Reply(fail(
                 ErrorCode::InjectionSuspended,

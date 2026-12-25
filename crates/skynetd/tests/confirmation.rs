@@ -1514,6 +1514,108 @@ fn t08_send_and_t15_delete_unattended_confirmations_default_deny() {
 }
 
 #[test]
+fn approved_confirmation_leaves_heartbeat_connection_available() {
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicBool;
+
+    use skynetd::input::CancellationToken;
+    use skynetd::server::{ActionExecutor, ExecutionOutcome};
+    use skynetd::watchdog::Watchdog;
+
+    #[derive(Default)]
+    struct HeldInput {
+        started: AtomicBool,
+        release: AtomicBool,
+    }
+
+    impl ActionExecutor for HeldInput {
+        fn execute(&self, _: &ActionProposal, _: u64) -> ExecutionOutcome {
+            unreachable!("approved input must use the execution guard")
+        }
+
+        fn execute_guarded(
+            &self,
+            _: &ActionProposal,
+            _: u64,
+            token: CancellationToken,
+        ) -> ExecutionOutcome {
+            self.started.store(true, Ordering::SeqCst);
+            assert!(wait_until(3_000, || self.release.load(Ordering::SeqCst)
+                || token.is_cancelled()));
+            if token.is_cancelled() {
+                return ExecutionOutcome::failure(
+                    0,
+                    ErrorCode::InjectionSuspended,
+                    "input cancelled",
+                );
+            }
+            ExecutionOutcome::success(0, 1)
+        }
+
+        fn cancel_connection(&self, _: u64) {}
+
+        fn cancel_all(&self) {}
+    }
+
+    let dir = fresh_dir("confirm-heartbeat");
+    let decision_file = dir.join("decision.txt");
+    let input = Arc::new(HeldInput::default());
+    let config = ServerConfig {
+        surface_launcher: actor_launcher(&decision_file, "none"),
+        mode: SessionMode::Balanced,
+        executor: Some(input.clone()),
+        watchdog: Some(Arc::new(Watchdog::new(Duration::from_secs(1)))),
+        ..ServerConfig::default()
+    };
+    let server = TestServer::start("confirm-heartbeat", config, 1);
+    let mut client = server.connect();
+    let (session_id, _) = start_session(&mut client, &server.handle);
+    server.handle.heartbeat();
+    server
+        .handle
+        .publish_test_frame(target(), 32, 16, 0x40)
+        .unwrap();
+    let reply = client.request(
+        "action.propose",
+        Some(&session_id),
+        json!({"action": click_action_value()}),
+    );
+    assert_eq!(reply.result.unwrap()["decision"], "confirm");
+
+    let view = server.handle.pending_confirmation_view().unwrap();
+    fs::write(&decision_file, "approve\n").unwrap();
+    // The independent actor exits after sending the decision. Its unreaped
+    // child proves the decision is queued before the heartbeat arrives.
+    let stat = format!("/proc/{}/stat", view.surface_pid);
+    assert!(wait_until(2_000, || fs::read_to_string(&stat)
+        .is_ok_and(|s| s.contains(") Z "))));
+    let status = client.request("session.status", Some(&session_id), json!({}));
+    assert!(status.ok, "{status:?}");
+    assert!(
+        server.handle.injection_suspended(),
+        "the heartbeat request consumed and executed the approval: {:?}",
+        server.handle.last_confirmation_resolution()
+    );
+
+    let handle = server.handle.clone();
+    let pump = thread::spawn(move || wait_for_decision(&handle, Duration::from_secs(1)).unwrap());
+    assert!(wait_until(2_000, || input.started.load(Ordering::SeqCst)));
+    let status = client.request("session.status", Some(&session_id), json!({}));
+    assert!(status.ok, "{status:?}");
+    input.release.store(true, Ordering::SeqCst);
+    let outcome = pump.join().unwrap();
+    assert!(matches!(outcome, Some(ConfirmationOutcome::Approved(_))));
+    let resolution = server.handle.last_confirmation_resolution().unwrap();
+    assert!(resolution.approved && resolution.executed, "{resolution:?}");
+    assert!(server.handle.is_paused().is_none());
+    assert!(!server.handle.injection_suspended());
+
+    drop(client);
+    server.finish();
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn confirmation_launch_suspends_live_capture_and_preserves_approval() {
     let dir = fresh_dir("confirm-launch-race");
     let decision_file = dir.join("decision.txt");
