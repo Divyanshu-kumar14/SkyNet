@@ -80,6 +80,7 @@ class _LoopStopped(RuntimeError):
     pass
 
 
+HEARTBEAT_INTERVAL_S = 0.7
 _MUTATING_PLAN_ACTIONS = frozenset({"click", "drag", "type", "key", "scroll"})
 _NON_SPATIAL_PLAN_ACTIONS = frozenset({"type", "key", "wait"})
 _SPATIAL_PLAN_ACTIONS = frozenset({"click", "drag", "move", "scroll"})
@@ -295,10 +296,13 @@ class VisualLoop:
         stop = threading.Event()
 
         def beat() -> None:
-            while not stop.wait(0.7):
+            while not stop.wait(HEARTBEAT_INTERVAL_S):
+                if self._stopped():
+                    return
                 try:
                     heartbeat()
                 except Exception:
+                    self.request_stop()
                     return
 
         thread = threading.Thread(target=beat, name="skynet-agent-heartbeat", daemon=True)

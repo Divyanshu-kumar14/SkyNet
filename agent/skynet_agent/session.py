@@ -182,9 +182,16 @@ class SocketDaemonPeer:
         """Send a valid daemon request to refresh the agent watchdog clock."""
 
         with self._lock:
-            if self._conn is None or self._session_id is None:
-                return
-            self._request_locked("session.status", self._session_id, {})
+            if self._sock is None or self._session_id is None:
+                raise RuntimeError("daemon session is not started")
+            # Bound the handoff to the next instruction even if the daemon stalls.
+            self._sock.settimeout(min(1.0, self._timeout))
+            try:
+                status = self._request_locked("session.status", self._session_id, {})
+            finally:
+                self._sock.settimeout(self._timeout)
+            if status.get("active") is not True or status["paused"] is not None:
+                raise RuntimeError(f"daemon session unavailable: {status.get('paused')}")
 
     def get_frame(
         self,

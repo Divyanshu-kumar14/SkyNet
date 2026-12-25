@@ -1643,6 +1643,7 @@ impl ServerState {
                 Ok((
                     json!({
                         "active": true,
+                        "paused": self.paused,
                         "handle": handle,
                         "session_handle": handle,
                         "mode": mode.as_str(),

@@ -24,6 +24,7 @@ from typing import Any
 
 from skynet_agent.action import ActionProposal
 from skynet_agent.audit import AgentAudit, AuditError
+from skynet_agent.loop import HEARTBEAT_INTERVAL_S
 from skynet_agent.models.base import (
     MAX_IMAGE_BYTES,
     ModelCancelledError,
@@ -313,6 +314,7 @@ class AgentService:
         self._session_id: str | None = None
         self._listener: socket.socket | None = None
         self._accept_thread: threading.Thread | None = None
+        self._idle_worker: threading.Thread | None = None
         self._workers: list[threading.Thread] = []
 
     @property
@@ -428,6 +430,7 @@ class AgentService:
         if self._accept_thread is not None:
             self._accept_thread.join(timeout=2.0)
             self._accept_thread = None
+        self._wait_idle_heartbeat()
         with self._control_lock:
             workers = [worker for worker in self._workers if worker.is_alive()]
         for worker in workers:
@@ -439,9 +442,49 @@ class AgentService:
         except OSError:
             pass
 
+    def _schedule_idle_heartbeat(self) -> None:
+        with self._control_lock:
+            daemon, session = self._daemon, self._session
+            if (
+                not isinstance(daemon, SocketDaemonPeer)
+                or session is None
+                or session.state != "idle"
+                or self._do_lock.locked()
+                or self._stopped_flag.is_set()
+                or self._shutdown_event.is_set()
+                or self._audit.is_blocked
+                or (self._idle_worker is not None and self._idle_worker.is_alive())
+            ):
+                return
+            self._idle_worker = threading.Thread(
+                target=self._idle_heartbeat, args=(daemon, session), daemon=True
+            )
+            self._idle_worker.start()
+
+    def _idle_heartbeat(self, daemon: SocketDaemonPeer, session: AgentSession) -> None:
+        if self._stopped_flag.is_set() or self._shutdown_event.is_set():
+            return
+        try:
+            daemon.heartbeat()
+        except Exception:
+            self._stopped_flag.set()
+            session.request_stop("heartbeat")
+
+    def _wait_idle_heartbeat(self) -> None:
+        # _do_lock or shutdown prevents a new beat. Never join under _control_lock.
+        with self._control_lock:
+            worker = self._idle_worker
+        if worker is not None:
+            worker.join()
+
     def _accept_loop(self) -> None:
         listener = self._listener
+        next_beat = time.monotonic()
         while listener is not None and not self._shutdown_event.is_set():
+            # Only a responsive listener may renew an idle lease. Keep stop IPC live.
+            if time.monotonic() >= next_beat:
+                self._schedule_idle_heartbeat()
+                next_beat = time.monotonic() + HEARTBEAT_INTERVAL_S
             try:
                 client, _ = listener.accept()
             except TimeoutError:
@@ -620,6 +663,7 @@ class AgentService:
 
     def _handle_resume(self, req_id: str) -> dict[str, Any]:
         with self._do_lock:
+            self._wait_idle_heartbeat()
             if error := self._audit_gate(req_id):
                 return error
             with self._control_lock:
@@ -870,6 +914,7 @@ class AgentService:
             }
 
         with self._do_lock:
+            self._wait_idle_heartbeat()
             if self._stopped_flag.is_set():
                 with self._control_lock:
                     state = self._session.state if self._session is not None else "paused"

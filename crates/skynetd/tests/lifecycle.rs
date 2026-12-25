@@ -2711,6 +2711,32 @@ fn unauthorized_traffic_cannot_keep_an_idle_lease_alive() {
 }
 
 #[test]
+fn session_status_reports_watchdog_pause_after_agent_stalls() {
+    let target = entity_target();
+    let (capture, _) = FakeCapture::new(target.clone());
+    let (executor, _) = FakeExecutor::new();
+    let (mut config, dir) = base_config("status-watchdog", executor, capture, target);
+    config.watchdog_timeout = Duration::from_millis(200);
+    let socket = config.socket_path.clone();
+    let service = DaemonService::start(config).unwrap();
+    let serving = service.clone();
+    let worker = thread::spawn(move || serving.serve());
+    let mut client = LifeClient::connect(&socket).unwrap();
+    let id = start_session(&mut client, &service.handle());
+    let status = client.request("session.status", Some(&id), json!({}));
+    assert_eq!(status.result.unwrap().get("paused"), Some(&Value::Null));
+    // Leave the lease connected but silent for the watchdog and its polling tick.
+    assert!(wait_until(500, || service.is_paused().is_some()));
+    let status = client.request("session.status", Some(&id), json!({}));
+    assert_eq!(
+        status.result.unwrap()["paused"],
+        "watchdog_heartbeat_timeout"
+    );
+    stop_service(&service, worker);
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
 fn context_get_reports_pause_reason_instead_of_opaque_message() {
     let target = entity_target();
     let (capture, _) = FakeCapture::new(target.clone());

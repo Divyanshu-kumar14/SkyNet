@@ -8,6 +8,7 @@ import os
 import socket
 import stat
 import threading
+import time
 from pathlib import Path
 from typing import Any
 
@@ -17,7 +18,7 @@ from skynet_agent.action import ActionProposal
 from skynet_agent.audit import AgentAudit
 from skynet_agent.cli import main as cli_main
 from skynet_agent.router import Router
-from skynet_agent.service import AgentService
+from skynet_agent.service import AgentService, send_agent_request
 from skynet_agent.session import AgentSession
 from skynet_agent.transport import JsonlConnection
 from skynet_agent.verify import expects_from_payload
@@ -225,6 +226,101 @@ def test_cli_do_and_stop_are_thin_ipc_clients_of_agent_service(tmp_path: Path) -
     assert rc_stop == 0
     assert [msg["op"] for msg in received] == ["agent.do", "agent.stop"]
     assert received[0]["payload"]["instruction"] == "open firefox on workspace 2"
+
+
+@pytest.mark.parametrize("end", ["stop", "session.end", "disconnect", "focus_changed"])
+def test_idle_session_watchdog(tmp_path: Path, end: str) -> None:
+    from skynet_agent.session import SocketDaemonPeer
+
+    daemon = FakeDaemonTransport()
+    path = tmp_path / "daemon.sock"
+    listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    listener.bind(str(path))
+    listener.listen(1)
+    peer = SocketDaemonPeer(path, timeout=3)
+    beats: list[float] = []
+    first = threading.Event()
+    terminate = threading.Event()
+    terminal = threading.Event()
+    release = threading.Event()
+
+    def serve() -> None:
+        conn, _ = listener.accept()
+        with conn:
+            wire = JsonlConnection(conn)
+            last = time.monotonic()
+            while True:
+                try:
+                    with wire.recv_frame() as frame:
+                        req = frame.value
+                except EOFError:
+                    return
+                now = time.monotonic()
+                op = req["op"]
+                if op != "session.end":
+                    assert now - last < 2, "watchdog_heartbeat_timeout"
+                last = now
+                result: dict[str, Any]
+                if op == "session.start":
+                    result = {"session_handle": {"id": "sess-idle"}}
+                elif op == "context.get":
+                    result = daemon.get_context()
+                elif op == "action.propose":
+                    result = daemon.propose(req["payload"]["action"])["result"]
+                elif op == "session.status":
+                    assert req["session_handle"] == "sess-idle"
+                    beats.append(now)
+                    first.set()
+                    result = {"active": True, "paused": None}
+                    if terminate.is_set():
+                        terminal.set()
+                        if end == "disconnect":
+                            return
+                        if end == "stop":
+                            assert release.wait(1), "stop blocked behind heartbeat I/O"
+                        else:
+                            result["paused"] = end
+                else:
+                    assert op == "session.end"
+                    terminal.set()
+                    wire.send_frame({"id": req["id"], "ok": True, "result": {}})
+                    return
+                wire.send_frame({"id": req["id"], "ok": True, "result": result})
+
+    worker = threading.Thread(target=serve, daemon=True)
+    worker.start()
+    service = AgentService(
+        agent_socket=tmp_path / "agent.sock",
+        daemon_factory=lambda: (peer, peer.connect_and_start()),
+        audit=make_audit(tmp_path),
+    )
+    service.start()
+    try:
+        args = ["--agent-socket", str(service.agent_socket), "--json"]
+        assert cli_main(["do", "open firefox on workspace 2", *args]) == 0
+        if end == "stop":
+            time.sleep(2.2)  # Exceed the real daemon watchdog between CLI calls.
+            assert len(beats) >= 2
+            assert cli_main(["do", "open firefox on workspace 3", *args]) == 0
+            assert service.dispatch("s", "agent.status", {})["result"]["healthy"]
+        assert first.wait(1.8)
+        if end == "session.end":
+            service.stop_serving()
+        else:
+            terminate.set()
+        assert terminal.wait(1.8)
+        if end == "stop":
+            assert send_agent_request(service.agent_socket, "agent.stop", timeout=1)["ok"]
+            release.set()
+        count = len(beats)
+        time.sleep(1)
+        assert len(beats) == count
+        assert not service.dispatch("s", "agent.status", {})["result"]["healthy"]
+    finally:
+        service.stop_serving()
+        listener.close()
+        worker.join(2)
+    assert not worker.is_alive()
 
 
 def test_agent_service_serves_do_and_preempts_concurrent_stop(tmp_path: Path) -> None:
