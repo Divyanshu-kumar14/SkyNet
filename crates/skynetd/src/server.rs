@@ -543,6 +543,35 @@ struct CheckedFocus {
 
 type FocusCheck = Result<Option<CheckedFocus>, skynet_protocol::policy::DenyReason>;
 
+fn pointer_path_hits(client: &crate::context::ClientInfo, start: [f64; 2], end: [f64; 2]) -> bool {
+    let min = [f64::from(client.x), f64::from(client.y)];
+    let max = [
+        min[0] + f64::from(client.width),
+        min[1] + f64::from(client.height),
+    ];
+    let (mut enter, mut leave) = (0.0_f64, 1.0_f64);
+    let mut excluded = [f64::INFINITY; 2];
+    for axis in 0..2 {
+        let delta = end[axis] - start[axis];
+        if min[axis] >= max[axis] {
+            return false;
+        }
+        if delta == 0.0 {
+            if start[axis] < min[axis] || start[axis] >= max[axis] {
+                return false;
+            }
+            continue;
+        }
+        let low = (min[axis] - start[axis]) / delta;
+        let high = (max[axis] - start[axis]) / delta;
+        enter = enter.max(low.min(high));
+        leave = leave.min(low.max(high));
+        excluded[axis] = high;
+    }
+    // If the path only touches the rectangle, the right and bottom edges are outside.
+    enter < leave || (enter == leave && !excluded.contains(&enter))
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct ModelListener {
     device: u64,
@@ -2880,24 +2909,18 @@ impl DaemonHandle {
                 let size = monitor.logical_geometry();
                 (monitor.x, monitor.y, size.width, size.height)
             };
-            let (x1, x2) = (
-                start.0.get().min(end.0.get()),
-                start.0.get().max(end.0.get()),
-            );
-            let (y1, y2) = (
-                start.1.get().min(end.1.get()),
-                start.1.get().max(end.1.get()),
-            );
+            let to_layout =
+                |(nx, ny): (skynet_protocol::Normalized, skynet_protocol::Normalized)| {
+                    [f64::from(x) + w * nx.get(), f64::from(y) + h * ny.get()]
+                };
+            let (start, end) = (to_layout(start), to_layout(end));
             for candidate in snapshot.clients.iter().filter(|c| {
                 c.mapped
                     && !c.hidden
                     && c.address != client.address
                     && c.monitor == client.monitor
                     && c.workspace_id == client.workspace_id
-                    && f64::from(c.x) <= f64::from(x) + w * x2
-                    && f64::from(c.y) <= f64::from(y) + h * y2
-                    && f64::from(c.x) + f64::from(c.width) > f64::from(x) + w * x1
-                    && f64::from(c.y) + f64::from(c.height) > f64::from(y) + h * y1
+                    && pointer_path_hits(c, start, end)
             }) {
                 if let Some(reason) = input_denial(candidate) {
                     return Err(reason);
@@ -4143,6 +4166,62 @@ mod tests {
     use super::*;
     use std::io::{BufRead, BufReader};
     use std::os::unix::net::UnixStream;
+
+    #[test]
+    fn terminal_input_denial_matches_shared_edges_and_drag_paths() {
+        use crate::context::CompositorState;
+        use skynet_protocol::policy::DenyReason;
+
+        struct Desktop(CompositorState);
+        impl ContextProvider for Desktop {
+            fn snapshot(&self) -> Result<CompositorState, String> {
+                Ok(self.0.clone())
+            }
+        }
+        let desktop = CompositorState::from_hyprctl_with_active(
+            r#"[
+                {"address":"0xabc","class":"editor","mapped":true,"at":[64,0],"size":[64,128],"monitor":0},
+                {"address":"0xdef","class":"foot","mapped":true,"at":[32,32],"size":[32,32],"monitor":0}
+            ]"#,
+            r#"[{"id":0,"name":"HEADLESS-1","width":128,"height":128,"focused":true}]"#,
+            None,
+            Some(r#"{"address":"0xabc","class":"editor"}"#),
+        )
+        .unwrap();
+        let config = ServerConfig {
+            context_provider: Some(Arc::new(Desktop(desktop))),
+            ..ServerConfig::default()
+        };
+        let handle = DaemonHandle::new(ServerState::new(&config, 0, 1).unwrap(), 0, None);
+        let point = |x: i32, y: i32| json!({"x":f64::from(x)/128.0,"y":f64::from(y)/128.0});
+        let run = |action, fields: Value| {
+            let mut wire = json!({"v":1,"id":"terminal-input","effect":"unknown","timeout_ms":1000,
+                "target":{"kind":"monitor","connector":"HEADLESS-1","observation_seq":1},"action":action});
+            wire.as_object_mut()
+                .unwrap()
+                .extend(fields.as_object().unwrap().clone());
+            let proposal = skynet_protocol::wire::validate_action_value(&wire).unwrap();
+            handle.checked_focus(&proposal).map(|_| ())
+        };
+        let click = |x, y| {
+            let mut fields = point(x, y);
+            fields["button"] = json!("left");
+            fields["count"] = json!(1);
+            run("click", fields)
+        };
+        let drag = |from, to| run("drag", json!({"from":from,"to":to,"duration_ms":250}));
+        let denied = Err(DenyReason::TerminalCommandDenied);
+        assert_eq!(
+            [
+                click(64, 48),
+                click(63, 48),
+                drag(point(80, 16), point(16, 36)),
+                drag(point(80, 48), point(48, 80)),
+                drag(point(80, 16), point(16, 80))
+            ],
+            [Ok(()), denied.clone(), Ok(()), Ok(()), denied]
+        );
+    }
 
     #[test]
     fn annotations_enclose_visual_execution_and_clear_on_failure_or_stop() {
