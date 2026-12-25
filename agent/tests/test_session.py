@@ -578,6 +578,22 @@ def test_agent_service_rejects_invalid_visual_budgets(tmp_path: Path) -> None:
         assert response["error"]["code"] == "invalid_request"
 
 
+def test_cli_reports_confirmation_pending(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    response = {"ok": True, "result": {"ok": False, "error": "confirmation_pending"}}
+    monkeypatch.setattr("skynet_agent.cli.send_agent_request", lambda *args, **kwargs: response)
+    args = ["do", "take a screenshot", "--agent-socket", "/unused.sock"]
+
+    assert cli_main(args) == 1
+    assert capsys.readouterr().err == "confirmation pending — approve or cancel on the overlay\n"
+
+    assert cli_main([*args, "--json"]) == 1
+    captured = capsys.readouterr()
+    assert json.loads(captured.out) == response
+    assert captured.err == ""
+
+
 def test_session_records_confirmation_pending(tmp_path: Path) -> None:
     class ConfirmDaemon(FakeDaemonTransport):
         def propose(self, action: dict[str, Any]) -> dict[str, Any]:

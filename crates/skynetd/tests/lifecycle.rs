@@ -847,10 +847,23 @@ fn animated_monitor_screenshot_supplies_current_frame_to_executor() {
 }
 
 #[test]
-fn monitor_screenshot_launch_distinguishes_repeated_focus_from_a_change() {
-    use skynetd::context::HyprlandEvent;
+fn cold_start_monitor_screenshot_distinguishes_repeated_focus_from_a_change() {
+    use skynetd::context::{CompositorState, ContextProvider, HyprlandEvent};
 
-    for (address, changed) in [("abc", false), ("def", true)] {
+    struct Focus;
+    impl ContextProvider for Focus {
+        fn snapshot(&self) -> Result<CompositorState, String> {
+            CompositorState::from_hyprctl_with_active(
+                "[]",
+                r#"[{"id":0,"name":"HEADLESS-1","width":1920,"height":1080,"focused":true}]"#,
+                None,
+                Some(r#"{"address":"0xabc"}"#),
+            )
+            .map_err(|error| error.to_string())
+        }
+    }
+
+    for (address, changed) in [("0xabc", false), ("0xdef", true), ("", true)] {
         let target = Target {
             kind: TargetKind::Monitor,
             address: None,
@@ -861,6 +874,7 @@ fn monitor_screenshot_launch_distinguishes_repeated_focus_from_a_change() {
         let (executor, _) = FakeExecutor::new();
         let (mut config, dir) = base_config("shot-launch", executor.clone(), capture, target);
         let proceed = dir.join("proceed");
+        config.server.context_provider = Some(Arc::new(Focus));
         config.server.surface_launcher = SurfaceLauncher::new("sh")
             .args([
                 "-c",
@@ -881,7 +895,6 @@ fn monitor_screenshot_launch_distinguishes_repeated_focus_from_a_change() {
         let mut client = LifeClient::connect(service.server().socket_path()).unwrap();
         let id = start_session(&mut client, &service.handle());
         let target = wait_for_observation(&service).target;
-        service.apply_compositor_event(HyprlandEvent::parse("activewindowv2>>abc").unwrap());
         let output = dir.join("shot.png");
         let proposal = thread::spawn(move || {
             let response = client.request(

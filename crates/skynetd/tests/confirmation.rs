@@ -994,21 +994,6 @@ fn confirmation_broker_rejects_replay_content_target_observation_and_expiry() {
     }
     {
         let mut broker = ConfirmationBroker::new(
-            actor_launcher(&decision_file, "wrong-sender"),
-            uid,
-            Duration::from_secs(2),
-        );
-        assert!(
-            matches!(
-                broker.request(&proposal, 30),
-                Err(ConfirmationError::UnauthorizedPid { .. })
-            ),
-            "a sender with a different PID/credentials must be rejected"
-        );
-        assert!(!broker.injection_suspended());
-    }
-    {
-        let mut broker = ConfirmationBroker::new(
             actor_launcher(&decision_file, "wrong-decision-session"),
             uid,
             Duration::from_secs(2),
@@ -1056,6 +1041,35 @@ fn confirmation_broker_rejects_replay_content_target_observation_and_expiry() {
     }
 
     let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn confirmation_surface_distinguishes_closed_peer_from_wrong_sender() {
+    let dir = fresh_dir("surface-closed");
+    let decision_file = dir.join("decision.txt");
+    let proposal = valid_proposal();
+    let uid = effective_uid();
+    let timeout = Duration::from_secs(2);
+
+    let mut broker =
+        ConfirmationBroker::new(actor_launcher(&decision_file, "wrong-sender"), uid, timeout);
+    assert!(matches!(
+        broker.request(&proposal, 30),
+        Err(ConfirmationError::UnauthorizedPid { actual: Some(pid), .. }) if pid != 0
+    ));
+    assert!(!broker.injection_suspended());
+
+    let mut broker = ConfirmationBroker::new(actor_launcher(&decision_file, "none"), uid, timeout);
+    broker.request(&proposal, 30).expect("request");
+    fs::write(&decision_file, "exit\n").expect("exit");
+    assert_eq!(
+        broker.poll_decision(Some(timeout)),
+        Err(ConfirmationError::Protocol(
+            "confirmation surface closed the preconnected descriptor".to_owned()
+        ))
+    );
+    assert!(!broker.injection_suspended());
+    fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]

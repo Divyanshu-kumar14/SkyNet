@@ -412,6 +412,12 @@ impl SurfaceChannel {
                     ConfirmationError::Io(error.to_string())
                 }
             })?;
+            // Linux may attach zero-valued credentials to a zero-byte EOF.
+            if received.bytes == 0 {
+                return Err(ConfirmationError::Protocol(
+                    "confirmation surface closed the preconnected descriptor".to_owned(),
+                ));
+            }
             if received.flags.contains(rustix::net::ReturnFlags::CTRUNC) {
                 return Err(ConfirmationError::Protocol(
                     "ancillary credentials were truncated".to_owned(),
@@ -452,11 +458,6 @@ impl SurfaceChannel {
                     expected: expected_uid,
                     actual: Some(uid),
                 });
-            }
-            if received.bytes == 0 {
-                return Err(ConfirmationError::Protocol(
-                    "confirmation surface closed the preconnected descriptor".to_owned(),
-                ));
             }
             self.buffer.extend_from_slice(&data[..received.bytes]);
         }

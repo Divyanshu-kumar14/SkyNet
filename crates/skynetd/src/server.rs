@@ -2695,18 +2695,36 @@ impl DaemonHandle {
                         .get(exe)
                         .is_some_and(|allowed| action.argv.as_deref() == Some(allowed.as_slice()))
                 });
-            if is_desktop_transition(&action.action) || monitor_grim(action) || monitor_program {
+            let screenshot = monitor_grim(action);
+            if is_desktop_transition(&action.action) || screenshot || monitor_program {
                 let dest_focused = launch_workspace.is_some_and(|ws| {
                     snapshot
                         .monitors
                         .iter()
                         .any(|m| m.focused && !m.disabled && m.active_workspace_id == Some(ws))
                 });
-                return snapshot
+                snapshot
                     .monitor(connector)
                     .filter(|monitor| !monitor.disabled && (monitor.focused || dest_focused))
-                    .map(|_| None)
-                    .ok_or(DenyReason::StaleTarget);
+                    .ok_or(DenyReason::StaleTarget)?;
+                if screenshot {
+                    let address = snapshot
+                        .active_window
+                        .as_ref()
+                        .map(|window| window.address.trim_start_matches("0x"))
+                        .filter(|address| !address.is_empty())
+                        .ok_or(DenyReason::StaleTarget)?;
+                    let mut state = self.lock_state_recover();
+                    // Once a prompt is starting, compositor events own its focus baseline.
+                    if state.confirmation_starting.is_none()
+                        && state.pending_action.is_none()
+                        && state.executing.is_none()
+                        && state.paused.is_none()
+                    {
+                        address.clone_into(&mut state.active_window_address);
+                    }
+                }
+                return Ok(None);
             }
         }
         let (active, client) = if action.action == Action::Click
