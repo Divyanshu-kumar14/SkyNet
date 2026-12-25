@@ -131,6 +131,29 @@ def wait_for_execution(journal: Path, confirmation_id: str, timeout: float) -> b
     return False
 
 
+def _vm_lane_enabled() -> bool:
+    if os.environ.get("SKYNET_VM_FIXTURE_LANE") != "1":
+        return False
+    proc = subprocess.run(
+        ["systemd-detect-virt", "--vm"],
+        check=False,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    return proc.returncode == 0
+
+
+def _isolated_fixture_args(scenario: str) -> list[str]:
+    fixtures = {
+        "networkmanager-isolated": ROOT / "tests" / "fixtures" / "networkmanager" / "nmcli",
+        "pipewire-isolated": ROOT / "tests" / "fixtures" / "pipewire" / "wpctl",
+    }
+    tool = fixtures.get(scenario)
+    if tool is None:
+        raise ValueError(f"unsupported isolated fixture scenario: {scenario}")
+    return ["--allowed-executable", str(tool)]
+
+
 def run_task(task: Task, checker: Callable[[Task, Path], bool]) -> RunResult:
     state = Path(os.environ["SKYNET_FIXTURE_STATE_DIR"])
     runtime = Path(os.environ["XDG_RUNTIME_DIR"])
@@ -157,9 +180,11 @@ def run_task(task: Task, checker: Callable[[Task, Path], bool]) -> RunResult:
         "model_state": "unknown" if (runtime / "skynet/llama.sock").is_socket() else "unavailable",
         "agent_state": "not started",
     }
-    if scenario in {"networkmanager-isolated", "pipewire-isolated"}:
-        return RunResult(task=task.id, errors=["requires_snapshot_vm"], environment=env)
     extra_args: list[str] = []
+    if scenario in {"networkmanager-isolated", "pipewire-isolated"}:
+        if not _vm_lane_enabled():
+            return RunResult(task=task.id, errors=["requires_snapshot_vm"], environment=env)
+        extra_args = _isolated_fixture_args(scenario)
     if scenario == "terminal":
         if not Path("/opt/skynet-fixture/htop").is_file():
             return RunResult(task=task.id, errors=["htop_unavailable"], environment=env)
@@ -173,7 +198,14 @@ def run_task(task: Task, checker: Callable[[Task, Path], bool]) -> RunResult:
     os.environ["STATE_DIRECTORY"] = str(state / "daemon-journal")
     target = ["--target-monitor", monitor["name"]]
     with ExitStack() as stack:
-        if scenario not in {"hyprland", "screenshot", "home-delete-deny", "terminal"}:
+        if scenario not in {
+            "hyprland",
+            "screenshot",
+            "home-delete-deny",
+            "terminal",
+            "networkmanager-isolated",
+            "pipewire-isolated",
+        }:
             if not (runtime / "skynet/llama.sock").is_socket():
                 return RunResult(task=task.id, errors=["model_unavailable"], environment=env)
             stack.enter_context(
