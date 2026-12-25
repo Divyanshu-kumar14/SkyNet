@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any, NoReturn
 
 from skynet_agent import __version__
+from skynet_agent.audit import AgentAudit, AuditError
 from skynet_agent.doctor import run_doctor
 from skynet_agent.models.runtime import network_namespace_isolated
 from skynet_agent.service import (
@@ -160,6 +161,22 @@ def _cmd_status(args: argparse.Namespace) -> int:
     return 0 if response.get("ok") else 1
 
 
+def _review_note(value: str) -> str:
+    if not value.strip():
+        raise argparse.ArgumentTypeError("review note must not be blank")
+    return value
+
+
+def _cmd_resolve_in_doubt(args: argparse.Namespace) -> int:
+    try:
+        receipt = AgentAudit().resolve_in_doubt(args.note)
+    except AuditError, OSError:
+        print("error: cannot record audit review", file=sys.stderr)
+        return 1
+    print(json.dumps(receipt))
+    return 0
+
+
 def _cmd_doctor(args: argparse.Namespace) -> int:
     agent_socket = Path(args.agent_socket) if args.agent_socket else None
     probe_bin = Path(args.probe_bin) if args.probe_bin else None
@@ -251,6 +268,10 @@ def build_parser() -> argparse.ArgumentParser:
     status_parser.add_argument("--timeout", type=float, default=5.0, help="IPC timeout in seconds")
     status_parser.add_argument("--json", action="store_true", help="Emit JSON output")
     status_parser.set_defaults(func=_cmd_status)
+
+    review = subparsers.add_parser("resolve-in-doubt", help="Record review of unknown outcomes")
+    review.add_argument("--note", required=True, type=_review_note)
+    review.set_defaults(func=_cmd_resolve_in_doubt)
 
     resume_parser = subparsers.add_parser("resume", help="Resume the agent after explicit review")
     resume_parser.add_argument("--agent-socket", help="Override agent.sock path")

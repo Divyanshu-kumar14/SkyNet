@@ -32,6 +32,7 @@ dev = [
 ]
 
 [tool.ruff]
+extend-exclude = ["packaging/pkg", "packaging/src"]
 target-version = "py314"
 line-length = 100
 src = ["agent"]
@@ -44,4 +45,5 @@ python_version = "3.14"
 strict = true
 
 [tool.pytest.ini_options]
+addopts = ["--ignore=packaging/pkg", "--ignore=packaging/src"]
 asyncio_default_fixture_loop_scope = "function"

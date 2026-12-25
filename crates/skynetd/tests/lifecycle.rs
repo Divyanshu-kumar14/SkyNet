@@ -2735,3 +2735,98 @@ fn context_get_reports_pause_reason_instead_of_opaque_message() {
     stop_service(&service, worker);
     let _ = fs::remove_dir_all(dir);
 }
+
+#[test]
+fn desktop_focus_change_latches_only_for_pins_or_pending_input() {
+    use skynetd::context::HyprlandEvent;
+    for case in ["idle", "window", "click", "type", "executing"] {
+        let window = case == "window";
+        let target = if window {
+            entity_target()
+        } else {
+            Target {
+                kind: TargetKind::Monitor,
+                connector: Some("HEADLESS-1".into()),
+                address: None,
+                observation_seq: 0,
+            }
+        };
+        let (capture, _) = FakeCapture::new(target.clone());
+        let (executor, started) = FakeExecutor::new();
+        executor.set_blocking();
+        let (mut config, dir) = base_config("desktop-focus", executor.clone(), capture, target);
+        config.capture_max_fps = 2;
+        config.server.surface_launcher = actor_launcher(&dir.join("decision"), "none");
+        let service = DaemonService::start(config).unwrap();
+        let serving = service.clone();
+        let server = thread::spawn(move || serving.serve());
+        let socket = service.server().socket_path();
+        wait_socket(socket);
+        let mut client = LifeClient::connect(socket).unwrap();
+        let id = start_session(&mut client, &service.handle());
+        let seq = wait_for_observation(&service).target.observation_seq;
+        if matches!(case, "click" | "type" | "executing") {
+            let mut action = if case == "type" {
+                type_action(seq, "example")
+            } else {
+                click_action(seq)
+            };
+            action["target"] =
+                json!({"kind":"monitor","connector":"HEADLESS-1","observation_seq":seq});
+            let response = client.request("action.propose", Some(&id), json!({"action":action}));
+            assert_eq!(response.result.unwrap()["decision"], "confirm");
+        }
+        if case == "executing" {
+            fs::write(dir.join("decision"), "approve\n").unwrap();
+            started.recv_timeout(Duration::from_secs(3)).unwrap();
+        }
+        service.apply_compositor_event(HyprlandEvent::parse("activewindowv2>>def").unwrap());
+        assert_eq!(
+            service.is_paused().as_deref(),
+            (case != "idle").then_some("focus_changed"),
+            "{case}"
+        );
+        assert!(!service.handle().injection_suspended());
+        assert_eq!(executor.call_count(), usize::from(case == "executing"));
+        stop_service(&service, server);
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
+fn desktop_control_end_session_retires_orphan_and_requires_fresh_start() {
+    let target = entity_target();
+    let (capture, _) = FakeCapture::new(target.clone());
+    let (executor, _) = FakeExecutor::new();
+    let (config, dir) = base_config("desktop-orphan", executor, capture, target);
+    let service = DaemonService::start(config).unwrap();
+    let serving = service.clone();
+    let server = thread::spawn(move || serving.serve());
+    let socket = service.server().socket_path();
+    wait_socket(socket);
+    let handle = service.handle();
+    let mut client = LifeClient::connect(socket).unwrap();
+    let id = start_session(&mut client, &handle);
+    wait_for_observation(&service);
+    drop(client);
+    assert!(wait_until(1500, || service.is_paused().as_deref()
+        == Some("agent_disconnect")));
+    handle.authorize_session_start();
+    for wrong in ["", "sess_00000000000000000000000000000000"] {
+        assert!(handle.force_end_session(wrong).is_err());
+        assert_eq!(handle.active_session_id().as_deref(), Some(id.as_str()));
+    }
+    handle.force_end_session(&id).unwrap();
+    assert!(handle.active_session_id().is_none());
+    assert!(service.latest_observation().is_none());
+    let records = read_records(service.journal_dir()).unwrap();
+    assert!(records.iter().any(|r| r.kind == "session.ended"
+        && r.session_id.as_deref() == Some(id.as_str())
+        && r.data["reason"] == "control_force_end"));
+    let mut next = LifeClient::connect(socket).unwrap();
+    assert!(!next.request("session.start", None, json!({})).ok);
+    assert_ne!(start_session(&mut next, &handle), id);
+    wait_for_observation(&service);
+    stop_service(&service, server);
+    fs::remove_dir_all(dir).unwrap();
+}

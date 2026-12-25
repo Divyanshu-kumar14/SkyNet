@@ -795,3 +795,29 @@ def test_corrupt_committed_record_blocks_replay(tmp_path: Path, source: str) -> 
     (tmp_path / source).write_bytes(b'{"invalid":\n')
     with pytest.raises(AuditError):
         AgentAudit(tmp_path / "audit.jsonl", tmp_path)
+
+
+def test_desktop_resolve_in_doubt_cli(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from skynet_agent.cli import main
+
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
+    monkeypatch.delenv("STATE_DIRECTORY", raising=False)
+    audit = AgentAudit()
+    audit.append_event("in_doubt", reason="unknown_outcome", action_id="lost")
+    assert audit.replay().blocked
+    for args in [[], ["--note", "  "]]:
+        with pytest.raises(SystemExit) as exc:
+            main(["resolve-in-doubt", *args])
+        assert exc.value.code == 2
+        assert audit.replay().blocked
+    note = "Checked the workspace manually"
+    assert main(["resolve-in-doubt", "--note", note]) == 0
+    output = capsys.readouterr().out
+    assert note not in output
+    receipt = json.loads(output)
+    assert receipt == _audit_records(audit)[-1]
+    assert receipt["kind"] == "in_doubt.resolved"
+    assert receipt["note"] == redact_text(note)
+    assert not audit.replay().blocked

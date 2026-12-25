@@ -89,6 +89,11 @@ pub fn target_identity(target: &skynet_protocol::Target) -> String {
     }
 }
 
+fn is_desktop_transition(action: &Action) -> bool {
+    matches!(action, Action::Launch | Action::FocusWindow)
+        || matches!(action, Action::Adapter(name) if matches!(name.as_str(), "launch" | "focus" | "workspace"))
+}
+
 struct PendingJournalRecord {
     kind: String,
     session_id: Option<String>,
@@ -613,7 +618,7 @@ struct ServerState {
     observation: Option<skynet_protocol::ObservationState>,
     confirmation: ConfirmationBroker,
     confirmation_starting: bool,
-    executing: bool,
+    executing: Option<Action>,
     confirmation_ttl_seconds: u64,
     grants: UserGrants,
     connections: HashMap<u64, ConnectionRecord>,
@@ -772,7 +777,7 @@ impl ServerState {
                 config.surface_timeout,
             ),
             confirmation_starting: false,
-            executing: false,
+            executing: None,
             confirmation_ttl_seconds: config.confirmation_ttl_seconds,
             grants: UserGrants::default(),
             connections: HashMap::new(),
@@ -1335,7 +1340,7 @@ impl ServerState {
                             .transpose();
                         match recorded {
                             Ok(Some(())) => {
-                                self.executing = true;
+                                self.executing = Some(pending.proposal.action.clone());
                                 self.journal_session_snapshot();
                                 let session_id = self
                                     .active_session_id()
@@ -1685,7 +1690,7 @@ impl ServerState {
                         format!("daemon is paused: {reason}"),
                     );
                 }
-                if self.executing
+                if self.executing.is_some()
                     || self.confirmation.injection_suspended()
                     || self.confirmation_starting
                 {
@@ -1776,7 +1781,7 @@ impl ServerState {
                             return fail(code, message);
                         }
                         self.journal_session_snapshot();
-                        self.executing = true;
+                        self.executing = Some(action.action.clone());
                         self.deferred_execution = Some(PendingActionExecution {
                             request_id: request.id.clone(),
                             prompt: None,
@@ -2360,6 +2365,43 @@ impl DaemonHandle {
         state.grants.start = true;
     }
 
+    /// Explicit same-UID control operation. Never exposed as an agent RPC.
+    pub fn force_end_session(&self, id: &str) -> Result<(), String> {
+        let records = {
+            let mut state = self.lock_state_recover();
+            let owner = state
+                .sessions
+                .active()
+                .ok_or("no active session")?
+                .connection_id();
+            state
+                .sessions
+                .end(owner, id, true)
+                .map_err(|_| "invalid session id")?;
+            state.grants = UserGrants::default();
+            state.revoke_connection(owner, "control_force_end");
+            state.clear_stale_target_and_frames();
+            state.rebuild_guard(None);
+            state.queue_journal(
+                "session.ended",
+                Some(id),
+                json!({"reason":"control_force_end"}),
+            );
+            state.take_pending_journal()
+        };
+        if let Err((_, message)) = self.flush_journal_records_strict(records) {
+            self.pause("journal_error");
+            return Err(message);
+        }
+        // Only the orphan's disconnect is resolved by ending its session.
+        let mut state = self.lock_state_recover();
+        if state.paused.as_deref() == Some("agent_disconnect") && state.sessions.active().is_none()
+        {
+            state.paused = None;
+        }
+        Ok(())
+    }
+
     /// Explicit user authorization for ending the named session.
     pub fn authorize_session_end(&self, session_id: impl Into<String>) {
         let mut state = self.state.lock().expect("server state lock");
@@ -2487,7 +2529,7 @@ impl DaemonHandle {
         };
         if self.flush_journal_records_strict(pending_journal).is_err() {
             if matches!(outcome, Ok(PumpOutcome::Execute { .. })) {
-                self.lock_state_recover().executing = false;
+                self.lock_state_recover().executing = None;
             }
             self.pause("journal_error");
             return Ok(None);
@@ -2619,12 +2661,7 @@ impl DaemonHandle {
                         .get(exe)
                         .is_some_and(|allowed| action.argv.as_deref() == Some(allowed.as_slice()))
                 });
-            if matches!(action.action, Action::Launch | Action::FocusWindow)
-                || matches!(&action.action, Action::Adapter(name)
-                    if matches!(name.as_str(), "launch" | "focus" | "workspace"))
-                || monitor_grim
-                || monitor_program
-            {
+            if is_desktop_transition(&action.action) || monitor_grim || monitor_program {
                 let dest_focused = launch_workspace.is_some_and(|ws| {
                     snapshot
                         .monitors
@@ -2922,16 +2959,34 @@ impl DaemonHandle {
     pub(crate) fn focus_changed(&self, address: &str) {
         let stale = {
             let state = self.lock_state_recover();
-            // Also latch changes before a prompt is installed and after it is
-            // redeemed. Focus returning to the same address cannot revive it.
-            let focused = state
-                .pending_action
-                .as_ref()
-                .and_then(|action| action.focus.as_ref())
-                .map(|focus| focus.window.address.as_str())
-                .or_else(|| state.observation.as_ref()?.target.address.as_deref());
+            let pin = state
+                .expected_target
+                .as_deref()
+                .and_then(|t| t.strip_prefix("window:"))
+                .or_else(|| {
+                    let target = &state.observation.as_ref()?.target;
+                    (target.kind == skynet_protocol::TargetKind::Window)
+                        .then_some(target.address.as_deref())?
+                });
+            // Structured desktop operations can move focus themselves. A pending
+            // prompt still binds focus, including while the surface is starting.
+            let sensitive = state.pending_action.is_some()
+                || state.confirmation_starting
+                || state.confirmation.injection_suspended()
+                || state
+                    .executing
+                    .as_ref()
+                    .is_some_and(|action| !is_desktop_transition(action));
+            let expected = pin.or_else(|| {
+                state
+                    .pending_action
+                    .as_ref()?
+                    .focus
+                    .as_ref()
+                    .map(|focus| focus.window.address.as_str())
+            });
             state.has_bound_session()
-                && focused.is_some_and(|expected| {
+                && expected.map_or(sensitive, |expected| {
                     expected.trim_start_matches("0x") != address.trim_start_matches("0x")
                 })
         };
@@ -3115,7 +3170,7 @@ impl DaemonHandle {
         outcome: ExecutionOutcome,
     ) -> RequestResult {
         let result = self.persist_outcome(pending, outcome);
-        self.lock_state_recover().executing = false;
+        self.lock_state_recover().executing = None;
         result
     }
 
@@ -3423,7 +3478,7 @@ impl DaemonHandle {
         if result.is_ok() {
             if let Err((code, message)) = self.flush_journal_records_strict(pending_journal) {
                 if deferred_execution.is_some() {
-                    self.lock_state_recover().executing = false;
+                    self.lock_state_recover().executing = None;
                 }
                 self.pause("journal_error");
                 if deferred_confirmation.is_some() {

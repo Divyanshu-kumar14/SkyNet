@@ -19,7 +19,7 @@ use rustix::net::sockopt::socket_peercred;
 use serde_json::{Value, json};
 use skynet_protocol::{SessionMode, Target, TargetKind};
 use skynetd::accessibility::{AtspiProvider, ZbusAtspiClient};
-use skynetd::context::HyprlandContext;
+use skynetd::context::{ContextProvider, HyprlandContext};
 use skynetd::input::NativeInput;
 use skynetd::server::DAEMON_DIR_NAME;
 use skynetd::service::{
@@ -178,6 +178,13 @@ fn handle_control_client(mut stream: UnixStream, service: DaemonService) -> bool
             service.handle().authorize_session_start();
             json!({"ok": true, "command": "authorize-start", "authorized": true})
         }
+        "end-session" => match parts.as_slice() {
+            [_, id] => match service.handle().force_end_session(id) {
+                Ok(()) => json!({"ok":true, "command":command, "session_id":id}),
+                Err(error) => json!({"ok":false, "error":error}),
+            },
+            _ => json!({"ok":false, "error":"end-session requires one session id"}),
+        },
         "authorize-end" => {
             if let Some(session_id) = parts.get(1) {
                 service.handle().authorize_session_end(*session_id);
@@ -563,6 +570,7 @@ fn usage() -> String {
      [--target-window ADDRESS | --target-monitor NAME] \
      [--watchdog-timeout-ms MS] [--ready-file PATH] [--disable-logind]\n\
   skynetd authorize-start [--control-socket PATH]\n\
+  skynetd end-session SESSION_ID [--control-socket PATH]\n\
   skynetd authorize-end SESSION_ID [--control-socket PATH]\n\
   skynetd authorize-rebind SESSION_ID [--control-socket PATH]\n\
   skynetd resume [--control-socket PATH]\n\
@@ -597,7 +605,13 @@ fn run_control_cli(args: &[String]) -> Option<Result<Value, String>> {
     let command = args.first()?.as_str();
     if !matches!(
         command,
-        "authorize-start" | "authorize-end" | "authorize-rebind" | "resume" | "status" | "stop"
+        "authorize-start"
+            | "authorize-end"
+            | "end-session"
+            | "authorize-rebind"
+            | "resume"
+            | "status"
+            | "stop"
     ) {
         return None;
     }
@@ -621,11 +635,19 @@ fn run_control_cli(args: &[String]) -> Option<Result<Value, String>> {
         }
         index += 1;
     }
-    let needs_session = matches!(command, "authorize-end" | "authorize-rebind");
+    let needs_session = matches!(
+        command,
+        "authorize-end" | "end-session" | "authorize-rebind"
+    );
     let line = if needs_session {
         let Some(session_id) = positional.first() else {
             return Some(Err(format!("{command} requires a session id")));
         };
+        if command == "end-session"
+            && (session_id.is_empty() || session_id.contains(char::is_whitespace))
+        {
+            return Some(Err("end-session requires one session id".to_owned()));
+        }
         if positional.len() > 1 {
             return Some(Err(format!("{command} accepts one session id")));
         }
@@ -830,7 +852,7 @@ fn parse_serve_options(args: &[String]) -> Result<ServeOptions, String> {
     })
 }
 
-fn resolve_target(options: &ServeOptions, context: &HyprlandContext) -> Result<Target, String> {
+fn resolve_target(options: &ServeOptions, context: &dyn ContextProvider) -> Result<Target, String> {
     if let Some(address) = &options.target_window {
         return Ok(Target {
             kind: TargetKind::Window,
@@ -848,18 +870,8 @@ fn resolve_target(options: &ServeOptions, context: &HyprlandContext) -> Result<T
         });
     }
     let state = context
-        .query_state()
+        .snapshot()
         .map_err(|error| format!("query compositor context: {error}"))?;
-    if let Some(active) = state.active_window.as_ref()
-        && !active.address.is_empty()
-    {
-        return Ok(Target {
-            kind: TargetKind::Window,
-            address: Some(active.address.clone()),
-            connector: None,
-            observation_seq: 0,
-        });
-    }
     if let Some(monitor) = state
         .monitors
         .iter()
@@ -873,7 +885,7 @@ fn resolve_target(options: &ServeOptions, context: &HyprlandContext) -> Result<T
             observation_seq: 0,
         });
     }
-    Err("no focused window or enabled monitor is available".to_owned())
+    Err("no enabled monitor is available".to_owned())
 }
 
 fn run_serve(options: ServeOptions) -> Result<(), String> {
@@ -1089,4 +1101,51 @@ fn main() -> ExitCode {
             ExitCode::from(1)
         }
     }
+}
+
+#[test]
+fn desktop_default_target_uses_enabled_monitor_even_with_active_window() {
+    use skynetd::context::CompositorState;
+    struct Desktop(bool, bool);
+    impl ContextProvider for Desktop {
+        fn snapshot(&self) -> Result<CompositorState, String> {
+            let monitors = json!([
+                {"id":0,"name":"first","width":800,"height":600,"disabled":self.1,"focused":false},
+                {"id":1,"name":"second","width":800,"height":600,"disabled":self.1,"focused":self.0}
+            ]);
+            CompositorState::from_hyprctl_with_active(
+                "[]",
+                &monitors.to_string(),
+                None,
+                Some(r#"{"address":"0xabc","class":"foot"}"#),
+            )
+            .map_err(|e| e.to_string())
+        }
+    }
+    let mut opts = parse_serve_options(&[
+        "--socket".into(),
+        "daemon.sock".into(),
+        "--control-socket".into(),
+        "control.sock".into(),
+    ])
+    .unwrap();
+    for (focused, name) in [(true, "second"), (false, "first")] {
+        let target = resolve_target(&opts, &Desktop(focused, false)).unwrap();
+        assert_eq!(target.kind, TargetKind::Monitor);
+        assert_eq!(target.connector.as_deref(), Some(name));
+        assert!(target.address.is_none());
+    }
+    let disabled = Desktop(true, true);
+    assert!(resolve_target(&opts, &disabled).is_err());
+    opts.target_monitor = Some("external".into());
+    assert_eq!(
+        resolve_target(&opts, &disabled).unwrap().connector,
+        opts.target_monitor
+    );
+    opts.target_monitor = None;
+    opts.target_window = Some("0xdef".into());
+    assert_eq!(
+        resolve_target(&opts, &disabled).unwrap().address,
+        opts.target_window
+    );
 }
