@@ -844,6 +844,8 @@ fn resolve_target(options: &ServeOptions, context: &HyprlandContext) -> Result<T
 fn run_serve(options: ServeOptions) -> Result<(), String> {
     install_panic_flag();
     install_signal_handlers()?;
+    skynetd::hardening::apply_sensitive_hardening()
+        .map_err(|error| format!("process hardening failed: {error}"))?;
     if options.disable_logind {
         let mapping = fs::read_to_string("/proc/self/uid_map").map_err(|e| e.to_string())?;
         let fields: Vec<_> = mapping.split_whitespace().collect();
@@ -976,6 +978,27 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         } else {
             ExitCode::FAILURE
+        };
+    }
+    if args == ["attest-hardening", "--json"] {
+        return match skynetd::hardening::apply_sensitive_hardening() {
+            Ok(attestation) => {
+                let payload = json!({
+                    "ok": true,
+                    "dumpable": attestation.dumpable,
+                    "rlimit_core_soft": attestation.rlimit_core_soft,
+                    "rlimit_core_hard": attestation.rlimit_core_hard,
+                    "memlock_soft": attestation.memlock_soft,
+                    "memlock_hard": attestation.memlock_hard,
+                    "sensitive_mlock_ok": attestation.sensitive_mlock_ok,
+                });
+                println!("{payload}");
+                ExitCode::SUCCESS
+            }
+            Err(error) => {
+                println!("{}", json!({"ok": false, "error": error.to_string()}));
+                ExitCode::FAILURE
+            }
         };
     }
     if let Some(result) = run_control_cli(&args) {

@@ -46,6 +46,7 @@ LockPersonality=yes
 MemoryDenyWriteExecute=yes
 SystemCallFilter=@system-service
 CapabilityBoundingSet=
+LimitCORE=0
 UMask=0077
 
 # User-requested screenshots (owner decision 2026-12-17): the only home-write

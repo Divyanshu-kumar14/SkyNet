@@ -11,6 +11,7 @@ pub mod confirmation;
 pub mod context;
 pub mod coordinates;
 pub mod frames;
+pub mod hardening;
 pub mod image;
 pub mod input;
 pub mod journal;

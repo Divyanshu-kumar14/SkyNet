@@ -793,6 +793,34 @@ def _check_services() -> dict[str, Any]:
     return {"status": "fail" if issues else "pass", "issues": issues, "journal_dir": journal_dir}
 
 
+def _check_hardening() -> dict[str, Any]:
+    binary = _find_binary("skynetd")
+    if binary is None:
+        return {"status": "warn", "detail": "skynetd binary not found"}
+    rc, raw, err = _run_short([str(binary), "attest-hardening", "--json"])
+    if rc != 0:
+        return {"status": "fail", "detail": err.strip() or f"exit {rc}"}
+    try:
+        payload = json.loads(raw)
+    except ValueError:
+        return {"status": "fail", "detail": "invalid hardening attestation JSON"}
+    ok = (
+        payload.get("ok") is True
+        and payload.get("dumpable") == 0
+        and payload.get("rlimit_core_soft") == 0
+        and payload.get("rlimit_core_hard") == 0
+    )
+    return {
+        "status": "pass" if ok else "fail",
+        "dumpable": payload.get("dumpable"),
+        "rlimit_core_soft": payload.get("rlimit_core_soft"),
+        "rlimit_core_hard": payload.get("rlimit_core_hard"),
+        "memlock_soft": payload.get("memlock_soft"),
+        "memlock_hard": payload.get("memlock_hard"),
+        "sensitive_mlock_ok": payload.get("sensitive_mlock_ok"),
+    }
+
+
 def run_doctor(
     *,
     agent_socket: Path | None = None,
@@ -810,6 +838,7 @@ def run_doctor(
         "model": _check_model(),
         "sockets": _check_socket_permissions(agent_socket),
         "isolation": _check_isolation(),
+        "hardening": _check_hardening(),
         "installation": _check_installation(strict=services),
     }
 

@@ -247,6 +247,19 @@ def _optional_default_path(factory: Callable[[], Path]) -> Path | None:
         return None
 
 
+def _apply_process_hardening() -> None:
+    """Disable core dumps in-process (covers piped kernel.core_pattern handlers)."""
+    import ctypes
+    import resource
+
+    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+    libc = ctypes.CDLL(None, use_errno=True)
+    if libc.prctl(4, 0, 0, 0, 0) != 0:  # PR_SET_DUMPABLE
+        raise RuntimeError("PR_SET_DUMPABLE(0) failed")
+    if libc.prctl(3, 0, 0, 0, 0) != 0:  # PR_GET_DUMPABLE
+        raise RuntimeError("PR_GET_DUMPABLE did not return 0")
+
+
 class AgentService:
     """Single-user Unix-socket service driving structured-first `AgentSession`."""
 
@@ -375,6 +388,7 @@ class AgentService:
 
         if self._listener is not None:
             return self._agent_socket
+        _apply_process_hardening()
         self._shutdown_event.clear()
         listener = _bind_agent_socket(self._agent_socket)
         self._listener = listener

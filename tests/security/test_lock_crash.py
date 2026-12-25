@@ -104,6 +104,12 @@ def test_local_agent_masks_daemon_recovery_journal() -> None:
     assert "-%S/skynet/daemon-journal" in " ".join(agent["InaccessiblePaths"]).split()
 
 
+def test_local_units_disable_core_dumps() -> None:
+    for path in (SKYN_UNIT, AGENT_UNIT, LLAMA_UNIT):
+        unit = _parse_unit_directives(path)
+        assert unit.get("LimitCORE") == ["0"], path.name
+
+
 def test_systemd_analyze_verify_reports_no_syntax_errors() -> None:
     assert shutil.which("systemd-analyze") is not None
     proc = subprocess.run(

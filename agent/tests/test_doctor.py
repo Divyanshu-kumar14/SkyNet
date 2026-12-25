@@ -41,3 +41,30 @@ def test_installation_reports_unavailable_manager_and_redacts_state(
     redacted = doctor._redact_value(report, doctor._build_redaction_replacements())
     assert str(tmp_path) not in str(redacted)
     assert redacted["journal_dir"] == "<state>/skynet/daemon-journal"
+
+
+def test_doctor_reports_hardening_attestation_status(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(doctor, "_find_binary", lambda *args, **kwargs: Path("/usr/bin/skynetd"))
+    monkeypatch.setattr(
+        doctor,
+        "_run_short",
+        lambda *args, **kwargs: (
+            0,
+            '{"ok":true,"dumpable":0,"rlimit_core_soft":0,"rlimit_core_hard":0,'
+            '"memlock_soft":65536,"memlock_hard":65536,"sensitive_mlock_ok":true}',
+            "",
+        ),
+    )
+    assert doctor._check_hardening()["status"] == "pass"
+
+    monkeypatch.setattr(
+        doctor,
+        "_run_short",
+        lambda *args, **kwargs: (
+            0,
+            '{"ok":true,"dumpable":1,"rlimit_core_soft":0,"rlimit_core_hard":0,'
+            '"memlock_soft":65536,"memlock_hard":65536,"sensitive_mlock_ok":true}',
+            "",
+        ),
+    )
+    assert doctor._check_hardening()["status"] == "fail"

@@ -48,6 +48,7 @@ RestrictRealtime=yes
 RestrictSUIDSGID=yes
 LockPersonality=yes
 CapabilityBoundingSet=
+LimitCORE=0
 SystemCallArchitectures=native
 
 # Shared runtime directory holding llama.sock (same filesystem across namespaces).
