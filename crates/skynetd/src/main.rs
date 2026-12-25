@@ -7,8 +7,9 @@ use std::io::{self, BufRead, BufReader, Read, Write};
 use std::os::fd::AsFd;
 use std::os::linux::net::SocketAddrExt;
 use std::os::unix::net::{UnixDatagram, UnixListener, UnixStream};
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode, Stdio};
+use std::process::{Child, Command, ExitCode, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
@@ -34,6 +35,33 @@ use zbus::message::Type as MessageType;
 use zbus::zvariant::{OwnedObjectPath, OwnedValue};
 
 const DEFAULT_CONTROL_SOCKET_FILE: &str = "control.sock";
+
+fn spawn_overlay(command: &mut Command) -> io::Result<Child> {
+    let parent_pid = std::process::id();
+    // SAFETY: The child uses only async-signal-safe calls before exec.
+    unsafe {
+        command.pre_exec(move || {
+            let zero: libc::c_ulong = 0;
+            if libc::signal(libc::SIGTERM, libc::SIG_DFL) == libc::SIG_ERR
+                || libc::prctl(
+                    libc::PR_SET_PDEATHSIG,
+                    libc::SIGTERM as libc::c_ulong,
+                    zero,
+                    zero,
+                    zero,
+                ) != 0
+            {
+                return Err(io::Error::last_os_error());
+            }
+            // The parent may have died before prctl armed the signal.
+            if libc::getppid() as u32 != parent_pid {
+                return Err(io::Error::from_raw_os_error(libc::ESRCH));
+            }
+            Ok(())
+        });
+    }
+    command.spawn()
+}
 
 static SIGNAL_RECEIVED: AtomicBool = AtomicBool::new(false);
 static PANIC_RECEIVED: AtomicBool = AtomicBool::new(false);
@@ -1042,19 +1070,20 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
         )?;
     }
     let mut annotations = overlay_stop_socket.and_then(|stop_socket| {
-        Command::new(
-            std::env::current_exe()
-                .ok()?
-                .with_file_name("skynet-overlay"),
+        spawn_overlay(
+            Command::new(
+                std::env::current_exe()
+                    .ok()?
+                    .with_file_name("skynet-overlay"),
+            )
+            .arg("--socket")
+            .arg(overlay_socket)
+            .arg("--stop-socket")
+            .arg(stop_socket)
+            .env("GSK_RENDERER", "cairo")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null()),
         )
-        .arg("--socket")
-        .arg(overlay_socket)
-        .arg("--stop-socket")
-        .arg(stop_socket)
-        .env("GSK_RENDERER", "cairo")
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .spawn()
         .ok()
     });
     sd_notify("READY=1");
@@ -1145,6 +1174,30 @@ fn main() -> ExitCode {
             eprintln!("skynetd: {message}");
             ExitCode::from(1)
         }
+    }
+}
+
+#[test]
+fn overlay_exits_when_its_spawning_thread_dies() {
+    use std::os::unix::process::ExitStatusExt;
+    use std::time::Instant;
+
+    // Linux delivers the parent-death signal when the creating thread exits.
+    let mut child = thread::spawn(|| spawn_overlay(Command::new("sleep").arg("30")).unwrap())
+        .join()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(1);
+    loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            assert_eq!(status.signal(), Some(libc::SIGTERM));
+            break;
+        }
+        if Instant::now() >= deadline {
+            child.kill().unwrap();
+            child.wait().unwrap();
+            panic!("overlay survived the death of its spawning thread");
+        }
+        thread::sleep(Duration::from_millis(10));
     }
 }
 

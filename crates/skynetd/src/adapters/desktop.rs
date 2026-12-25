@@ -278,11 +278,18 @@ impl AdapterConfig {
             } else {
                 continue;
             };
-            let argv: Vec<_> = args
-                .iter()
-                .filter(|arg| !arg.contains('%'))
-                .cloned()
-                .collect();
+            let mut argv = Vec::new();
+            let mut args = args.iter().peekable();
+            while let Some(arg) = args.next() {
+                if !arg.contains('%')
+                    && !(matches!(arg.as_str(), "-f" | "--file" | "--uri" | "--url")
+                        && args
+                            .peek()
+                            .is_some_and(|value| !value.starts_with('-') && value.contains('%')))
+                {
+                    argv.push(arg.clone());
+                }
+            }
             let class = fields.get("StartupWMClass").copied().unwrap_or(key);
             let terminal = fields.get("Terminal") == Some(&"true") || terminal_name(class);
             if terminal {

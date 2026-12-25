@@ -569,18 +569,20 @@ class AgentService:
                     return
 
                 writable = True
+                streaming = True
                 last_phase = None
 
                 def send_phase(phase: str) -> None:
-                    nonlocal writable, last_phase
-                    if not writable or phase not in _ACTION_PHASES or phase == last_phase:
+                    nonlocal writable, streaming, last_phase
+                    if not streaming or phase not in _ACTION_PHASES or phase == last_phase:
                         return
                     last_phase = phase
                     client.settimeout(min(0.05, self._request_timeout))
                     try:
                         conn.send_frame({"id": req_id, "phase": phase})
-                    except OSError:
-                        writable = False
+                    except OSError as exc:
+                        streaming = False
+                        writable = not isinstance(exc, (BrokenPipeError, ConnectionResetError))
                     finally:
                         client.settimeout(self._request_timeout)
 

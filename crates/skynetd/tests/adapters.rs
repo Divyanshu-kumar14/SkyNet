@@ -170,6 +170,24 @@ fn hard_denied_tools_cannot_launch_or_receive_input() {
 }
 
 #[test]
+fn desktop_exec_drops_flags_whose_field_values_are_removed() {
+    let dir = temp_dir("desktop-field-code");
+    let app = write_executable(&dir, "app", "#!/bin/sh\nexit 0\n");
+    fs::write(
+        dir.join("app.desktop"),
+        format!(
+            "[Desktop Entry]\nType=Application\nExec={} --file %f --new-window %U --uri %u\n",
+            app.display()
+        ),
+    )
+    .unwrap();
+    let mut config = AdapterConfig::default();
+    config.discover_desktop_apps(&dir);
+    assert_eq!(config.allowed_commands["app"].argv, ["--new-window"]);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn default_run_program_allowlist_excludes_generic_dbus_audio_and_echo_tools() {
     let config = AdapterConfig::from_environment(None);
     for executable in [

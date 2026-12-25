@@ -579,6 +579,41 @@ def test_visual_session_honors_instruction_step_budget() -> None:
     assert model.calls == 1
 
 
+@pytest.mark.parametrize("error", [TimeoutError, BrokenPipeError, ConnectionResetError])
+def test_agent_service_phase_send_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, error: type[OSError]
+) -> None:
+    service = AgentService(
+        agent_socket=tmp_path / "agent.sock",
+        daemon_socket=tmp_path / "daemon.sock",
+        audit=make_audit(tmp_path),
+    )
+    response = {"id": "1", "ok": True, "result": {}}
+    attempts = []
+
+    def send_frame(_conn: JsonlConnection, frame: dict[str, Any]) -> None:
+        attempts.append(frame)
+        if "phase" in frame:
+            raise error
+
+    def dispatch(_id, _op, _payload, *, on_phase):
+        on_phase("acting")
+        on_phase("verifying")
+        return response
+
+    monkeypatch.setattr(JsonlConnection, "send_frame", send_frame)
+    monkeypatch.setattr(service, "dispatch", dispatch)
+    client, server = socket.socketpair()
+    with client:
+        client.sendall(b'{"id":"1","op":"agent.do","payload":{"stream_phases":true}}\n')
+        service._serve_client_socket(server)
+
+    expected = [{"id": "1", "phase": "acting"}]
+    if error is TimeoutError:
+        expected.append(response)
+    assert attempts == expected
+
+
 def test_agent_service_rejects_invalid_visual_budgets(tmp_path: Path) -> None:
     service = AgentService(
         agent_socket=tmp_path / "agent.sock",
