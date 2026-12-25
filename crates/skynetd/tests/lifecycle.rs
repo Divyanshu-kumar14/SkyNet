@@ -2709,3 +2709,29 @@ fn unauthorized_traffic_cannot_keep_an_idle_lease_alive() {
     stop_service(&service, worker);
     let _ = fs::remove_dir_all(dir);
 }
+
+#[test]
+fn context_get_reports_pause_reason_instead_of_opaque_message() {
+    let target = entity_target();
+    let (capture, _) = FakeCapture::new(target.clone());
+    let (executor, _) = FakeExecutor::new();
+    let (config, dir) = base_config("context-pause-reason", executor, capture, target);
+    let socket = config.socket_path.clone();
+    let service = DaemonService::start(config).unwrap();
+    let serving = service.clone();
+    let worker = thread::spawn(move || serving.serve());
+    let mut client = LifeClient::connect(&socket).unwrap();
+    let id = start_session(&mut client, &service.handle());
+    service.handle().pause("watchdog_heartbeat_timeout");
+    let response = client.request("context.get", Some(&id), json!({}));
+    assert!(!response.ok);
+    let error = response.error.expect("context.get error");
+    assert_eq!(error.code, ErrorCode::InjectionSuspended);
+    assert!(
+        error.message.contains("watchdog_heartbeat_timeout"),
+        "expected pause reason in error message, got: {:?}",
+        error.message
+    );
+    stop_service(&service, worker);
+    let _ = fs::remove_dir_all(dir);
+}

@@ -3282,10 +3282,16 @@ impl DaemonHandle {
                 {
                     return RequestOutcome::Reply(Err((code, message)));
                 }
-                if state.paused.is_some() || state.guard.assert_session().is_err() {
+                if let Some(reason) = state.paused.as_deref() {
                     return RequestOutcome::Reply(fail(
                         ErrorCode::InjectionSuspended,
-                        "context suspended",
+                        format!("context suspended: {reason}"),
+                    ));
+                }
+                if let Err(block) = state.guard.assert_session() {
+                    return RequestOutcome::Reply(fail(
+                        ErrorCode::InjectionSuspended,
+                        format!("context suspended: {block:?}"),
                     ));
                 }
                 let cancel = CancellationToken::new();

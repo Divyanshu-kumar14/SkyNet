@@ -6,10 +6,13 @@ use std::io::Read;
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use skynet_protocol::ErrorCode;
+use zbus::blocking::Connection;
+use zbus::zvariant::Value;
 
 use crate::input::CancellationToken;
 
@@ -302,7 +305,96 @@ fn execute_with_stdout(
     })
 }
 
+fn sanitized_env_entries() -> Vec<String> {
+    let mut entries = Vec::new();
+    for key in SAFE_ENV_KEYS {
+        if let Some(val) = std::env::var_os(key)
+            && let Ok(val) = val.into_string()
+        {
+            entries.push(format!("{key}={val}"));
+        }
+    }
+    entries.push("PATH=/usr/bin:/bin".to_owned());
+    entries
+}
+
+fn build_transient_unit_properties(
+    exe_path: &Path,
+    argv: &[String],
+    env_entries: &[String],
+) -> Vec<(&'static str, Value<'static>)> {
+    let exe = exe_path.to_string_lossy().into_owned();
+    let mut full_argv = Vec::with_capacity(argv.len() + 1);
+    full_argv.push(exe.clone());
+    full_argv.extend(argv.iter().cloned());
+    let exec_start = vec![(exe, full_argv, false)];
+    vec![
+        (
+            "Description",
+            Value::from("SkyNet allowlisted application launch".to_owned()),
+        ),
+        ("Type", Value::from("exec".to_owned())),
+        ("CollectMode", Value::from("inactive-or-failed".to_owned())),
+        ("ExecStart", Value::from(exec_start)),
+        ("Environment", Value::from(env_entries.to_vec())),
+    ]
+}
+
+fn spawn_via_systemd_user(
+    exe_path: &Path,
+    argv: &[String],
+    cancel: &CancellationToken,
+) -> Result<u32, ProgramError> {
+    static NEXT_LAUNCH: AtomicU64 = AtomicU64::new(1);
+    check_cancel(cancel)?;
+    let seq = NEXT_LAUNCH.fetch_add(1, Ordering::Relaxed);
+    let now_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis());
+    let unit_name = format!(
+        "skynet-launch-{}-{now_ms}-{seq}.service",
+        std::process::id()
+    );
+    let env_entries = sanitized_env_entries();
+    let properties = build_transient_unit_properties(exe_path, argv, &env_entries);
+    let aux: Vec<(&str, Vec<(&str, Value<'_>)>)> = Vec::new();
+    let conn = Connection::session().map_err(|error| {
+        ProgramError::new(
+            ErrorCode::Internal,
+            format!("session D-Bus unavailable for transient launch: {error}"),
+        )
+    })?;
+    check_cancel(cancel)?;
+    conn.call_method(
+        Some("org.freedesktop.systemd1"),
+        "/org/freedesktop/systemd1",
+        Some("org.freedesktop.systemd1.Manager"),
+        "StartTransientUnit",
+        &(unit_name.as_str(), "fail", properties, aux),
+    )
+    .map_err(|error| {
+        ProgramError::new(
+            ErrorCode::Internal,
+            format!("systemd transient launch failed for {unit_name}: {error}"),
+        )
+    })?;
+    // StartTransientUnit returns a job object path asynchronously, not the app PID.
+    Ok(0)
+}
+
+fn should_launch_via_systemd_user() -> bool {
+    std::env::var_os("INVOCATION_ID").is_some()
+        && std::env::var_os("SKYNET_REQUIRE_PRIVATE_NETWORK").as_deref()
+            == Some(std::ffi::OsStr::new("1"))
+}
+
 /// Spawn a detached GUI application without shell parsing.
+///
+/// When running inside the sandboxed `skynetd.service` unit (`INVOCATION_ID`
+/// and `SKYNET_REQUIRE_PRIVATE_NETWORK=1`), delegate to
+/// `org.freedesktop.systemd1.Manager.StartTransientUnit` so launched GUI apps
+/// do not inherit `skynetd.service`'s offline, read-only-home, no-GPU, W^X
+/// sandbox. Outside that unit (unit tests / isolated eval harness), spawn directly.
 pub(crate) fn spawn_detached(
     exe_path: &Path,
     argv: &[String],
@@ -326,6 +418,9 @@ pub(crate) fn spawn_detached(
     for arg in argv {
         validate_no_nul(arg, "argv")?;
     }
+    if should_launch_via_systemd_user() {
+        return spawn_via_systemd_user(exe_path, argv, cancel);
+    }
     let mut cmd = build_sanitized_command(exe_path, argv);
     cmd.stdin(Stdio::null());
     cmd.stdout(Stdio::null());
@@ -345,4 +440,45 @@ pub(crate) fn spawn_detached(
         let _ = child.wait();
     });
     Ok(pid)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn transient_unit_properties_preserve_exact_argv_and_sanitized_env() {
+        let argv = vec![
+            "--new-window".to_owned(),
+            "https://example.invalid".to_owned(),
+        ];
+        let props = build_transient_unit_properties(
+            Path::new("/usr/bin/firefox"),
+            &argv,
+            &[
+                "HOME=/home/test".to_owned(),
+                "PATH=/usr/bin:/bin".to_owned(),
+            ],
+        );
+        let find = |name: &str| props.iter().find(|(k, _)| *k == name).map(|(_, v)| v);
+        assert_eq!(
+            find("Type").and_then(|v| <&str>::try_from(v).ok()),
+            Some("exec")
+        );
+        assert_eq!(
+            find("CollectMode").and_then(|v| <&str>::try_from(v).ok()),
+            Some("inactive-or-failed")
+        );
+        let exec = find("ExecStart").expect("ExecStart property");
+        let rendered = format!("{exec:?}");
+        assert!(rendered.contains("/usr/bin/firefox"), "{rendered}");
+        assert!(rendered.contains("--new-window"), "{rendered}");
+        assert!(rendered.contains("https://example.invalid"), "{rendered}");
+        let env = find("Environment").expect("Environment property");
+        let env_rendered = format!("{env:?}");
+        assert!(
+            env_rendered.contains("PATH=/usr/bin:/bin"),
+            "{env_rendered}"
+        );
+    }
 }
