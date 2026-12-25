@@ -2761,3 +2761,24 @@ def test_settle_observation_waits_until_frames_stabilize_and_caps_polls() -> Non
     same = loop_type._settle_observation(_obs(1, 0), "type")
     assert same.target.observation_seq == 1
     assert obs_type.calls == 0
+
+
+def test_visual_confirmation_can_return_without_waiting(monkeypatch: pytest.MonkeyPatch) -> None:
+    phases: list[str] = []
+    observer = FakeObserver([packet(seq=4)])
+    daemon = FakeDaemon(decision="confirm")
+    loop = VisualLoop(
+        observer=observer,
+        model=FakeModel([click(seq=4)]),
+        daemon=daemon,
+        state_callback=phases.append,
+    )
+
+    def must_not_wait(confirmation_id: str) -> None:
+        pytest.fail(f"waited for {confirmation_id}")
+
+    monkeypatch.setattr(loop, "_wait_confirmation", must_not_wait)
+    result = loop.run_instruction("Click Compose", wait_for_confirmation=False)
+    assert result.error == "confirmation_pending"
+    assert result.confirmation_pending and result.executed_actions == 0
+    assert phases == ["observing", "proposing", "pointing", "acting", "confirming"]

@@ -1074,6 +1074,7 @@ class VisualLoop:
         *,
         expects: Sequence[Expect] | Expect | None = None,
         action_history: Sequence[Mapping[str, Any]] | None = None,
+        wait_for_confirmation: bool = True,
     ) -> LoopResult:
         self.metrics.clear()
         started = time.monotonic()
@@ -1591,6 +1592,8 @@ class VisualLoop:
                             approvals=approvals,
                             latency_ms=self._elapsed_ms(started),
                         )
+                if proposal.action in _SPATIAL_PLAN_ACTIONS or proposal.action == "type":
+                    self._call_state("pointing")
                 self._call_state("acting")
                 # Audit I/O and state callbacks can race a user stop.
                 if self._stopped():
@@ -1731,7 +1734,12 @@ class VisualLoop:
                             )
                         except Exception:
                             return audit_failed(packet)
-                    wait_result = self._wait_confirmation(result_map.get("confirmation_session_id"))
+                    self._call_state("confirming")
+                    wait_result = (
+                        self._wait_confirmation(result_map.get("confirmation_session_id"))
+                        if wait_for_confirmation
+                        else None
+                    )
                     if wait_result is None:
                         self._release(packet)
                         return LoopResult(

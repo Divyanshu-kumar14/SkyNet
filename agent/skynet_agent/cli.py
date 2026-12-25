@@ -60,12 +60,17 @@ def _cmd_do(args: argparse.Namespace) -> int:
         sys.stderr.write("error: instruction cannot be empty\n")
         return 2
     agent_socket, _ = _resolve_agent_socket(args.agent_socket)
+
+    def show_phase(phase: str) -> None:
+        print(phase, file=sys.stderr, flush=True)
+
     try:
         response = send_agent_request(
             agent_socket,
             "agent.do",
-            {"instruction": instruction},
+            {"instruction": instruction, "wait_for_confirmation": False},
             timeout=args.timeout,
+            on_phase=None if args.json else show_phase,
         )
     except Exception as exc:
         if args.json:

@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import importlib.machinery
 import importlib.util
+from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -91,6 +92,8 @@ def test_bench_budgets_flow_from_yaml_through_service_to_session(
             expects: tuple[Any, ...] | None = None,
             max_steps: int = 12,
             max_seconds: int = 300,
+            wait_for_confirmation: bool = True,
+            on_phase: Callable[[str], None] | None = None,
         ) -> SessionResult:
             recorded.append(
                 {
@@ -98,6 +101,8 @@ def test_bench_budgets_flow_from_yaml_through_service_to_session(
                     "expects": expects,
                     "max_steps": max_steps,
                     "max_seconds": max_seconds,
+                    "wait_for_confirmation": wait_for_confirmation,
+                    "on_phase": on_phase,
                 }
             )
             return SessionResult(ok=True, state="idle", details={"approvals": 0})
@@ -141,6 +146,8 @@ def test_bench_budgets_flow_from_yaml_through_service_to_session(
         assert call["max_steps"] == 3
         assert call["max_seconds"] == 17
         assert call["expects"] == (FixtureState({"compose_open": True}),)
+        assert call["wait_for_confirmation"] is True
+        assert call["on_phase"] is None
 
 
 def test_bench_grounding_image_max_tokens_override_is_bounded() -> None:

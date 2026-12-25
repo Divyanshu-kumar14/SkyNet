@@ -213,14 +213,20 @@ def signal_daemon_stop(
     return {"control_notified": control_notified, "stop_notified": stop_notified}
 
 
+_ACTION_PHASES = frozenset(
+    {"observing", "proposing", "pointing", "confirming", "acting", "verifying"}
+)
+
+
 def send_agent_request(
     socket_path: Path,
     op: str,
     payload: dict[str, Any] | None = None,
     *,
     timeout: float = DEFAULT_REQUEST_TIMEOUT_S,
+    on_phase: Callable[[str], None] | None = None,
 ) -> dict[str, Any]:
-    """Send one JSONL request to the constrained agent socket and return its reply."""
+    """Return the reply, optionally reporting action phases on the same connection."""
 
     sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     sock.settimeout(timeout)
@@ -229,10 +235,31 @@ def send_agent_request(
         verify_same_uid(sock)
         conn = JsonlConnection(sock, max_frame_bytes=AGENT_MAX_FRAME_BYTES)
         req_id = f"cli-{time.monotonic_ns()}"
-        conn.send_frame({"id": req_id, "op": op, "payload": payload or {}})
-        with conn.recv_frame() as frame:
-            value = frame.value
-        conn.close_pending()
+        request_payload = payload or {}
+        if on_phase is not None:
+            request_payload = {**request_payload, "stream_phases": True}
+        conn.send_frame({"id": req_id, "op": op, "payload": request_payload})
+        deadline = time.monotonic() + timeout
+        try:
+            while True:
+                sock.settimeout(max(0.001, deadline - time.monotonic()))
+                with conn.recv_frame() as frame:
+                    value = frame.value
+                if not isinstance(value, dict) or "ok" in value:
+                    break
+                phase = value.get("phase")
+                if (
+                    on_phase is None
+                    or value.get("id") != req_id
+                    or not isinstance(phase, str)
+                    or phase not in _ACTION_PHASES
+                ):
+                    break
+                on_phase(phase)
+                if time.monotonic() >= deadline:
+                    raise TimeoutError("agent request timed out")
+        finally:
+            conn.close_pending()
     finally:
         sock.close()
 
@@ -541,11 +568,33 @@ class AgentService:
                     self._send_error(client, req_id, "invalid_request", "payload must be an object")
                     return
 
-                response = self.dispatch(req_id, op, payload)
-                try:
-                    conn.send_frame(response)
-                except OSError:
-                    pass
+                writable = True
+                last_phase = None
+
+                def send_phase(phase: str) -> None:
+                    nonlocal writable, last_phase
+                    if not writable or phase not in _ACTION_PHASES or phase == last_phase:
+                        return
+                    last_phase = phase
+                    client.settimeout(min(0.05, self._request_timeout))
+                    try:
+                        conn.send_frame({"id": req_id, "phase": phase})
+                    except OSError:
+                        writable = False
+                    finally:
+                        client.settimeout(self._request_timeout)
+
+                on_phase = (
+                    send_phase
+                    if op == "agent.do" and payload.get("stream_phases") is True
+                    else None
+                )
+                response = self.dispatch(req_id, op, payload, on_phase=on_phase)
+                if writable:
+                    try:
+                        conn.send_frame(response)
+                    except OSError:
+                        pass
             finally:
                 conn.close_pending()
 
@@ -559,7 +608,14 @@ class AgentService:
         except OSError:
             pass
 
-    def dispatch(self, req_id: str, op: str, payload: dict[str, Any]) -> dict[str, Any]:
+    def dispatch(
+        self,
+        req_id: str,
+        op: str,
+        payload: dict[str, Any],
+        *,
+        on_phase: Callable[[str], None] | None = None,
+    ) -> dict[str, Any]:
         """Dispatch a single validated client IPC request."""
 
         if op == "agent.stop":
@@ -569,7 +625,7 @@ class AgentService:
         if op == "agent.resume":
             return self._handle_resume(req_id)
         if op == "agent.do":
-            return self._handle_do(req_id, payload)
+            return self._handle_do(req_id, payload, on_phase=on_phase)
         if op == "agent.propose":
             return self._handle_propose(req_id, payload)
         return {
@@ -851,7 +907,13 @@ class AgentService:
             },
         }
 
-    def _handle_do(self, req_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+    def _handle_do(
+        self,
+        req_id: str,
+        payload: dict[str, Any],
+        *,
+        on_phase: Callable[[str], None] | None = None,
+    ) -> dict[str, Any]:
         raw_instruction = payload.get("instruction")
         if not isinstance(raw_instruction, str) or not raw_instruction.strip():
             return {
@@ -953,6 +1015,8 @@ class AgentService:
                     expects=expects,
                     max_steps=max_steps,
                     max_seconds=max_seconds,
+                    wait_for_confirmation=payload.get("wait_for_confirmation") is not False,
+                    on_phase=on_phase,
                 )
             except Exception as exc:
                 self._close_daemon_locked(end_session=False)

@@ -43,7 +43,7 @@ _ALLOWED_TRANSITIONS: dict[SessionState, frozenset[SessionState]] = {
     "idle": frozenset({"observing", "paused", "stopped"}),
     "observing": frozenset({"proposing", "paused", "stopped", "idle"}),
     "proposing": frozenset({"observing", "confirming", "acting", "paused", "stopped", "idle"}),
-    "confirming": frozenset({"acting", "paused", "stopped", "idle"}),
+    "confirming": frozenset({"acting", "verifying", "paused", "stopped", "idle"}),
     "acting": frozenset({"verifying", "confirming", "paused", "stopped", "idle"}),
     "verifying": frozenset({"idle", "observing", "proposing", "paused", "stopped"}),
     "paused": frozenset({"idle", "stopped"}),
@@ -672,10 +672,17 @@ class AgentSession:
         expects: tuple[Expect, ...] | None = None,
         max_steps: int = 12,
         max_seconds: int = 300,
+        wait_for_confirmation: bool = True,
+        on_phase: Callable[[str], None] | None = None,
     ) -> SessionResult:
         try:
             return self._run_instruction(
-                instruction, expects=expects, max_steps=max_steps, max_seconds=max_seconds
+                instruction,
+                expects=expects,
+                max_steps=max_steps,
+                max_seconds=max_seconds,
+                wait_for_confirmation=wait_for_confirmation,
+                on_phase=on_phase,
             )
         except (AuditError, OSError, ProtocolError, EOFError) as exc:
             self._transition_unless_stopped("paused")
@@ -693,6 +700,8 @@ class AgentSession:
         expects: tuple[Expect, ...] | None,
         max_steps: int,
         max_seconds: int,
+        wait_for_confirmation: bool,
+        on_phase: Callable[[str], None] | None,
     ) -> SessionResult:
         if type(max_steps) is not int or not 1 <= max_steps <= 12:
             raise ValueError("max_steps must be between 1 and 12")
@@ -734,6 +743,8 @@ class AgentSession:
                 latency_ms=elapsed_ms(),
             )
 
+        if on_phase is not None:
+            on_phase("observing")
         context = self._daemon.get_context()
         if isinstance(self._daemon, SocketDaemonPeer) and context.get("observation") is None:
             obs_deadline = time.monotonic() + 2.0
@@ -770,6 +781,8 @@ class AgentSession:
                 error="stopped before routing",
                 latency_ms=elapsed_ms(),
             )
+        if on_phase is not None:
+            on_phase("proposing")
         self._action_seq += 1
         decision = self._router.route(
             instruction,
@@ -825,6 +838,8 @@ class AgentSession:
             )
 
             def on_loop_state(target: str) -> None:
+                if on_phase is not None:
+                    on_phase(target)
                 with self._state_lock:
                     if target in {"paused", "stopped"}:
                         if self._state not in {"paused", "stopped"}:
@@ -859,7 +874,11 @@ class AgentSession:
                 stop_event=self._stop_event,
                 metrics=self.metrics,
             )
-            loop_result = visual_loop.run_instruction(instruction, expects=expects)
+            loop_result = visual_loop.run_instruction(
+                instruction,
+                expects=expects,
+                wait_for_confirmation=wait_for_confirmation,
+            )
             self.model_calls += loop_result.model_calls
             if loop_result.state == "paused":
                 self._transition_unless_stopped("paused")
@@ -897,7 +916,7 @@ class AgentSession:
 
         proposal: ActionProposal = decision.proposal
 
-        outcome = self._dispatch_structured(proposal, target, elapsed_ms)
+        outcome = self._dispatch_structured(proposal, target, elapsed_ms, on_phase=on_phase)
         if isinstance(outcome, SessionResult):
             return outcome
         result_map, handoff = outcome
@@ -910,6 +929,8 @@ class AgentSession:
             time.monotonic() + min(proposal.timeout_ms / 1000.0, self._max_launch_wait_s),
         )
         placed_address = None
+        if on_phase is not None:
+            on_phase("verifying")
         while True:
             verify_ctx = self._daemon.get_context()
             client = None
@@ -951,7 +972,11 @@ class AgentSession:
                 )
                 if not self._transition_unless_stopped("proposing"):
                     break
-                outcome = self._dispatch_structured(move, target, elapsed_ms, client)
+                outcome = self._dispatch_structured(
+                    move, target, elapsed_ms, client, on_phase=on_phase
+                )
+                if on_phase is not None:
+                    on_phase("verifying")
                 if isinstance(outcome, SessionResult):
                     return replace(outcome, executed_actions=executed + outcome.executed_actions)
                 executed += 1
@@ -999,6 +1024,8 @@ class AgentSession:
         target: dict[str, Any],
         elapsed_ms: Callable[[], float],
         mapped_client: dict[str, Any] | None = None,
+        *,
+        on_phase: Callable[[str], None] | None = None,
     ) -> tuple[dict[str, Any], _LaunchHandoff | None] | SessionResult:
         observed_seq = proposal.target.observation_seq
         # Revalidate stop, session, and target freshness immediately before dispatch.
@@ -1083,6 +1110,8 @@ class AgentSession:
                 model_calls=self.model_calls,
                 latency_ms=elapsed_ms(),
             )
+        if on_phase is not None:
+            on_phase("acting")
         # A stop may have arrived while the audit record was being persisted.
         if self._stop_event.is_set() or self.state in {"paused", "stopped"}:
             self._audit.after_result(
@@ -1164,6 +1193,8 @@ class AgentSession:
         result_map = result if isinstance(result, dict) else {}
         if result_map.get("pending") is True or result_map.get("decision") == "confirm":
             if self._transition_unless_stopped("confirming"):
+                if on_phase is not None:
+                    on_phase("confirming")
                 self._audit.append_event(
                     "confirmation.requested",
                     session_id=self._session_id,
