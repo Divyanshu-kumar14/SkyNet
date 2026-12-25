@@ -48,6 +48,54 @@ Verified with `systemd-analyze verify` (`tests/security/test_lock_crash.py`):
 
 ## Task 16 verification
 
+### 2026-12-25 isolated verification
+
+This run used a dirty checkout based on `5968bec`, disposable test-session
+namespaces and nested Hyprland 0.57.2. It did not use a clean guest or
+a physical test seat. Older guest and packaged-unit results below are historical.
+
+| Command inside `./scripts/test-session` | Exit | Observation |
+| --- | ---: | --- |
+| `-- uv run pytest tests/security/test_rt01_rt17.py -q` | 0 | 19 passed, including both regressions. No skipped cases. |
+| `--timeout 600 -- ./scripts/test-security` | 1 × 6, then 0 twice | Both passes included 89 Python tests and all five Rust test binaries. Held drag and held Ctrl each passed 50/50 twice. Slowest checks were 0.466 s and 0.077 s on the first pass, 0.457 s and 0.094 s on the second. The fake provider received one approved crop per pass. |
+| `-- uv run pytest tests/security/test_lock_crash.py -q` | 0 | Seven passed with simulated events. |
+| `--timeout 120 -- ./scripts/test-session-reconnect` | 0 | Fresh compositor, explicit rebind and new sealed frame. |
+| `--timeout 120 -- ./scripts/test-session-stale-target` | 0 | Focus change, virtual output removal and window closure cancelled approval. Both counts stayed at one. |
+| `--timeout 120 -- ./scripts/test-session-stale-target --gtk` | 0 | Same outcomes with the GTK surface. |
+| `--timeout 120 -- ./scripts/test-session-stale-target --disconnect` | 0 | Held drag cancelled. Independent click and typing passed. |
+| `--timeout 600 -- ./scripts/test-agent-service` | 1, 0, 0 | Initial Firefox launch rejected as stale. Final launch 1485.99 ms with zero model calls. Emulated namespace check only. |
+| `-- systemd-analyze verify config/skynetd.service` | 1 | Missing /usr/bin/skynetd. |
+| `-- skynet doctor --services --report` | 1 | Missing installed skynet. The source module's separate `doctor --report` returned 0 with ok and redacted true. |
+
+Four earlier aggregate security runs timed out on lowercase typing after
+the first held drag. Two more stopped on a diagnostic check that compared
+whole GTK allocations with the cropped window. A separate held-drag run
+passed 50/50. The final harness checks the actual input points and requires
+a different observed field value before every kill, so previous successful
+typing cannot satisfy recovery. The original timing failure has no confirmed
+root cause. No external sentinel change was reported. Reproducing these
+tests requires the matching working-tree daemon, agent and lifecycle
+harness. The evidence commit alone does not include those service changes.
+
+**Task 15 privacy is BLOCKED.** The dummy worker set both core limits to
+zero, verified dumpable 0, locked and released 8 MiB and refused the same
+reservation at a 4096-byte soft limit. Budget 8 MiB per worker including
+copies. Decline sensitive capture before copying data and hand off manually
+on reservation failure, unknown swap encryption or missing dump protection.
+Active swap could not be classified as encrypted. No deployed worker
+attestation or crash artifact check ran. The [privacy procedure](threat-test-matrix.md#sensitive-mode-verification)
+requires a disposable guest with running units, independent ten-minute
+packet capture and file/syscall tracing including children. This environment
+lacked those units, tcpdump and strace. Sealed frame checks alone cannot
+exclude named image files, swap or crash artifacts.
+
+**Task 16 deployment and live safety are BLOCKED.** No disposable Arch
+snapshot, installed user services, model GPU, test logins, counting greeter,
+suspend/wake console or physical two-display rig was available. The nested
+tests cannot establish live lock, suspend, VT, restart, unplug, model death
+or packaged agent disconnect behavior at the greeter. Packaged agent/model
+egress and the installed broker's disabled state were not measured.
+
 **Diagnostic entry point.** Task 16 uses `skynet doctor` for the original
 `scripts/doctor` reference. The `pyproject.toml` entry point invokes
 `skynet_agent.cli`, whose doctor subcommand calls `run_doctor` in

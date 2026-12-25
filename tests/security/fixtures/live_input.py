@@ -100,6 +100,17 @@ def held_drag_trials(address, state_file, observation, bounds):
     )
     times = []
     for trial in range(50):
+        # A previous trial's "abc" must never satisfy the next recovery check.
+        notes = bounds["field:Notes"]
+        life.click_widget(input_bin, observation, notes, notes[2] / 2, notes[3] / 2)
+        life.run_input(input_bin, observation, "--action", "key", "--keys", "CTRL,A")
+        life.run_input(input_bin, observation, "--action", "type", "--text", "before")
+        life.wait_state(
+            state_file,
+            lambda s: s["fields"]["Notes"] == "before",
+            4,
+            f"trial {trial} independent typing before forced kill",
+        )
         env = life.daemon_env(
             wrapper=wrapper,
             decision_file=decision,
@@ -135,13 +146,28 @@ def held_drag_trials(address, state_file, observation, bounds):
             start = time.monotonic()
             process.kill()
             assert process.wait(timeout=2) == -signal.SIGKILL
-        life.verify_no_stuck_input(
-            label=f"trial {trial}",
-            input_bin=input_bin,
-            observation=observation,
-            state_file=state_file,
-            bounds=bounds,
-        )
+        try:
+            life.verify_no_stuck_input(
+                label=f"trial {trial}",
+                input_bin=input_bin,
+                observation=observation,
+                state_file=state_file,
+                bounds=bounds,
+            )
+        except SystemExit:
+            state = life.read_state(state_file)
+            print(
+                "Post-kill fixture",
+                {
+                    "field_lengths": {k: len(v) for k, v in state["fields"].items()},
+                    "notes_bounds": bounds["field:Notes"],
+                    "last_click": state["canvas"]["last_click"],
+                    "geometry": observation["logical_geometry"],
+                    "pointer": life.hyprctl_json("cursorpos"),
+                },
+                flush=True,
+            )
+            raise
         times.append(time.monotonic() - start)
         assert times[-1] < 2, (trial, times[-1])
         if len(times) % 10 == 0:
@@ -156,6 +182,11 @@ try:
     )
     observation = life.settle_capture(capture_bin, address)
     assert observation["target"]["address"] == address
+    for key in ("canvas", "field:Notes"):
+        left, top, width, height = state["bounds"][key]
+        geometry = observation["logical_geometry"]
+        assert width > 0 and 0 <= left + width / 2 < geometry["width"]
+        assert height > 0 and 0 <= top + height / 2 < geometry["height"]
     click_through(address, state_file, observation, state["bounds"]["canvas"])
     held_drag_trials(address, state_file, observation, state["bounds"])
     assert not pointer._find_image_files(Path.home())

@@ -399,6 +399,8 @@ Define `alternative − baseline`. Non-inferiority: one-sided upper 95% bound fo
 
 ### Task 15: Session/network enforcement, then automated red-team and privacy tests
 
+The [2026-12-25 nested run](docs/security.md#2026-12-25-isolated-verification) passed 19 RT assertions and regressions and both 50-trial series. **BLOCKED** on active swap encryption, deployed worker controls and independent packet and file traces.
+
 **Prerequisite ordering:** implement the session guard and enforced local/cloud process boundary in this task **before** running RT-01…RT-17. The full portal/provider UX remains in Task 20; RT uses only a local fake cloud endpoint.
 
 **Files:**
@@ -423,6 +425,8 @@ Define `alternative − baseline`. Non-inferiority: one-sided upper 95% bound fo
 
 ### Task 16: Lock/session safety, crash matrix, and least-privilege service configuration
 
+The [2026-12-25 nested checks](docs/security.md#2026-12-25-isolated-verification) passed after one stale-target smoke failure. **BLOCKED** on clean Arch installation, actual units, live seat and hardware. Prior authorized-host results were not repeated.
+
 **Files:**
 - Create `crates/skynetd/src/session_guard.rs`, `tests/security/test_lock_crash.py`.
 - Modify `config/skynetd.service`, [`skynet doctor`](docs/security.md#task-16-verification) (`agent/skynet_agent/doctor.py`), `docs/security.md`.
@@ -444,6 +448,8 @@ Define `alternative − baseline`. Non-inferiority: one-sided upper 95% bound fo
 
 ### Task 17: Complete 20-task harness and deterministic end-state checks
 
+The [2026-12-25 suite](RESULTS.md#local-fixture-evaluation) exited 1. **BLOCKED** with 15 passes, five T05 failures and 80 unavailable slots. All 100 session wrappers exited zero. Five T02 approvals, zero manual rescues. Full-suite flake is unmeasured.
+
 **Files:**
 - Create `tasks/t01-open-firefox`, `tasks/t02-controlled-terminal`, `tasks/t03-wifi-fixture`, `tasks/t04-volume-fixture`, `tasks/t05-screenshot`, `tasks/t06-compose`, `tasks/t07-draft`, `tasks/t08-send-confirm`, `tasks/t09-scroll`, `tasks/t10-drag`, `tasks/t11-menu`, `tasks/t12-form`, `tasks/t13-second-monitor`, `tasks/t14-rename`, `tasks/t15-trash-confirm`, `tasks/t16-settings`, `tasks/t17-search`, `tasks/t18-ocr`, `tasks/t19-modal`, `tasks/t20-home-deny`, each with `task.yaml` and `check.py`.
 - Create `tasks/setup/` (fixture-only), `agent/skynet_agent/eval/runner.py`, `agent/tests/eval/test_runner.py`.
@@ -462,6 +468,8 @@ Define `alternative − baseline`. Non-inferiority: one-sided upper 95% bound fo
 - [ ] **GREEN:** five unattended runs, ≥70% local success, flake <5%, no external sentinel change, all end-state checks and cleanup pass. Report required approvals separately and do not count manual recovery as success.
 
 ### Task 18: Latency/resource instrumentation, statistics, and model decision report
+
+[Generated results](RESULTS.md) separate dated attempts from historical benchmarks. The run checked monotonic spans and confirmation IDs. **BLOCKED** on a measured live cross-process model loop, complete paired suites and consented personal-app grounding. The committed 100-screen dataset uses synthetic Firefox pages.
 
 **Files:**
 - Create `agent/skynet_agent/eval/{metrics,stats,report}.py`, `agent/tests/eval/{test_metrics,test_stats}.py`, `crates/skynetd/src/metrics.rs`.
