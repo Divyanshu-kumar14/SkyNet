@@ -20,7 +20,7 @@ use crate::adapters::AdapterRegistry;
 use crate::capture::{
     CaptureBackend, CaptureError, CaptureRequest, Observation, SamplingGate, WaylandCapture,
 };
-use crate::context::HyprlandContext;
+use crate::context::{EventStream, HyprlandContext, HyprlandEvent};
 use crate::coordinates::{CurrentTarget, LayoutBounds};
 use crate::frames::{BgraFrame, Frame};
 use crate::input::{CancellationToken, InputBackend, InputError, InputReceipt, NativeAction};
@@ -76,10 +76,13 @@ pub fn handle_logind_event(
             None
         }
         LogindEvent::PrepareForSleep(true) => {
-            guard.notify_suspend();
+            guard.prepare_sleep(true);
             Some(("suspend", "system_suspended".to_owned()))
         }
-        LogindEvent::PrepareForSleep(false) => None,
+        LogindEvent::PrepareForSleep(false) => {
+            guard.prepare_sleep(false);
+            None
+        }
         LogindEvent::SessionActive(false) => {
             guard.set_active_vt(None);
             Some(("vt_changed", "session_inactive".to_owned()))
@@ -446,6 +449,15 @@ impl ActionExecutor for ServiceExecutor {
     }
 
     fn execute(&self, proposal: &ActionProposal, connection_id: u64) -> ExecutionOutcome {
+        self.execute_guarded(proposal, connection_id, CancellationToken::new())
+    }
+
+    fn execute_guarded(
+        &self,
+        proposal: &ActionProposal,
+        connection_id: u64,
+        token: CancellationToken,
+    ) -> ExecutionOutcome {
         let started = Instant::now();
         let elapsed = || u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
         if self.base_cancel.is_cancelled() || self.pause_flag.load(Ordering::SeqCst) {
@@ -464,7 +476,6 @@ impl ActionExecutor for ServiceExecutor {
         }
         if matches!(proposal.action, Action::Wait) {
             let ms = proposal.ms.unwrap_or(0);
-            let token = CancellationToken::new();
             let execution_id = self.next_id.fetch_add(1, Ordering::Relaxed);
             self.active.lock().expect("active executions lock").insert(
                 execution_id,
@@ -526,7 +537,6 @@ impl ActionExecutor for ServiceExecutor {
                     );
                 }
             }
-            let token = CancellationToken::new();
             let execution_id = self.next_id.fetch_add(1, Ordering::Relaxed);
             self.active.lock().expect("active executions lock").insert(
                 execution_id,
@@ -575,7 +585,6 @@ impl ActionExecutor for ServiceExecutor {
                 "no fresh observation is available for the action target",
             );
         };
-        let token = CancellationToken::new();
         let execution_id = self.next_id.fetch_add(1, Ordering::Relaxed);
         {
             let mut active = self.active.lock().expect("active executions lock");
@@ -779,11 +788,13 @@ fn input_error_outcome(error: InputError, duration_ms: u64) -> ExecutionOutcome 
 
 impl ServiceInner {
     fn trigger_pause(&self, reason: &str, source: StopSource, detail: Option<&str>) {
-        if self.handle.is_paused().as_deref() == Some(reason) {
+        let repeated = self.handle.is_paused().as_deref() == Some(reason);
+        self.pause_flag.store(true, Ordering::SeqCst);
+        // Even a repeated stop invalidates an acknowledgement still in progress.
+        self.handle.pause(reason);
+        if repeated {
             return;
         }
-        self.pause_flag.store(true, Ordering::SeqCst);
-        self.handle.pause(reason);
         self.handle.record_stop_with_detail(source, detail);
         self.handle.clear_stale_target();
         *self
@@ -805,9 +816,16 @@ impl ServiceInner {
     }
 
     fn resume_after_review(&self) -> bool {
+        if self.stopped.load(Ordering::SeqCst) {
+            return false;
+        }
         let resumed = self.handle.resume();
         if resumed {
             self.pause_flag.store(false, Ordering::SeqCst);
+            if self.stopped.load(Ordering::SeqCst) || self.handle.is_paused().is_some() {
+                self.pause_flag.store(true, Ordering::SeqCst);
+                return false;
+            }
             self.watchdog.heartbeat();
             let session_id = self.handle.active_session_id();
             let _ = self.handle.append_service_journal(
@@ -1080,6 +1098,87 @@ impl DaemonService {
         }
     }
 
+    /// Keep watching even when capture is idle or frozen for confirmation.
+    pub fn watch_compositor(&self, context: HyprlandContext, mut events: EventStream) {
+        let service = self.clone();
+        thread::spawn(move || {
+            while !service.is_stopped() {
+                match events.read_available() {
+                    Ok(batch) => {
+                        for event in batch {
+                            service.apply_compositor_event(event);
+                        }
+                    }
+                    Err(_) => {
+                        service
+                            .inner
+                            .handle
+                            .with_guard_mut(|g| g.compositor_connected(false));
+                        service.inner.trigger_pause(
+                            "compositor_disconnected",
+                            StopSource::Lock,
+                            None,
+                        );
+                        // Retry only the pinned instance. A replacement instance needs
+                        // fresh Wayland objects and an explicitly authorised rebind.
+                        loop {
+                            if service
+                                .inner
+                                .cancel
+                                .wait_timeout(Duration::from_millis(250))
+                            {
+                                return;
+                            }
+                            if let Ok(stream) = context.subscribe() {
+                                events = stream;
+                                service
+                                    .inner
+                                    .handle
+                                    .with_guard_mut(|g| g.compositor_connected(true));
+                                break;
+                            }
+                        }
+                    }
+                }
+                service.inner.cancel.wait_timeout(Duration::from_millis(10));
+            }
+        });
+    }
+
+    pub fn apply_compositor_event(&self, event: HyprlandEvent) {
+        match event {
+            HyprlandEvent::Other { name, data } => match name.as_str() {
+                "lock" => self.notify_lock(true),
+                "unlock" => self.notify_lock(false),
+                "sessionlock" | "lockstate" => self.notify_lock(data != "0"),
+                "suspend" => self.notify_suspend(),
+                "monitorremovedv2" => {
+                    self.inner
+                        .trigger_pause("monitor_removed", StopSource::Lock, None)
+                }
+                _ => {}
+            },
+            HyprlandEvent::MonitorRemoved { .. } => {
+                self.inner
+                    .trigger_pause("monitor_removed", StopSource::Lock, None);
+            }
+            HyprlandEvent::ActiveWindowV2 { address } => self.inner.handle.focus_changed(&address),
+            HyprlandEvent::CloseWindow { address } => {
+                let target = self.inner.capture_target.lock().expect("capture target");
+                if target
+                    .as_ref()
+                    .and_then(|t| t.address.as_deref())
+                    .is_some_and(|a| a.trim_start_matches("0x") == address.trim_start_matches("0x"))
+                {
+                    drop(target);
+                    self.inner
+                        .trigger_pause("window_closed", StopSource::Lock, None);
+                }
+            }
+            _ => {}
+        }
+    }
+
     /// Explicit user action to clear a watchdog/lock/stop pause.
     pub fn resume_after_user_review(&self) -> bool {
         self.inner.resume_after_review()
@@ -1325,6 +1424,13 @@ fn capture_loop(inner: Arc<ServiceInner>, mut backend: Box<dyn ServiceCapture + 
             }
             continue;
         };
+        if !inner.handle.desktop_ready() {
+            clear_target(&inner);
+            continue;
+        }
+        let Some(generation) = inner.handle.capture_generation() else {
+            continue;
+        };
         match backend.capture(request) {
             Ok(captured) => {
                 if inner.cancel.is_cancelled() {
@@ -1336,16 +1442,12 @@ fn capture_loop(inner: Arc<ServiceInner>, mut backend: Box<dyn ServiceCapture + 
                 if inner.handle.injection_suspended()
                     || inner.handle.is_paused().is_some()
                     || !inner.handle.has_bound_active_session()
+                    || !inner.handle.desktop_ready()
                 {
                     continue;
                 }
                 let CapturedObservation { observation, frame } = captured;
-                let published = match frame {
-                    CapturedFrameData::Pixels(frame) => inner.handle.publish_live_frame(frame),
-                    CapturedFrameData::Sealed(frame) => {
-                        inner.handle.publish_live_sealed_frame(frame)
-                    }
-                };
+                let published = inner.handle.publish_capture(generation, frame);
                 match published {
                     Ok(seq) => {
                         let mut observation = observation;
@@ -1395,7 +1497,10 @@ fn capture_loop(inner: Arc<ServiceInner>, mut backend: Box<dyn ServiceCapture + 
                         | CaptureError::WindowClosed { .. }
                         | CaptureError::UnknownMonitor(_)
                         | CaptureError::Context(_)
+                        | CaptureError::Wayland(_)
+                        | CaptureError::Io(_)
                 ) {
+                    inner.trigger_pause("target_invalidated", StopSource::Lock, Some(error.code()));
                     clear_target(&inner);
                 }
                 let session_id = inner.handle.active_session_id();

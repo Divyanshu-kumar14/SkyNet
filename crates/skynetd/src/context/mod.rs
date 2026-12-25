@@ -5,6 +5,7 @@
 //! containing monitor's scale are the authority for coordinate mapping.
 
 pub mod hyprland;
+pub mod portal;
 
 pub use hyprland::{ContextError, EventStream, HyprlandContext};
 

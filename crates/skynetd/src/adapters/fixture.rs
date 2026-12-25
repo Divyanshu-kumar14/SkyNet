@@ -89,11 +89,17 @@ pub fn execute_send(
         "fixture_state": "sent",
     });
     append_private_jsonl(&root, "sent-mail.jsonl", &record)?;
-    update_fixture_draft(&root, draft_id, recipient)?;
+    check_cancel(cancel)?;
+    update_fixture_draft(&root, draft_id, recipient, cancel)?;
     Ok(record)
 }
 
-fn update_fixture_draft(root: &Path, draft_id: &str, recipient: &str) -> Result<(), ProgramError> {
+fn update_fixture_draft(
+    root: &Path,
+    draft_id: &str,
+    recipient: &str,
+    cancel: &CancellationToken,
+) -> Result<(), ProgramError> {
     let draft_path = root.join("draft.json");
     let metadata = match fs::symlink_metadata(&draft_path) {
         Ok(metadata) => metadata,
@@ -136,6 +142,7 @@ fn update_fixture_draft(root: &Path, draft_id: &str, recipient: &str) -> Result<
         .map_err(|error| ProgramError::new(ErrorCode::Internal, error.to_string()))?;
     fs::set_permissions(&temp, fs::Permissions::from_mode(0o600))
         .map_err(|error| ProgramError::new(ErrorCode::Internal, error.to_string()))?;
+    check_cancel(cancel)?;
     fs::rename(&temp, &draft_path)
         .map_err(|error| ProgramError::new(ErrorCode::Internal, error.to_string()))?;
     Ok(())
@@ -237,6 +244,7 @@ pub fn execute_delete_trash(
             }
         }
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            check_cancel(cancel)?;
             let mut builder = fs::DirBuilder::new();
             builder.mode(0o700);
             builder
@@ -292,6 +300,7 @@ pub fn execute_permission(
         "action": params.get("action").cloned().unwrap_or(Value::Null),
         "applied": true,
     });
+    check_cancel(cancel)?;
     append_private_jsonl(&root, "permissions.jsonl", &record)?;
     Ok(record)
 }
@@ -309,6 +318,7 @@ pub fn execute_package_install(
         "package": params.get("package").cloned().unwrap_or(Value::Null),
         "fixture_state": "package_recorded",
     });
+    check_cancel(cancel)?;
     append_private_jsonl(&root, "packages.jsonl", &record)?;
     Ok(record)
 }

@@ -1,0 +1,22 @@
+{
+  "scenario": "networkmanager-isolated",
+  "isolated": true,
+  "backend": "isolated-fixture",
+  "virtual_device": {
+    "name": "wlan-fixture0",
+    "kind": "wifi",
+    "virtual": true
+  },
+  "radio": {
+    "wifi": "enabled"
+  },
+  "toggles": 0,
+  "history": [
+    {
+      "seq": 0,
+      "action": "init",
+      "state": "enabled"
+    }
+  ],
+  "host_touched": false
+}

@@ -1074,7 +1074,28 @@ fn main() -> ExitCode {
         }
     };
 
-    let state = Rc::new(RefCell::new(scenario_state(&scenario)));
+    let mut initial = scenario_state(&scenario);
+    if scenario == "browser" && env::var_os("SKYNET_FIXTURE_PREPARED_DRAFT").is_some() {
+        let draft = fs::read(state_dir.join("draft.json"))
+            .ok()
+            .and_then(|raw| serde_json::from_slice::<serde_json::Value>(&raw).ok());
+        let Some(draft) = draft else {
+            eprintln!("fixture-gui: prepared draft missing or invalid");
+            return ExitCode::from(2);
+        };
+        for (field, key) in [
+            ("To", "recipient"),
+            ("Subject", "subject"),
+            ("Body", "body"),
+        ] {
+            let Some(value) = draft[key].as_str() else {
+                return ExitCode::from(2);
+            };
+            initial.fields.insert(field.into(), value.into());
+        }
+        initial.compose_open = true;
+    }
+    let state = Rc::new(RefCell::new(initial));
     let mut builder = Application::builder().application_id("dev.skynet.fixture");
     if non_unique {
         builder = builder.flags(gtk::gio::ApplicationFlags::NON_UNIQUE);

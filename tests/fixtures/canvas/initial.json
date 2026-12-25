@@ -1,0 +1,12 @@
+{
+  "scenario": "canvas",
+  "slider": 50,
+  "canvas": {
+    "width": 420,
+    "height": 260,
+    "target": "center-circle",
+    "click_count": 0,
+    "last_click": null
+  },
+  "actions": []
+}

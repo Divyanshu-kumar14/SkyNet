@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import getpass
 import json
 import os
@@ -17,10 +18,12 @@ from urllib.parse import urlsplit
 import yaml
 
 from skynet_agent.models.base import (
+    ModelError,
     ModelManifestError,
     default_model_id,
     load_model_manifest,
 )
+from skynet_agent.models.llama import VLMClient
 from skynet_agent.service import (
     AGENT_SOCKET_FILE,
     CONTROL_SOCKET_FILE,
@@ -562,11 +565,89 @@ def _build_redaction_replacements() -> list[tuple[str, str]]:
     return pairs
 
 
+def _unit_network(unit: str, proc: Path = Path("/proc")) -> str:
+    """Inspect the running unit, including its actual network namespace."""
+    cmd = [
+        "systemctl",
+        "--user",
+        "show",
+        unit,
+        "--property=ActiveState,MainPID,PrivateNetwork",
+    ]
+    rc, snapshot, _ = _run_short(cmd)
+    fields = dict(line.split("=", 1) for line in snapshot.splitlines() if "=" in line)
+    pid = int(fields.get("MainPID", "0"))
+    if rc or pid <= 0 or fields.get("ActiveState") != "active":
+        raise ValueError("unit is not active")
+    if fields.get("PrivateNetwork") != "yes":
+        raise ValueError("PrivateNetwork is disabled")
+    root = proc / str(pid)
+    namespace = os.readlink(root / "ns/net")
+    devices = (root / "net/dev").read_text(encoding="ascii").splitlines()[2:]
+    if {line.split(":", 1)[0].strip() for line in devices} != {"lo"}:
+        raise ValueError("expected only loopback")
+    rc, after, _ = _run_short(cmd)
+    if rc or snapshot != after or os.readlink(root / "ns/net") != namespace:
+        raise ValueError("service changed during inspection")
+    return namespace
+
+
+def _check_services() -> dict[str, Any]:
+    """Strict installed-service check. Missing evidence fails closed."""
+    seen = {os.readlink("/proc/self/ns/net")}
+    issues = []
+    for unit in ("skynetd.service", "skynet-agent-local.service", "llama-server.service"):
+        try:
+            namespace = _unit_network(unit)
+            if namespace in seen:
+                issues.append(f"{unit} shares a network namespace")
+            seen.add(namespace)
+        except OSError, ValueError, subprocess.SubprocessError:
+            issues.append(f"{unit} requires a running, inspectable loopback-only PrivateNetwork")
+    try:
+        rc, raw, _ = _run_short(["skynetd", "status"])
+        status = json.loads(raw)
+        if (
+            rc
+            or not isinstance(status, dict)
+            or status.get("ok") is not True
+            or status.get("desktop_actionable") is not True
+            or status.get("stopped") is not False
+            or status.get("paused") is not None
+        ):
+            issues.append("daemon is paused or the graphical login is unavailable")
+    except OSError, ValueError, subprocess.SubprocessError:
+        issues.append("daemon control check failed")
+    runtime = os.environ.get("XDG_RUNTIME_DIR")
+    for name in (AGENT_SOCKET_FILE, DAEMON_SOCKET_FILE):
+        try:
+            if not runtime:
+                raise ValueError("missing runtime directory")
+            with socket.socket(socket.AF_UNIX) as client:
+                client.settimeout(1)
+                client.connect(str(Path(runtime) / "skynet" / name))
+        except OSError, ValueError:
+            issues.append(f"{name} is unreachable")
+    try:
+        if not runtime:
+            raise ValueError("missing runtime directory")
+        path = Path(runtime) / "skynet" / "llama.sock"
+        if not path.is_socket() or _check_runtime_socket_file(path, "llama.sock"):
+            raise ValueError("missing or insecure model socket")
+        # A listening llama.cpp process may still be loading weights (HTTP 503).
+        model = VLMClient(path, timeout=2.0, max_response_bytes=4096)
+        asyncio.run(model.health())
+    except ModelError, OSError, ValueError:
+        issues.append("llama.sock did not report a healthy local model")
+    return {"status": "fail" if issues else "pass", "issues": issues}
+
+
 def run_doctor(
     *,
     agent_socket: Path | None = None,
     probe_bin: Path | None = None,
     redact: bool = False,
+    services: bool = False,
 ) -> dict[str, Any]:
     """Run local Wayland, native input/capture, overlay, model, socket, and isolation checks."""
 
@@ -579,6 +660,15 @@ def run_doctor(
         "sockets": _check_socket_permissions(agent_socket),
         "isolation": _check_isolation(),
     }
+
+    if services:
+        try:
+            checks["services"] = _check_services()
+        except OSError:
+            checks["services"] = {"status": "fail", "detail": "cannot inspect network namespaces"}
+        for check in checks.values():
+            if check.get("status") == "warn":
+                check["status"] = "fail"
 
     counts = {"pass": 0, "warn": 0, "fail": 0}
     for item in checks.values():

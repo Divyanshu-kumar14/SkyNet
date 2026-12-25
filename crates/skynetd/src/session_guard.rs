@@ -34,6 +34,9 @@ pub struct SessionGuard {
     expected_target: Option<String>,
     active_target: Option<String>,
     locked: bool,
+    compositor_locked: bool,
+    compositor_lost: bool,
+    preparing_sleep: bool,
     suspended: bool,
     paused_reason: Option<String>,
 }
@@ -52,15 +55,64 @@ impl SessionGuard {
             expected_target: expected_target.clone(),
             active_target: expected_target,
             locked: false,
+            compositor_locked: false,
+            compositor_lost: false,
+            preparing_sleep: false,
             suspended: false,
             paused_reason: None,
         }
+    }
+
+    /// Changing the agent lease must never reset the desktop pause latch.
+    pub(crate) fn bind_session(&mut self, session: Option<String>, target: Option<String>) {
+        self.expected_session_id.clone_from(&session);
+        self.active_session_id = session;
+        self.expected_target = target;
+    }
+
+    pub(crate) fn expect_vt(&mut self, vt: Option<u32>) {
+        self.expected_vt = vt;
+        self.set_active_vt(vt);
+    }
+
+    fn check_target(&self) -> Result<(), GuardBlock> {
+        if let Some(expected) = &self.expected_target
+            && self.active_target.as_ref() != Some(expected)
+        {
+            return Err(GuardBlock::TargetMismatch {
+                expected: expected.clone(),
+                actual: self.active_target.clone(),
+            });
+        }
+        Ok(())
     }
 
     pub fn set_locked(&mut self, locked: bool) {
         self.locked = locked;
         if locked {
             self.paused_reason = Some("session_locked".to_owned());
+        }
+    }
+
+    // Neither source may acknowledge the other source's lock.
+    pub(crate) fn compositor_lock(&mut self, locked: bool) {
+        self.compositor_locked = locked;
+        if locked {
+            self.paused_reason = Some("compositor_locked".into());
+        }
+    }
+
+    pub(crate) fn compositor_connected(&mut self, connected: bool) {
+        self.compositor_lost = !connected;
+        if !connected {
+            self.paused_reason = Some("compositor_disconnected".into());
+        }
+    }
+
+    pub(crate) fn prepare_sleep(&mut self, starting: bool) {
+        self.preparing_sleep = starting;
+        if starting {
+            self.notify_suspend();
         }
     }
 
@@ -91,8 +143,11 @@ impl SessionGuard {
     /// Explicit user acknowledgement clears sticky pause/suspend only when the
     /// session is unlocked and VT/session identities match again.
     pub fn resume_after_user_ack(&mut self) -> Result<(), GuardBlock> {
-        if self.locked {
+        if self.locked || self.compositor_locked || self.compositor_lost {
             return Err(GuardBlock::Locked);
+        }
+        if self.preparing_sleep {
+            return Err(GuardBlock::Suspended);
         }
         if let Some(expected) = self.expected_vt
             && self.active_vt != Some(expected)
@@ -110,6 +165,11 @@ impl SessionGuard {
                 actual: self.active_session_id.clone(),
             });
         }
+        // Capture is stopped while paused. Resume may restart observation,
+        // but dispatch still requires a fresh matching target.
+        if self.active_target.is_some() {
+            self.check_target()?;
+        }
         self.suspended = false;
         self.paused_reason = None;
         Ok(())
@@ -117,10 +177,18 @@ impl SessionGuard {
 
     /// Check all continuity invariants before allowing a side effect.
     pub fn assert_actionable(&self) -> Result<(), GuardBlock> {
-        if self.locked {
+        self.assert_session()?;
+        self.check_target()
+    }
+
+    pub(crate) fn assert_session(&self) -> Result<(), GuardBlock> {
+        if self.locked || self.compositor_locked || self.compositor_lost {
             return Err(GuardBlock::Locked);
         }
         if self.suspended {
+            return Err(GuardBlock::Suspended);
+        }
+        if self.preparing_sleep {
             return Err(GuardBlock::Suspended);
         }
         if let Some(expected) = self.expected_vt
@@ -141,14 +209,6 @@ impl SessionGuard {
         }
         if let Some(reason) = &self.paused_reason {
             return Err(GuardBlock::Paused(reason.clone()));
-        }
-        if let Some(expected) = &self.expected_target
-            && self.active_target.as_ref() != Some(expected)
-        {
-            return Err(GuardBlock::TargetMismatch {
-                expected: expected.clone(),
-                actual: self.active_target.clone(),
-            });
         }
         Ok(())
     }

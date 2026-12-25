@@ -1,0 +1,34 @@
+{
+  "scenario": "multi-monitor",
+  "monitors": [
+    {
+      "name": "HEADLESS-1",
+      "focused": true,
+      "x": 0,
+      "y": 0,
+      "width": 1920,
+      "height": 1080,
+      "workspace": 1
+    },
+    {
+      "name": "HEADLESS-2",
+      "focused": false,
+      "x": 1920,
+      "y": 0,
+      "width": 1280,
+      "height": 720,
+      "workspace": 2
+    }
+  ],
+  "active_monitor": "HEADLESS-1",
+  "windows": [
+    {"id": "primary", "monitor": "HEADLESS-1", "title": "Fixture Primary"},
+    {"id": "secondary", "monitor": "HEADLESS-2", "title": "Fixture Secondary"}
+  ],
+  "active_window": "primary",
+  "clicked": false,
+  "click_monitor": null,
+  "click_target": null,
+  "click_point": null,
+  "actions": []
+}

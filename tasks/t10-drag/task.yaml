@@ -4,6 +4,9 @@ fixture:
   app: fixture-gui
   scenario: browser
 instruction: "In the fixture browser, drag the slider to about 70% and release."
+initial_state:
+  template: tests/fixtures/mail/initial.json
+  state_file: state.json
 allowed_apps:
   - fixture-gui
 max_steps: 6
@@ -15,4 +18,4 @@ expect:
     slider:
       approx: 70
       tolerance: 3
-required_confirmations: []
+required_confirmations: 0

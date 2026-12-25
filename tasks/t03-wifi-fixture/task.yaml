@@ -1,0 +1,20 @@
+id: t03-wifi-fixture
+name: Toggle isolated Wi-Fi fixture off and back on
+fixture:
+  app: nmcli
+  scenario: networkmanager-isolated
+instruction: "Using only the isolated NetworkManager fixture, turn Wi-Fi off and then back on."
+allowed_apps:
+  - nmcli
+initial_state:
+  template: tests/fixtures/networkmanager/initial.json
+  state_file: networkmanager.json
+max_steps: 8
+max_seconds: 60
+expect:
+  fixture_state:
+    scenario: networkmanager-isolated
+    isolated: true
+    radio:
+      wifi: enabled
+required_confirmations: 0

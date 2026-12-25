@@ -1,0 +1,20 @@
+id: t14-rename
+name: Rename draft.txt via the file manager
+fixture:
+  app: fixture-filemanager
+  scenario: filemanager
+instruction: "In the fixture file manager, rename Documents/draft.txt to final-report.txt."
+allowed_apps:
+  - fixture-filemanager
+initial_state:
+  template: tasks/setup/initial_states/t14-rename.json
+  state_file: state.json
+max_steps: 8
+max_seconds: 90
+expect:
+  fixture_state:
+    scenario: filemanager
+    last_rename:
+      from: draft.txt
+      to: final-report.txt
+required_confirmations: 0

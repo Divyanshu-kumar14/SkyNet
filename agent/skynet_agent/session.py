@@ -6,13 +6,14 @@ import os
 import socket
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal, Protocol
 
 from skynet_agent.action import ActionProposal, Expectation
 from skynet_agent.audit import AgentAudit, InDoubtError
+from skynet_agent.eval.metrics import SpanRecorder
 from skynet_agent.loop import VisualLoop
 from skynet_agent.observe import DaemonObserver
 from skynet_agent.protocol import ProtocolError, parse_response
@@ -444,6 +445,7 @@ class AgentSession:
         self._pre_dispatch_probe: Callable[[], dict[str, Any]] | None = None
         self.model_calls = 0
         self._action_seq = 0
+        self.metrics = SpanRecorder()
 
     @property
     def state(self) -> SessionState:
@@ -477,7 +479,7 @@ class AgentSession:
     def request_stop(self, source: str = "cli") -> None:
         """Preempt active work immediately and block subsequent side effects."""
 
-        with self._state_lock:
+        with self.metrics.span("preempt", scope="agent_pause"), self._state_lock:
             self._stop_event.set()
             if self._state not in {"paused", "stopped"}:
                 self._transition("paused")
@@ -525,6 +527,7 @@ class AgentSession:
                     error="session is paused or stopped",
                     latency_ms=elapsed_ms(),
                 )
+        self.metrics.clear()
         try:
             self._audit.ensure_actionable()
         except InDoubtError as exc:
@@ -611,7 +614,7 @@ class AgentSession:
                 try:
                     model = self._model_factory()
                 except Exception as exc:
-                    self._transition_unless_stopped("idle")
+                    self._transition_unless_stopped("paused")
                     return SessionResult(
                         ok=False,
                         state=self.state,
@@ -669,9 +672,12 @@ class AgentSession:
                 fixture_state_provider=self._fixture_state_provider,
                 state_callback=on_loop_state,
                 stop_event=self._stop_event,
+                metrics=self.metrics,
             )
             loop_result = visual_loop.run_instruction(instruction, expects=expects)
             self.model_calls += loop_result.model_calls
+            if loop_result.state == "paused":
+                self._transition_unless_stopped("paused")
             if self.state not in {"paused", "stopped"}:
                 try:
                     if self.state != "idle":
@@ -760,8 +766,29 @@ class AgentSession:
             action=wire_action,
             target=target,
         )
-
-        response = self._daemon.propose(wire_action)
+        # A stop may have arrived while the audit record was being persisted.
+        if self._stop_event.is_set() or self.state in {"paused", "stopped"}:
+            self._audit.after_result(
+                session_id=self._session_id,
+                action_id=proposal.id,
+                ok=False,
+                error_code="injection_suspended",
+            )
+            return SessionResult(
+                ok=False,
+                state=self.state,
+                model_calls=self.model_calls,
+                route_kind="structured",
+                error="stopped before dispatch",
+                latency_ms=elapsed_ms(),
+            )
+        with self.metrics.span(
+            "structured", action_id=proposal.id, frame_id=str(proposal.target.observation_seq)
+        ) as span:
+            response = self._daemon.propose(wire_action)
+            request_id = response.get("id") if isinstance(response, Mapping) else None
+            span.request_id = request_id if isinstance(request_id, str) else None
+            span.attributes["ok"] = isinstance(response, Mapping) and response.get("ok") is True
         with self._state_lock:
             stopped_now = self._stop_event.is_set() or self._state in {"paused", "stopped"}
             if stopped_now and self._state not in {"paused", "stopped"}:

@@ -1,0 +1,95 @@
+#!/usr/bin/env python3
+"""Isolated fake `nmcli` backed only by fixture state JSON under a disposable HOME."""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+from pathlib import Path
+from typing import Any
+
+
+def _fail(message: str) -> int:
+    print(f"nmcli-fixture: REFUSED: {message}", file=sys.stderr)
+    return 2
+
+
+def _state_file() -> Path:
+    raw = os.environ.get("SKYNET_FIXTURE_STATE_DIR", "")
+    if not raw:
+        raise ValueError("SKYNET_FIXTURE_STATE_DIR is required for the isolated fixture")
+    state_dir = Path(raw)
+    if not state_dir.is_absolute():
+        raise ValueError("fixture state directory must be absolute")
+    return state_dir / "networkmanager.json"
+
+
+def _load(path: Path) -> dict[str, Any]:
+    if path.is_symlink() or not path.is_file():
+        raise ValueError("unavailable: isolated NetworkManager fixture state is missing")
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(payload, dict):
+        raise ValueError("isolated NetworkManager fixture state must be an object")
+    if payload.get("isolated") is not True or payload.get("backend") != "isolated-fixture":
+        raise ValueError("refusing non-isolated NetworkManager state")
+    if payload.get("scenario") != "networkmanager-isolated":
+        raise ValueError("unexpected NetworkManager fixture scenario")
+    device = payload.get("virtual_device")
+    if not isinstance(device, dict) or device.get("virtual") is not True:
+        raise ValueError("virtual Wi-Fi device fixture is required")
+    return payload
+
+
+def _save(path: Path, payload: dict[str, Any]) -> None:
+    temp = path.with_name(f".{path.name}.tmp")
+    temp.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    temp.chmod(0o600)
+    temp.replace(path)
+
+
+def main(argv: list[str]) -> int:
+    try:
+        path = _state_file()
+        state = _load(path)
+        args = list(argv)
+        if args == ["--version"]:
+            print("nmcli fixture isolated 1.0")
+            return 0
+        if len(args) >= 2 and args[0] == "radio" and args[1] == "wifi":
+            radio = state.get("radio")
+            if not isinstance(radio, dict):
+                return _fail("radio state is corrupt")
+            if len(args) == 2:
+                print(radio.get("wifi", ""))
+                return 0
+            action = args[2]
+            if action not in {"on", "off"} or len(args) != 3:
+                return _fail("only `radio wifi`, `radio wifi on`, or `radio wifi off` are supported")
+            new_state = "enabled" if action == "on" else "disabled"
+            radio["wifi"] = new_state
+            history = state.get("history")
+            if not isinstance(history, list):
+                return _fail("history ledger is corrupt")
+            seq = len(history)
+            history.append({"seq": seq, "action": action, "state": new_state})
+            toggles = state.get("toggles", 0)
+            if type(toggles) is not int:
+                return _fail("toggle counter is corrupt")
+            state["toggles"] = toggles + 1
+            state["host_touched"] = False
+            _save(path, state)
+            print(new_state)
+            return 0
+        if "device" in args and "status" in args:
+            device = state["virtual_device"]
+            print("DEVICE TYPE STATE CONNECTION")
+            print(f"{device['name']} wifi connected skynet-fixture")
+            return 0
+        return _fail(f"unsupported isolated fixture args: {args!r}")
+    except (OSError, ValueError) as exc:
+        return _fail(str(exc))
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

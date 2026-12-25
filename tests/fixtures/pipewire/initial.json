@@ -1,0 +1,22 @@
+{
+  "scenario": "pipewire-isolated",
+  "isolated": true,
+  "backend": "isolated-fixture",
+  "virtual_sink": {
+    "name": "skynet_fixture_sink",
+    "kind": "audio-sink",
+    "virtual": true
+  },
+  "default_sink": "skynet_fixture_sink",
+  "volume": 0.5,
+  "muted": false,
+  "actions": 0,
+  "events": [
+    {
+      "seq": 0,
+      "action": "init",
+      "volume": 0.5
+    }
+  ],
+  "host_touched": false
+}

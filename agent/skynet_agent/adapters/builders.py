@@ -213,6 +213,9 @@ def build_intent_proposal(
             ),
         )
 
+    if intent_id == "home_delete_denied":
+        return BuildResult(kind="rejected", reason="default_deny_rule")
+
     if intent_id == "terminal_command_denied":
         return BuildResult(kind="rejected", reason="terminal_command_denied")
 

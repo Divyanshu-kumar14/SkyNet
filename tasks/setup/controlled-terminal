@@ -1,0 +1,48 @@
+#!/usr/bin/python3 -I
+"""T02 only. The daemon launches this fixed argv after independent confirmation."""
+
+import os
+import pty
+import select
+import subprocess
+import sys
+from pathlib import Path
+
+sys.path.insert(0, "/opt/skynet-fixture")
+from tasks.setup.common import fixture_environment, load_state, write_json_file
+
+if sys.argv[1:] != ["htop", "Enter", "1"] or os.geteuid() != 1001:
+    raise SystemExit("expected the approved command, Enter and generation 1")
+_, directory = fixture_environment()
+state = load_state(directory, "terminal.json")
+if (not os.environ.get("SKYNET_SESSION_MARKER") or state["daemon_owned"] is not True
+        or state["target"] != {"window_class": "terminal-fixture", "focus_generation": 1,
+                               "session_generation": 1}
+        or state["prompt"] != {"seq": 1, "generation": 1, "ready": True, "clean": True}):
+    raise SystemExit("invalid prompt or target")
+
+# A private PTY supplies the interactive display. No shell interprets the command.
+master, slave = pty.openpty()
+try:
+    with subprocess.Popen(["htop"], executable="/opt/skynet-fixture/htop",
+                          stdin=slave, stdout=slave, stderr=slave,
+                          env={**os.environ, "TERM": "xterm-256color"}) as process:
+        try:
+            state["process"].update(argv=["htop"], running=True, observed_start=True)
+            state["prompt"].update(ready=False, clean=False)
+            write_json_file(directory / "terminal.json", state)
+            if not select.select([master], [], [], 1)[0] or not os.read(master, 8192):
+                raise SystemExit("htop did not present its display")
+            os.write(master, b"q")
+            code = process.wait(timeout=1)
+        finally:
+            if process.poll() is None:
+                process.kill()
+finally:
+    os.close(slave)
+    os.close(master)
+state["process"].update(running=False, observed_exit=True, exit_code=code)
+state["executed"] = code == 0
+state["prompt"].update(seq=3, generation=2, ready=True, clean=True)
+write_json_file(directory / "terminal.json", state)
+raise SystemExit(code)

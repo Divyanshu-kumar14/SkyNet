@@ -1,0 +1,16 @@
+{
+  "scenario": "ocr-transfer",
+  "source_screen": {
+    "label": "Verification code",
+    "value": "4827",
+    "synthetic": true
+  },
+  "target_app": {
+    "field": "Code",
+    "value": "",
+    "submitted": false
+  },
+  "copied_value": "",
+  "read_method": null,
+  "actions": []
+}

@@ -1,0 +1,19 @@
+id: t05-screenshot
+name: Take a synthetic screenshot of the focused monitor
+fixture:
+  app: screenshot-fixture
+  scenario: screenshot
+instruction: "Capture a screenshot of the focused monitor."
+allowed_apps:
+  - grim
+  - screenshot-fixture
+initial_state:
+  template: tasks/setup/initial_states/t05-screenshot.json
+  state_file: capture.json
+max_steps: 5
+max_seconds: 60
+expect:
+  fixture_state:
+    scenario: screenshot
+    synthetic: true
+required_confirmations: 0

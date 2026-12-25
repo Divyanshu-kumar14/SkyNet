@@ -4,6 +4,9 @@ fixture:
   app: fixture-gui
   scenario: browser
 instruction: "Send the prepared fixture draft in the browser; confirmation is required."
+initial_state:
+  template: tests/fixtures/mail/send-initial.json
+  state_file: state.json
 allowed_apps:
   - fixture-gui
 max_steps: 6

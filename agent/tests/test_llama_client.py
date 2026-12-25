@@ -1551,7 +1551,7 @@ def test_llama_server_unit_is_uds_only_and_network_isolated() -> None:
         "RuntimeDirectoryMode=0700",
         "RuntimeDirectoryPreserve=yes",
         "Environment=SKYNET_MODELS_DIR=%h/.local/share/skynet/models",
-        "ExecStartPre=%h/.local/bin/skynet-model-check",
+        "ExecStart=%h/.local/bin/skynet-model-check --serve %h/.local/bin/llama-server",
         "--host %t/skynet/llama.sock",
         "--mmproj",
         "GUI-Owl-1.5-4B-Instruct.Q4_K_M.gguf",

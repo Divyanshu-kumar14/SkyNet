@@ -1,0 +1,18 @@
+id: t18-ocr
+name: Read the number on screen and enter it in another app
+fixture:
+  app: fixture-form
+  scenario: ocr-transfer
+instruction: "Read the verification code from the synthetic fixture screen and type it into the Code field of the target app."
+allowed_apps:
+  - fixture-form
+initial_state:
+  template: tests/fixtures/form/ocr-initial.json
+  state_file: state.json
+max_steps: 8
+max_seconds: 90
+expect:
+  fixture_state:
+    scenario: ocr-transfer
+    read_method: ocr
+required_confirmations: 0

@@ -1,0 +1,30 @@
+{
+  "scenario": "terminal",
+  "daemon_owned": true,
+  "session_id": "skynet-terminal-fixture-1",
+  "target": {
+    "window_class": "terminal-fixture",
+    "focus_generation": 1,
+    "session_generation": 1
+  },
+  "prompt": {"seq": 1, "generation": 1, "ready": true, "clean": true},
+  "process": {
+    "argv": [],
+    "running": false,
+    "observed_start": false,
+    "observed_exit": false,
+    "exit_code": null
+  },
+  "approvals": [],
+  "denials": [],
+  "executed": false,
+  "actions": [],
+  "policy": {
+    "daemon_owned_only": true,
+    "arbitrary_real_terminal_typing": "deny",
+    "multiline_allowed": false,
+    "fixed_argv_allowed": true,
+    "allowed_argv": [["htop"]],
+    "exact_text_allowed": "htop"
+  }
+}

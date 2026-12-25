@@ -1,0 +1,11 @@
+{
+  "scenario": "screenshot",
+  "synthetic": true,
+  "source": "isolated-fixture",
+  "focused_monitor": "HEADLESS-1",
+  "monitors": [
+    {"name": "HEADLESS-1", "width": 1920, "height": 1080, "focused": true},
+    {"name": "HEADLESS-2", "width": 1280, "height": 720, "focused": false}
+  ],
+  "screenshots": []
+}

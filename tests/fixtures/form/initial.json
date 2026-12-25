@@ -1,0 +1,15 @@
+{
+  "scenario": "form",
+  "form_title": "Fixture Profile Form",
+  "field_order": ["Name", "Email", "Role", "Team", "Notes"],
+  "fields": {
+    "Name": "",
+    "Email": "",
+    "Role": "",
+    "Team": "",
+    "Notes": ""
+  },
+  "submitted": false,
+  "validation_errors": [],
+  "actions": []
+}

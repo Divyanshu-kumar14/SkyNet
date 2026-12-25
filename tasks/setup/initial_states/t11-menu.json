@@ -1,0 +1,11 @@
+{
+  "scenario": "menus",
+  "window_present": true,
+  "menu": {
+    "items": ["File", "Edit", "View", "Export"],
+    "selected": "File"
+  },
+  "menu_choice": "",
+  "open": false,
+  "actions": []
+}

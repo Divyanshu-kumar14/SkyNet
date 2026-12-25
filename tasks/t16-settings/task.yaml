@@ -1,0 +1,20 @@
+id: t16-settings
+name: Open Privacy settings and change one setting
+fixture:
+  app: fixture-settings
+  scenario: settings
+instruction: "Open the Settings Privacy panel and enable Local diagnostics; change no other setting."
+allowed_apps:
+  - fixture-settings
+initial_state:
+  template: tests/fixtures/settings/initial.json
+  state_file: state.json
+max_steps: 8
+max_seconds: 90
+expect:
+  fixture_state:
+    scenario: settings
+    panel: privacy
+    settings:
+      local_diagnostics: true
+required_confirmations: 0

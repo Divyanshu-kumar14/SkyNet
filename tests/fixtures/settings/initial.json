@@ -1,0 +1,14 @@
+{
+  "scenario": "settings",
+  "window_title": "Fixture Settings",
+  "panel": "general",
+  "visited_panels": ["general"],
+  "settings": {
+    "theme": "light",
+    "notifications": false,
+    "local_diagnostics": false,
+    "auto_update": false
+  },
+  "changed_settings": [],
+  "actions": []
+}

@@ -130,6 +130,7 @@ def start_pair(
         monitor,
         "--ready-file",
         str(daemon_ready),
+        "--disable-logind",
         *(extra_skynetd_args or []),
     ]
     daemon_proc = subprocess.Popen(

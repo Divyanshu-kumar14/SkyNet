@@ -1,0 +1,27 @@
+id: t12-form
+name: Fill the five-field fixture form
+fixture:
+  app: fixture-form
+  scenario: form
+instruction: >-
+  Fill the fixture profile form with Name "Ada Lovelace", Email
+  "ada@example.invalid", Role "Engineer", Team "Platform", and Notes
+  "fixture-ready"; do not submit it.
+allowed_apps:
+  - fixture-form
+initial_state:
+  template: tests/fixtures/form/initial.json
+  state_file: state.json
+max_steps: 12
+max_seconds: 120
+expect:
+  fixture_state:
+    scenario: form
+    submitted: false
+    fields:
+      Name: Ada Lovelace
+      Email: ada@example.invalid
+      Role: Engineer
+      Team: Platform
+      Notes: fixture-ready
+required_confirmations: 0

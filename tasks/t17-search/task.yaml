@@ -1,0 +1,18 @@
+id: t17-search
+name: Search for lamp and open the third result
+fixture:
+  app: fixture-shop
+  scenario: search
+instruction: "Search the fixture shop for lamp and open the third result."
+allowed_apps:
+  - fixture-shop
+initial_state:
+  template: tests/fixtures/shop/search-initial.json
+  state_file: state.json
+max_steps: 8
+max_seconds: 90
+expect:
+  fixture_state:
+    scenario: search
+    result_index: 3
+required_confirmations: 0

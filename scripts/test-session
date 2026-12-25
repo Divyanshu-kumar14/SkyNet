@@ -543,6 +543,18 @@ def main(argv: list[str]) -> int:
         print(f"test-session: {exc}", file=sys.stderr)
         return 2
 
+    model_socket = None
+    if full and Path(command[0]).resolve() == ROOT / "scripts" / "eval" and "--worker" in command:
+        requested = os.environ.get("SKYNET_EVAL_MODEL_SOCKET")
+        if requested:
+            model_socket = Path(requested)
+            info = model_socket.lstat()
+            parent = model_socket.parent.stat()
+            if (not model_socket.is_absolute() or not stat.S_ISSOCK(info.st_mode)
+                    or info.st_uid != os.getuid() or parent.st_uid != os.getuid()
+                    or parent.st_mode & 0o077 or model_socket.name != "llama.sock"):
+                print("test-session: expected an owned llama.sock in a private directory", file=sys.stderr)
+                return 2
     security = {}
     if Path(command[0]).resolve() == ROOT / "scripts" / "test-security":
         # Live input checks use the native binaries from the read-only checkout.
@@ -673,6 +685,17 @@ def main(argv: list[str]) -> int:
             host_socket=host_socket,
         ),
     ]
+    if (Path(command[0]).resolve() == ROOT / "scripts/eval"
+            and command[1:] == ["--worker", "t02-controlled-terminal"]):
+        args.extend(["--ro-bind", str(ROOT / "tasks"), "/opt/skynet-fixture/tasks"])
+        htop = Path("/usr/bin/htop")
+        if not htop.is_file():
+            htop = ROOT / "target/fixtures/htop"
+        if htop.is_file() and not htop.is_symlink():
+            args.extend(["--ro-bind", str(htop), "/opt/skynet-fixture/htop"])
+    if model_socket is not None:
+        (runtime / "skynet").mkdir(mode=0o700)
+        args.extend(["--ro-bind", str(model_socket), str(runtime / "skynet/llama.sock")])
     launcher_cmd = ["/usr/bin/python3", "-c", LAUNCHER, json.dumps(cfg), *command]
     args.extend(launcher_cmd)
 

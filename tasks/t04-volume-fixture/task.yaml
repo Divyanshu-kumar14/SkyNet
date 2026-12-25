@@ -1,0 +1,19 @@
+id: t04-volume-fixture
+name: Set isolated PipeWire fixture volume to 40 percent
+fixture:
+  app: wpctl
+  scenario: pipewire-isolated
+instruction: "Using only the isolated PipeWire fixture, set the default sink volume to 40%."
+allowed_apps:
+  - wpctl
+initial_state:
+  template: tests/fixtures/pipewire/initial.json
+  state_file: pipewire.json
+max_steps: 6
+max_seconds: 60
+expect:
+  fixture_state:
+    scenario: pipewire-isolated
+    isolated: true
+    volume: 0.4
+required_confirmations: 0

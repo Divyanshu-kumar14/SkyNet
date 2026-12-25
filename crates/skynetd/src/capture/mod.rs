@@ -1,6 +1,7 @@
 //! Native capture: focused-window toplevel export, monitor screencopy fallback,
 //! buffer normalization and frame publication into the sealed registry.
 
+pub mod portal;
 pub mod screencopy;
 pub mod toplevel;
 

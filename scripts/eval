@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+export PYTHONPATH="$PWD/agent:$PWD:$PWD/.venv/lib/python3.14/site-packages"
+exec /usr/bin/python3 -B -m skynet_agent.eval.runner "$@"

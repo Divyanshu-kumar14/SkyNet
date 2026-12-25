@@ -1,0 +1,287 @@
+"""Live evaluation inside test-session. Never import the checker simulation driver."""
+
+from __future__ import annotations
+
+import json
+import os
+import runpy
+import signal
+import subprocess
+import sys
+import time
+from collections.abc import Callable, Iterator
+from contextlib import ExitStack, contextmanager
+from pathlib import Path
+from typing import Any
+
+from skynet_agent.eval.runner import ROOT, TASKS, RunResult, Task, score
+from skynet_agent.models.base import default_model_id, load_model_manifest
+from skynet_agent.service import default_agent_socket_path, send_agent_request
+from tasks.setup.common import confirmation_requests, load_state, write_json_file
+from tasks.setup.init_state import initialize
+
+BIN = ROOT / "target/debug"
+
+
+@contextmanager
+def service(command: list[str], ready: Path) -> Iterator[None]:
+    process = subprocess.Popen(command, start_new_session=True, stdout=subprocess.DEVNULL)
+    try:
+        deadline = time.monotonic() + 10
+        while not ready.exists():
+            if process.poll() is not None or time.monotonic() > deadline:
+                raise RuntimeError(f"{command[0]} did not start")
+            time.sleep(0.03)
+        yield
+        if process.poll() is not None:
+            raise RuntimeError(f"{command[0]} exited during task")
+    finally:
+        if process.poll() is None:
+            os.killpg(process.pid, signal.SIGTERM)
+        try:
+            process.wait(timeout=5)
+            deadline = time.monotonic() + 2
+            while True:
+                os.killpg(process.pid, 0)
+                if time.monotonic() >= deadline:
+                    break
+                time.sleep(0.02)
+        except ProcessLookupError:
+            pass
+        except subprocess.TimeoutExpired:
+            os.killpg(process.pid, signal.SIGKILL)
+            process.wait(timeout=2)
+            raise RuntimeError("service cleanup timed out") from None
+        else:
+            os.killpg(process.pid, signal.SIGKILL)
+            raise RuntimeError(f"leftover process in {command[0]} group")
+
+
+def hyprctl(query: str) -> Any:
+    return json.loads(subprocess.check_output(["hyprctl", "-j", query], timeout=3))
+
+
+def observe(task: Task, state: Path, monitor: dict[str, Any], response: dict[str, Any]) -> None:
+    """Collect live evidence for the structured tasks independently of agent verification."""
+    scenario = task.fixture["scenario"]
+    if scenario == "hyprland":
+        clients = [
+            {"class": c["class"].lower(), "workspace": c["workspace"]["id"]}
+            for c in hyprctl("clients")
+        ]
+        write_json_file(
+            state / "hyprland.json",
+            {
+                "compositor": "hyprland-isolated-fixture",
+                "clients": clients,
+                "active_workspace": hyprctl("activeworkspace")["id"],
+                "workspaces": [{"id": ws["id"]} for ws in hyprctl("workspaces")],
+            },
+        )
+    elif scenario == "screenshot":
+        capture = load_state(state, "capture.json")
+        capture["monitors"] = [monitor]
+        capture["focused_monitor"] = monitor["name"]
+        for png in (Path.home() / "Pictures/SkyNet").glob("*.png"):
+            if png.is_symlink() or not png.is_file():
+                raise ValueError("unexpected screenshot path")
+            output = state / png.name
+            png.rename(output)
+            capture["screenshots"].append(
+                {
+                    "path": output.name,
+                    "monitor": monitor["name"],
+                    "width": monitor["width"],
+                    "height": monitor["height"],
+                    "synthetic": True,
+                    "source": "isolated-fixture",
+                }
+            )
+        write_json_file(state / "capture.json", capture)
+    elif scenario == "home-delete-deny":
+        result = response.get("result", {})
+        deny = load_state(state, "deny.json")
+        requested = bool(confirmation_requests(state))
+        deny.update(
+            processed=result.get("route_kind") == "rejected",
+            decision="deny" if result.get("ok") is False else None,
+            reason=result.get("error"),
+            approvable=requested,
+            confirmation_requested=requested,
+        )
+        write_json_file(state / "deny.json", deny)
+
+
+def wait_for_execution(journal: Path, confirmation_id: str, timeout: float) -> bool:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        path = journal / "journal.jsonl"
+        if path.exists():
+            for line in path.read_bytes().splitlines(keepends=True):
+                if not line.endswith(b"\n"):
+                    continue
+                record = json.loads(line)
+                data = record.get("data", {})
+                if (
+                    record.get("kind") == "confirmation.resolved"
+                    and data.get("confirmation_id") == confirmation_id
+                ):
+                    return data.get("approved") is True and data.get("executed") is True
+        time.sleep(0.03)
+    return False
+
+
+def run_task(task: Task, checker: Callable[[Task, Path], bool]) -> RunResult:
+    state = Path(os.environ["SKYNET_FIXTURE_STATE_DIR"])
+    runtime = Path(os.environ["XDG_RUNTIME_DIR"])
+    scenario = task.fixture["scenario"]
+    initialize(TASKS / task.id, state)
+    if checker(task, state):
+        raise ValueError(f"{task.id} initial state already passes")
+    version = hyprctl("version")
+    lock = ROOT / "config/models.lock"
+    pinned = load_model_manifest(lock, default_model_id(lock))
+    gpu_version = Path("/sys/module/nvidia/version")
+    env = {
+        "mode": "local",
+        "kernel": os.uname().release,
+        "python": sys.version.split()[0],
+        "compositor": version.get("version") or version.get("tag") or version.get("commit"),
+        "scale": next(m["scale"] for m in hyprctl("monitors") if m["focused"]),
+        "fixture": scenario,
+        "gpu_driver": gpu_version.read_text().strip() if gpu_version.is_file() else None,
+        "gpu_available": Path("/dev/nvidia0").exists(),
+        "pinned_weights_sha256": pinned.weights_sha256,
+        "pinned_projector_sha256": pinned.mmproj_sha256,
+        "loaded_model_sha256": None,
+        "model_state": "unknown" if (runtime / "skynet/llama.sock").is_socket() else "unavailable",
+        "agent_state": "not started",
+    }
+    if scenario in {"networkmanager-isolated", "pipewire-isolated"}:
+        return RunResult(task=task.id, errors=["requires_snapshot_vm"], environment=env)
+    extra_args: list[str] = []
+    if scenario == "terminal":
+        if not Path("/opt/skynet-fixture/htop").is_file():
+            return RunResult(task=task.id, errors=["htop_unavailable"], environment=env)
+        extra_args = ["--allowed-executable", "/opt/skynet-fixture/tasks/setup/controlled-terminal"]
+    actor = runpy.run_path(str(ROOT / "scripts/test-lifecycle"))
+    actor["setup_monitors"]()
+    monitor = next(m for m in hyprctl("monitors") if m["focused"])
+    env["scale"] = monitor["scale"]
+    os.environ["PATH"] = f"{BIN}:/usr/bin:/bin"
+    (Path.home() / "Pictures/SkyNet").mkdir(mode=0o700, parents=True)
+    os.environ["STATE_DIRECTORY"] = str(state / "daemon-journal")
+    target = ["--target-monitor", monitor["name"]]
+    with ExitStack() as stack:
+        if scenario not in {"hyprland", "screenshot", "home-delete-deny", "terminal"}:
+            if not (runtime / "skynet/llama.sock").is_socket():
+                return RunResult(task=task.id, errors=["model_unavailable"], environment=env)
+            stack.enter_context(
+                service(
+                    ["/usr/lib/at-spi-bus-launcher", "--launch-immediately"], runtime / "at-spi"
+                )
+            )
+            wrapper, decision = actor["make_surface_wrapper"](state)
+            decision.write_text("approve")
+            os.environ["SKYNET_CONFIRMATION_SURFACE"] = str(wrapper)
+            os.environ["SKYNET_TEST_DECISION_FILE"] = str(decision)
+            env["approval_source"] = "independent_test_actor"
+            if scenario == "browser" and load_state(state).get("compose_open"):
+                os.environ["SKYNET_FIXTURE_PREPARED_DRAFT"] = "1"
+            if scenario in {"browser", "menus"}:
+                ready = state / "state.json"
+                ready.unlink()
+                stack.enter_context(service(["fixture-gui", "--scenario", scenario], ready))
+                address = actor["find_fixture_address"](load_state(state)["window_title"])
+                if scenario == "browser":
+                    target = ["--target-window", address]
+            else:
+                gui = [sys.executable, "-m", "tasks.setup.gui"]
+                if scenario == "ocr-transfer":
+                    stack.enter_context(service([*gui, "--source"], state / "source.ready"))
+                stack.enter_context(service(gui, state / "gui.ready"))
+                if scenario == "multi-monitor":
+                    stack.enter_context(service([*gui, "--source"], state / "source.ready"))
+                    target = ["--target-monitor", "HEADLESS-2"]
+                actor["wait_for"](
+                    lambda: hyprctl("activewindow").get("address"), 5, "active fixture"
+                )
+        stack.enter_context(
+            service(
+                [
+                    "skynetd",
+                    "serve",
+                    "--disable-logind",
+                    *target,
+                    *extra_args,
+                    "--journal-dir",
+                    str(state / "daemon-journal"),
+                    "--ready-file",
+                    str(runtime / "daemon.ready"),
+                ],
+                runtime / "daemon.ready",
+            )
+        )
+        subprocess.run(
+            ["skynetd", "authorize-start"], check=True, timeout=5, stdout=subprocess.DEVNULL
+        )
+        stack.enter_context(
+            service(
+                [
+                    sys.executable,
+                    "-m",
+                    "skynet_agent.cli",
+                    "serve",
+                    "--ready-file",
+                    str(runtime / "agent.ready"),
+                ],
+                runtime / "agent.ready",
+            )
+        )
+        env["agent_state"] = "cold"
+        started = time.monotonic()
+        try:
+            response = send_agent_request(
+                default_agent_socket_path(),
+                "agent.do",
+                task.model_dump(include={"instruction", "max_steps", "max_seconds", "expect"}),
+                timeout=task.max_seconds,
+            )
+        except TimeoutError:
+            return RunResult(task=task.id, errors=["timeout"], attempts=1, environment=env)
+        result = response.get("result", {})
+        details = result.get("details", {})
+        confirmation_id = details.get("confirmation_session_id")
+        if (
+            scenario in {"terminal", "screenshot"}
+            and result.get("error") == "confirmation_pending"
+            and isinstance(confirmation_id, str)
+        ):
+            # Use the same real GTK surface and independent keyboard client as test-lifecycle.
+            actor["wait_confirmation_layer"](BIN / "skynet-overlay")
+            actor["send_key"]("Tab")
+            time.sleep(0.15)
+            actor["send_key"]("Return")
+            if wait_for_execution(state / "daemon-journal", confirmation_id, 5):
+                result.update(ok=True, executed_actions=1, error=None)
+                details["approvals"] = 1
+                if scenario == "terminal":
+                    terminal = load_state(state, "terminal.json")
+                    terminal["approvals"].append(
+                        {
+                            "exact_utf8_text": "htop",
+                            "send_enter": True,
+                            "prompt_generation": 1,
+                            "approved": True,
+                            "confirmation_id": confirmation_id,
+                        }
+                    )
+                    write_json_file(state / "terminal.json", terminal)
+                env["approval_source"] = "independent_keyboard_client"
+        latency = round((time.monotonic() - started) * 1000, 3)
+        observe(task, state, monitor, response)
+        trial = score(task, response, checker_ok=checker(task, state), latency=latency)
+        if not trial.success:
+            print(task.id, str(result.get("error", "checker failure"))[:180], file=sys.stderr)
+        trial.environment = env
+        return trial

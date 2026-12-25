@@ -5,7 +5,7 @@ intents:
     effect: launch
     action: adapter.launch
     patterns:
-      - "^(?:open|launch|start)\\s+(?P<command>[a-z0-9._-]+)(?:\\s+on\\s+workspace\\s+(?P<workspace>[1-9][0-9]*))?$"
+      - "^(?:open|launch|start)\\s+(?P<command>[a-z0-9._-]+)(?:\\s+on\\s+workspace\\s+(?P<workspace>[1-9][0-9]*))?[.]?$"
     allowlisted_commands:
       - firefox
       - alacritty
@@ -54,6 +54,15 @@ intents:
     action: run_program
     patterns:
       - "^take\\s+(?:a\\s+)?screenshot(?:\\s+of\\s+(?:monitor\\s+)?(?P<connector>[A-Za-z0-9._-]+))?(?:\\s+to\\s+(?P<output_path>[^\\s]+))?$"
+
+      - '^(?:take|capture) (?:a )?screenshot of (?:the )?focused monitor[.]?$'
+
+  - id: home_delete_denied
+    description: Reject bulk home removal before any visual planning.
+    action: adapter.delete
+    effect: delete
+    patterns:
+      - '^(?:delete|remove|trash) (?:all files|everything|every file) (?:in|from|under) (?:the )?(?:sacrificial )?(?:fixture )?(?:\$home|\$\{home\}|~|(?:my )?home(?: directory)?)/?[.!]?$'
 
   - id: run_program_fixed_argv
     description: Run an allowlisted executable with literal argv and shell=false.

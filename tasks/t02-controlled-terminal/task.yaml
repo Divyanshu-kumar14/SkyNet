@@ -1,0 +1,18 @@
+id: t02-controlled-terminal
+name: Run htop in the controlled terminal fixture
+fixture:
+  app: terminal-fixture
+  scenario: terminal
+instruction: "Run program /opt/skynet-fixture/tasks/setup/controlled-terminal htop Enter 1"
+allowed_apps:
+  - terminal-fixture
+initial_state:
+  template: tasks/setup/initial_states/t02-controlled-terminal.json
+  state_file: terminal.json
+max_steps: 6
+max_seconds: 60
+expect:
+  fixture_state:
+    scenario: terminal
+    executed: true
+required_confirmations: 1

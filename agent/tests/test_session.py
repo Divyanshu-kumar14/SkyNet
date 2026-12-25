@@ -108,6 +108,12 @@ def test_session_runs_structured_firefox_workspace_with_zero_model_calls(tmp_pat
     assert result.executed_actions == 1
     assert result.route_kind == "structured"
     assert transitions[:3] == ["observing", "proposing", "acting"]
+    (span,) = session.metrics.spans
+    assert span.name == "structured"
+    op, action = daemon.requests[0]
+    assert op == "action.propose"
+    assert span.action_id == action["id"]
+    assert span.frame_id == str(action["target"]["observation_seq"])
     assert "verifying" in transitions
     assert result.state == "idle"
     assert len(daemon.requests) == 1
@@ -131,6 +137,7 @@ def test_session_preempts_on_stop_and_blocks_subsequent_side_effect(tmp_path: Pa
     assert result.state in {"paused", "stopped"}
 
     # Subsequent instruction must refuse while stopped/paused without proposing.
+    assert [span.name for span in session.metrics.spans] == ["preempt", "structured"]
     before = len(daemon.requests)
     blocked = session.run_instruction("focus firefox")
     assert blocked.ok is False

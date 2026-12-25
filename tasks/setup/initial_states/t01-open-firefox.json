@@ -1,0 +1,19 @@
+{
+  "compositor": "hyprland-isolated-fixture",
+  "active_workspace": 1,
+  "workspaces": [
+    {"id": 1, "name": "1"},
+    {"id": 2, "name": "2"},
+    {"id": 3, "name": "3"}
+  ],
+  "monitors": [
+    {
+      "name": "HEADLESS-1",
+      "width": 1920,
+      "height": 1080,
+      "focused": true,
+      "workspace": 1
+    }
+  ],
+  "clients": []
+}

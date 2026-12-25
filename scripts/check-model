@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import shutil
 import sys
 import tempfile
@@ -22,12 +23,14 @@ from skynet_agent.models.base import (  # noqa: E402
     ModelRuntimeError,
     default_model_id,
     default_models_dir,
+    default_socket_path,
     load_lock_document,
     load_model_manifest,
     verify_model_files,
 )
 from skynet_agent.models.runtime import (  # noqa: E402
     build_server_command,
+    network_namespace_isolated,
     parse_nvidia_smi_output,
     probe_gpu,
     verify_runtime_version,
@@ -355,16 +358,38 @@ def main() -> int:
     parser.add_argument("--model", default=None)
     parser.add_argument("--models-dir", default=None)
     parser.add_argument("--llama-server", default=None)
-    parser.add_argument("--self-test", action="store_true")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--self-test", action="store_true")
+    mode.add_argument(
+        "--serve", nargs=argparse.REMAINDER, help="validate and exec the pinned UDS server"
+    )
     args = parser.parse_args()
     try:
         if args.self_test:
             report = run_self_test()
             print(json.dumps(report, indent=2, sort_keys=True))
             return 0 if report["failed"] == 0 else 1
+        if args.serve is not None:
+            if not network_namespace_isolated():
+                parser.error("llama-server.service requires a loopback-only network namespace")
+            args.llama_server = str(Path.home() / ".local/bin/llama-server")
         report = run_checks(args)
-        print(json.dumps(report, indent=2, sort_keys=True))
-        return 0 if report["failed"] == 0 else 1
+        if args.serve is None or report["failed"]:
+            print(json.dumps(report, indent=2, sort_keys=True))
+            return 0 if report["failed"] == 0 else 1
+
+        manifest = load_model_manifest(Path(report["manifest"]), report["model"])
+        models = Path(report["models_dir"])
+        command = build_server_command(
+            manifest=manifest,
+            weights=models / manifest.weights_file,
+            mmproj=models / manifest.mmproj_file,
+            llama_server=Path(args.llama_server),
+            socket_path=default_socket_path(),
+        )
+        if command != args.serve:
+            parser.error("service invocation does not match the verified model and socket")
+        os.execv(command[0], command)
     except ModelError as exc:
         print(json.dumps({"ok": False, "error": str(exc)}), file=sys.stderr)
         return 1

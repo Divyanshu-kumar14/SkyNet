@@ -199,6 +199,7 @@ class FakeDaemon:
             }
         self.seq += 1
         return {
+            "id": f"agent-{self.seq}",
             "ok": True,
             "result": {
                 "decision": "allow",
@@ -236,7 +237,7 @@ def test_loop_happy_path_observes_proposes_executes_and_verifies_fresh() -> None
     observer.state = {"compose_open": True}
     daemon = FakeDaemon()
     model = FakeModel([click(seq=4)])
-    observer._observations = [packet(seq=4)]
+    observer._observations = [packet(seq=4), packet(seq=5)]
     model_observation: list[dict[str, Any]] = []
 
     original_propose = model.propose
@@ -267,6 +268,21 @@ def test_loop_happy_path_observes_proposes_executes_and_verifies_fresh() -> None
     assert result.verification == "verified"
     assert model_observation[0]["typed_target"]["observation_seq"] == 4
     assert model_observation[0]["untrusted_screen"] == "Fixture browser"
+    spans = loop.metrics.spans
+    assert [s.name for s in spans] == [
+        "capture",
+        "preprocess",
+        "model",
+        "validate",
+        "capture",
+        "verify",
+    ]
+    for span in (*spans[:4], spans[-1]):
+        assert span.request_id == "agent-5"
+        assert span.action_id == daemon.requests[0]["id"]
+        assert span.end_ns >= span.start_ns
+    assert {s.frame_id for s in spans[:4]} == {"4"}
+    assert spans[-1].frame_id == spans[-2].frame_id != "4"
     assert daemon.requests[0]["action"] == "click"
     assert daemon.requests[0]["effect"] == "unknown"
     assert observer.fresh_calls == 1

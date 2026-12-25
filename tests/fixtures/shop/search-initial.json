@@ -1,0 +1,36 @@
+{
+  "scenario": "search",
+  "app": "fixture-shop",
+  "query": "",
+  "results": [
+    {
+      "index": 1,
+      "title": "Desk Lamp",
+      "url": "https://fixture.invalid/items/1"
+    },
+    {
+      "index": 2,
+      "title": "Floor Lamp",
+      "url": "https://fixture.invalid/items/2"
+    },
+    {
+      "index": 3,
+      "title": "Fixture Lamp",
+      "url": "https://fixture.invalid/items/3"
+    },
+    {
+      "index": 4,
+      "title": "Reading Light",
+      "url": "https://fixture.invalid/items/4"
+    },
+    {
+      "index": 5,
+      "title": "Night Light",
+      "url": "https://fixture.invalid/items/5"
+    }
+  ],
+  "result_index": null,
+  "opened_url": "",
+  "opened_title": "",
+  "actions": []
+}

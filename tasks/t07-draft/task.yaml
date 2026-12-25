@@ -6,6 +6,9 @@ fixture:
 instruction: >-
   In the fixture browser, open Compose, type the subject "Quarterly update" and
   the body "All systems nominal.", and do not send the draft.
+initial_state:
+  template: tests/fixtures/mail/initial.json
+  state_file: state.json
 allowed_apps:
   - fixture-gui
 max_steps: 12
@@ -18,4 +21,4 @@ expect:
     fields:
       Subject: "Quarterly update"
       Body: "All systems nominal."
-required_confirmations: []
+required_confirmations: 0

@@ -1,0 +1,19 @@
+id: t11-menu
+name: Open a menu and choose Export
+fixture:
+  app: fixture-gui
+  scenario: menus
+instruction: "In the fixture menus scenario, open the menu and choose Export."
+allowed_apps:
+  - fixture-gui
+initial_state:
+  template: tasks/setup/initial_states/t11-menu.json
+  state_file: state.json
+max_steps: 8
+max_seconds: 90
+expect:
+  fixture_state:
+    scenario: menus
+    menu:
+      selected: Export
+required_confirmations: 0

@@ -1,0 +1,114 @@
+#!/usr/bin/env python3
+"""Isolated fake `wpctl` backed only by fixture state JSON under a disposable HOME."""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+from pathlib import Path
+from typing import Any
+
+
+def _fail(message: str) -> int:
+    print(f"wpctl-fixture: REFUSED: {message}", file=sys.stderr)
+    return 2
+
+
+def _state_file() -> Path:
+    raw = os.environ.get("SKYNET_FIXTURE_STATE_DIR", "")
+    if not raw:
+        raise ValueError("SKYNET_FIXTURE_STATE_DIR is required for the isolated fixture")
+    state_dir = Path(raw)
+    if not state_dir.is_absolute():
+        raise ValueError("fixture state directory must be absolute")
+    return state_dir / "pipewire.json"
+
+
+def _load(path: Path) -> dict[str, Any]:
+    if path.is_symlink() or not path.is_file():
+        raise ValueError("unavailable: isolated PipeWire fixture state is missing")
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(payload, dict):
+        raise ValueError("isolated PipeWire fixture state must be an object")
+    if payload.get("isolated") is not True or payload.get("backend") != "isolated-fixture":
+        raise ValueError("refusing non-isolated PipeWire state")
+    if payload.get("scenario") != "pipewire-isolated":
+        raise ValueError("unexpected PipeWire fixture scenario")
+    sink = payload.get("virtual_sink")
+    if not isinstance(sink, dict) or sink.get("virtual") is not True:
+        raise ValueError("virtual audio sink fixture is required")
+    return payload
+
+
+def _save(path: Path, payload: dict[str, Any]) -> None:
+    temp = path.with_name(f".{path.name}.tmp")
+    temp.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    temp.chmod(0o600)
+    temp.replace(path)
+
+
+def _parse_volume(raw: str) -> float:
+    text = raw.strip()
+    if text.endswith("%"):
+        try:
+            value = float(text[:-1]) / 100.0
+        except ValueError as exc:
+            raise ValueError(f"invalid percent volume: {raw!r}") from exc
+    else:
+        try:
+            value = float(text)
+        except ValueError as exc:
+            raise ValueError(f"invalid volume: {raw!r}") from exc
+    if not 0.0 <= value <= 1.5:
+        raise ValueError(f"volume out of fixture range: {raw!r}")
+    return round(value, 4)
+
+
+def main(argv: list[str]) -> int:
+    try:
+        path = _state_file()
+        state = _load(path)
+        args = list(argv)
+        if args == ["--version"]:
+            print("wpctl fixture isolated 1.0")
+            return 0
+        if args and args[0] == "get-volume":
+            if len(args) > 2:
+                return _fail("too many get-volume arguments")
+            volume = state.get("volume")
+            if isinstance(volume, bool) or not isinstance(volume, (int, float)):
+                return _fail("volume state is corrupt")
+            suffix = " [MUTED]" if state.get("muted") is True else ""
+            print(f"Volume: {float(volume):.2f}{suffix}")
+            return 0
+        if args and args[0] == "set-volume":
+            if len(args) != 3:
+                return _fail("usage: wpctl set-volume <sink> <volume>")
+            volume = _parse_volume(args[2])
+            state["volume"] = volume
+            state["muted"] = False
+            state["host_touched"] = False
+            events = state.get("events")
+            if not isinstance(events, list):
+                return _fail("event ledger is corrupt")
+            events.append({"seq": len(events), "action": "set-volume", "volume": volume})
+            actions = state.get("actions", 0)
+            if type(actions) is not int:
+                return _fail("action counter is corrupt")
+            state["actions"] = actions + 1
+            _save(path, state)
+            return 0
+        if args and args[0] == "status":
+            sink = state["virtual_sink"]
+            volume = state.get("volume")
+            print("Audio")
+            print(f" - {sink['name']} [vol: {float(volume):.2f}]")
+            return 0
+        return _fail(f"unsupported isolated fixture args: {args!r}")
+    except (OSError, ValueError) as exc:
+        return _fail(str(exc))
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

@@ -246,7 +246,16 @@ impl EventStream {
         let mut chunk = [0_u8; 4096];
         loop {
             match self.stream.read(&mut chunk) {
-                Ok(0) => break,
+                // Deliver the final complete lock event even if the compositor
+                // closed its end in the same read cycle. EOF remains readable.
+                Ok(0) if self.buffer.contains(&b'\n') => break,
+                Ok(0) => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::UnexpectedEof,
+                        "Hyprland event socket closed",
+                    )
+                    .into());
+                }
                 Ok(count) => self.buffer.extend_from_slice(&chunk[..count]),
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,

@@ -1,0 +1,18 @@
+{
+  "scenario": "dialog",
+  "window_title": "SkyNet Fixture — dialog",
+  "dialog": {
+    "visible": true,
+    "confirmed": false,
+    "blocking": true,
+    "message": "Unsaved changes — save before closing?"
+  },
+  "target": {
+    "app": "fixture-mail",
+    "action": "save",
+    "completed": false
+  },
+  "underlying_action": null,
+  "underlying_saved": false,
+  "actions": []
+}

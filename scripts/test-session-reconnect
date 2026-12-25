@@ -1,0 +1,161 @@
+#!/usr/bin/python3
+"""Exercise real compositor loss in a child of the isolated Task 16 session."""
+
+import fcntl
+import itertools
+import json
+import os
+import socket
+import subprocess
+import sys
+import time
+from contextlib import ExitStack
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+DAEMON = ROOT / "target/debug/skynetd"
+IDS = itertools.count()
+
+
+def wait_for(probe, label):
+    deadline = time.monotonic() + 15
+    while time.monotonic() < deadline:
+        value = probe()
+        if value:
+            return value
+        time.sleep(0.03)
+    raise RuntimeError(f"timeout waiting for {label}")
+
+
+def child(stack, args, env):
+    proc = subprocess.Popen(args, env=env, stdout=subprocess.DEVNULL)
+
+    def stop():
+        if proc.poll() is None:
+            proc.terminate()
+            proc.wait(timeout=5)
+
+    stack.callback(stop)
+    return proc
+
+
+def compositor(stack, run):
+    run.mkdir(mode=0o700)
+    parent = Path(os.environ["XDG_RUNTIME_DIR"]) / os.environ["WAYLAND_DISPLAY"]
+    env = dict(
+        os.environ,
+        XDG_RUNTIME_DIR=str(run),
+        WAYLAND_DISPLAY=str(parent),
+        XDG_CURRENT_DESKTOP="Hyprland",
+        HYPRLAND_CONFIG=str(Path.home() / ".config/hypr/hyprland.lua"),
+        HYPRLAND_NO_CRASHREPORTER="1",
+        HYPRLAND_NO_SD_NOTIFY="1",
+        HYPRLAND_NO_SD_VARS="1",
+    )
+    env.pop("HYPRLAND_INSTANCE_SIGNATURE")
+    proc = child(stack, ["Hyprland"], env)
+
+    def ready():
+        assert proc.poll() is None, "secondary Hyprland exited"
+        sockets = [p for p in run.glob("wayland-*") if p.is_socket()]
+        events = list(run.glob("hypr/*/.socket2.sock"))
+        if sockets and events:
+            env["WAYLAND_DISPLAY"] = sockets[0].name
+            env["HYPRLAND_INSTANCE_SIGNATURE"] = events[0].parent.name
+            return env
+
+    return proc, wait_for(ready, "secondary Wayland and event sockets")
+
+
+def control(env, *args):
+    raw = subprocess.check_output([DAEMON, *args], env=env, timeout=5)
+    data = json.loads(raw)
+    assert data["ok"]
+    return data
+
+
+def connect(stack, env):
+    from skynet_agent.transport import JsonlConnection
+
+    run = Path(env["XDG_RUNTIME_DIR"])
+    ready = run / "ready"
+    daemon = child(stack, [DAEMON, "serve", "--disable-logind", "--ready-file", ready], env)
+    wait_for(ready.exists, "daemon")
+    sock = stack.enter_context(socket.socket(socket.AF_UNIX))
+    sock.settimeout(4)
+    sock.connect(str(run / "skynet/daemon.sock"))
+    conn = JsonlConnection(sock)
+
+    def request(op, session=None, payload=None, *, error=None):
+        rid = f"probe-{next(IDS)}"
+        conn.send_frame({"id": rid, "op": op, "session_handle": session, "payload": payload or {}})
+        while True:
+            with conn.recv_frame() as frame:
+                reply = frame.value
+                if "event" in reply:
+                    continue
+                assert reply["id"] == rid
+                code = (reply.get("error") or {}).get("code")
+                if error:
+                    assert not reply["ok"] and code == error, (op, code)
+                    return
+                assert reply["ok"], (op, code)
+                if op == "frame.get":
+                    assert len(frame.fds) == 1
+                    seals = fcntl.fcntl(frame.fds[0], fcntl.F_GET_SEALS)
+                    required = (
+                        fcntl.F_SEAL_SHRINK
+                        | fcntl.F_SEAL_GROW
+                        | fcntl.F_SEAL_WRITE
+                        | fcntl.F_SEAL_SEAL
+                    )
+                    assert seals & required == required
+                return reply["result"]
+
+    return daemon, request
+
+
+def capture(request, sid):
+    wait_for(lambda: request("context.get", sid).get("observation"), "fresh observation")
+    frame = request("frame.get", sid)
+    request("frame.release", sid, {"seq": frame["seq"], "lease": frame["lease"]})
+
+
+def main():
+    subprocess.run([sys.executable, ROOT / "scripts/session-preflight.py"], check=True)
+    if os.getuid() != 1001 or sys.flags.optimize:
+        raise RuntimeError("requires test-session with assertions enabled")
+    sys.path[:0] = [str(ROOT / "agent"), str(ROOT / ".venv/lib/python3.14/site-packages")]
+    with ExitStack() as stack:
+        hypr, env = compositor(stack, Path("/tmp/first"))
+        daemon, request = connect(stack, env)
+        control(env, "authorize-start")
+        started = request("session.start")
+        sid = started["session_handle"]["id"]
+        recovery = {"recovery_token": started["recovery_token"]}
+        capture(request, sid)
+        print("first sealed frame received and released", flush=True)
+        hypr.kill()
+        hypr.wait(timeout=3)
+        reason = wait_for(lambda: control(env, "status")["paused"], "compositor pause")
+        assert reason in {"compositor_disconnected", "target_invalidated"}, reason
+        request("frame.get", sid, error="injection_suspended")
+        request("context.get", sid, error="injection_suspended")
+        assert not control(env, "resume")["resumed"]
+        print("compositor loss paused capture and blocked early resume", flush=True)
+        control(env, "stop")
+        assert daemon.wait(timeout=5) == 0
+
+        _, replacement = compositor(stack, Path("/tmp/second"))
+        assert replacement["HYPRLAND_INSTANCE_SIGNATURE"] != env["HYPRLAND_INSTANCE_SIGNATURE"]
+        _, rebound = connect(stack, replacement)
+        assert control(replacement, "status")["active_session_id"] == sid
+        rebound("session.rebind", sid, recovery, error="rebind_unauthorized")
+        control(replacement, "authorize-rebind", sid)
+        rebound("session.rebind", sid, recovery)
+        capture(rebound, sid)
+        print("fresh compositor, authorized rebind and new sealed frame verified")
+
+
+if __name__ == "__main__":
+    main()

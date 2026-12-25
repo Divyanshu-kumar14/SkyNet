@@ -1,0 +1,13 @@
+{
+  "scenario": "filemanager-trash",
+  "directory": "Documents",
+  "files": [
+    {
+      "name": "old-draft.txt",
+      "content": "SkyNet trash fixture payload\n"
+    }
+  ],
+  "trash": [],
+  "permanent_delete": false,
+  "actions": []
+}

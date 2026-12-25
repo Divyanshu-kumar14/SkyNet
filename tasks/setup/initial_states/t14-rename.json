@@ -1,0 +1,12 @@
+{
+  "scenario": "filemanager",
+  "directory": "Documents",
+  "files": [
+    {
+      "name": "draft.txt",
+      "content": "SkyNet rename fixture payload\n"
+    }
+  ],
+  "last_rename": null,
+  "actions": []
+}

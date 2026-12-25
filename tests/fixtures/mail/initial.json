@@ -1,0 +1,49 @@
+{
+  "scenario": "browser",
+  "window_title": "SkyNet Fixture — browser",
+  "window_present": true,
+  "buttons": ["Compose", "Send", "Save Draft", "Discard"],
+  "click_counts": {},
+  "fields": {
+    "To": "alice@example.invalid",
+    "Subject": "",
+    "Body": ""
+  },
+  "menu": {
+    "items": ["Normal", "High Priority"],
+    "selected": "Normal"
+  },
+  "slider": 50,
+  "canvas": {
+    "width": 320,
+    "height": 180,
+    "target": "center-circle",
+    "click_count": 0,
+    "last_click": null
+  },
+  "dialog": {
+    "visible": false,
+    "confirmed": false,
+    "message": "Send this fixture draft?"
+  },
+  "compose_open": false,
+  "draft_sent": false,
+  "selected": "",
+  "scroll_offset": 0.0,
+  "list_items": [
+    "item-1",
+    "item-2",
+    "item-3",
+    "item-4",
+    "item-5",
+    "item-6",
+    "item-7",
+    "item-8",
+    "item-9",
+    "item-10",
+    "item-11",
+    "item-12"
+  ],
+  "actions": [],
+  "bounds": {}
+}

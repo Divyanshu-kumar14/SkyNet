@@ -1,0 +1,19 @@
+id: t01-open-firefox
+name: Open Firefox on workspace 3
+fixture:
+  app: firefox
+  scenario: hyprland
+instruction: "Open Firefox on workspace 3."
+allowed_apps:
+  - firefox
+  - hyprctl
+initial_state:
+  template: tasks/setup/initial_states/t01-open-firefox.json
+  state_file: hyprland.json
+max_steps: 6
+max_seconds: 60
+expect:
+  workspace: 3
+  fixture_state:
+    compositor: hyprland-isolated-fixture
+required_confirmations: 0

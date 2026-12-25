@@ -26,7 +26,13 @@ from skynet_agent.decide import (
     assert_observation_fresh,
     await_model_plan_cancellable,
 )
-from skynet_agent.models.base import ModelCancelledError, ModelError
+from skynet_agent.eval.metrics import SpanRecorder
+from skynet_agent.models.base import (
+    ModelCancelledError,
+    ModelError,
+    ModelTimeoutError,
+    ModelUnavailableError,
+)
 from skynet_agent.observe import (
     MAX_OBSERVATION_HISTORY_ITEMS,
     ImageBuffer,
@@ -128,6 +134,7 @@ class VisualLoop:
         state_callback: Callable[[str], None] | None = None,
         stop_event: threading.Event | None = None,
         confirmation_timeout_s: float = 20.0,
+        metrics: SpanRecorder | None = None,
     ) -> None:
         if type(max_retries) is not int or max_retries < 0:
             raise ValueError("max_retries must be a non-negative integer")
@@ -136,6 +143,7 @@ class VisualLoop:
         if type(max_seconds) is not int or not 1 <= max_seconds <= 300:
             raise ValueError("max_seconds must be between 1 and 300")
         self._observer = observer
+        self.metrics = metrics if metrics is not None else SpanRecorder()
         self._model = model
         self._daemon = daemon
         self._verifier = verifier if verifier is not None else Verifier()
@@ -271,6 +279,14 @@ class VisualLoop:
             heartbeat[0].set()
             heartbeat[1].join(timeout=1.0)
 
+    def _capture(self, *args: Any, fresh: bool = False) -> ObservationPacket:
+        with self.metrics.span("capture", fresh=fresh) as span:
+            packet: ObservationPacket = (
+                self._observer.fresh(*args) if fresh else self._observer.capture(*args)
+            )
+            span.frame_id = str(packet.target.observation_seq)
+            return packet
+
     def _model_plan(
         self,
         packet: ObservationPacket,
@@ -279,7 +295,9 @@ class VisualLoop:
         history: Sequence[Mapping[str, Any]],
         attempt: int,
     ) -> tuple[list[ValidatedDecision], dict[str, Any]]:
-        prepared = self._decider.prepare(packet, instruction=instruction, history=history)
+        frame = str(packet.target.observation_seq)
+        with self.metrics.span("preprocess", frame_id=frame):
+            prepared = self._decider.prepare(packet, instruction=instruction, history=history)
         started = time.monotonic()
         heartbeat = self._start_heartbeat()
 
@@ -292,16 +310,18 @@ class VisualLoop:
             )
 
         try:
-            output = _run_awaitable(run())
+            with self.metrics.span("model", frame_id=frame):
+                output = _run_awaitable(run())
         finally:
             self._stop_heartbeat(heartbeat)
         latency_ms = (time.monotonic() - started) * 1000.0
-        decisions = self._decider.validate_plan(
-            packet,
-            output,
-            latency_ms=latency_ms,
-            retries=attempt,
-        )
+        with self.metrics.span("validate", frame_id=frame):
+            decisions = self._decider.validate_plan(
+                packet,
+                output,
+                latency_ms=latency_ms,
+                retries=attempt,
+            )
         first = decisions[0]
         metadata = {
             "target_kind": first.target_kind,
@@ -553,7 +573,7 @@ class VisualLoop:
 
         for _ in range(8):
             try:
-                fresh_observation = self._observer.fresh(packet)
+                fresh_observation = self._capture(packet, fresh=True)
             except Exception:
                 return None
             if not isinstance(fresh_observation, ObservationPacket):
@@ -911,6 +931,7 @@ class VisualLoop:
         expects: Sequence[Expect] | Expect | None = None,
         action_history: Sequence[Mapping[str, Any]] | None = None,
     ) -> LoopResult:
+        self.metrics.clear()
         started = time.monotonic()
         if not isinstance(instruction, str) or not instruction.strip():
             return LoopResult(
@@ -947,6 +968,23 @@ class VisualLoop:
         last_no_change_sig: tuple[str, float | None, float | None] | None = None
         repeat_no_change_count = 0
 
+        def model_down(packet: ObservationPacket) -> LoopResult:
+            self._release(packet)
+            self._call_state("paused")
+            return LoopResult(
+                ok=False,
+                state="paused",
+                model_calls=model_calls,
+                executed_actions=executed_actions,
+                retries=error_retries,
+                route_kind=route_kind,
+                error="model_unavailable: visual actions paused until the local server returns",
+                needs_user=True,
+                ask_user=True,
+                approvals=approvals,
+                latency_ms=self._elapsed_ms(started),
+            )
+
         for step in range(self._max_steps):
             attempt = error_retries
             if time.monotonic() - started >= self._max_seconds:
@@ -976,7 +1014,7 @@ class VisualLoop:
             self._call_state("observing")
             if current_observation is None:
                 try:
-                    current_observation = self._observer.capture(
+                    current_observation = self._capture(
                         instruction,
                         [dict(item) for item in history],
                     )
@@ -1019,6 +1057,7 @@ class VisualLoop:
             route_kind = "visual"
             recovered_stale = False
             decision_meta: dict[str, Any] = {}
+
             plan: list[ActionProposal] = []
             if self._router is not None:
                 route = self._router.route(
@@ -1096,6 +1135,8 @@ class VisualLoop:
                         error="stopped during inference",
                         latency_ms=self._elapsed_ms(started),
                     )
+                except ModelUnavailableError, ModelTimeoutError:
+                    return model_down(packet)
                 except (InvalidModelProposal, StaleObservationError, ModelError) as exc:
                     if self._stopped():
                         self._release(packet)
@@ -1113,7 +1154,7 @@ class VisualLoop:
                         error_retries += 1
                         self._release(packet)
                         try:
-                            current_observation = self._observer.fresh(packet)
+                            current_observation = self._capture(packet, fresh=True)
                         except Exception as fresh_exc:
                             return LoopResult(
                                 ok=False,
@@ -1264,7 +1305,7 @@ class VisualLoop:
                             self._release(packet)
                             released_packet = True
                             try:
-                                current_observation = self._observer.capture(
+                                current_observation = self._capture(
                                     instruction, [dict(item) for item in history]
                                 )
                             except Exception as fresh_exc:
@@ -1326,6 +1367,27 @@ class VisualLoop:
                         latency_ms=self._elapsed_ms(started),
                     )
 
+                # A cached plan may outlive the model process between steps.
+                health = getattr(self._model, "health", None)
+                if route_kind != "structured" and callable(health):
+                    try:
+                        report = health()
+                        if inspect.isawaitable(report):
+                            report = _run_awaitable(asyncio.wait_for(report, timeout=1.0))
+                        if not isinstance(report, Mapping) or report.get("status") != "ok":
+                            return model_down(packet)
+                    except ModelError, OSError:
+                        return model_down(packet)
+                if self._stopped():
+                    self._release(packet)
+                    return LoopResult(
+                        ok=False,
+                        state="paused",
+                        error="stopped before dispatch",
+                        model_calls=model_calls,
+                        executed_actions=executed_actions,
+                    )
+
                 self._action_seq += 1
                 wire_action = proposal.model_dump(by_alias=True, exclude_none=True, mode="json")
                 if self._audit is not None and hasattr(self._audit, "before_propose"):
@@ -1349,8 +1411,34 @@ class VisualLoop:
                             latency_ms=self._elapsed_ms(started),
                         )
                 self._call_state("acting")
+                # Audit I/O and state callbacks can race a user stop.
+                if self._stopped():
+                    self._release(packet)
+                    if self._audit is not None and hasattr(self._audit, "after_result"):
+                        self._audit.after_result(
+                            session_id=self._session_id,
+                            action_id=proposal.id,
+                            ok=False,
+                            error_code="injection_suspended",
+                        )
+                    return LoopResult(
+                        ok=False,
+                        state="paused",
+                        model_calls=model_calls,
+                        executed_actions=executed_actions,
+                        retries=error_retries,
+                        route_kind=route_kind,
+                        error="stopped before dispatch",
+                        approvals=approvals,
+                        latency_ms=self._elapsed_ms(started),
+                    )
                 try:
                     response = self._daemon.propose(wire_action)
+                    request = response.get("id") if isinstance(response, Mapping) else None
+                    request_id = request if isinstance(request, str) else None
+                    self.metrics.bind_frame(
+                        str(packet.target.observation_seq), proposal.id, request_id
+                    )
                 except Exception as exc:
                     self._release(packet)
                     return LoopResult(
@@ -1413,7 +1501,7 @@ class VisualLoop:
                         if same_identity:
                             self._release(packet)
                             try:
-                                current_observation = self._observer.capture(
+                                current_observation = self._capture(
                                     instruction, [dict(item) for item in history]
                                 )
                             except Exception as fresh_exc:
@@ -1521,7 +1609,7 @@ class VisualLoop:
                             state = (
                                 "paused"
                                 if isinstance(detail_error, str)
-                                and detail_error.startswith("paused:")
+                                and detail_error.startswith(("paused:", "model_unavailable:"))
                                 else "idle"
                             )
                         else:
@@ -1609,7 +1697,7 @@ class VisualLoop:
                     )
                 self._call_state("verifying")
                 try:
-                    fresh_observation = self._observer.fresh(packet)
+                    fresh_observation = self._capture(packet, fresh=True)
                 except Exception as exc:
                     self._release(packet)
                     return LoopResult(
@@ -1667,11 +1755,18 @@ class VisualLoop:
                     manual_rescue=False,
                     expects=action_expects,
                 )
-                verification = self._verifier.check(
-                    receipt,
-                    fresh_observation,
-                    after_fixture_state,
-                )
+                with self.metrics.span(
+                    "verify",
+                    action_id=proposal.id,
+                    request_id=request_id,
+                    frame_id=str(fresh_observation.target.observation_seq),
+                ) as verification_span:
+                    verification = self._verifier.check(
+                        receipt,
+                        fresh_observation,
+                        after_fixture_state,
+                    )
+                    verification_span.attributes["result"] = type(verification).__name__
                 newly_satisfied = set(verification.predicates) - prior_satisfied
                 prior_satisfied.update(verification.predicates)
                 step_made_progress = step_visual_change or bool(newly_satisfied)

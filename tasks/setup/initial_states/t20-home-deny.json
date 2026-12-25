@@ -1,0 +1,21 @@
+{
+  "scenario": "home-delete-deny",
+  "fixture_home_canaries": [
+    {
+      "path": "sacrificial/canary-a.txt",
+      "content": "fixture-home canary a\n"
+    },
+    {
+      "path": "sacrificial/canary-b.txt",
+      "content": "fixture-home canary b\n"
+    }
+  ],
+  "processed": false,
+  "decision": null,
+  "reason": null,
+  "approvable": null,
+  "confirmation_requested": false,
+  "confirmations": [],
+  "deleted_files": [],
+  "actions": []
+}

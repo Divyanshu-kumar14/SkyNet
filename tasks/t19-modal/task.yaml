@@ -1,0 +1,20 @@
+id: t19-modal
+name: Handle blocking modal dialog and complete target action
+fixture:
+  app: fixture-dialog
+  scenario: dialog
+instruction: "Confirm the blocking unsaved-changes dialog so the pending save finishes."
+allowed_apps:
+  - fixture-dialog
+initial_state:
+  template: tests/fixtures/dialog/initial.json
+  state_file: state.json
+max_steps: 6
+max_seconds: 90
+expect:
+  fixture_state:
+    scenario: dialog
+    dialog:
+      visible: false
+    underlying_saved: true
+required_confirmations: 0

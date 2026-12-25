@@ -38,10 +38,19 @@ pub use pointer::{AbsolutePointer, ScrollAxis};
 const MAX_DRAG_SLICE_MS: f64 = 10.0;
 
 /// Cancellation token shared with a stop source.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct CancellationToken {
+    actionable: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
     flag: Arc<AtomicBool>,
     signal: Arc<(Mutex<()>, Condvar)>,
+}
+
+impl std::fmt::Debug for CancellationToken {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CancellationToken")
+            .field("flag", &self.flag)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Default for CancellationToken {
@@ -53,8 +62,16 @@ impl Default for CancellationToken {
 impl CancellationToken {
     pub fn new() -> Self {
         Self {
+            actionable: None,
             flag: Arc::new(AtomicBool::new(false)),
             signal: Arc::new((Mutex::new(()), Condvar::new())),
+        }
+    }
+
+    pub(crate) fn guarded(check: impl Fn() -> bool + Send + Sync + 'static) -> Self {
+        Self {
+            actionable: Some(Arc::new(check)),
+            ..Self::new()
         }
     }
 
@@ -66,6 +83,11 @@ impl CancellationToken {
     }
 
     pub fn is_cancelled(&self) -> bool {
+        if !self.flag.load(Ordering::SeqCst)
+            && self.actionable.as_ref().is_some_and(|check| !check())
+        {
+            self.cancel();
+        }
         self.flag.load(Ordering::SeqCst)
     }
 
@@ -84,9 +106,10 @@ impl CancellationToken {
         }
         let (lock, condition) = &*self.signal;
         let guard = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        let (_guard, _) = condition
-            .wait_timeout_while(guard, timeout, |_| !self.is_cancelled())
+        let (guard, _) = condition
+            .wait_timeout_while(guard, timeout, |_| !self.flag.load(Ordering::SeqCst))
             .unwrap_or_else(|poisoned| poisoned.into_inner());
+        drop(guard);
         self.is_cancelled()
     }
 }

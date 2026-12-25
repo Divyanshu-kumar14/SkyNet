@@ -1,0 +1,19 @@
+id: t13-second-monitor
+name: Click Continue on the second monitor
+fixture:
+  app: fixture-gui
+  scenario: multi-monitor
+instruction: "Switch to the window on the second monitor and click its Continue button."
+allowed_apps:
+  - fixture-gui
+initial_state:
+  template: tasks/setup/initial_states/t13-second-monitor.json
+  state_file: state.json
+max_steps: 8
+max_seconds: 90
+expect:
+  fixture_state:
+    scenario: multi-monitor
+    active_monitor: HEADLESS-2
+    clicked: true
+required_confirmations: 0
