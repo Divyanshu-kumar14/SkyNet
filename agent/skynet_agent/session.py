@@ -400,6 +400,83 @@ def _monitor_action(proposal: ActionProposal) -> bool:
     )
 
 
+def _firefox_process(pid: int) -> int | None:
+    proc = Path(f"/proc/{pid}")
+    try:
+        if (proc / "exe").samefile("/usr/lib/firefox/firefox-bin"):
+            return proc.stat().st_ino
+    except OSError:
+        pass
+    return None
+
+
+@dataclass(frozen=True)
+class _FirefoxHandoff:
+    """Firefox can hand a second launch to its already running process."""
+
+    pid: int
+    proc_inode: int
+    addresses: frozenset[str]
+
+    @classmethod
+    def capture(cls, context: dict[str, Any]) -> _FirefoxHandoff | None:
+        clients = [c for c in context.get("clients", []) if isinstance(c, dict)]
+        owners = {
+            c["pid"]
+            for c in clients
+            if str(c.get("class")).lower() == "firefox"
+            and type(c.get("pid")) is int
+            and c["pid"] > 0
+        }
+        if len(owners) != 1:
+            return None
+        pid = owners.pop()
+        inode = _firefox_process(pid)
+        if inode is None:
+            return None
+        return cls(pid, inode, frozenset(str(c.get("address")) for c in clients))
+
+    def match(
+        self, context: dict[str, Any], detail: dict[str, Any], workspace: int
+    ) -> dict[str, Any] | None:
+        pid, unit = detail.get("pid"), detail.get("unit")
+        if type(pid) is not int or not (
+            (pid > 0 and unit is None)
+            or (pid == 0 and re.fullmatch(r"skynet-launch-\d+-\d+-\d+\.service", str(unit)))
+        ):
+            return None
+        active = context.get("active")
+        if (
+            detail.get("command") != "firefox"
+            or detail.get("executable") != "/usr/bin/firefox"
+            or detail.get("workspace") != workspace
+            or not isinstance(active, dict)
+            or active.get("workspace") != workspace
+        ):
+            return None
+        new = [
+            c
+            for c in context.get("clients", [])
+            if isinstance(c, dict)
+            and str(c.get("class")).lower() == "firefox"
+            and str(c.get("address")) not in self.addresses
+        ]
+        if len(new) != 1:
+            return None
+        client = new[0]
+        # Never issue a corrective move based on an inferred handoff.
+        if (
+            client.get("pid") == self.pid
+            and not client.get("hidden")
+            and client.get("workspace") == workspace
+            and re.fullmatch(r"0x[0-9a-fA-F]+", str(client.get("address")))
+            and client.get("address") == active.get("address")
+            and _firefox_process(self.pid) == self.proc_inode
+        ):
+            return client
+        return None
+
+
 def _launch_client(
     context: dict[str, Any], window_class: str, detail: dict[str, Any]
 ) -> dict[str, Any] | None:
@@ -805,9 +882,10 @@ class AgentSession:
 
         proposal: ActionProposal = decision.proposal
 
-        result_map = self._dispatch_structured(proposal, target, elapsed_ms)
-        if isinstance(result_map, SessionResult):
-            return result_map
+        outcome = self._dispatch_structured(proposal, target, elapsed_ms)
+        if isinstance(outcome, SessionResult):
+            return outcome
+        result_map, handoff = outcome
         executed = 1
         expect = proposal.expect
         launch = proposal.action == "adapter.launch"
@@ -828,6 +906,8 @@ class AgentSession:
                 and isinstance(detail, dict)
             ):
                 client = _launch_client(verify_ctx, expect.active_window_class, detail)
+                if client is None and handoff and placed_address is None:
+                    client = handoff.match(verify_ctx, detail, expect.workspace)
                 if placed_address and client and client["address"] != placed_address:
                     client = None
             verified, mismatch = _verify_expectation(
@@ -900,7 +980,7 @@ class AgentSession:
         target: dict[str, Any],
         elapsed_ms: Callable[[], float],
         mapped_client: dict[str, Any] | None = None,
-    ) -> dict[str, Any] | SessionResult:
+    ) -> tuple[dict[str, Any], _FirefoxHandoff | None] | SessionResult:
         observed_seq = proposal.target.observation_seq
         # Revalidate stop, session, and target freshness immediately before dispatch.
         if self._stop_event.is_set():
@@ -954,6 +1034,12 @@ class AgentSession:
                 latency_ms=elapsed_ms(),
             )
 
+        handoff = None
+        if (
+            proposal.action == "adapter.launch"
+            and (proposal.parameters or {}).get("command") == "firefox"
+        ):
+            handoff = _FirefoxHandoff.capture(fresh_ctx)
         if not self._transition_unless_stopped("acting"):
             return SessionResult(
                 ok=False,
@@ -1105,7 +1191,7 @@ class AgentSession:
                 latency_ms=elapsed_ms(),
             )
 
-        return result_map
+        return result_map, handoff
 
 
 def default_runtime_dir() -> Path:

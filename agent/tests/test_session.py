@@ -1120,6 +1120,85 @@ def test_launch_verifies_mapped_address_even_if_focus_changes(
     assert len(daemon.requests) == result.executed_actions == steps
 
 
+@pytest.mark.parametrize(
+    "case",
+    [
+        "child",
+        "unit",
+        "no_receipt",
+        "existing",
+        "other_pid",
+        "spoof",
+        "gone",
+        "wrong_workspace",
+        "background",
+        "hidden",
+        "two_new",
+    ],
+)
+def test_firefox_launch_handoff(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str) -> None:
+    owner = os.getpid()
+
+    def samefile(path: Path, other: str | Path) -> bool:
+        assert path == Path(f"/proc/{owner}/exe")
+        assert Path(other) == Path("/usr/lib/firefox/firefox-bin")
+        if case == "gone" and daemon.requests:
+            raise FileNotFoundError
+        return case != "spoof"
+
+    monkeypatch.setattr(Path, "samefile", samefile)
+
+    class RunningFirefox(MonitorDaemon):
+        def propose(self, action: dict[str, Any]) -> dict[str, Any]:
+            assert action["action"] == "adapter.launch"
+            response = super().propose(action)
+            response["result"]["detail"] = {
+                "command": "firefox",
+                "executable": "/usr/bin/firefox",
+                "workspace": 3,
+                "pid": 0 if case in {"unit", "no_receipt"} else owner + 10,
+                "unit": "skynet-launch-123-456-1.service" if case == "unit" else None,
+            }
+            return response
+
+        def get_context(self) -> dict[str, Any]:
+            ctx = super().get_context()
+            old = {"address": "0xabc", "class": "firefox", "workspace": 3, "pid": owner}
+            new = dict(old, address="0xdef")
+            ctx["clients"] = [old]
+            ctx["active"] = old
+            if self.requests:
+                if case == "other_pid":
+                    new["pid"] = owner + 1
+                if case == "wrong_workspace":
+                    new["workspace"] = 4
+                if case == "hidden":
+                    new["hidden"] = True
+                ctx["clients"].append(new)
+                if case == "two_new":
+                    ctx["clients"].append(dict(new, address="0xf00"))
+                if case != "background":
+                    ctx["active"] = new
+            return ctx
+
+    daemon = RunningFirefox()
+    session = AgentSession(
+        daemon=daemon, router=Router(), audit=make_audit(tmp_path), max_launch_wait_s=0
+    )
+    if case == "existing":
+        # This window arrived between routing and the final pre-dispatch check.
+        def probe() -> dict[str, Any]:
+            ctx = daemon.get_context()
+            ctx["clients"].append(dict(ctx["active"], address="0xdef"))
+            return ctx
+
+        session.set_pre_dispatch_context_probe(probe)
+    result = session.run_instruction("open firefox on workspace 3")
+    assert result.ok == (case in {"child", "unit"})
+    assert len(daemon.requests) == result.executed_actions == 1
+    assert result.model_calls == 0
+
+
 def test_unknown_execution_is_not_a_success(tmp_path: Path) -> None:
     class MissingOutcome(FakeDaemonTransport):
         def propose(self, action: dict[str, Any]) -> dict[str, Any]:
