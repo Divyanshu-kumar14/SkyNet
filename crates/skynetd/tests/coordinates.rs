@@ -40,6 +40,7 @@ fn observation(
     let mut target = target;
     target.observation_seq = seq;
     Observation {
+        active_window: None,
         seq,
         target,
         captured_at: 1_766_000_000.0,

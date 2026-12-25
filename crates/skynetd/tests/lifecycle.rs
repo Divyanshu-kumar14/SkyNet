@@ -122,6 +122,7 @@ fn observation(target: &Target, seq: u64) -> Observation {
     let mut target = target.clone();
     target.observation_seq = seq;
     Observation {
+        active_window: None,
         seq,
         target,
         captured_at: 1_766_000_000.123,
@@ -228,6 +229,7 @@ impl ServiceCapture for FakeCapture {
 struct FakeExecutor {
     calls: Mutex<Vec<String>>,
     connections: Mutex<Vec<u64>>,
+    observation_seq: Mutex<Option<u64>>,
     started: Mutex<Option<Sender<String>>>,
     block: AtomicBool,
     release: AtomicBool,
@@ -244,6 +246,7 @@ impl FakeExecutor {
             Arc::new(Self {
                 calls: Mutex::new(Vec::new()),
                 connections: Mutex::new(Vec::new()),
+                observation_seq: Mutex::new(None),
                 started: Mutex::new(Some(tx)),
                 block: AtomicBool::new(false),
                 release: AtomicBool::new(false),
@@ -276,6 +279,17 @@ impl FakeExecutor {
 }
 
 impl ActionExecutor for FakeExecutor {
+    fn execute_observed(
+        &self,
+        proposal: &ActionProposal,
+        connection_id: u64,
+        token: CancellationToken,
+        observation: Option<&Observation>,
+    ) -> ExecutionOutcome {
+        *self.observation_seq.lock().unwrap() = observation.map(|frame| frame.seq);
+        self.execute_guarded(proposal, connection_id, token)
+    }
+
     fn execute(&self, proposal: &ActionProposal, connection_id: u64) -> ExecutionOutcome {
         self.calls.lock().expect("calls").push(proposal.id.clone());
         self.connections
@@ -784,6 +798,110 @@ fn capture_pauses_when_idle_and_publishes_when_session_starts() {
     assert!(service.handle().outstanding_lease_count() == 0);
     stop_service(&service, serve_handle);
     let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn spatial_freshness_uses_the_pixels_around_the_click() {
+    struct ChangingPixels {
+        inner: FakeCapture,
+        pixel: Arc<AtomicUsize>,
+    }
+
+    impl ServiceCapture for ChangingPixels {
+        fn capture(
+            &mut self,
+            request: CaptureRequest,
+        ) -> Result<CapturedObservation, CaptureError> {
+            let CapturedObservation {
+                mut observation,
+                frame,
+            } = self.inner.capture(request)?;
+            let CapturedFrameData::Pixels(mut frame) = frame else {
+                unreachable!("fixture returns BGRA pixels");
+            };
+            observation.pixel_geometry = PixelGeometry {
+                width: 64,
+                height: 64,
+            };
+            frame.width = 64;
+            frame.height = 64;
+            frame.stride = 64 * 4;
+            frame.data.resize(64 * 64 * 4, 0x40);
+            let pixel = self.pixel.load(Ordering::SeqCst);
+            if pixel != 0 {
+                frame.data[(pixel - 1) * 4] = 0xd0;
+            }
+            Ok(CapturedObservation {
+                observation,
+                frame: CapturedFrameData::Pixels(frame),
+            })
+        }
+    }
+
+    for (pixel, should_execute) in [(1, true), (32 * 64 + 32 + 1, false)] {
+        let target = entity_target();
+        let (placeholder, _) = FakeCapture::new(target.clone());
+        let (inner, _) = FakeCapture::new(target.clone());
+        let (executor, started) = FakeExecutor::new();
+        let (mut config, dir) = base_config("action-pixel", executor.clone(), placeholder, target);
+        let change = Arc::new(AtomicUsize::new(0));
+        config.capture = Some(Box::new(ChangingPixels {
+            inner,
+            pixel: change.clone(),
+        }));
+        let decision = dir.join("decision.txt");
+        config.server.surface_launcher = actor_launcher(&decision, "none");
+        let service = DaemonService::start(config).unwrap();
+        let serving = service.clone();
+        let server = thread::spawn(move || serving.serve());
+        let socket = service.server().socket_path();
+        wait_socket(socket);
+        let mut client = LifeClient::connect(socket).unwrap();
+        let id = start_session(&mut client, &service.handle());
+        wait_for_observation(&service);
+        let frame = client
+            .request("frame.get", Some(&id), json!({}))
+            .result
+            .unwrap();
+        let seq = frame["seq"].as_u64().unwrap();
+        assert!(
+            client
+                .request(
+                    "frame.release",
+                    Some(&id),
+                    json!({
+                        "seq": seq, "lease": frame["lease"],
+                    })
+                )
+                .ok
+        );
+        change.store(pixel, Ordering::SeqCst);
+        let frame_advance = if should_execute { 33 } else { 2 };
+        let handle = service.handle();
+        assert!(wait_until(5000, || {
+            handle.heartbeat();
+            service
+                .latest_observation()
+                .is_some_and(|o| o.seq > seq + frame_advance)
+        }));
+        let mut action = click_action(seq);
+        action["x"] = json!(0.5);
+        action["y"] = json!(0.5);
+        let response = client.request("action.propose", Some(&id), json!({"action": action}));
+        if should_execute {
+            assert_eq!(response.result.unwrap()["decision"], "confirm");
+            fs::write(decision, "approve\n").unwrap();
+            started
+                .recv_timeout(Duration::from_secs(3))
+                .expect("click dispatched");
+            assert_eq!(*executor.observation_seq.lock().unwrap(), Some(seq));
+        } else {
+            assert_eq!(response.error.unwrap().code, ErrorCode::StaleTarget);
+            assert!(started.try_recv().is_err());
+        }
+        stop_service(&service, server);
+        let _ = fs::remove_dir_all(&dir);
+    }
 }
 
 #[test]

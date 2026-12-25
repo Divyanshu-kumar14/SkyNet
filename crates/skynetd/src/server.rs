@@ -67,6 +67,9 @@ use crate::session_guard::{GuardBlock, SessionGuard};
 use crate::stop::StopSource;
 use crate::watchdog::Watchdog;
 
+mod freshness;
+use freshness::{CaretScope, FreshFrame};
+
 /// Default daemon directory name under `$XDG_RUNTIME_DIR`.
 pub const DAEMON_DIR_NAME: &str = "skynet";
 /// Default daemon socket file name.
@@ -160,6 +163,15 @@ pub trait ActionExecutor: Send + Sync {
             );
         }
         self.execute(proposal, connection_id)
+    }
+    fn execute_observed(
+        &self,
+        proposal: &ActionProposal,
+        connection_id: u64,
+        token: CancellationToken,
+        _observation: Option<&crate::capture::Observation>,
+    ) -> ExecutionOutcome {
+        self.execute_guarded(proposal, connection_id, token)
     }
     fn cancel_connection(&self, connection_id: u64);
     fn cancel_all(&self);
@@ -486,7 +498,13 @@ pub struct ConfirmationResolution {
     pub error: Option<String>,
 }
 
-type FocusCheck = Result<Option<AtspiWindow>, skynet_protocol::policy::DenyReason>;
+#[derive(Clone, PartialEq, Eq)]
+struct CheckedFocus {
+    window: AtspiWindow,
+    caret: Option<CaretScope>,
+}
+
+type FocusCheck = Result<Option<CheckedFocus>, skynet_protocol::policy::DenyReason>;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct ModelListener {
@@ -500,7 +518,7 @@ struct PendingAction {
     prompt: Option<Prompt>,
     generation: u64,
     model: Option<ModelListener>,
-    focus: Option<AtspiWindow>,
+    focus: Option<CheckedFocus>,
     view: ConfirmationView,
     proposal: ActionProposal,
     connection_id: u64,
@@ -545,7 +563,7 @@ pub(crate) struct PendingActionExecution {
     expires_at: Option<u64>,
     model: Option<ModelListener>,
     generation: u64,
-    focus: Option<AtspiWindow>,
+    focus: Option<CheckedFocus>,
     pub connection_id: u64,
     pub proposal: ActionProposal,
     pub decision: &'static str,
@@ -576,7 +594,7 @@ struct DeferredConfirmation {
     terminal_binary: Option<PathBuf>,
     generation: u64,
     model: Option<ModelListener>,
-    focus: Option<AtspiWindow>,
+    focus: Option<CheckedFocus>,
     spec: ConfirmationSpawnSpec,
     proposal: ActionProposal,
     reason_name: String,
@@ -589,6 +607,8 @@ struct ServerState {
     policy: DaemonPolicy,
     frames: FrameRegistry,
     pending_frames: VecDeque<DaemonFrameLease>,
+    latest_frame: Option<Arc<FreshFrame>>,
+    presented_frames: VecDeque<(u64, Arc<FreshFrame>)>,
     generation: u64,
     observation: Option<skynet_protocol::ObservationState>,
     confirmation: ConfirmationBroker,
@@ -742,6 +762,8 @@ impl ServerState {
             policy: DaemonPolicy::new(config.policy.clone()),
             frames: FrameRegistry::for_epoch(frame_epoch),
             pending_frames: VecDeque::new(),
+            latest_frame: None,
+            presented_frames: VecDeque::new(),
             generation: 0,
             observation: None,
             confirmation: ConfirmationBroker::new(
@@ -933,19 +955,42 @@ impl ServerState {
                 | Action::OverlayClear
                 | Action::Stop
         );
-        if !daemon_local {
-            let fresh = self
-                .observation
-                .as_ref()
-                .is_some_and(|obs| obs.is_fresh_for(&pending.proposal.target));
-            if !fresh {
-                return Err((
-                    ErrorCode::StaleTarget,
-                    "target or observation changed before dispatch".to_owned(),
-                ));
-            }
+        if !daemon_local
+            && !self.action_observation_fresh(
+                &pending.proposal,
+                pending.connection_id,
+                pending.focus.as_ref(),
+            )
+        {
+            return Err((
+                ErrorCode::StaleTarget,
+                "target or observation changed before dispatch".to_owned(),
+            ));
         }
         Ok(())
+    }
+
+    fn action_observation_fresh(
+        &self,
+        action: &ActionProposal,
+        connection_id: u64,
+        focus: Option<&CheckedFocus>,
+    ) -> bool {
+        let Some(observation) = &self.observation else {
+            return false;
+        };
+        if observation.is_fresh_for(&action.target) {
+            return true;
+        }
+        let Some(latest) = &self.latest_frame else {
+            return false;
+        };
+        latest.generation == self.generation
+            && latest.observation.target == observation.target
+            && self.presented_frames.iter().any(|(owner, frame)| {
+                *owner == connection_id
+                    && frame.matches(latest, action, focus.and_then(|focus| focus.caret))
+            })
     }
 
     fn capture_allowed(&self) -> bool {
@@ -1003,6 +1048,8 @@ impl ServerState {
             let _ = self.frames.release(old.seq(), old.lease());
         }
         self.observation = None;
+        self.latest_frame = None;
+        self.presented_frames.clear();
         self.guard.set_target_identity(None);
     }
 
@@ -1041,6 +1088,8 @@ impl ServerState {
     }
 
     fn release_connection_leases(&mut self, connection_id: u64) {
+        self.presented_frames
+            .retain(|(owner, _)| *owner != connection_id);
         if let Some(leases) = self.outstanding_leases.remove(&connection_id) {
             for (seq, lease) in leases {
                 let _ = self.frames.release(seq, lease);
@@ -1232,10 +1281,11 @@ impl ServerState {
         let session_id = self.active_session_id();
         match &outcome {
             ConfirmationOutcome::Approved(capability) => {
-                let observation_fresh = self
-                    .observation
-                    .as_ref()
-                    .is_some_and(|observation| observation.is_fresh_for(&pending.proposal.target));
+                let observation_fresh = self.action_observation_fresh(
+                    &pending.proposal,
+                    pending.connection_id,
+                    pending.focus.as_ref(),
+                );
                 if !observation_fresh || self.generation != pending.generation {
                     self.confirmation.invalidate(capability);
                     self.last_resolution = Some(ConfirmationResolution {
@@ -1665,9 +1715,19 @@ impl ServerState {
                         .frame(action.target.observation_seq.to_string())
                         .action(action.id.clone()),
                 );
-                let decision =
-                    self.policy
-                        .evaluate_for_session(&action, mode, snapshot, observation.as_ref());
+                let verified_observation = self
+                    .action_observation_fresh(
+                        &action,
+                        connection_id,
+                        focus_check.as_ref().ok().and_then(Option::as_ref),
+                    )
+                    .then(|| skynet_protocol::ObservationState::new(action.target.clone()));
+                let decision = self.policy.evaluate_for_session(
+                    &action,
+                    mode,
+                    snapshot,
+                    verified_observation.as_ref(),
+                );
                 let (decision, focus) = match focus_check {
                     Err(reason) if !decision.is_deny() => {
                         (skynet_protocol::PolicyDecision::deny(reason), None)
@@ -1814,6 +1874,18 @@ impl ServerState {
                     .remove(index)
                     .expect("selected pending frame exists");
                 let frame = lease.into_frame();
+                if let Some(latest) = &self.latest_frame
+                    && latest.observation.seq == frame.seq
+                {
+                    // Keep the pictures lent to the agent across frame.release.
+                    // Inference can span many captures, but only two delivered
+                    // observations and the latest capture retain descriptors.
+                    self.presented_frames
+                        .push_back((connection_id, Arc::clone(latest)));
+                    if self.presented_frames.len() > 2 {
+                        self.presented_frames.pop_front();
+                    }
+                }
                 let Frame {
                     fd,
                     seq,
@@ -2323,6 +2395,7 @@ impl DaemonHandle {
     pub(crate) fn publish_capture(
         &self,
         generation: u64,
+        observation: &crate::capture::Observation,
         frame: crate::service::CapturedFrameData,
     ) -> Result<u64, FrameError> {
         use crate::service::CapturedFrameData;
@@ -2330,9 +2403,24 @@ impl DaemonHandle {
         if generation != state.generation || !state.has_bound_session() {
             return Err(FrameError::InvalidFrame(CAPTURE_SUSPENDED_MSG));
         }
-        match frame {
+        let seq = match frame {
             CapturedFrameData::Pixels(frame) => state.publish_live_frame(frame),
             CapturedFrameData::Sealed(frame) => state.publish_live_sealed_frame(frame),
+        }?;
+        let frame = state
+            .pending_frames
+            .back()
+            .expect("capture just published")
+            .frame();
+        match FreshFrame::new(frame, observation.clone(), generation) {
+            Ok(frame) => {
+                state.latest_frame = Some(Arc::new(frame));
+                Ok(seq)
+            }
+            Err(error) => {
+                state.clear_stale_target_and_frames();
+                Err(FrameError::CloneDescriptor(error))
+            }
         }
     }
 
@@ -2583,15 +2671,19 @@ impl DaemonHandle {
             title: active.title.clone(),
             pid: client.pid,
         };
+        let mut caret = None;
         if keyboard && let Some(provider) = atspi {
-            let nodes = provider.focused_nodes(&window, DEFAULT_ATSPI_DEADLINE);
-            if nodes.as_ref().is_none_or(|nodes| {
-                nodes.is_empty() || nodes.iter().any(|n| n.sensitive || n.role == "terminal")
-            }) {
+            let nodes = provider
+                .focused_nodes(&window, DEFAULT_ATSPI_DEADLINE)
+                .ok_or_else(rules::handoff)?;
+            if nodes.is_empty() || nodes.iter().any(|n| n.sensitive || n.role == "terminal") {
                 return Err(rules::handoff());
             }
+            if action.action == Action::Type && action.target.address.is_some() {
+                caret = CaretScope::from_nodes(&nodes);
+            }
         }
-        Ok(Some(window))
+        Ok(Some(CheckedFocus { window, caret }))
     }
 
     // This check travels with queued input and adapters. Do not hold the state
@@ -2610,7 +2702,8 @@ impl DaemonHandle {
         CancellationToken::guarded(move || {
             // Validate again on worker handoff, without opening a model
             // connection for every motion event during a drag.
-            if first.swap(false, Ordering::SeqCst)
+            let first_check = first.swap(false, Ordering::SeqCst);
+            if first_check
                 && model.is_some()
                 && !handle
                     .visual_model(&action.action)
@@ -2648,9 +2741,13 @@ impl DaemonHandle {
                         | Action::OverlayCircle
                         | Action::OverlayText
                         | Action::OverlayClear
-                ) || state.observation.as_ref().is_some_and(|obs| {
-                    target_identity(&obs.target) == target_identity(&action.target)
-                }))
+                ) || if first_check {
+                    state.action_observation_fresh(&action, connection, focus.as_ref())
+                } else {
+                    state.observation.as_ref().is_some_and(|obs| {
+                        target_identity(&obs.target) == target_identity(&action.target)
+                    })
+                })
                 && if matches!(action.action, Action::Wait | Action::Stop) {
                     state.guard.assert_session().is_ok()
                 } else {
@@ -2668,7 +2765,7 @@ impl DaemonHandle {
                 .pending_action
                 .as_ref()
                 .and_then(|action| action.focus.as_ref())
-                .map(|window| window.address.as_str())
+                .map(|focus| focus.window.address.as_str())
                 .or_else(|| state.observation.as_ref()?.target.address.as_deref());
             state.has_bound_session()
                 && focused.is_some_and(|expected| {
@@ -2799,11 +2896,28 @@ impl DaemonHandle {
             return self.complete_action(&pending, outcome);
         }
         let outcome = match &self.executor {
-            Some(executor) => executor.execute_guarded(
-                &pending.proposal,
-                pending.connection_id,
-                self.execution_token(&pending),
-            ),
+            Some(executor) => {
+                let observation = {
+                    let state = self.lock_state_recover();
+                    state
+                        .latest_frame
+                        .iter()
+                        .chain(state.presented_frames.iter().filter_map(|(owner, frame)| {
+                            (*owner == pending.connection_id).then_some(frame)
+                        }))
+                        .find(|frame| {
+                            frame.generation == pending.generation
+                                && frame.observation.target == pending.proposal.target
+                        })
+                        .map(|frame| frame.observation.clone())
+                };
+                executor.execute_observed(
+                    &pending.proposal,
+                    pending.connection_id,
+                    self.execution_token(&pending),
+                    observation.as_ref(),
+                )
+            }
             None => ExecutionOutcome::success(0, 0),
         };
         span.set_attribute("ok", outcome.ok && outcome.error.is_none());

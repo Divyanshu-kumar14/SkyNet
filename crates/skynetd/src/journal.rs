@@ -142,8 +142,8 @@ pub fn redact_text_summary(text: &str) -> Value {
 
 /// Sanitize an internal error/status message before it touches the journal.
 pub fn sanitize_message(message: &str) -> String {
-    use crate::policy::secrets::{Classification, SecretDetector};
-    if SecretDetector::classify(message, "") == Classification::Deny {
+    use crate::policy::secrets::SecretDetector;
+    if SecretDetector::redact_in_log(message) {
         return "<redacted>".to_owned();
     }
     let cleaned: String = message

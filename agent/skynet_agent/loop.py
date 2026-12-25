@@ -35,6 +35,7 @@ from skynet_agent.models.base import (
 )
 from skynet_agent.observe import (
     MAX_OBSERVATION_HISTORY_ITEMS,
+    DaemonObserver,
     ImageBuffer,
     ObservationPacket,
     extract_observation_target,
@@ -517,6 +518,13 @@ class VisualLoop:
             and first.connector == second.connector
         )
 
+    @staticmethod
+    def _active_identity(context: Mapping[str, Any]) -> tuple[Any, Any] | None:
+        active = context.get("active")
+        if isinstance(active, Mapping):
+            return active.get("address"), active.get("class")
+        return None
+
     @classmethod
     def _rebind_proposal_target(cls, proposal: ActionProposal, target: Target) -> ActionProposal:
         if not cls._same_target_identity(proposal.target, target):
@@ -571,7 +579,8 @@ class VisualLoop:
             ):
                 return None
 
-        for _ in range(8):
+        live = isinstance(self._observer, DaemonObserver)
+        for _ in range(1 if live else 8):
             try:
                 fresh_observation = self._capture(packet, fresh=True)
             except Exception:
@@ -589,6 +598,11 @@ class VisualLoop:
             ):
                 self._release(fresh_observation)
                 return None
+            if live and self._active_identity(packet.context) != self._active_identity(
+                fresh_observation.context
+            ):
+                self._release(fresh_observation)
+                return None
             if not self._images_safely_unchanged(packet.image, fresh_observation.image):
                 caret_reject = self._caret_only_reject_reason(packet, fresh_observation, proposal)
                 if caret_reject is not None:
@@ -596,7 +610,7 @@ class VisualLoop:
                     self._release(fresh_observation)
                     return None
                 self._last_caret_reject = None
-            if (
+            if live or (
                 initial_target is not None
                 and initial_target[1] == fresh_observation.target.observation_seq
             ):
@@ -639,6 +653,21 @@ class VisualLoop:
                 "stale_target: proposal target sequence does not match observation"
             )
         fresh_context = probe()
+        if isinstance(self._observer, DaemonObserver):
+            if self._active_identity(packet.context) != self._active_identity(fresh_context):
+                raise StaleObservationError("stale_target: focused window or class changed")
+            if proposal.action in {"click", "move", "scroll", "drag"}:
+                latest = extract_observation_target(fresh_context)
+                if latest is None or latest[1] < packet.target.observation_seq:
+                    raise StaleObservationError("stale_target: observation is no longer available")
+                if any(
+                    latest[0].get(field) != getattr(packet.target, field)
+                    for field in ("kind", "address", "connector")
+                ):
+                    raise StaleObservationError("stale_target: observation target changed")
+                # The daemon compares the original sealed frame with its latest
+                # pixels around the action and repeats the check at dispatch.
+                return packet, proposal
         try:
             assert_observation_fresh(packet.target, fresh_context=fresh_context)
         except StaleObservationError:
@@ -1315,7 +1344,7 @@ class VisualLoop:
                     same_identity = self._same_target_identity(proposal.target, packet.target)
                     can_retry = (
                         same_identity
-                        and stale_retries < self._max_retries
+                        and stale_retries < min(1, self._max_retries)
                         and step + 1 < self._max_steps
                     )
                     if can_retry:
@@ -1354,7 +1383,9 @@ class VisualLoop:
                                 )
                             if self._same_target_identity(
                                 current_observation.target, proposal.target
-                            ):
+                            ) and self._active_identity(
+                                current_observation.context
+                            ) == self._active_identity(packet.context):
                                 stale_retries += 1
                                 recovered_stale = True
                                 break
@@ -1507,7 +1538,7 @@ class VisualLoop:
                             return audit_failed(packet)
                     if (
                         code == "stale_target"
-                        and stale_retries < self._max_retries
+                        and stale_retries < min(1, self._max_retries)
                         and step + 1 < self._max_steps
                     ):
                         try:
@@ -1539,7 +1570,9 @@ class VisualLoop:
                                 )
                             if self._same_target_identity(
                                 current_observation.target, proposal.target
-                            ):
+                            ) and self._active_identity(
+                                current_observation.context
+                            ) == self._active_identity(packet.context):
                                 stale_retries += 1
                                 recovered_stale = True
                                 break

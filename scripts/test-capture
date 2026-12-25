@@ -235,7 +235,9 @@ def _client_by_address(address: str) -> dict[str, Any] | None:
     return None
 
 
-def _settle_checksum(capture_binary: Path, address: str, *, monitor: bool = False, attempts: int = 12) -> int:
+def _settle_checksum(
+    capture_binary: Path, address: str, *, monitor: bool = False, attempts: int = 12
+) -> int:
     """Wait until a static target's checksum stops changing.
 
     A GTK window can finish its first full draw (and late layout passes)
@@ -270,20 +272,16 @@ def _settle_checksum(capture_binary: Path, address: str, *, monitor: bool = Fals
         try:
             payload = json.loads(result.stdout.splitlines()[-1])
             checksum = (
-                payload.get("frame", {}).get("checksum")
-                if payload.get("ok") is True
-                else None
+                payload.get("frame", {}).get("checksum") if payload.get("ok") is True else None
             )
-        except (json.JSONDecodeError, IndexError):
+        except json.JSONDecodeError, IndexError:
             checksum = None
         if isinstance(checksum, int):
             if last == checksum:
                 return checksum
             last = checksum
         time.sleep(0.15)
-    raise SystemExit(
-        f"test-capture: target {address} checksum never stabilized (last {last})"
-    )
+    raise SystemExit(f"test-capture: target {address} checksum never stabilized (last {last})")
 
 
 def _wait_for(predicate: Any, message: str, timeout: float = 8.0) -> Any:
@@ -687,7 +685,9 @@ def main() -> int:
         _dispatch("hl.dsp.window.resize({ x = 1536, y = 864, relative = false })")
         time.sleep(0.35)
         _settle_checksum(capture_binary, address_c)
-        sample = _capture(capture_binary, ["--window", address_c, "--deadline-ms", "1000"])
+        sample = _capture(
+            capture_binary, ["--window", address_c, "--checksum", "--deadline-ms", "1000"]
+        )
         if sample["pixel_geometry"] != {"width": 1920, "height": 1080}:
             raise SystemExit(f"test-capture: wrong window size: {sample['pixel_geometry']}")
         window_bench = _capture(
@@ -719,11 +719,20 @@ def main() -> int:
         if new_images:
             raise SystemExit(f"test-capture: routine image files were created: {new_images}")
 
-        print("test-capture: samples " + json.dumps({
-            "window": window_bench, "monitor": monitor_bench, "strict": strict_perf,
-            "fresh_ms": [fresh_window["elapsed_ms"], fresh_monitor["elapsed_ms"]],
-            "new_images": len(new_images),
-        }), flush=True)
+        print(
+            "test-capture: samples "
+            + json.dumps(
+                {
+                    "window": window_bench,
+                    "monitor": monitor_bench,
+                    "strict": strict_perf,
+                    "fresh_ms": [fresh_window["elapsed_ms"], fresh_monitor["elapsed_ms"]],
+                    "window_checksum_stage_ms": sample.get("stage_ms", {}).get("checksum"),
+                    "new_images": len(new_images),
+                }
+            ),
+            flush=True,
+        )
         _check_benchmark_report(
             window_bench,
             label="window",

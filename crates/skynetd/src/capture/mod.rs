@@ -157,6 +157,7 @@ pub struct CaptureRequest {
 /// Result of a successful observation: metadata for the published frame.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Observation {
+    pub active_window: Option<crate::context::ActiveWindowInfo>,
     pub seq: u64,
     pub target: Target,
     /// Seconds since the Unix epoch when the frame was captured.
@@ -1019,6 +1020,14 @@ pub struct WaylandCapture {
     session: WaylandSession,
     events: Option<EventStream>,
     tracker: Option<TargetTracker>,
+    last_timings: CaptureTimings,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct CaptureTimings {
+    pub ipc: Duration,
+    pub screencopy: Duration,
+    pub copy_seal: Duration,
 }
 
 impl WaylandCapture {
@@ -1033,7 +1042,12 @@ impl WaylandCapture {
             session,
             events,
             tracker: None,
+            last_timings: CaptureTimings::default(),
         })
+    }
+
+    pub fn last_timings(&self) -> CaptureTimings {
+        self.last_timings
     }
 
     /// Take the lease for the most recently published frame.
@@ -1105,7 +1119,16 @@ impl WaylandCapture {
         Ok(())
     }
 
-    fn resolve(&mut self, target: &Target) -> Result<crate::context::ResolvedTarget, CaptureError> {
+    fn resolve(
+        &mut self,
+        target: &Target,
+    ) -> Result<
+        (
+            crate::context::ResolvedTarget,
+            Option<crate::context::ActiveWindowInfo>,
+        ),
+        CaptureError,
+    > {
         if let Some(tracker) = &self.tracker
             && !tracker.is_valid()
         {
@@ -1114,7 +1137,7 @@ impl WaylandCapture {
         let state = self.context.query_state()?;
         let resolved = state.resolve_target(target)?;
         self.tracker = Some(resolved.tracker());
-        Ok(resolved)
+        Ok((resolved, state.active_window))
     }
 
     fn publish(
@@ -1122,6 +1145,7 @@ impl WaylandCapture {
         request: &CaptureRequest,
         resolved: &crate::context::ResolvedTarget,
         mut captured: CapturedFrame,
+        active_window: Option<crate::context::ActiveWindowInfo>,
     ) -> Result<Observation, CaptureError> {
         let captured_at = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -1200,6 +1224,7 @@ impl WaylandCapture {
             let seq = lease.seq();
             self.latest_lease = Some(lease);
             Observation {
+                active_window,
                 seq,
                 target,
                 captured_at,
@@ -1234,8 +1259,10 @@ impl CaptureBackend for WaylandCapture {
             request.deadline,
         )?;
 
+        let started = Instant::now();
         self.drain_events()?;
-        let resolved = self.resolve(&request.target)?;
+        let (resolved, active_window) = self.resolve(&request.target)?;
+        let resolved_at = Instant::now();
 
         let captured = match request.target.kind {
             TargetKind::Window => {
@@ -1280,7 +1307,14 @@ impl CaptureBackend for WaylandCapture {
             }
         };
 
-        self.publish(&request, &resolved, captured)
+        let copied_at = Instant::now();
+        let observation = self.publish(&request, &resolved, captured, active_window)?;
+        self.last_timings = CaptureTimings {
+            ipc: resolved_at - started,
+            screencopy: copied_at - resolved_at,
+            copy_seal: copied_at.elapsed(),
+        };
+        Ok(observation)
     }
 }
 

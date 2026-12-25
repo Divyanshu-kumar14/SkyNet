@@ -285,6 +285,7 @@ fn parse_observation_raw(raw: &str) -> Result<Observation, String> {
     let parsed: ObservationJson =
         serde_json::from_str(raw).map_err(|error| format!("invalid observation JSON: {error}"))?;
     Ok(Observation {
+        active_window: None,
         seq: parsed.seq,
         target: parsed.target,
         captured_at: parsed.captured_at,

@@ -156,6 +156,7 @@ fn window_observation() -> Observation {
         observation_seq: 3,
     };
     Observation {
+        active_window: None,
         seq: 3,
         target,
         captured_at: 1_766_000_000.0,
@@ -640,6 +641,7 @@ fn move_and_click_map_through_negative_monitor_origin_to_layout_extent() {
     };
     let logical = LogicalGeometry::new(-720.0, 0.0, 720.0, 1280.0, 1.25);
     let obs = Observation {
+        active_window: None,
         seq: 11,
         target,
         captured_at: 1_766_000_000.0,

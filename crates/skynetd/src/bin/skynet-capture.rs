@@ -155,6 +155,7 @@ struct FrameStats {
     nonblank: bool,
     distinct_colors: usize,
     checksum: Option<u64>,
+    checksum_time: Duration,
 }
 
 fn inspect_frame(lease: &FrameLease, checksum: bool) -> Result<FrameStats, String> {
@@ -196,6 +197,7 @@ fn inspect_frame(lease: &FrameLease, checksum: bool) -> Result<FrameStats, Strin
             }
         }
         let distinct_colors = colors.len();
+        let checksum_started = Instant::now();
         let checksum = checksum.then(|| {
             let mut hash = 0xcbf2_9ce4_8422_2325_u64;
             for byte in bytes {
@@ -209,6 +211,7 @@ fn inspect_frame(lease: &FrameLease, checksum: bool) -> Result<FrameStats, Strin
             nonblank: any_nonzero && distinct_colors > 1,
             distinct_colors,
             checksum,
+            checksum_time: checksum.map_or(Duration::ZERO, |_| checksum_started.elapsed()),
         }
     })
     .map_err(|error| format!("map frame bytes: {error}"))
@@ -290,13 +293,21 @@ fn run_single(options: &Options) -> Result<Value, CaptureError> {
     })?;
     let stats = inspect_frame(&lease, options.checksum).map_err(CaptureError::InvalidBuffer)?;
     backend.release_frame(lease)?;
-    Ok(observation_json(
+    let timings = backend.last_timings();
+    let mut payload = observation_json(
         &observation,
         elapsed_ms,
         options.deadline_ms,
         deadline_met,
         &stats,
-    ))
+    );
+    payload["stage_ms"] = json!({
+        "ipc": duration_ms(timings.ipc),
+        "screencopy": duration_ms(timings.screencopy),
+        "copy_seal": duration_ms(timings.copy_seal),
+        "checksum": duration_ms(stats.checksum_time),
+    });
+    Ok(payload)
 }
 
 fn duration_ms(duration: Duration) -> f64 {
@@ -325,6 +336,7 @@ fn run_sample(options: &Options) -> Result<Value, CaptureError> {
     let start = Instant::now();
     let end = start + Duration::from_secs_f64(seconds);
     let mut latencies = Vec::new();
+    let mut stages = [const { Vec::new() }; 4];
     let mut frames = 0_u64;
     let mut nonblank_frames = 0_u64;
     let mut frame_sizes = std::collections::BTreeSet::new();
@@ -364,6 +376,14 @@ fn run_sample(options: &Options) -> Result<Value, CaptureError> {
             Ok(observation) => {
                 let elapsed = capture_start.elapsed();
                 latencies.push(duration_ms(elapsed));
+                let timings = backend.last_timings();
+                for (series, time) in
+                    stages
+                        .iter_mut()
+                        .zip([timings.ipc, timings.screencopy, timings.copy_seal])
+                {
+                    series.push(duration_ms(time));
+                }
                 if observation.seq <= last_seq {
                     errors += 1;
                     error_codes.insert("non_monotonic_seq".to_owned());
@@ -374,8 +394,11 @@ fn run_sample(options: &Options) -> Result<Value, CaptureError> {
                 }
                 if let Some(lease) = backend.take_frame(observation.seq) {
                     frame_sizes.insert((lease.frame().width, lease.frame().height));
-                    match inspect_frame(&lease, false) {
-                        Ok(stats) if stats.nonblank => nonblank_frames += 1,
+                    match inspect_frame(&lease, options.checksum) {
+                        Ok(stats) if stats.nonblank => {
+                            nonblank_frames += 1;
+                            stages[3].push(duration_ms(stats.checksum_time));
+                        }
                         Ok(_) => {
                             errors += 1;
                             error_codes.insert("blank_frame".to_owned());
@@ -422,6 +445,14 @@ fn run_sample(options: &Options) -> Result<Value, CaptureError> {
     let ok = errors == 0;
     let mut error_codes: Vec<_> = error_codes.into_iter().collect();
     error_codes.sort();
+    let stage_p95: serde_json::Map<_, _> = ["ipc", "screencopy", "copy_seal", "checksum"]
+        .into_iter()
+        .zip(stages.iter_mut().map(|samples| {
+            samples.sort_by(f64::total_cmp);
+            json!(percentile(samples, 0.95))
+        }))
+        .map(|(name, value)| (name.to_owned(), value))
+        .collect();
     Ok(json!({
         "ok": ok,
         "mode": "sample",
@@ -443,6 +474,7 @@ fn run_sample(options: &Options) -> Result<Value, CaptureError> {
         "p99_ms": p99,
         "max_ms": max,
         "p95_under_20ms": p95 < 20.0,
+        "stage_p95_ms": stage_p95,
         "routine_image_files": false,
     }))
 }

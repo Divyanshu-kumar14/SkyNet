@@ -318,7 +318,6 @@ struct ServiceExecutor {
     input_tx: Option<Sender<InputRequest>>,
     resolver: Option<Arc<dyn TargetResolver>>,
     adapters: Option<AdapterRegistry>,
-    recent_observations: Arc<Mutex<HashMap<u64, Observation>>>,
     active: Mutex<HashMap<u64, ActiveExecution>>,
     cancelled_connections: Mutex<HashSet<u64>>,
     next_id: AtomicU64,
@@ -331,7 +330,6 @@ impl ServiceExecutor {
         factory: Option<InputBackendFactory>,
         resolver: Option<Arc<dyn TargetResolver>>,
         adapters: Option<AdapterRegistry>,
-        recent_observations: Arc<Mutex<HashMap<u64, Observation>>>,
         base_cancel: CancellationToken,
         pause_flag: Arc<AtomicBool>,
     ) -> Result<Self, ServiceError> {
@@ -371,24 +369,12 @@ impl ServiceExecutor {
             input_tx,
             resolver,
             adapters,
-            recent_observations,
             active: Mutex::new(HashMap::new()),
             cancelled_connections: Mutex::new(HashSet::new()),
             next_id: AtomicU64::new(1),
             base_cancel,
             pause_flag,
         })
-    }
-
-    fn recent_observation(&self, target: &Target) -> Option<Observation> {
-        let observations = self
-            .recent_observations
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        observations
-            .get(&target.observation_seq)
-            .filter(|observation| observation.target == *target)
-            .cloned()
     }
 
     fn connection_cancelled(&self, connection_id: u64) -> bool {
@@ -446,14 +432,15 @@ impl ActionExecutor for ServiceExecutor {
     }
 
     fn execute(&self, proposal: &ActionProposal, connection_id: u64) -> ExecutionOutcome {
-        self.execute_guarded(proposal, connection_id, CancellationToken::new())
+        self.execute_observed(proposal, connection_id, CancellationToken::new(), None)
     }
 
-    fn execute_guarded(
+    fn execute_observed(
         &self,
         proposal: &ActionProposal,
         connection_id: u64,
         token: CancellationToken,
+        observation: Option<&Observation>,
     ) -> ExecutionOutcome {
         let started = Instant::now();
         let elapsed = || u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
@@ -519,14 +506,14 @@ impl ActionExecutor for ServiceExecutor {
                         | Action::Stop
                 )
             {
-                let Some(observation) = self.recent_observation(&proposal.target) else {
+                let Some(observation) = observation else {
                     return ExecutionOutcome::failure(
                         elapsed(),
                         ErrorCode::StaleTarget,
                         "no fresh observation is available for the action target",
                     );
                 };
-                if let Err(message) = resolver.resolve(&observation) {
+                if let Err(message) = resolver.resolve(observation) {
                     return ExecutionOutcome::failure(
                         elapsed(),
                         ErrorCode::StaleTarget,
@@ -575,7 +562,7 @@ impl ActionExecutor for ServiceExecutor {
                 return ExecutionOutcome::failure(elapsed(), code, message);
             }
         };
-        let Some(observation) = self.recent_observation(&proposal.target) else {
+        let Some(observation) = observation else {
             return ExecutionOutcome::failure(
                 elapsed(),
                 ErrorCode::StaleTarget,
@@ -593,7 +580,7 @@ impl ActionExecutor for ServiceExecutor {
                 },
             );
         }
-        let current = match resolver.resolve(&observation) {
+        let current = match resolver.resolve(observation) {
             Ok(current) => current,
             Err(message) => {
                 self.active
@@ -797,10 +784,6 @@ impl ServiceInner {
             .latest_observation
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
-        self.recent_observations
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .clear();
     }
 
     fn handle_stop(&self, source: StopSource) {
@@ -838,7 +821,6 @@ struct ServiceInner {
     watchdog: Arc<Watchdog>,
     pause_flag: Arc<AtomicBool>,
     latest_observation: Arc<Mutex<Option<Observation>>>,
-    recent_observations: Arc<Mutex<HashMap<u64, Observation>>>,
     stop_socket: Option<PathBuf>,
     capture_backend: Mutex<Option<Box<dyn ServiceCapture + Send>>>,
     capture_target: Mutex<Option<Target>>,
@@ -915,7 +897,6 @@ impl DaemonService {
         let watchdog = Arc::new(Watchdog::new(watchdog_timeout));
         let pause_flag = Arc::new(AtomicBool::new(recovered_count > 0));
         let latest_observation = Arc::new(Mutex::new(None));
-        let recent_observations = Arc::new(Mutex::new(HashMap::new()));
 
         let executor: Option<Arc<dyn ActionExecutor>> =
             if let Some(executor) = server.executor.clone() {
@@ -928,7 +909,6 @@ impl DaemonService {
                     input_factory,
                     target_resolver.clone(),
                     adapters,
-                    recent_observations.clone(),
                     cancel.clone(),
                     pause_flag.clone(),
                 )?))
@@ -966,7 +946,6 @@ impl DaemonService {
             watchdog,
             pause_flag,
             latest_observation,
-            recent_observations,
             stop_socket,
             capture_backend: Mutex::new(capture),
             capture_target: Mutex::new(capture_target),
@@ -1027,11 +1006,6 @@ impl DaemonService {
                 .latest_observation
                 .lock()
                 .unwrap_or_else(|p| p.into_inner()) = None;
-            self.inner
-                .recent_observations
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .clear();
         }
     }
 
@@ -1190,11 +1164,6 @@ impl DaemonService {
             .latest_observation
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
-        self.inner
-            .recent_observations
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .clear();
         let session_id = self.inner.handle.active_session_id();
         let _ = self.inner.handle.append_service_journal(
             "daemon.stopping",
@@ -1354,11 +1323,6 @@ fn capture_loop(inner: Arc<ServiceInner>, mut backend: Box<dyn ServiceCapture + 
             .latest_observation
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
-        inner
-            .recent_observations
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .clear();
     };
     loop {
         if inner.cancel.is_cancelled() {
@@ -1453,7 +1417,9 @@ fn capture_loop(inner: Arc<ServiceInner>, mut backend: Box<dyn ServiceCapture + 
                 {
                     continue;
                 }
-                let published = inner.handle.publish_capture(generation, frame);
+                let published = inner
+                    .handle
+                    .publish_capture(generation, &observation, frame);
                 match published {
                     Ok(seq) => {
                         previous = Some((generation, target, observation.seq));
@@ -1463,17 +1429,7 @@ fn capture_loop(inner: Arc<ServiceInner>, mut backend: Box<dyn ServiceCapture + 
                         *inner
                             .latest_observation
                             .lock()
-                            .unwrap_or_else(|poisoned| poisoned.into_inner()) =
-                            Some(observation.clone());
-                        let mut history = inner
-                            .recent_observations
-                            .lock()
-                            .unwrap_or_else(|poisoned| poisoned.into_inner());
-                        history.insert(seq, observation);
-                        if history.len() > 32 {
-                            let minimum = seq.saturating_sub(32);
-                            history.retain(|key, _| *key >= minimum);
-                        }
+                            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(observation);
                     }
                     Err(crate::frames::FrameError::InvalidFrame(msg))
                         if msg == crate::server::CAPTURE_SUSPENDED_MSG =>
@@ -1568,7 +1524,6 @@ mod tests {
                 LayoutBounds::new(0.0, 0.0, 1920.0, 1080.0),
             ))),
             Some(AdapterRegistry::new(cfg)),
-            Arc::new(Mutex::new(HashMap::new())),
             CancellationToken::new(),
             Arc::new(AtomicBool::new(false)),
         )

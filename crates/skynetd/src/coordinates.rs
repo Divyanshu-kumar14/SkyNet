@@ -100,6 +100,16 @@ impl CurrentTarget {
         observation: &Observation,
     ) -> Result<Self, CoordinateError> {
         validate_observation(observation)?;
+        if observation.active_window.as_ref().is_some_and(|before| {
+            state
+                .active_window
+                .as_ref()
+                .is_none_or(|now| now.address != before.address || now.class != before.class)
+        }) {
+            return Err(CoordinateError::StaleTarget(
+                "focused window or class changed since observation".to_owned(),
+            ));
+        }
         if observation.target.kind == TargetKind::Window
             && state
                 .active_window

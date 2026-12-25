@@ -97,8 +97,13 @@ pub fn keyboard(action: &ActionProposal, class: &str, title: &str) -> Option<Den
         "com.gexperts.tilix",
         "terminator",
     ]
-    .contains(&class.as_str())
-    {
+    .iter()
+    .any(|name| {
+        class == *name
+            || class
+                .strip_prefix(name)
+                .is_some_and(|suffix| suffix.starts_with(['-', '_', '.']))
+    }) {
         return Some(DenyReason::TerminalCommandDenied);
     }
     None
@@ -234,6 +239,12 @@ mod tests {
         for class in [
             "foot",
             "footclient",
+            "kitty-dropterm",
+            "foot-floating",
+            "alacritty-quake",
+            "xterm-256color",
+            "kitty_dropdown",
+            "foot.floating",
             "org.gnome.Terminal",
             "com.mitchellh.ghostty",
         ] {

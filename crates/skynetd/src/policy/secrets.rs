@@ -41,15 +41,18 @@ pub enum Classification {
 pub struct SecretDetector;
 
 impl SecretDetector {
-    pub fn classify(text: &str, target: &str) -> Classification {
-        if SECRET.is_match(text)
+    pub fn redact_in_log(text: &str) -> bool {
+        SECRET.is_match(text)
             || ASSIGNMENT.captures_iter(text).any(|capture| {
                 let separator = capture
                     .name("separator")
                     .expect("credential label separator");
                 separator.as_str() != ":" || !PROSE.is_match(&text[separator.end()..])
             })
-        {
+    }
+
+    pub fn classify(text: &str, target: &str) -> Classification {
+        if SECRET.is_match(text) || ASSIGNMENT.is_match(text) {
             return Classification::Deny;
         }
         let target = target.to_ascii_lowercase();
@@ -91,7 +94,11 @@ mod tests {
         ] {
             for case in cases[group].as_array().unwrap() {
                 let text = case.as_str().unwrap();
-                assert_eq!(SecretDetector::classify(text, ""), expected, "{text:?}");
+                assert_eq!(
+                    SecretDetector::redact_in_log(text),
+                    expected == Classification::Deny,
+                    "{text:?}"
+                );
             }
         }
         for (group, expected) in [
@@ -114,6 +121,8 @@ mod tests {
         for text in [
             "token = 'fixture'",
             "API_KEY: fixture",
+            "password: keep alpha secret",
+            "password: keep <alpha-secret>",
             "-----BEGIN PRIVATE KEY-----",
             "Bearer fixture",
             "ghp_fixture",

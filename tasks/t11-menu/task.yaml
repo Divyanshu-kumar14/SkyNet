@@ -3,7 +3,7 @@ name: Open a menu and choose Export
 fixture:
   app: fixture-gui
   scenario: menus
-instruction: "In the fixture menus scenario, open the menu and choose Export."
+instruction: "Click the button labeled Menu: File in the fixture window, then click Export in that menu."
 allowed_apps:
   - fixture-gui
 initial_state:
