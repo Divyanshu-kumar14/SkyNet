@@ -847,6 +847,84 @@ fn animated_monitor_screenshot_supplies_current_frame_to_executor() {
 }
 
 #[test]
+fn monitor_screenshot_launch_distinguishes_repeated_focus_from_a_change() {
+    use skynetd::context::HyprlandEvent;
+
+    for (address, changed) in [("abc", false), ("def", true)] {
+        let target = Target {
+            kind: TargetKind::Monitor,
+            address: None,
+            connector: Some("HEADLESS-1".into()),
+            observation_seq: 0,
+        };
+        let (capture, _) = FakeCapture::new(target.clone());
+        let (executor, _) = FakeExecutor::new();
+        let (mut config, dir) = base_config("shot-launch", executor.clone(), capture, target);
+        let proceed = dir.join("proceed");
+        config.server.surface_launcher = SurfaceLauncher::new("sh")
+            .args([
+                "-c",
+                "while [ ! -f \"$1\" ]; do sleep 0.01; done; shift; exec python3 \"$@\"",
+                "sh",
+            ])
+            .arg(proceed.as_os_str())
+            .arg(repo_root().join("tests/isolation/input_actor.py"))
+            .args(["--surface-fd", "3", "--decision-file"])
+            .arg(dir.join("decision"));
+        config.server.policy = PolicyConfig {
+            screenshot_dir: Some(dir.clone()),
+            ..PolicyConfig::default().allow_executable("/usr/bin/grim")
+        };
+        let service = DaemonService::start(config).unwrap();
+        let serving = service.clone();
+        let server = thread::spawn(move || serving.serve());
+        let mut client = LifeClient::connect(service.server().socket_path()).unwrap();
+        let id = start_session(&mut client, &service.handle());
+        let target = wait_for_observation(&service).target;
+        service.apply_compositor_event(HyprlandEvent::parse("activewindowv2>>abc").unwrap());
+        let output = dir.join("shot.png");
+        let proposal = thread::spawn(move || {
+            let response = client.request(
+                "action.propose",
+                Some(&id),
+                json!({"action":{
+                    "v":1,"id":"shot","action":"run_program","effect":"unknown","shell":false,
+                    "executable":"/usr/bin/grim","argv":["-o","HEADLESS-1",output],
+                    "target":target,"timeout_ms":2000
+                }}),
+            );
+            (client, response)
+        });
+        let launching = wait_until(1500, || service.handle().injection_suspended());
+        service.apply_compositor_event(
+            HyprlandEvent::parse(&format!("activewindowv2>>{address}")).unwrap(),
+        );
+        fs::write(proceed, "").unwrap();
+        let (_client, response) = proposal.join().unwrap();
+        assert!(launching, "confirmation launch did not start: {response:?}");
+        if changed {
+            let error = response.error.unwrap();
+            assert_eq!(error.code, ErrorCode::InjectionSuspended);
+            assert_eq!(
+                error.message,
+                "confirmation cancelled during launch: paused: focus_changed"
+            );
+        } else {
+            assert!(
+                response.ok,
+                "repeated focus cancelled launch: {:?}",
+                response.error
+            );
+            service.apply_compositor_event(HyprlandEvent::parse("activewindowv2>>abc").unwrap());
+            assert!(service.handle().pending_confirmation_view().is_some());
+        }
+        assert_eq!(executor.call_count(), 0);
+        stop_service(&service, server);
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
 fn spatial_freshness_uses_the_pixels_around_the_click() {
     struct ChangingPixels {
         inner: FakeCapture,

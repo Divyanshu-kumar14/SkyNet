@@ -627,6 +627,12 @@ struct DeferredConfirmation {
     connection_id: u64,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ConfirmationLaunch {
+    MonitorScreenshot,
+    Other,
+}
+
 struct ServerState {
     sessions: SessionManager,
     policy: DaemonPolicy,
@@ -637,7 +643,8 @@ struct ServerState {
     generation: u64,
     observation: Option<skynet_protocol::ObservationState>,
     confirmation: ConfirmationBroker,
-    confirmation_starting: bool,
+    confirmation_starting: Option<ConfirmationLaunch>,
+    active_window_address: String,
     executing: Option<Action>,
     confirmation_ttl_seconds: u64,
     grants: UserGrants,
@@ -796,7 +803,8 @@ impl ServerState {
                 allowed_uid,
                 config.surface_timeout,
             ),
-            confirmation_starting: false,
+            confirmation_starting: None,
+            active_window_address: String::new(),
             executing: None,
             confirmation_ttl_seconds: config.confirmation_ttl_seconds,
             grants: UserGrants::default(),
@@ -1025,7 +1033,7 @@ impl ServerState {
         self.paused.is_none()
             && self.guard.assert_session().is_ok()
             && !self.confirmation.injection_suspended()
-            && !self.confirmation_starting
+            && self.confirmation_starting.is_none()
     }
 
     fn publish_live_frame(&mut self, mut frame: BgraFrame) -> Result<u64, FrameError> {
@@ -1716,7 +1724,7 @@ impl ServerState {
                 }
                 if self.executing.is_some()
                     || self.confirmation.injection_suspended()
-                    || self.confirmation_starting
+                    || self.confirmation_starting.is_some()
                 {
                     return fail(
                         ErrorCode::InjectionSuspended,
@@ -1836,7 +1844,11 @@ impl ServerState {
                             Err(error) => return fail(error.wire_code(), error.to_string()),
                         };
                         let reason_name = confirm_reason_name(&reason).to_owned();
-                        self.confirmation_starting = true;
+                        self.confirmation_starting = Some(if monitor_grim(&action) {
+                            ConfirmationLaunch::MonitorScreenshot
+                        } else {
+                            ConfirmationLaunch::Other
+                        });
                         self.deferred_confirmation = Some(DeferredConfirmation {
                             request_id: request.id.clone(),
                             terminal_binary: if action.action == Action::TerminalCommand {
@@ -2091,6 +2103,7 @@ impl DaemonHandle {
             if state.paused.is_none() || reason == "daemon_stopped" {
                 state.paused = Some(reason.clone());
             }
+            state.active_window_address.clear();
             state.cancel_pending_confirmation(&format!("paused:{reason}"));
             state.clear_stale_target_and_frames();
             state.take_pending_journal()
@@ -2570,7 +2583,7 @@ impl DaemonHandle {
 
     pub fn injection_suspended(&self) -> bool {
         let state = self.state.lock().expect("server state lock");
-        state.confirmation.injection_suspended() || state.confirmation_starting
+        state.confirmation.injection_suspended() || state.confirmation_starting.is_some()
     }
 
     pub fn pending_confirmation_view(&self) -> Option<ConfirmationView> {
@@ -2913,7 +2926,7 @@ impl DaemonHandle {
                 record("confirmation_expired".to_owned());
                 return false;
             }
-            if state.confirmation_starting {
+            if state.confirmation_starting.is_some() {
                 record("confirmation_starting".to_owned());
                 return false;
             }
@@ -2978,8 +2991,14 @@ impl DaemonHandle {
     }
 
     pub(crate) fn focus_changed(&self, address: &str) {
+        let address = address.trim_start_matches("0x");
         let stale = {
-            let state = self.lock_state_recover();
+            let mut state = self.lock_state_recover();
+            let repeated = !address.is_empty() && state.active_window_address == address;
+            if !repeated {
+                state.active_window_address.clear();
+                state.active_window_address.push_str(address);
+            }
             let pin = state
                 .expected_target
                 .as_deref()
@@ -2992,7 +3011,7 @@ impl DaemonHandle {
             // Structured desktop operations can move focus themselves. A pending
             // prompt still binds focus, including while the surface is starting.
             let sensitive = state.pending_action.is_some()
-                || state.confirmation_starting
+                || state.confirmation_starting.is_some()
                 || state.confirmation.injection_suspended()
                 || state
                     .executing
@@ -3006,9 +3025,16 @@ impl DaemonHandle {
                     .as_ref()
                     .map(|focus| focus.window.address.as_str())
             });
+            // Hyprland can repeat the same active-window address when refocusing a surface.
+            let monitor_screenshot = state.confirmation_starting
+                == Some(ConfirmationLaunch::MonitorScreenshot)
+                || state
+                    .pending_action
+                    .as_ref()
+                    .is_some_and(|pending| monitor_grim(&pending.proposal));
             state.has_bound_session()
-                && expected.map_or(sensitive, |expected| {
-                    expected.trim_start_matches("0x") != address.trim_start_matches("0x")
+                && expected.map_or(sensitive && !(monitor_screenshot && repeated), |expected| {
+                    expected.trim_start_matches("0x") != address
                 })
         };
         if stale {
@@ -3333,7 +3359,7 @@ impl DaemonHandle {
                 if clock.expired()
                     && state.paused.is_none()
                     && !state.confirmation.injection_suspended()
-                    && !state.confirmation_starting
+                    && state.confirmation_starting.is_none()
                 {
                     drop(state);
                     self.pause("watchdog_heartbeat_timeout");
@@ -3511,7 +3537,7 @@ impl DaemonHandle {
                 if deferred_confirmation.is_some() {
                     let pending_journal = {
                         let mut state = self.state.lock().expect("server state lock");
-                        state.confirmation_starting = false;
+                        state.confirmation_starting = None;
                         state.take_pending_journal()
                     };
                     self.flush_journal_records(pending_journal);
@@ -3536,26 +3562,36 @@ impl DaemonHandle {
                 });
             let (outcome, confirm_record, pending_journal) = {
                 let mut state = self.state.lock().expect("server state lock");
-                state.confirmation_starting = false;
+                state.confirmation_starting = None;
                 let mut confirm_record = None;
                 let outcome = match spawned {
                     Err(error) => Err((error.wire_code(), error.to_string())),
                     Ok((prepared, prompt)) => {
-                        if state.paused.is_some()
-                            || state.generation != pending.generation
-                            || state.guard.assert_session().is_err()
-                            || state.active_session_id().as_deref()
-                                != Some(pending.session_id.as_str())
-                            || state
-                                .verify_connection(pending.connection_id, Some(&pending.session_id))
-                                .is_err()
-                            || state.confirmation.injection_suspended()
+                        let cancellation = if let Some(reason) = &state.paused {
+                            Some(format!("paused: {reason}"))
+                        } else if state.generation != pending.generation {
+                            Some("generation_changed".to_owned())
+                        } else if state.guard.assert_session().is_err() {
+                            Some("session_guard".to_owned())
+                        } else if state.active_session_id().as_deref()
+                            != Some(pending.session_id.as_str())
                         {
+                            Some("session_changed".to_owned())
+                        } else if state
+                            .verify_connection(pending.connection_id, Some(&pending.session_id))
+                            .is_err()
+                        {
+                            Some("connection_invalid".to_owned())
+                        } else if state.confirmation.injection_suspended() {
+                            Some("confirmation_suspended".to_owned())
+                        } else {
+                            None
+                        };
+                        if let Some(reason) = cancellation {
                             prepared.cancel();
                             Err((
                                 ErrorCode::InjectionSuspended,
-                                "confirmation cancelled because session state changed during launch"
-                                    .to_owned(),
+                                format!("confirmation cancelled during launch: {reason}"),
                             ))
                         } else {
                             match state.confirmation.install_prepared(prepared) {
