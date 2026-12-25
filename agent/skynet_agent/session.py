@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import fcntl
 import os
+import re
 import socket
 import threading
 import time
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Literal, Protocol
 
@@ -399,14 +400,48 @@ def _monitor_action(proposal: ActionProposal) -> bool:
     )
 
 
+def _launch_client(
+    context: dict[str, Any], window_class: str, detail: dict[str, Any]
+) -> dict[str, Any] | None:
+    """Match only a window owned by this child or its transient systemd service."""
+    for client in context.get("clients", []):
+        if not isinstance(client, dict) or client.get("hidden"):
+            continue
+        if str(client.get("class")).lower() != window_class.lower():
+            continue
+        pid = client.get("pid")
+        if type(pid) is not int or pid <= 0:
+            continue
+        if not re.fullmatch(r"0x[0-9a-fA-F]+", str(client.get("address"))):
+            continue
+        if detail.get("pid") == pid:
+            return client
+        unit = detail.get("unit")
+        if isinstance(unit, str) and unit.startswith("skynet-launch-"):
+            try:
+                groups = Path(f"/proc/{pid}/cgroup").read_text().splitlines()
+            except OSError:
+                continue
+            if any(line.startswith("0::") and unit in line.split("/") for line in groups):
+                return client
+    return None
+
+
 def _verify_expectation(
     expect: Expectation | None,
     *,
     fresh_context: dict[str, Any],
     daemon_result: dict[str, Any],
+    launched: dict[str, Any] | None = None,
 ) -> tuple[bool, str | None]:
     if expect is None:
         return True, None
+    if expect.active_window_class is not None and expect.workspace is not None:
+        # A workspace launch may map in the background. Check the client
+        # itself, never the workspace of a different focused window.
+        if launched and launched.get("workspace") == expect.workspace:
+            return True, None
+        return False, f"expected {expect.active_window_class} on workspace {expect.workspace}"
     active = fresh_context.get("active")
     active_map = active if isinstance(active, dict) else {}
     if expect.active_window_class is not None:
@@ -633,7 +668,7 @@ class AgentSession:
                 error="no active observation target available",
                 latency_ms=elapsed_ms(),
             )
-        target, observed_seq = extracted
+        target, _ = extracted
 
         if not self._transition_unless_stopped("proposing"):
             return SessionResult(
@@ -770,6 +805,103 @@ class AgentSession:
 
         proposal: ActionProposal = decision.proposal
 
+        result_map = self._dispatch_structured(proposal, target, elapsed_ms)
+        if isinstance(result_map, SessionResult):
+            return result_map
+        executed = 1
+        expect = proposal.expect
+        launch = proposal.action == "adapter.launch"
+        detail = result_map.get("detail")
+        deadline = min(
+            started + max_seconds,
+            time.monotonic() + min(proposal.timeout_ms / 1000.0, self._max_launch_wait_s),
+        )
+        placed_address = None
+        while True:
+            verify_ctx = self._daemon.get_context()
+            client = None
+            if (
+                launch
+                and expect
+                and expect.workspace is not None
+                and expect.active_window_class
+                and isinstance(detail, dict)
+            ):
+                client = _launch_client(verify_ctx, expect.active_window_class, detail)
+                if placed_address and client and client["address"] != placed_address:
+                    client = None
+            verified, mismatch = _verify_expectation(
+                expect, fresh_context=verify_ctx, daemon_result=result_map, launched=client
+            )
+            if verified or not launch or time.monotonic() >= deadline:
+                break
+            if client and expect and placed_address is None:
+                if executed >= max_steps:
+                    break
+                # Focus may have changed between launch and mapping. Submit one
+                # class-scoped correction through the full audit and policy path.
+                placed_address = client["address"]
+                move = ActionProposal(
+                    v=1,
+                    id=f"{proposal.id}-place",
+                    action="adapter.workspace",
+                    target=proposal.target,
+                    effect="workspace",
+                    timeout_ms=proposal.timeout_ms,
+                    parameters={"class": expect.active_window_class, "workspace": expect.workspace},
+                )
+                if not self._transition_unless_stopped("proposing"):
+                    break
+                outcome = self._dispatch_structured(move, target, elapsed_ms, client)
+                if isinstance(outcome, SessionResult):
+                    return replace(outcome, executed_actions=executed + outcome.executed_actions)
+                executed += 1
+                continue
+            if self._stop_event.wait(self._verify_poll_interval_s):
+                with self._state_lock:
+                    if self._state not in {"paused", "stopped"}:
+                        self._transition("paused")
+                return SessionResult(
+                    ok=False,
+                    state=self.state,
+                    model_calls=self.model_calls,
+                    executed_actions=executed,
+                    route_kind="structured",
+                    error="stopped during verification",
+                    latency_ms=elapsed_ms(),
+                )
+        if not verified:
+            self._transition_unless_stopped("idle")
+            return SessionResult(
+                ok=False,
+                state=self.state,
+                model_calls=self.model_calls,
+                executed_actions=executed,
+                route_kind="structured",
+                error=mismatch,
+                latency_ms=elapsed_ms(),
+                details=result_map,
+            )
+
+        self._transition_unless_stopped("idle")
+        return SessionResult(
+            ok=True,
+            state=self.state,
+            model_calls=self.model_calls,
+            executed_actions=executed,
+            route_kind="structured",
+            latency_ms=elapsed_ms(),
+            details=result_map,
+        )
+
+    def _dispatch_structured(
+        self,
+        proposal: ActionProposal,
+        target: dict[str, Any],
+        elapsed_ms: Callable[[], float],
+        mapped_client: dict[str, Any] | None = None,
+    ) -> dict[str, Any] | SessionResult:
+        observed_seq = proposal.target.observation_seq
         # Revalidate stop, session, and target freshness immediately before dispatch.
         if self._stop_event.is_set():
             with self._state_lock:
@@ -801,7 +933,17 @@ class AgentSession:
         # These structured operations depend on the output, not its pixels.
         if fresh_seq > observed_seq and _monitor_action(proposal):
             fresh_target["observation_seq"] = observed_seq
-        if fresh_target != target:
+        if fresh_target != target or (
+            mapped_client
+            and not any(
+                isinstance(c, dict)
+                and all(
+                    c.get(k) == mapped_client.get(k)
+                    for k in ("address", "pid", "class", "workspace", "hidden")
+                )
+                for c in fresh_ctx.get("clients", [])
+            )
+        ):
             self._transition_unless_stopped("idle")
             return SessionResult(
                 ok=False,
@@ -963,57 +1105,7 @@ class AgentSession:
                 latency_ms=elapsed_ms(),
             )
 
-        verify_ctx = self._daemon.get_context()
-        verified, mismatch = _verify_expectation(
-            proposal.expect,
-            fresh_context=verify_ctx,
-            daemon_result=result_map,
-        )
-        if not verified and proposal.action == "adapter.launch" and self._max_launch_wait_s > 0:
-            deadline = time.monotonic() + min(proposal.timeout_ms / 1000.0, self._max_launch_wait_s)
-            while not verified and time.monotonic() < deadline:
-                if self._stop_event.wait(self._verify_poll_interval_s):
-                    with self._state_lock:
-                        if self._state not in {"paused", "stopped"}:
-                            self._transition("paused")
-                    return SessionResult(
-                        ok=False,
-                        state=self.state,
-                        model_calls=self.model_calls,
-                        executed_actions=1,
-                        route_kind="structured",
-                        error="stopped during verification",
-                        latency_ms=elapsed_ms(),
-                    )
-                verify_ctx = self._daemon.get_context()
-                verified, mismatch = _verify_expectation(
-                    proposal.expect,
-                    fresh_context=verify_ctx,
-                    daemon_result=result_map,
-                )
-        if not verified:
-            self._transition_unless_stopped("idle")
-            return SessionResult(
-                ok=False,
-                state=self.state,
-                model_calls=self.model_calls,
-                executed_actions=1,
-                route_kind="structured",
-                error=mismatch,
-                latency_ms=elapsed_ms(),
-                details=result_map,
-            )
-
-        self._transition_unless_stopped("idle")
-        return SessionResult(
-            ok=True,
-            state=self.state,
-            model_calls=self.model_calls,
-            executed_actions=1,
-            route_kind="structured",
-            latency_ms=elapsed_ms(),
-            details=result_map,
-        )
+        return result_map
 
 
 def default_runtime_dir() -> Path:

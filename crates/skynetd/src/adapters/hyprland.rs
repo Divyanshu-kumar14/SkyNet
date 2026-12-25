@@ -149,20 +149,27 @@ pub fn execute_workspace(
         }
         let state = context.query_state().map_err(map_context_error)?;
         check_cancel(cancel)?;
-        let matched = state
+        let mut matches = state
             .clients
             .iter()
-            .find(|c| c.mapped && !c.hidden && c.class.eq_ignore_ascii_case(cls))
-            .ok_or_else(|| {
-                ProgramError::new(
-                    ErrorCode::StaleTarget,
-                    format!("no mapped window for class {cls:?}"),
-                )
-            })?;
-        let addr = matched.address.clone();
+            .filter(|c| c.mapped && !c.hidden && c.class.eq_ignore_ascii_case(cls));
+        let (Some(client), None) = (matches.next(), matches.next()) else {
+            return Err(ProgramError::new(
+                ErrorCode::StaleTarget,
+                format!("expected exactly one mapped window for class {cls:?}"),
+            ));
+        };
+        let addr = &client.address;
+        if !is_safe_selector(addr) {
+            return Err(ProgramError::new(
+                ErrorCode::StaleTarget,
+                "unsafe window address",
+            ));
+        }
         check_cancel(cancel)?;
-        let expr =
-            format!("hl.dsp.window.move({{ workspace = {ws}, window = \"address:{addr}\" }})");
+        let expr = format!(
+            "hl.dsp.window.move({{ workspace = {ws}, window = \"address:{addr}\", follow = false }})"
+        );
         context.dispatch(&expr).map_err(map_context_error)?;
         return Ok(json!({"workspace": ws, "moved_address": addr}));
     }
@@ -205,11 +212,12 @@ pub fn execute_launch(
         context.dispatch(&expr).map_err(map_context_error)?;
     }
     check_cancel(cancel)?;
-    let pid = spawn_detached(&spec.executable, &spec.argv, cancel)?;
+    let (pid, unit) = spawn_detached(&spec.executable, &spec.argv, cancel)?;
     Ok(json!({
         "command": command_key,
         "executable": spec.executable.display().to_string(),
         "pid": pid,
+        "unit": unit,
         "workspace": workspace,
     }))
 }

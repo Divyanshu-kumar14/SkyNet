@@ -504,7 +504,7 @@ fn hyprland_adapter_focus_workspace_launch_and_context_get_respect_cancellation(
         &dir,
         "fake-firefox.sh",
         &format!(
-            "#!/bin/sh\nprintf 'started\\n' > '{}'\n",
+            "#!/bin/sh\nprintf '%s\\n' \"$$\" > '{}'\n",
             launch_marker.display()
         ),
     );
@@ -512,7 +512,10 @@ fn hyprland_adapter_focus_workspace_launch_and_context_get_respect_cancellation(
     let stop_fake_hypr = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let stop_fake_copy = stop_fake_hypr.clone();
     let recorded = commands.clone();
+    let marker = launch_marker.clone();
     let server_handle = thread::spawn(move || {
+        let mut polls = 0;
+        let mut placed = false;
         for stream in listener.incoming() {
             if stop_fake_copy.load(Ordering::Relaxed) {
                 break;
@@ -522,9 +525,10 @@ fn hyprland_adapter_focus_workspace_launch_and_context_get_respect_cancellation(
             let _ = stream.read_to_string(&mut req);
             recorded.lock().expect("commands").push(req.clone());
             let reply = match req.as_str() {
-                "j/clients" => json!([
-                    {
+                "j/clients" => {
+                    let mut clients = vec![json!({
                         "address": "0x123",
+                        "pid": 1,
                         "class": "firefox",
                         "title": "Mozilla Firefox",
                         "at": [0, 0],
@@ -534,9 +538,25 @@ fn hyprland_adapter_focus_workspace_launch_and_context_get_respect_cancellation(
                         "hidden": false,
                         "floating": false,
                         "monitor": 0
+                    })];
+                    if let Some(pid) = fs::read_to_string(&marker)
+                        .ok()
+                        .and_then(|s| s.trim().parse::<u32>().ok())
+                    {
+                        polls += 1;
+                        if polls > 1 {
+                            let mut new_client = clients[0].clone();
+                            new_client["address"] = json!("0x456");
+                            new_client["pid"] = json!(pid);
+                            new_client["workspace"]["id"] = json!(if placed { 2 } else { 1 });
+                            if marker.with_file_name("old-closed").exists() {
+                                clients.clear();
+                            }
+                            clients.push(new_client);
+                        }
                     }
-                ])
-                .to_string(),
+                    json!(clients).to_string()
+                }
                 "j/monitors" => json!([
                     {
                         "id": 0,
@@ -561,6 +581,10 @@ fn hyprland_adapter_focus_workspace_launch_and_context_get_respect_cancellation(
                     "workspace": {"id": 2, "name": "2"}
                 })
                 .to_string(),
+                other if other.starts_with("dispatch hl.dsp.window.move") => {
+                    placed = other.contains("address:0x456");
+                    "ok".to_owned()
+                }
                 other if other.starts_with("dispatch ") => "ok".to_owned(),
                 _ => "ok".to_owned(),
             };
@@ -623,8 +647,63 @@ fn hyprland_adapter_focus_workspace_launch_and_context_get_respect_cancellation(
         "parameters": {"command": "firefox", "workspace": 2},
         "timeout_ms": 1500
     }));
-    assert!(registry.execute(&launch, &CancellationToken::new()).ok);
+    let outcome = registry.execute(&launch, &CancellationToken::new());
+    assert!(outcome.ok, "{:?}", outcome.error);
     wait_for_launch(&launch_marker);
+    let pid = outcome.detail.unwrap()["pid"].as_u64().unwrap();
+    // The frontend polls context without holding up the session heartbeat.
+    let mut mapped = Value::Null;
+    for _ in 0..4 {
+        let state = hypr.snapshot().unwrap().to_context_json();
+        if let Some(client) = state["clients"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["pid"] == pid)
+        {
+            mapped = client.clone();
+            break;
+        }
+    }
+    assert_eq!(mapped["address"], "0x456");
+    assert_eq!(mapped["workspace"], 1);
+    let placement = proposal(json!({
+        "v": 1, "id": "h-place", "action": "adapter.workspace",
+        "target": window_target(), "effect": "workspace",
+        "parameters": {"workspace": 2, "class": "firefox"}, "timeout_ms": 1500
+    }));
+    // Class selection must never pick an arbitrary pre-existing window.
+    assert_eq!(
+        registry
+            .execute(&placement, &CancellationToken::new())
+            .error
+            .unwrap()
+            .0,
+        ErrorCode::StaleTarget
+    );
+    fs::write(dir.join("old-closed"), "").unwrap();
+    assert!(registry.execute(&placement, &CancellationToken::new()).ok);
+    assert_eq!(
+        hypr.snapshot()
+            .unwrap()
+            .client("0x456")
+            .unwrap()
+            .workspace_id,
+        2
+    );
+    let moves: Vec<_> = commands
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|cmd| cmd.starts_with("dispatch hl.dsp.window.move"))
+        .cloned()
+        .collect();
+    assert_eq!(
+        moves,
+        [
+            "dispatch hl.dsp.window.move({ workspace = 2, window = \"address:0x456\", follow = false })"
+        ]
+    );
 
     // Cancelled token aborts before launch.
     let _ = fs::remove_file(&launch_marker);

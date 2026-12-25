@@ -931,6 +931,7 @@ impl CompositorState {
             .map(|client| {
                 json!({
                     "address": client.address,
+                    "pid": client.pid,
                     "class": client.class,
                     "title": client.title,
                     "workspace": client.workspace_id,

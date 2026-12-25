@@ -48,6 +48,7 @@ class FakeDaemonTransport:
             "clients": [
                 {
                     "address": "0xabc",
+                    "pid": 101,
                     "class": self.active_class,
                     "title": "Workspace window",
                     "workspace": self.workspace,
@@ -86,6 +87,7 @@ class FakeDaemonTransport:
                 "executed": True,
                 "event_count": 1,
                 "duration_ms": 4,
+                "detail": {"pid": 101},
             },
         }
 
@@ -1031,6 +1033,75 @@ def test_jsonl_connection_closes_all_fds_on_cumulative_fd_overflow() -> None:
     finally:
         left.close()
         right.close()
+
+
+@pytest.mark.parametrize(
+    "initial_ws,move_works,steps", [(2, True, 1), (1, True, 2), (1, False, 2), (1, True, 1)]
+)
+def test_launch_verifies_mapped_address_even_if_focus_changes(
+    tmp_path: Path, initial_ws: int, move_works: bool, steps: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    unit = "skynet-launch-123-456-1.service"
+    read_text = Path.read_text
+
+    def cgroup(path: Path, *args: Any, **kwargs: Any) -> str:
+        if path.name == "cgroup":
+            suffix = "" if path.parent.name == "456" else "-other"
+            return f"0::/user.slice/app.slice/{unit}{suffix}\n"
+        return read_text(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", cgroup)
+
+    class AsyncLaunch(MonitorDaemon):
+        polls = 0
+        mapped_ws = initial_ws
+
+        def propose(self, action: dict[str, Any]) -> dict[str, Any]:
+            response = super().propose(action)
+            if action["action"] == "adapter.launch":
+                response["result"]["detail"] = {"pid": 0, "unit": unit}
+            else:
+                assert action["action"] == "adapter.workspace"
+                assert action["parameters"] == {"class": "firefox", "workspace": 2}
+                if move_works:
+                    self.mapped_ws = 2
+            return response
+
+        def get_context(self) -> dict[str, Any]:
+            ctx = super().get_context()
+            # Existing Firefox and an unrelated new Firefox cannot satisfy the launch.
+            ctx["clients"][0].update({"class": "firefox", "workspace": 2, "pid": 123})
+            if self.requests:
+                self.polls += 1
+                ctx["active"].update({"class": "foot", "workspace": 1})
+                ctx["clients"].append(
+                    {"address": "0xbbb", "class": "firefox", "workspace": 2, "pid": 999}
+                )
+                if self.polls > 1:
+                    if initial_ws == 1:
+                        ctx["clients"].clear()
+                    ctx["clients"].append(
+                        {
+                            "address": "0xdef",
+                            "class": "Firefox",
+                            "workspace": self.mapped_ws,
+                            "pid": 456,
+                        }
+                    )
+            return ctx
+
+    daemon = AsyncLaunch()
+    session = AgentSession(
+        daemon=daemon,
+        router=Router(),
+        audit=make_audit(tmp_path),
+        max_launch_wait_s=0.15,
+        verify_poll_interval_s=0.01,
+    )
+    result = session.run_instruction("open firefox on workspace 2", max_steps=steps)
+    assert result.ok is (initial_ws == 2 or (move_works and steps == 2))
+    assert daemon.polls >= 2
+    assert len(daemon.requests) == result.executed_actions == steps
 
 
 def test_unknown_execution_is_not_a_success(tmp_path: Path) -> None:

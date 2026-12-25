@@ -344,7 +344,7 @@ fn spawn_via_systemd_user(
     exe_path: &Path,
     argv: &[String],
     cancel: &CancellationToken,
-) -> Result<u32, ProgramError> {
+) -> Result<(u32, Option<String>), ProgramError> {
     static NEXT_LAUNCH: AtomicU64 = AtomicU64::new(1);
     check_cancel(cancel)?;
     let seq = NEXT_LAUNCH.fetch_add(1, Ordering::Relaxed);
@@ -378,8 +378,8 @@ fn spawn_via_systemd_user(
             format!("systemd transient launch failed for {unit_name}: {error}"),
         )
     })?;
-    // StartTransientUnit returns a job object path asynchronously, not the app PID.
-    Ok(0)
+    // The asynchronous job has no PID yet. Return its unique unit for client matching.
+    Ok((0, Some(unit_name)))
 }
 
 fn should_launch_via_systemd_user() -> bool {
@@ -399,7 +399,7 @@ pub(crate) fn spawn_detached(
     exe_path: &Path,
     argv: &[String],
     cancel: &CancellationToken,
-) -> Result<u32, ProgramError> {
+) -> Result<(u32, Option<String>), ProgramError> {
     if cancel.is_cancelled() {
         return Err(ProgramError::new(
             ErrorCode::InjectionSuspended,
@@ -439,7 +439,7 @@ pub(crate) fn spawn_detached(
     thread::spawn(move || {
         let _ = child.wait();
     });
-    Ok(pid)
+    Ok((pid, None))
 }
 
 #[cfg(test)]
