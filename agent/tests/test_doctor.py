@@ -145,10 +145,15 @@ def test_installation_allows_absent_optional_cloud_broker(
     report = doctor._check_installation(strict=False)
     assert report["status"] == "pass", report["issues"]
     assert report["issues"] == []
+    assert report["missing_binaries"] == []
 
 
-def test_installation_flags_broker_binary_without_unit(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(
+    ("loaded", "issue"),
+    [(False, "missing, stale or overridden fragment"), (True, "sandbox exposure")],
+)
+def test_installation_checks_installed_broker(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, loaded: bool, issue: str
 ) -> None:
     config = tmp_path / "config"
     unit_dir = config / "systemd/user"
@@ -197,10 +202,14 @@ def test_installation_flags_broker_binary_without_unit(
             return True
         return orig_access(path, mode)
 
+    broker = "skynet-cloud-broker.service"
+    if loaded:
+        (unit_dir / broker).write_text("[Service]\nNoNewPrivileges=no\n")
+
     def fake_snapshot(unit: str) -> dict[str, str]:
-        if unit == "skynet-cloud-broker.service":
+        if unit == broker and not loaded:
             return {"LoadState": "not-found", "ActiveState": "inactive"}
-        return {
+        fields = {
             "LoadState": "loaded",
             "ActiveState": "active",
             "SubState": "running",
@@ -214,6 +223,14 @@ def test_installation_flags_broker_binary_without_unit(
             "ProtectSystem": "strict",
             "ProtectHome": "read-only",
         }
+        if unit == broker:
+            fields.update(
+                ActiveState="inactive",
+                UnitFileState="static",
+                NetworkNamespacePath="/run/netns/skynet-cloud",
+                NoNewPrivileges="no",
+            )
+        return fields
 
     monkeypatch.setattr(Path, "is_file", fake_is_file)
     monkeypatch.setattr(doctor.os, "access", fake_access)
@@ -221,4 +238,4 @@ def test_installation_flags_broker_binary_without_unit(
 
     report = doctor._check_installation(strict=False)
     assert report["status"] == "warn"
-    assert any("skynet-cloud-broker.service" in issue for issue in report["issues"])
+    assert f"{broker} {issue}" in report["issues"]
