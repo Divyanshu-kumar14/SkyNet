@@ -633,6 +633,22 @@ enum ConfirmationLaunch {
     Other,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ExecutionFocus {
+    Sensitive,
+    Independent,
+}
+
+impl ExecutionFocus {
+    fn for_proposal(proposal: &ActionProposal, approved: bool) -> Self {
+        if is_desktop_transition(&proposal.action) || (approved && monitor_grim(proposal)) {
+            Self::Independent
+        } else {
+            Self::Sensitive
+        }
+    }
+}
+
 struct ServerState {
     sessions: SessionManager,
     policy: DaemonPolicy,
@@ -645,7 +661,7 @@ struct ServerState {
     confirmation: ConfirmationBroker,
     confirmation_starting: Option<ConfirmationLaunch>,
     active_window_address: String,
-    executing: Option<Action>,
+    executing: Option<ExecutionFocus>,
     confirmation_ttl_seconds: u64,
     grants: UserGrants,
     connections: HashMap<u64, ConnectionRecord>,
@@ -1371,7 +1387,8 @@ impl ServerState {
                             .transpose();
                         match recorded {
                             Ok(Some(())) => {
-                                self.executing = Some(pending.proposal.action.clone());
+                                self.executing =
+                                    Some(ExecutionFocus::for_proposal(&pending.proposal, true));
                                 self.journal_session_snapshot();
                                 let session_id = self
                                     .active_session_id()
@@ -1813,7 +1830,7 @@ impl ServerState {
                             return fail(code, message);
                         }
                         self.journal_session_snapshot();
-                        self.executing = Some(action.action.clone());
+                        self.executing = Some(ExecutionFocus::for_proposal(&action, false));
                         self.deferred_execution = Some(PendingActionExecution {
                             request_id: request.id.clone(),
                             prompt: None,
@@ -2695,8 +2712,7 @@ impl DaemonHandle {
                         .get(exe)
                         .is_some_and(|allowed| action.argv.as_deref() == Some(allowed.as_slice()))
                 });
-            let screenshot = monitor_grim(action);
-            if is_desktop_transition(&action.action) || screenshot || monitor_program {
+            if is_desktop_transition(&action.action) || monitor_grim(action) || monitor_program {
                 let dest_focused = launch_workspace.is_some_and(|ws| {
                     snapshot
                         .monitors
@@ -2707,23 +2723,6 @@ impl DaemonHandle {
                     .monitor(connector)
                     .filter(|monitor| !monitor.disabled && (monitor.focused || dest_focused))
                     .ok_or(DenyReason::StaleTarget)?;
-                if screenshot {
-                    let address = snapshot
-                        .active_window
-                        .as_ref()
-                        .map(|window| window.address.trim_start_matches("0x"))
-                        .filter(|address| !address.is_empty())
-                        .ok_or(DenyReason::StaleTarget)?;
-                    let mut state = self.lock_state_recover();
-                    // Once a prompt is starting, compositor events own its focus baseline.
-                    if state.confirmation_starting.is_none()
-                        && state.pending_action.is_none()
-                        && state.executing.is_none()
-                        && state.paused.is_none()
-                    {
-                        address.clone_into(&mut state.active_window_address);
-                    }
-                }
                 return Ok(None);
             }
         }
@@ -3012,10 +3011,8 @@ impl DaemonHandle {
         let address = address.trim_start_matches("0x");
         let stale = {
             let mut state = self.lock_state_recover();
-            let repeated = !address.is_empty() && state.active_window_address == address;
-            if !repeated {
-                state.active_window_address.clear();
-                state.active_window_address.push_str(address);
+            if state.active_window_address != address {
+                address.clone_into(&mut state.active_window_address);
             }
             let pin = state
                 .expected_target
@@ -3031,10 +3028,7 @@ impl DaemonHandle {
             let sensitive = state.pending_action.is_some()
                 || state.confirmation_starting.is_some()
                 || state.confirmation.injection_suspended()
-                || state
-                    .executing
-                    .as_ref()
-                    .is_some_and(|action| !is_desktop_transition(action));
+                || state.executing == Some(ExecutionFocus::Sensitive);
             let expected = pin.or_else(|| {
                 state
                     .pending_action
@@ -3043,7 +3037,6 @@ impl DaemonHandle {
                     .as_ref()
                     .map(|focus| focus.window.address.as_str())
             });
-            // Hyprland can repeat the same active-window address when refocusing a surface.
             let monitor_screenshot = state.confirmation_starting
                 == Some(ConfirmationLaunch::MonitorScreenshot)
                 || state
@@ -3051,7 +3044,7 @@ impl DaemonHandle {
                     .as_ref()
                     .is_some_and(|pending| monitor_grim(&pending.proposal));
             state.has_bound_session()
-                && expected.map_or(sensitive && !(monitor_screenshot && repeated), |expected| {
+                && expected.map_or(sensitive && !monitor_screenshot, |expected| {
                     expected.trim_start_matches("0x") != address
                 })
         };
@@ -4017,6 +4010,49 @@ mod tests {
     use super::*;
     use std::io::{BufRead, BufReader};
     use std::os::unix::net::UnixStream;
+
+    #[test]
+    fn window_focus_change_pauses_other_program_dispatches() {
+        for (executable, argv) in [
+            ("/usr/bin/true", json!([])),
+            ("/usr/bin/grim", json!(["-g", "0,0 1x1", "/tmp/shot.png"])),
+            (
+                "/usr/bin/grim",
+                json!(["-o", "HEADLESS-2", "/tmp/shot.png"]),
+            ),
+            (
+                "/usr/bin/grim",
+                json!(["-o", "HEADLESS-1", "/tmp/shot.png", "extra"]),
+            ),
+        ] {
+            let proposal = serde_json::from_value(json!({
+                "v":1,"id":"shot","action":"run_program","effect":"unknown","shell":false,
+                "executable":executable,"argv":argv,"timeout_ms":2000,
+                "target":{"kind":"monitor","connector":"HEADLESS-1","observation_seq":1}
+            }))
+            .unwrap();
+            let mut state = ServerState::new(&ServerConfig::default(), 0, 1).unwrap();
+            let started = state.sessions.start(1, true).unwrap();
+            let (notify, _peer) = UnixStream::pair().unwrap();
+            state.connections.insert(
+                1,
+                ConnectionRecord {
+                    lease: started.connection_lease.id,
+                    notify,
+                },
+            );
+            // Exercise the focus gate even for grim arguments that policy rejects.
+            state.executing = Some(ExecutionFocus::for_proposal(&proposal, true));
+            state.active_window_address = "abc".into();
+            let handle = DaemonHandle::new(state, 0);
+            handle.focus_changed("0xdef");
+            assert_eq!(
+                handle.is_paused().as_deref(),
+                Some("focus_changed"),
+                "{executable} {argv}"
+            );
+        }
+    }
 
     #[test]
     fn frame_reader_rejects_excessive_depth() {

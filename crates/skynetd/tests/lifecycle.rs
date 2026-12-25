@@ -847,23 +847,34 @@ fn animated_monitor_screenshot_supplies_current_frame_to_executor() {
 }
 
 #[test]
-fn cold_start_monitor_screenshot_distinguishes_repeated_focus_from_a_change() {
+fn approved_monitor_screenshot_survives_window_focus_changes() {
     use skynetd::context::{CompositorState, ContextProvider, HyprlandEvent};
 
-    struct Focus;
+    struct Focus {
+        active: Option<&'static str>,
+        on_snapshot: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    }
     impl ContextProvider for Focus {
         fn snapshot(&self) -> Result<CompositorState, String> {
+            if let Some(on_snapshot) = self.on_snapshot.lock().unwrap().take() {
+                on_snapshot();
+            }
             CompositorState::from_hyprctl_with_active(
                 "[]",
                 r#"[{"id":0,"name":"HEADLESS-1","width":1920,"height":1080,"focused":true}]"#,
                 None,
-                Some(r#"{"address":"0xabc"}"#),
+                self.active,
             )
             .map_err(|error| error.to_string())
         }
     }
 
-    for (address, changed) in [("0xabc", false), ("0xdef", true), ("", true)] {
+    let change_focus = |service: &DaemonService| {
+        for event in ["activewindowv2>>", "activewindowv2>>def"] {
+            service.apply_compositor_event(HyprlandEvent::parse(event).unwrap());
+        }
+    };
+    for active in [Some(r#"{"address":"0xabc"}"#), None] {
         let target = Target {
             kind: TargetKind::Monitor,
             address: None,
@@ -871,10 +882,16 @@ fn cold_start_monitor_screenshot_distinguishes_repeated_focus_from_a_change() {
             observation_seq: 0,
         };
         let (capture, _) = FakeCapture::new(target.clone());
-        let (executor, _) = FakeExecutor::new();
+        let (executor, started) = FakeExecutor::new();
+        executor.set_blocking();
         let (mut config, dir) = base_config("shot-launch", executor.clone(), capture, target);
         let proceed = dir.join("proceed");
-        config.server.context_provider = Some(Arc::new(Focus));
+        let decision = dir.join("decision");
+        let focus = Arc::new(Focus {
+            active,
+            on_snapshot: Mutex::new(None),
+        });
+        config.server.context_provider = Some(focus.clone());
         config.server.surface_launcher = SurfaceLauncher::new("sh")
             .args([
                 "-c",
@@ -884,7 +901,7 @@ fn cold_start_monitor_screenshot_distinguishes_repeated_focus_from_a_change() {
             .arg(proceed.as_os_str())
             .arg(repo_root().join("tests/isolation/input_actor.py"))
             .args(["--surface-fd", "3", "--decision-file"])
-            .arg(dir.join("decision"));
+            .arg(&decision);
         config.server.policy = PolicyConfig {
             screenshot_dir: Some(dir.clone()),
             ..PolicyConfig::default().allow_executable("/usr/bin/grim")
@@ -909,29 +926,40 @@ fn cold_start_monitor_screenshot_distinguishes_repeated_focus_from_a_change() {
             (client, response)
         });
         let launching = wait_until(1500, || service.handle().injection_suspended());
-        service.apply_compositor_event(
-            HyprlandEvent::parse(&format!("activewindowv2>>{address}")).unwrap(),
-        );
+        change_focus(&service);
         fs::write(proceed, "").unwrap();
         let (_client, response) = proposal.join().unwrap();
         assert!(launching, "confirmation launch did not start: {response:?}");
-        if changed {
-            let error = response.error.unwrap();
-            assert_eq!(error.code, ErrorCode::InjectionSuspended);
-            assert_eq!(
-                error.message,
-                "confirmation cancelled during launch: paused: focus_changed"
-            );
-        } else {
-            assert!(
-                response.ok,
-                "repeated focus cancelled launch: {:?}",
-                response.error
-            );
-            service.apply_compositor_event(HyprlandEvent::parse("activewindowv2>>abc").unwrap());
-            assert!(service.handle().pending_confirmation_view().is_some());
-        }
+        assert!(
+            response.ok,
+            "confirmation launch failed: {:?}",
+            response.error
+        );
+        assert_eq!(response.result.unwrap()["decision"], "confirm");
+        change_focus(&service);
+        assert!(service.handle().pending_confirmation_view().is_some());
         assert_eq!(executor.call_count(), 0);
+
+        // The dispatch focus check runs after redemption and before calling the executor.
+        let handoff = service.clone();
+        *focus.on_snapshot.lock().unwrap() = Some(Box::new(move || change_focus(&handoff)));
+        fs::write(decision, "approve\n").unwrap();
+        assert_eq!(
+            started.recv_timeout(Duration::from_secs(3)),
+            Ok("shot".into()),
+            "handoff paused the daemon: {:?}",
+            service.is_paused()
+        );
+        change_focus(&service);
+        executor.release();
+        assert!(wait_until(1_500, || service
+            .handle()
+            .last_confirmation_resolution()
+            .is_some()));
+        let resolution = service.handle().last_confirmation_resolution().unwrap();
+        assert!(resolution.approved && resolution.executed, "{resolution:?}");
+        assert!(service.is_paused().is_none());
+        assert_eq!(executor.call_count(), 1);
         stop_service(&service, server);
         fs::remove_dir_all(dir).unwrap();
     }
