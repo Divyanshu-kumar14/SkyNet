@@ -5,6 +5,7 @@ from __future__ import annotations
 import fcntl
 import os
 import re
+import select
 import socket
 import threading
 import time
@@ -74,6 +75,14 @@ class SocketDaemonPeer:
     @property
     def session_id(self) -> str | None:
         return self._session_id
+
+    def is_disconnected(self) -> bool:
+        with self._lock:
+            if self._sock is None:
+                return True
+            poller = select.poll()
+            poller.register(self._sock, select.POLLHUP)
+            return bool(poller.poll(0))
 
     def connect_and_start(self) -> str:
         with self._lock:

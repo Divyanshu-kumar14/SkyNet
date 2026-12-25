@@ -667,8 +667,7 @@ class AgentService:
             if error := self._audit_gate(req_id):
                 return error
             with self._control_lock:
-                session = self._session
-                if session is not None and session.state == "stopped":
+                if self._session is not None and self._session.state == "stopped":
                     return {
                         "id": req_id,
                         "ok": False,
@@ -677,7 +676,14 @@ class AgentService:
                             "message": "terminal stop cannot resume",
                         },
                     }
+                # end-session revokes the socket. A fresh start still needs daemon authorization.
+                if isinstance(self._daemon, SocketDaemonPeer) and self._daemon.is_disconnected():
+                    self._daemon.close()
+                    self._daemon = None
+                    self._session = None
+                    self._session_id = None
                 self._stopped_flag.clear()
+                session = self._session
                 if session is not None:
                     session.resume()
                     state = session.state

@@ -364,7 +364,9 @@ def test_idle_session_watchdog(tmp_path: Path, end: str) -> None:
     worker.start()
     service = AgentService(
         agent_socket=tmp_path / "agent.sock",
-        daemon_factory=lambda: (peer, peer.connect_and_start()),
+        daemon_factory=lambda: (
+            (daemon, "sess-new") if terminate.is_set() else (peer, peer.connect_and_start())
+        ),
         audit=make_audit(tmp_path),
     )
     service.start()
@@ -377,6 +379,9 @@ def test_idle_session_watchdog(tmp_path: Path, end: str) -> None:
             assert cli_main(["do", "open firefox on workspace 3", *args]) == 0
             assert service.dispatch("s", "agent.status", {})["result"]["healthy"]
         assert first.wait(1.8)
+        if end == "disconnect":
+            assert cli_main(["resume", *args]) == 0
+            assert service.dispatch("s", "agent.status", {})["result"]["session_id"] == "sess-idle"
         if end == "session.end":
             service.stop_serving()
         else:
@@ -389,6 +394,14 @@ def test_idle_session_watchdog(tmp_path: Path, end: str) -> None:
         time.sleep(1)
         assert len(beats) == count
         assert not service.dispatch("s", "agent.status", {})["result"]["healthy"]
+        if end == "disconnect":
+            # skynetd end-session revokes the socket. Only explicit resume can
+            # release the latch, and the next instruction needs a fresh session.
+            assert service.dispatch("s", "agent.status", {})["result"]["stopped"]
+            assert cli_main(["resume", *args]) == 0
+            assert service.dispatch("s", "agent.status", {})["result"]["session_id"] is None
+            assert cli_main(["do", "open firefox on workspace 3", *args]) == 0
+            assert service.dispatch("s", "agent.status", {})["result"]["session_id"] == "sess-new"
     finally:
         service.stop_serving()
         listener.close()

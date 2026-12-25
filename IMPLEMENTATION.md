@@ -425,6 +425,12 @@ The [2026-12-25 nested run](docs/security.md#2026-12-25-isolated-verification) p
 
 ### Task 16: Lock/session safety, crash matrix, and least-privilege service configuration
 
+**Stop and resume.** `skynet stop` latches the agent and signals the daemon to stop. An idle heartbeat that reports a pause or loses the daemon connection also latches the agent. Unlocking or restarting the daemon does not clear the agent latch. After review, use `skynetd resume` for a paused daemon and `skynet resume` for a paused agent. A terminally stopped session cannot resume, and unresolved audit entries block agent resume.
+
+`skynetd end-session SESSION_ID` revokes that session's socket and grants. It clears only an orphaned `agent_disconnect` pause. Explicit agent resume drops a disconnected peer. Use `skynetd authorize-start` before the next instruction to start a fresh session.
+
+**Empty workspace.** A click on a focused monitor with no active window fails closed with `stale_target`. The focus check uses the same denial for a missing or changed client.
+
 The [2026-12-25 continuation](docs/security.md#2026-12-25-continuation) passed seven isolated lock/crash tests. **BLOCKED** pending a clean Arch snapshot with installed services and a disposable seat for live lock, suspend, VT, greeter and hardware-loss checks.
 
 **Files:**
