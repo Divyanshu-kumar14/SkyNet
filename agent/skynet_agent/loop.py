@@ -656,7 +656,7 @@ class VisualLoop:
         if isinstance(self._observer, DaemonObserver):
             if self._active_identity(packet.context) != self._active_identity(fresh_context):
                 raise StaleObservationError("stale_target: focused window or class changed")
-            if proposal.action in {"click", "move", "scroll", "drag"}:
+            if proposal.action in {"click", "move", "scroll", "drag", "type", "key"}:
                 latest = extract_observation_target(fresh_context)
                 if latest is None or latest[1] < packet.target.observation_seq:
                     raise StaleObservationError("stale_target: observation is no longer available")

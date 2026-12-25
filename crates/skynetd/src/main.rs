@@ -655,6 +655,7 @@ struct ServeOptions {
     ready_file: Option<PathBuf>,
     allowed_commands: Vec<(String, PathBuf)>,
     allowed_executables: Vec<String>,
+    allowed_program_argv: Vec<(String, Vec<String>)>,
     disable_logind: bool,
 }
 
@@ -670,6 +671,7 @@ fn parse_serve_options(args: &[String]) -> Result<ServeOptions, String> {
     let mut ready_file: Option<PathBuf> = None;
     let mut allowed_commands: Vec<(String, PathBuf)> = Vec::new();
     let mut allowed_executables: Vec<String> = Vec::new();
+    let mut allowed_program_argv: Vec<(String, Vec<String>)> = Vec::new();
     let mut disable_logind = false;
     let mut index = 0;
     if args.first().is_some_and(|arg| arg == "serve") {
@@ -755,6 +757,38 @@ fn parse_serve_options(args: &[String]) -> Result<ServeOptions, String> {
                 allowed_executables.push(raw);
                 index += 1;
             }
+            "--allowed-program-json" => {
+                let raw = value(index, "--allowed-program-json")?;
+                let parsed: Value = serde_json::from_str(&raw)
+                    .map_err(|e| format!("--allowed-program-json invalid JSON: {e}"))?;
+                let exe = parsed
+                    .get("executable")
+                    .and_then(Value::as_str)
+                    .filter(|s| Path::new(s).is_absolute() && !s.contains('\0'))
+                    .ok_or_else(|| {
+                        "--allowed-program-json requires absolute executable".to_owned()
+                    })?;
+                let argv = parsed
+                    .get("argv")
+                    .and_then(Value::as_array)
+                    .filter(|a| !a.is_empty())
+                    .ok_or_else(|| {
+                        "--allowed-program-json requires non-empty argv array".to_owned()
+                    })?
+                    .iter()
+                    .map(|v| {
+                        v.as_str()
+                            .filter(|s| !s.contains('\0'))
+                            .map(str::to_owned)
+                            .ok_or_else(|| {
+                                "--allowed-program-json argv entries must be strings without NUL"
+                                    .to_owned()
+                            })
+                    })
+                    .collect::<Result<Vec<_>, _>>()?;
+                allowed_program_argv.push((exe.to_owned(), argv));
+                index += 1;
+            }
             "--disable-logind" => {
                 // Explicit opt-out for isolated test sessions without the system bus.
                 // Production units must never pass this flag.
@@ -791,6 +825,7 @@ fn parse_serve_options(args: &[String]) -> Result<ServeOptions, String> {
         ready_file,
         allowed_commands,
         allowed_executables,
+        allowed_program_argv,
         disable_logind,
     })
 }
@@ -900,6 +935,12 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
     }
     for exe in &options.allowed_executables {
         adapter_config.allowed_executables.insert(exe.clone());
+    }
+    for (exe, argv) in &options.allowed_program_argv {
+        adapter_config.allowed_executables.insert(exe.clone());
+        adapter_config
+            .program_argv
+            .insert(exe.clone(), argv.clone());
     }
     let mut config = ServiceConfig::new(&options.socket);
     config.server.mode = options.mode;

@@ -153,7 +153,12 @@ def main() -> int:
                 save(underlying_action="save", underlying_saved=True)
 
             box.append(Gtk.Label(label="Save pending"))
-            dialog = Gtk.Window(title="Unsaved changes", transient_for=window, modal=True)
+            dialog = Gtk.ApplicationWindow(
+                application=application,
+                title="Unsaved changes",
+                transient_for=window,
+                modal=True,
+            )
             content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=20)
             content.append(Gtk.Label(label=state["dialog"]["message"]))
             accept = Gtk.Button(label="Save")

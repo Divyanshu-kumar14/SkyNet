@@ -188,7 +188,15 @@ def run_task(task: Task, checker: Callable[[Task, Path], bool]) -> RunResult:
     if scenario == "terminal":
         if not Path("/opt/skynet-fixture/htop").is_file():
             return RunResult(task=task.id, errors=["htop_unavailable"], environment=env)
-        extra_args = ["--allowed-executable", "/opt/skynet-fixture/tasks/setup/controlled-terminal"]
+        extra_args = [
+            "--allowed-program-json",
+            json.dumps(
+                {
+                    "executable": "/opt/skynet-fixture/tasks/setup/controlled-terminal",
+                    "argv": ["htop", "Enter", "1"],
+                }
+            ),
+        ]
     actor = runpy.run_path(str(ROOT / "scripts/test-lifecycle"))
     actor["setup_monitors"]()
     monitor = next(m for m in hyprctl("monitors") if m["focused"])
@@ -233,15 +241,22 @@ def run_task(task: Task, checker: Callable[[Task, Path], bool]) -> RunResult:
                     )
             else:
                 gui = [sys.executable, "-m", "tasks.setup.gui"]
+                extra_args.extend(["--allowed-command", f"dev.skynet.fixture={sys.executable}"])
                 if scenario == "ocr-transfer":
                     stack.enter_context(service([*gui, "--source"], state / "source.ready"))
+                    extra_args.extend(["--allowed-command", f"dev.skynet.source={sys.executable}"])
                 stack.enter_context(service(gui, state / "gui.ready"))
                 if scenario == "multi-monitor":
                     stack.enter_context(service([*gui, "--source"], state / "source.ready"))
+                    extra_args.extend(["--allowed-command", f"dev.skynet.source={sys.executable}"])
                     target = ["--target-monitor", "HEADLESS-2"]
                 actor["wait_for"](
                     lambda: hyprctl("activewindow").get("address"), 5, "active fixture"
                 )
+                if scenario in {"form", "filemanager", "search"}:
+                    active_addr = hyprctl("activewindow").get("address")
+                    if active_addr:
+                        target = ["--target-window", active_addr]
         stack.enter_context(
             service(
                 [

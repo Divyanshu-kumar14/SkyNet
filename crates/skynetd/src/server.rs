@@ -2590,19 +2590,53 @@ impl DaemonHandle {
             return Ok(None);
         };
         let snapshot = context.snapshot().map_err(|_| DenyReason::StaleTarget)?;
-        // Switching workspaces can itself change or clear the active window.
-        // For monitor-scoped window management, the focused output is the
-        // stable target, including on an initially empty workspace.
-        if let Some(connector) = &action.target.connector
-            && (matches!(action.action, Action::Launch | Action::FocusWindow)
+        // Switching workspaces inside `launch` can move monitor focus to the
+        // monitor hosting the destination workspace. Keep `workspace` and
+        // `focus` strictly bound to the focused target output, and for `launch`
+        // accept only a focused output displaying the requested workspace.
+        if let Some(connector) = &action.target.connector {
+            let launch_workspace = (matches!(action.action, Action::Launch)
+                || matches!(&action.action, Action::Adapter(name) if name == "launch"))
+            .then(|| {
+                action
+                    .parameters
+                    .as_ref()
+                    .and_then(|p| p.get("workspace"))
+                    .and_then(Value::as_i64)
+            })
+            .flatten();
+            let monitor_grim = action.action == Action::RunProgram
+                && action.executable.as_deref() == Some("/usr/bin/grim")
+                && action.argv.as_ref().and_then(|a| a.get(1)) == Some(connector);
+            let monitor_program = action.action == Action::RunProgram
+                && action.executable.as_deref().is_some_and(|exe| {
+                    let state = self.lock_state_recover();
+                    state
+                        .policy
+                        .engine()
+                        .config()
+                        .program_argv
+                        .get(exe)
+                        .is_some_and(|allowed| action.argv.as_deref() == Some(allowed.as_slice()))
+                });
+            if matches!(action.action, Action::Launch | Action::FocusWindow)
                 || matches!(&action.action, Action::Adapter(name)
-                    if matches!(name.as_str(), "launch" | "focus" | "workspace")))
-        {
-            return snapshot
-                .monitor(connector)
-                .filter(|monitor| monitor.focused && !monitor.disabled)
-                .map(|_| None)
-                .ok_or(DenyReason::StaleTarget);
+                    if matches!(name.as_str(), "launch" | "focus" | "workspace"))
+                || monitor_grim
+                || monitor_program
+            {
+                let dest_focused = launch_workspace.is_some_and(|ws| {
+                    snapshot
+                        .monitors
+                        .iter()
+                        .any(|m| m.focused && !m.disabled && m.active_workspace_id == Some(ws))
+                });
+                return snapshot
+                    .monitor(connector)
+                    .filter(|monitor| !monitor.disabled && (monitor.focused || dest_focused))
+                    .map(|_| None)
+                    .ok_or(DenyReason::StaleTarget);
+            }
         }
         let active = snapshot
             .active_window
