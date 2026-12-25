@@ -480,6 +480,17 @@ fn fixture_adapter_executes_mail_send_and_safe_trash_within_fixture_dir() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+fn wait_for_launch(marker: &Path) {
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while !marker.exists() {
+        assert!(
+            Instant::now() < deadline,
+            "missing launch marker {marker:?}"
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
 #[test]
 fn hyprland_adapter_focus_workspace_launch_and_context_get_respect_cancellation() {
     let dir = temp_dir("hypr-socket");
@@ -613,13 +624,7 @@ fn hyprland_adapter_focus_workspace_launch_and_context_get_respect_cancellation(
         "timeout_ms": 1500
     }));
     assert!(registry.execute(&launch, &CancellationToken::new()).ok);
-    for _ in 0..40 {
-        if launch_marker.exists() {
-            break;
-        }
-        thread::sleep(Duration::from_millis(20));
-    }
-    assert!(launch_marker.exists(), "launched app did not run");
+    wait_for_launch(&launch_marker);
 
     // Cancelled token aborts before launch.
     let _ = fs::remove_file(&launch_marker);
@@ -650,11 +655,21 @@ fn hyprland_adapter_focus_workspace_launch_and_context_get_respect_cancellation(
     // End-to-end DaemonService live `context.get`, `adapter.focus`, and stop preemption.
     let daemon_sock = dir.join("daemon.sock");
     let journal_dir = dir.join("journal");
-    let sleep_script = write_executable(&dir, "slow.sh", "#!/bin/sh\nsleep 10\n");
+    let started_marker = dir.join("slow.started");
+    let sleep_script = write_executable(
+        &dir,
+        "slow.sh",
+        &format!(
+            "#!/bin/sh\n: > '{}'\nexec sleep 10\n",
+            started_marker.display()
+        ),
+    );
     let mut allowed_exes = BTreeSet::new();
     allowed_exes.insert(sleep_script.display().to_string());
     let mut svc_cfg = ServiceConfig::new(&daemon_sock);
     svc_cfg.journal_dir = Some(journal_dir);
+    let decision_file = dir.join("decision.txt");
+    svc_cfg.server.surface_launcher = test_surface(&decision_file);
     svc_cfg.server.context_provider = Some(Arc::new(hypr.clone()));
     svc_cfg.adapters = Some(AdapterRegistry::new(AdapterConfig {
         allowed_executables: allowed_exes,
@@ -685,7 +700,8 @@ fn hyprland_adapter_focus_workspace_launch_and_context_get_respect_cancellation(
         let mut resp_line = String::new();
         loop {
             resp_line.clear();
-            std::io::BufRead::read_line(&mut reader, &mut resp_line).expect("read");
+            let n = std::io::BufRead::read_line(&mut reader, &mut resp_line).expect("read");
+            assert_ne!(n, 0, "unexpected EOF on {id} {op}");
             let parsed: Value = serde_json::from_str(resp_line.trim()).expect("parse");
             if parsed.get("event").is_some() {
                 continue;
@@ -730,13 +746,7 @@ fn hyprland_adapter_focus_workspace_launch_and_context_get_respect_cancellation(
     );
     assert_eq!(focus_resp["ok"], true, "adapter.focus failed: {focus_resp}");
 
-    // Trigger stop mid-way through a slow run_program via DaemonService.
-    let stop_handle = service.clone();
-    thread::spawn(move || {
-        thread::sleep(Duration::from_millis(60));
-        stop_handle.stop();
-    });
-    let t0 = Instant::now();
+    // Shutdown closes all sockets. First receive the proposal reply and start the child.
     let rp_resp = send_req(
         "a2",
         "action.propose",
@@ -755,15 +765,31 @@ fn hyprland_adapter_focus_workspace_launch_and_context_get_respect_cancellation(
             }
         }),
     );
-    // Confirmation holds raw run_program unless confirmed; check confirmation requested or stopped.
+    assert_eq!(rp_resp["result"]["pending"], true, "{rp_resp}");
+    fs::write(&decision_file, "approve\n").expect("approve slow program");
+    wait_for_launch(&started_marker);
+    let t0 = Instant::now();
+    service.stop();
+    serve_thread.join().expect("serve thread").expect("serve");
+    let resolution = service
+        .handle()
+        .last_confirmation_resolution()
+        .expect("resolution");
+    assert!(
+        resolution.approved && !resolution.executed,
+        "{resolution:?}"
+    );
+    assert!(
+        resolution
+            .error
+            .as_deref()
+            .is_some_and(|e| e.contains("cancel")),
+        "{resolution:?}"
+    );
     assert!(
         t0.elapsed() < Duration::from_secs(2),
         "daemon stop took too long"
     );
-    assert!(rp_resp.get("ok").is_some());
-
-    service.stop();
-    let _ = serve_thread.join();
     stop_fake_hypr.store(true, Ordering::Relaxed);
     let _ = std::os::unix::net::UnixStream::connect(&sock_path);
     let _ = server_handle.join();
@@ -1002,23 +1028,26 @@ fn fixture_permission_fails_without_fixture_dir_and_trash_rejects_symlinks_and_c
     let _ = fs::remove_dir_all(&dir);
 }
 
-#[test]
-fn confirmation_release_revalidates_observation_and_stop_for_adapters() {
-    let dir = temp_dir("confirm-revalidate");
-    let decision_file = dir.join("decision.txt");
+fn test_surface(decision_file: &Path) -> SurfaceLauncher {
     let script = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../..")
         .join("tests/isolation/input_actor.py")
         .canonicalize()
         .expect("input_actor.py");
-    let launcher = SurfaceLauncher::new("python3")
+    SurfaceLauncher::new("python3")
         .arg(script.as_os_str().to_owned())
         .arg("--surface-fd")
         .arg("3")
         .arg("--decision-file")
         .arg(decision_file.as_os_str().to_owned())
         .arg("--fault")
-        .arg("none");
+        .arg("none")
+}
+
+#[test]
+fn confirmation_release_revalidates_observation_and_stop_for_adapters() {
+    let dir = temp_dir("confirm-revalidate");
+    let decision_file = dir.join("decision.txt");
 
     let fixture_dir = dir.join("fixture");
     fs::create_dir_all(&fixture_dir).expect("fixture dir");
@@ -1029,7 +1058,7 @@ fn confirmation_release_revalidates_observation_and_stop_for_adapters() {
     let journal = dir.join("journal");
     let mut cfg = ServiceConfig::new(&sock);
     cfg.journal_dir = Some(journal);
-    cfg.server.surface_launcher = launcher;
+    cfg.server.surface_launcher = test_surface(&decision_file);
     cfg.server.surface_timeout = Duration::from_secs(3);
     cfg.adapters = Some(AdapterRegistry::new(AdapterConfig {
         fixture_state_dir: Some(fixture_dir.clone()),
