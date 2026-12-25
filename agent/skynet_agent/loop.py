@@ -850,6 +850,9 @@ class VisualLoop:
             coord_val = getattr(proposal, coord_key, None)
             if isinstance(coord_val, (int, float)) and not isinstance(coord_val, bool):
                 action_info[coord_key] = round(float(coord_val), 4)
+        for key, point in (("from", proposal.from_), ("to", proposal.to)):
+            if point is not None:
+                action_info[key] = {"x": round(point.x, 4), "y": round(point.y, 4)}
         entry: dict[str, Any] = {
             "action": action_info,
             "result": {

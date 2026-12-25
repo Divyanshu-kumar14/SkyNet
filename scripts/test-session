@@ -67,6 +67,8 @@ def sanitized_env():
     }
     for name in ("DBUS_SESSION_BUS_ADDRESS", "DBUS_SESSION_BUS_PID"):
         env.pop(name, None)
+    if cfg["eval_profile"]:
+        env["SKYNET_EVAL_BUILD_PROFILE"] = cfg["eval_profile"]
     if cfg["security"]:
         env.update(cfg["security"])
         version = f"python{sys.version_info.major}.{sys.version_info.minor}"
@@ -537,7 +539,12 @@ def main(argv: list[str]) -> int:
         return 2
 
     model_socket = None
+    eval_profile = None
     if full and Path(command[0]).resolve() == ROOT / "scripts" / "eval" and "--worker" in command:
+        eval_profile = os.environ.get("SKYNET_EVAL_BUILD_PROFILE", "debug")
+        if eval_profile not in {"debug", "release"}:
+            print("test-session: SKYNET_EVAL_BUILD_PROFILE must be debug or release", file=sys.stderr)
+            return 2
         requested = os.environ.get("SKYNET_EVAL_MODEL_SOCKET")
         if requested:
             model_socket = Path(requested)
@@ -643,6 +650,7 @@ def main(argv: list[str]) -> int:
     cfg: dict[str, Any] = {
         "mode": "full" if full else "sandbox-only",
         "security": security,
+        "eval_profile": eval_profile,
         "root": str(root),
         "home": str(home),
         "runtime": str(runtime),

@@ -119,6 +119,11 @@ Runner:
 ./scripts/eval --suite tasks/ --runs 3 --mode local --out results/2026-12-16/
 ```
 
+Eval workers use `target/debug` by default. After
+`cargo build --release --locked`, set `SKYNET_EVAL_BUILD_PROFILE=release`
+when running `scripts/eval` to select the release binaries. Other isolated
+test commands keep their existing binary selection.
+
 Per run it:
 1. **Before any task script:** launch a disposable UID/VM with its own `HOME`; verify the resolved `HOME` is inside the fixture; confine agent writes with a mount namespace or disposable UID; create sentinels outside the agent UID's write access. Abort before agent start if any precondition fails. `setup.sh` runs only inside that boundary and has no unrestricted host-reset authority.
 2. Starts a fresh agent session; clears overlays, releases inputs.

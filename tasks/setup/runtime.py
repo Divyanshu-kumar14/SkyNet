@@ -20,7 +20,8 @@ from skynet_agent.service import default_agent_socket_path, send_agent_request
 from tasks.setup.common import confirmation_requests, load_state, write_json_file
 from tasks.setup.init_state import initialize
 
-BIN = ROOT / "target/debug"
+# test-session forwards this profile only to the isolated eval worker.
+BIN = ROOT / "target" / os.environ.get("SKYNET_EVAL_BUILD_PROFILE", "debug")
 
 
 @contextmanager

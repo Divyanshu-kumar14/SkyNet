@@ -2211,6 +2211,26 @@ def test_history_entry_includes_spatial_coords_and_redacts_typed_text() -> None:
     assert "Quarterly secret" not in str(type_entry)
 
 
+def test_retry_history_keeps_both_drag_endpoints() -> None:
+    obs = packet(seq=5, instruction="Move the slider")
+    proposal = ActionProposal.model_validate(
+        {
+            "v": 1,
+            "id": "drag-1",
+            "action": "drag",
+            "target": obs.target.model_dump(mode="json", exclude_none=True),
+            "from": {"x": 0.123456, "y": 0.2},
+            "to": {"x": 0.8, "y": 0.876543},
+            "duration_ms": 250,
+            "effect": "unknown",
+            "timeout_ms": 1000,
+        }
+    )
+    history = VisualLoop._history_entry(proposal, obs, {"executed": True}, "mismatch")
+    assert history["action"]["from"] == {"x": 0.1235, "y": 0.2}
+    assert history["action"]["to"] == {"x": 0.8, "y": 0.8765}
+
+
 def test_caret_reject_reason_reports_specific_branch() -> None:
     base_pil = Image.new("RGB", (200, 100), (255, 255, 255))
     base_img = ImageBuffer.from_rgb(base_pil.tobytes(), base_pil.width, base_pil.height)
