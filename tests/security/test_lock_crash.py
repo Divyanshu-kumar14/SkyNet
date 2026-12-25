@@ -97,6 +97,13 @@ def test_agent_and_model_units_isolate_network_namespace() -> None:
     assert "--host %t/skynet/llama.sock" in " ".join(llama.get("ExecStart", []))
 
 
+def test_local_agent_masks_daemon_recovery_journal() -> None:
+    daemon = _parse_unit_directives(SKYN_UNIT)
+    agent = _parse_unit_directives(AGENT_UNIT)
+    assert "%S/skynet/daemon-journal" in " ".join(daemon["ReadWritePaths"]).split()
+    assert "-%S/skynet/daemon-journal" in " ".join(agent["InaccessiblePaths"]).split()
+
+
 def test_systemd_analyze_verify_reports_no_syntax_errors() -> None:
     assert shutil.which("systemd-analyze") is not None
     proc = subprocess.run(

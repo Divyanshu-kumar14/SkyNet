@@ -34,6 +34,7 @@ package_skynet() {
     # Only the explicit SkyNet launchers are public entry points.
     rm -rf "$private/agent/bin"
     find "$private/agent" -name direct_url.json -delete
+    chmod -R a+rX "$private/agent"
     install -Dm644 tasks/intents.yaml -t "$share/tasks"
     install -Dm644 config/{models.lock,voice.lock,example.yaml} -t "$share/config"
     cp -a proto "$share/"
@@ -50,7 +51,7 @@ package_skynet() {
     sed -i 's|%h/.local/bin/skynet-model-check|/usr/bin/skynet-model-check|g' \
         "$pkgdir/usr/lib/systemd/user/llama-server.service"
     install -Dm644 README.md SAFETY.md docs/{install,models,troubleshooting,compatibility}.md -t "$pkgdir/usr/share/doc/skynet"
-    install -Dm644 LICENSE proto/xml/LICENSE* "$srcdir/runtime.txt" Cargo.lock -t "$pkgdir/usr/share/licenses/skynet"
+    install -Dm644 LICENSE proto/xml/LICENSE* Cargo.lock uv.lock -t "$pkgdir/usr/share/licenses/skynet"
 }
 
 package_skynet-cloud-broker() {

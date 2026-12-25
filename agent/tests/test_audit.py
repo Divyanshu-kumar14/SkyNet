@@ -441,6 +441,39 @@ def test_load_daemon_records_reads_rotated_and_current_files_in_order(tmp_path: 
     assert [record["seq"] for record in records] == [1, 2, 3]
 
 
+def test_masked_daemon_journal_preserves_agent_intent_gate(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    journal = tmp_path / "daemon-journal"
+    read_text = Path.read_text
+
+    def confined_read(path: Path, *args: Any, **kwargs: Any) -> str:
+        if path.parent == journal:
+            raise PermissionError(path)
+        return read_text(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", confined_read)
+    path = tmp_path / "audit.jsonl"
+    audit = AgentAudit(path, journal)
+    assert not audit.is_blocked
+    audit.before_propose(
+        session_id="sess_" + "a" * 32,
+        action_id="unacknowledged",
+        action={"action": "type", "text": "hello"},
+        target={"kind": "window", "address": "0xabc", "observation_seq": 1},
+    )
+    restarted = AgentAudit(path, journal)
+    assert restarted.is_blocked
+    assert any(
+        entry["kind"] == "in_doubt" and entry["action_id"] == "unacknowledged"
+        for entry in _audit_records(restarted)
+    )
+
+    journal.mkdir()
+    with pytest.raises(PermissionError):
+        restarted.replay()
+
+
 def test_resolve_journal_dir_handles_systemd_skynet_state_directory(tmp_path: Path) -> None:
     import unittest.mock
 

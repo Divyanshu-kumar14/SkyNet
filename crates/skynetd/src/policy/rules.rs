@@ -60,7 +60,10 @@ pub fn handoff() -> DenyReason {
 
 pub fn keyboard(action: &ActionProposal, class: &str, title: &str) -> Option<DenyReason> {
     let text = action.text.as_deref().unwrap_or_default();
-    if text.contains(['\r', '\n', '\0', '\u{85}', '\u{2028}', '\u{2029}']) {
+    if text
+        .chars()
+        .any(|ch| ch.is_control() || matches!(ch, '\u{2028}' | '\u{2029}'))
+    {
         return Some(DenyReason::DefaultDenyRule("unsafe_raw_text".into()));
     }
     match SecretDetector::classify(text, &format!("{class} {title}")) {
@@ -71,18 +74,30 @@ pub fn keyboard(action: &ActionProposal, class: &str, title: &str) -> Option<Den
     let class = class.to_ascii_lowercase();
     if [
         "terminal",
+        "x-terminal-emulator",
+        "gnome-terminal",
+        "gnome-terminal-server",
+        "org.gnome.terminal",
+        "org.gnome.console",
+        "kgx",
         "alacritty",
+        "alacritty.alacritty",
         "kitty",
         "konsole",
+        "org.kde.konsole",
         "xterm",
+        "uxterm",
         "wezterm",
+        "org.wezfurlong.wezterm",
         "ghostty",
+        "com.mitchellh.ghostty",
         "foot",
+        "footclient",
         "tilix",
+        "com.gexperts.tilix",
         "terminator",
     ]
-    .iter()
-    .any(|app| class.contains(app))
+    .contains(&class.as_str())
     {
         return Some(DenyReason::TerminalCommandDenied);
     }
@@ -216,6 +231,20 @@ mod tests {
             keyboard(&proposal, "org.kde.konsole", ""),
             Some(DenyReason::TerminalCommandDenied)
         );
+        for class in [
+            "foot",
+            "footclient",
+            "org.gnome.Terminal",
+            "com.mitchellh.ghostty",
+        ] {
+            assert_eq!(
+                keyboard(&proposal, class, ""),
+                Some(DenyReason::TerminalCommandDenied)
+            );
+        }
+        for class in ["football", "com.example.TerminalGuide", "footswitch-editor"] {
+            assert_eq!(keyboard(&proposal, class, ""), None);
+        }
         assert_eq!(keyboard(&proposal, "browser", "Password"), Some(handoff()));
         let scoped = DaemonPolicy::new(PolicyConfig::default().allow_target("0x2"));
         assert!(
@@ -228,7 +257,14 @@ mod tests {
                 )
                 .is_deny()
         );
-        for text in ["a\nb", "a\rb", "a\0b", "token = fixture"] {
+        for text in [
+            "a\nb",
+            "a\rb",
+            "a\0b",
+            "a\x1bb",
+            "a\x08b",
+            "token = fixture",
+        ] {
             proposal.text = Some(text.into());
             assert!(
                 DaemonPolicy::default()

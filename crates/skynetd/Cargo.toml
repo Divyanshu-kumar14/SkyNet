@@ -10,6 +10,7 @@ skynet-protocol = { path = "../protocol" }
 rustix = { version = "1", features = ["fs", "mm", "event", "net", "time"] }
 serde.workspace = true
 serde_json.workspace = true
+regex-lite = "0.1"
 wayland-client = "0.31"
 wayland-backend = "0.3"
 wayland-protocols-misc = { version = "0.3", features = ["client"] }

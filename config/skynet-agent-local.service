@@ -56,6 +56,7 @@ RuntimeDirectoryPreserve=yes
 StateDirectory=skynet
 StateDirectoryMode=0700
 ReadWritePaths=%t/skynet %S/skynet
+InaccessiblePaths=-%S/skynet/daemon-journal
 
 [Install]
 WantedBy=graphical-session.target

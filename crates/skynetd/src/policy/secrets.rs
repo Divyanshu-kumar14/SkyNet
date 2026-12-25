@@ -1,4 +1,36 @@
 //! Conservative classification at the daemon input and logging boundaries.
+use regex_lite::Regex;
+use std::sync::LazyLock;
+
+static SECRET: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r"(?i:-----BEGIN|(?:^|[^A-Za-z0-9])sk-[A-Za-z0-9_-]{6,}|ghp_|github_pat_|bearer\s+\S+)",
+        r"|\b(?:AKIA|ASIA)[A-Z0-9]{16}\b",
+        r"|\bAIza[A-Za-z0-9_-]{35}",
+        r"|\bxox[a-z](?:\.xox[a-z])?-[A-Za-z0-9-]+",
+        r"|\beyJ[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]*){2,4}",
+        r"|\b[A-Za-z0-9._~!$&'()*+,;=%-]+:[^\s/@]+@(?:\[[0-9A-Fa-f:]+\]|[A-Za-z0-9.-]+)",
+    ))
+    .expect("valid credential syntax")
+});
+static ASSIGNMENT: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r#"(?i)(?:password|passwd|api[_-]?key|token|secret|private_key)["']?\s*(?P<separator>[:=])\s*"#,
+        r#"(?:"[^"]*(?:"|\z)|'[^']*(?:'|\z)|\S+)"#,
+    ))
+    .expect("valid credential label syntax")
+});
+static PROSE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r"(?i)^[ \t]+(?:",
+        r"(?:choose|use|keep|rotate|avoid|never|do|please|remember|is|are|was|were|must|should)",
+        r"[ \t]+[a-z]+[ \t]+[a-z]+\b|",
+        r"(?:a|an|the|this|it|you|your|something)\b(?:[ \t]+[a-z]+){0,5}",
+        r"[ \t]+(?:is|are|was|were|must|should|can|could|will|used|of|to|in|for)[ \t]+[a-z]+\b)",
+    ))
+    .expect("valid prose syntax")
+});
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Classification {
     Allow,
@@ -10,30 +42,13 @@ pub struct SecretDetector;
 
 impl SecretDetector {
     pub fn classify(text: &str, target: &str) -> Classification {
-        let lower = text.to_ascii_lowercase();
-        let compact: String = lower
-            .chars()
-            .filter(|c| !c.is_whitespace() && !matches!(c, '"' | '\''))
-            .collect();
-        let key_prefix = lower
-            .match_indices("sk-")
-            .any(|(i, _)| i == 0 || !lower.as_bytes()[i - 1].is_ascii_alphanumeric());
-        if key_prefix
-            || ["ghp_", "github_pat_", "-----begin", "bearer ", "bearer\t"]
-                .iter()
-                .any(|marker| lower.contains(marker))
-            || [
-                "password",
-                "passwd",
-                "api_key",
-                "apikey",
-                "api-key",
-                "token",
-                "secret",
-                "private_key",
-            ]
-            .iter()
-            .any(|key| compact.contains(&format!("{key}=")) || compact.contains(&format!("{key}:")))
+        if SECRET.is_match(text)
+            || ASSIGNMENT.captures_iter(text).any(|capture| {
+                let separator = capture
+                    .name("separator")
+                    .expect("credential label separator");
+                separator.as_str() != ":" || !PROSE.is_match(&text[separator.end()..])
+            })
         {
             return Classification::Deny;
         }
@@ -43,12 +58,12 @@ impl SecretDetector {
             "1password",
             "bitwarden",
             "password",
-            "keyring",
-            "pinentry",
+            "passphrase",
             "secret",
+            "keyring",
             "gpg",
             "ssh",
-            "passphrase",
+            "pinentry",
             "verification code",
         ]
         .iter()
@@ -63,6 +78,36 @@ impl SecretDetector {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn matches_shared_secret_policy_cases() {
+        let cases: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../../proto/fixtures/secret-policy.json"
+        ))
+        .unwrap();
+        for (group, expected) in [
+            ("allow", Classification::Allow),
+            ("deny", Classification::Deny),
+        ] {
+            for case in cases[group].as_array().unwrap() {
+                let text = case.as_str().unwrap();
+                assert_eq!(SecretDetector::classify(text, ""), expected, "{text:?}");
+            }
+        }
+        for (group, expected) in [
+            ("allow_targets", Classification::Allow),
+            ("handoff_targets", Classification::Handoff),
+        ] {
+            for case in cases[group].as_array().unwrap() {
+                let target = case.as_str().unwrap();
+                assert_eq!(
+                    SecretDetector::classify("ordinary text", target),
+                    expected,
+                    "{target:?}"
+                );
+            }
+        }
+    }
 
     #[test]
     fn classify_secrets_before_handoff() {
