@@ -122,6 +122,7 @@ struct StopWatchShared {
 #[derive(Default)]
 struct UiState {
     overlay: OverlayState,
+    layout_coordinates: bool,
     draw_calls: u64,
     last_draw_primitives: usize,
     stop_events: u64,
@@ -433,16 +434,26 @@ fn build_window(
     area.set_can_focus(false);
     area.set_focusable(false);
     let ui_for_draw = ui.clone();
+    let monitor_for_draw = monitor.clone();
     area.set_draw_func(move |_area, cr, _width, _height| {
-        let annotations = {
+        let (annotations, layout_coordinates) = {
             let mut state = ui_for_draw.borrow_mut();
             state.draw_calls = state.draw_calls.saturating_add(1);
             state.last_draw_primitives = state.overlay.annotations().len();
-            state.overlay.annotations().to_vec()
+            (
+                state.overlay.annotations().to_vec(),
+                state.layout_coordinates,
+            )
         };
+        let _ = cr.save();
+        if layout_coordinates {
+            let rect = monitor_for_draw.geometry();
+            cr.translate(-f64::from(rect.x()), -f64::from(rect.y()));
+        }
         for annotation in annotations {
             draw_annotation(cr, &annotation);
         }
+        let _ = cr.restore();
     });
     window.set_child(Some(&area));
 
@@ -911,7 +922,7 @@ fn main() -> ExitCode {
                 };
                 match event {
                     UiEvent::Control { parsed, reply } => match parsed {
-                        Ok(OverlayCommand::Annotate { annotation }) => {
+                        Ok(OverlayCommand::Annotate { annotation, layout_coordinates }) => {
                             let stop_connected = watch_for_events
                                 .lock()
                                 .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -924,7 +935,14 @@ fn main() -> ExitCode {
                                 }));
                                 continue;
                             }
-                            let applied = ui_for_events.borrow_mut().overlay.apply(annotation);
+                            let applied = {
+                                let mut state = ui_for_events.borrow_mut();
+                                if state.layout_coordinates != layout_coordinates {
+                                    state.overlay.clear();
+                                    state.layout_coordinates = layout_coordinates;
+                                }
+                                state.overlay.apply(annotation)
+                            };
                             let response = match applied {
                                 Ok(()) => {
                                     redraw_all(&windows_for_events);

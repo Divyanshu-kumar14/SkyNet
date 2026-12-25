@@ -8,7 +8,7 @@ use std::os::fd::AsFd;
 use std::os::linux::net::SocketAddrExt;
 use std::os::unix::net::{UnixDatagram, UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
-use std::process::ExitCode;
+use std::process::{Command, ExitCode, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
@@ -990,6 +990,9 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
     )));
     config.journal_dir = options.journal_dir;
     config.watchdog_timeout = options.watchdog_timeout;
+    let overlay_socket = options.socket.with_file_name("annotations.sock");
+    let overlay_stop_socket = options.stop_socket.clone();
+    config.server.annotation_socket = Some(overlay_socket.clone());
     config.stop_socket = options.stop_socket;
     config.capture_target = Some(target);
     config.capture_max_width = Some(
@@ -1037,9 +1040,29 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
             }),
         )?;
     }
+    let mut annotations = overlay_stop_socket.and_then(|stop_socket| {
+        Command::new(
+            std::env::current_exe()
+                .ok()?
+                .with_file_name("skynet-overlay"),
+        )
+        .arg("--socket")
+        .arg(overlay_socket)
+        .arg("--stop-socket")
+        .arg(stop_socket)
+        .env("GSK_RENDERER", "cairo")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .spawn()
+        .ok()
+    });
     sd_notify("READY=1");
     let result = service.serve();
     service.stop();
+    if let Some(child) = &mut annotations {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
     sd_notify("STOPPING=1");
     let _ = control_thread.join();
     result.map_err(|error| error.to_string())

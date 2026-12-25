@@ -139,7 +139,8 @@ fn control_commands_are_typed_json_lines() {
     assert!(matches!(
         annotate,
         OverlayCommand::Annotate {
-            annotation: Annotation::Circle { .. }
+            annotation: Annotation::Circle { .. },
+            layout_coordinates: false
         }
     ));
 

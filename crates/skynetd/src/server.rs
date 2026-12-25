@@ -67,7 +67,9 @@ use crate::session_guard::{GuardBlock, SessionGuard};
 use crate::stop::StopSource;
 use crate::watchdog::Watchdog;
 
+mod annotations;
 mod freshness;
+use annotations::OverlayClient;
 use freshness::{CaretScope, FreshFrame};
 
 /// Default daemon directory name under `$XDG_RUNTIME_DIR`.
@@ -213,6 +215,7 @@ pub trait ActionExecutor: Send + Sync {
 /// Server configuration supplied by the daemon entry point or tests.
 #[derive(Clone)]
 pub struct ServerConfig {
+    pub annotation_socket: Option<PathBuf>,
     pub mode: SessionMode,
     pub budget: SessionBudget,
     pub policy: PolicyConfig,
@@ -263,6 +266,7 @@ impl fmt::Debug for ServerConfig {
 impl Default for ServerConfig {
     fn default() -> Self {
         Self {
+            annotation_socket: None,
             mode: SessionMode::Balanced,
             budget: SessionBudget::default(),
             policy: PolicyConfig::default(),
@@ -2043,10 +2047,11 @@ pub struct DaemonHandle {
     watchdog: Option<Arc<Watchdog>>,
     journal: Option<JournalHandle>,
     metrics: Arc<SpanRecorder>,
+    overlay: Option<OverlayClient>,
 }
 
 impl DaemonHandle {
-    fn new(state: ServerState, allowed_uid: u32) -> Self {
+    fn new(state: ServerState, allowed_uid: u32, overlay: Option<OverlayClient>) -> Self {
         let executor = state.executor.clone();
         let watchdog = state.watchdog.clone();
         let journal = state.journal.clone();
@@ -2059,6 +2064,7 @@ impl DaemonHandle {
             watchdog,
             journal,
             metrics,
+            overlay,
         }
     }
 
@@ -2121,6 +2127,7 @@ impl DaemonHandle {
     }
 
     pub fn pause(&self, reason: impl Into<String>) {
+        self.clear_annotations();
         let reason = reason.into();
         if let Some(executor) = &self.executor {
             executor.cancel_all();
@@ -2352,6 +2359,7 @@ impl DaemonHandle {
     }
 
     pub fn record_stop_with_detail(&self, source: StopSource, detail: Option<&str>) {
+        self.clear_annotations();
         // Recover on poison and release state lock before journal disk I/O.
         let session_id = self.lock_state_recover().active_session_id();
         let _ = self.append_service_journal(
@@ -2457,6 +2465,7 @@ impl DaemonHandle {
             );
             state.take_pending_journal()
         };
+        self.clear_annotations();
         if let Err((_, message)) = self.flush_journal_records_strict(records) {
             self.pause("journal_error");
             return Err(message);
@@ -3294,6 +3303,16 @@ impl DaemonHandle {
                         .map(|frame| frame.observation.clone())
                 };
                 let (token, cancel_reason) = self.execution_token(&pending);
+                let _annotations = self.overlay.as_ref().and_then(|overlay| {
+                    if token.is_cancelled() {
+                        return None;
+                    }
+                    if matches!(pending.proposal.action, Action::OverlayClear | Action::Stop) {
+                        overlay.clear();
+                        return None;
+                    }
+                    overlay.mark_action(&pending.proposal, &observation.as_ref()?.logical_geometry)
+                });
                 let mut outcome = executor.execute_observed(
                     &pending.proposal,
                     pending.connection_id,
@@ -3327,6 +3346,9 @@ impl DaemonHandle {
         pending: &PendingActionExecution,
         outcome: ExecutionOutcome,
     ) -> RequestResult {
+        if !outcome.ok || outcome.error.is_some() {
+            self.clear_annotations();
+        }
         let result = self.persist_outcome(pending, outcome);
         self.lock_state_recover().executing = None;
         result
@@ -3441,6 +3463,12 @@ impl DaemonHandle {
                 "request_id": request.map(|request| audit_id(&request.id)),
             }),
         );
+    }
+
+    fn clear_annotations(&self) {
+        if let Some(overlay) = &self.overlay {
+            overlay.clear();
+        }
     }
 
     fn process_request(
@@ -3629,6 +3657,9 @@ impl DaemonHandle {
                 state.take_pending_journal(),
             )
         };
+        if result.is_ok() && request.op == Op::SessionEnd {
+            self.clear_annotations();
+        }
         // Release the global state lock before journal disk I/O / fsync.
         if result.is_ok() && matches!(request.op, Op::SessionStart | Op::SessionRebind) {
             self.heartbeat();
@@ -3771,6 +3802,13 @@ impl DaemonHandle {
         self.cancel_connection_execution(connection_id);
         let pending_journal = {
             let mut state = self.state.lock().expect("server state lock");
+            if state
+                .sessions
+                .active()
+                .is_some_and(|session| session.connection_id() == connection_id)
+            {
+                self.clear_annotations();
+            }
             state.cleanup_connection(connection_id);
             state.take_pending_journal()
         };
@@ -3830,7 +3868,8 @@ impl DaemonServer {
         fs::set_permissions(&socket_path, fs::Permissions::from_mode(0o600))?;
         let allowed_uid = config.allowed_uid.unwrap_or_else(process_effective_uid);
         let state = ServerState::new(&config, allowed_uid, frame_epoch)?;
-        let handle = DaemonHandle::new(state, allowed_uid);
+        let overlay = config.annotation_socket.and_then(OverlayClient::connect);
+        let handle = DaemonHandle::new(state, allowed_uid, overlay);
         Ok(Self {
             listener,
             socket_path,
@@ -4106,6 +4145,44 @@ mod tests {
     use std::os::unix::net::UnixStream;
 
     #[test]
+    fn annotations_enclose_visual_execution_and_clear_on_failure_or_stop() {
+        let (overlay, _wake) = annotations::OverlayClient::queue();
+        let target = json!({"kind":"monitor","connector":"HEADLESS-1","observation_seq":1});
+        let area = crate::context::LogicalGeometry::new(50.0, 20.0, 200.0, 100.0, 1.0);
+        for (action, fields) in [
+            ("click", json!({"x":0.25,"y":0.6,"button":"left","count":1})),
+            (
+                "drag",
+                json!({"from":{"x":0.25,"y":0.6},"to":{"x":0.8,"y":0.4},"duration_ms":250}),
+            ),
+            ("type", json!({"text":"private text"})),
+        ] {
+            let mut wire = json!({"v":1,"id":"overlay-test","effect":"unknown",
+                "timeout_ms":1000,"target":target,"action":action});
+            wire.as_object_mut()
+                .unwrap()
+                .extend(fields.as_object().unwrap().clone());
+            let proposal = skynet_protocol::wire::validate_action_value(&wire).unwrap();
+            let guard = overlay.mark_action(&proposal, &area);
+            let before_input = overlay.drain();
+            assert_eq!(before_input[0]["annotation"]["type"], "point");
+            assert_eq!(before_input[1]["annotation"]["type"], "circle");
+            assert_eq!(before_input[2]["annotation"]["text"], action);
+            assert_eq!(before_input[0]["layout_coordinates"], true);
+            if action != "type" {
+                assert_eq!(before_input[0]["annotation"]["x"], 100.0);
+                assert_eq!(before_input[0]["annotation"]["y"], 80.0);
+            }
+            drop(guard); // Also runs when input returns an error.
+            assert_eq!(overlay.drain(), [json!({"command":"clear"})]);
+        }
+        let state = ServerState::new(&ServerConfig::default(), 0, 1).unwrap();
+        let handle = DaemonHandle::new(state, 0, Some(overlay.clone()));
+        handle.pause("test_stop");
+        assert_eq!(overlay.drain(), [json!({"command":"clear"})]);
+    }
+
+    #[test]
     fn window_focus_change_pauses_other_program_dispatches() {
         for (executable, argv) in [
             ("/usr/bin/true", json!([])),
@@ -4138,7 +4215,7 @@ mod tests {
             // Exercise the focus gate even for grim arguments that policy rejects.
             state.executing = Some(ExecutionFocus::for_proposal(&proposal, true, None));
             state.active_window_address = "abc".into();
-            let handle = DaemonHandle::new(state, 0);
+            let handle = DaemonHandle::new(state, 0, None);
             handle.focus_changed("0xdef");
             assert_eq!(
                 handle.is_paused().as_deref(),

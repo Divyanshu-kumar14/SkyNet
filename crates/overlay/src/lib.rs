@@ -103,7 +103,11 @@ impl ConfirmationSurface {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "command", rename_all = "snake_case")]
 pub enum OverlayCommand {
-    Annotate { annotation: Annotation },
+    Annotate {
+        annotation: Annotation,
+        #[serde(default)]
+        layout_coordinates: bool,
+    },
     Clear,
     Status,
     Quit,
