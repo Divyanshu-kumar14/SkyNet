@@ -2638,13 +2638,70 @@ impl DaemonHandle {
                     .ok_or(DenyReason::StaleTarget);
             }
         }
-        let active = snapshot
-            .active_window
-            .as_ref()
-            .ok_or(DenyReason::StaleTarget)?;
-        let client = snapshot
-            .client(&active.address)
-            .ok_or(DenyReason::StaleTarget)?;
+        let (active, client) = if action.action == Action::Click
+            && action.target.address.is_none()
+            && let Some(connector) = action.target.connector.as_deref()
+            && let Some(monitor) = snapshot.monitor(connector).filter(|m| !m.disabled)
+            && !monitor.focused
+        {
+            let logical = monitor.logical_geometry();
+            let (Some(nx), Some(ny)) = (action.x, action.y) else {
+                return Err(DenyReason::StaleTarget);
+            };
+            let px = f64::from(monitor.x) + nx.get() * logical.width;
+            let py = f64::from(monitor.y) + ny.get() * logical.height;
+            let matching: Vec<_> = snapshot
+                .clients
+                .iter()
+                .filter(|c| {
+                    c.mapped
+                        && !c.hidden
+                        && c.monitor == monitor.id
+                        && monitor
+                            .active_workspace_id
+                            .is_none_or(|ws| c.workspace_id == ws)
+                        && px >= f64::from(c.x)
+                        && px < f64::from(c.x + c.width)
+                        && py >= f64::from(c.y)
+                        && py < f64::from(c.y + c.height)
+                })
+                .collect();
+            let [target_client] = matching.as_slice() else {
+                return Err(DenyReason::StaleTarget);
+            };
+            if target_client.class.is_empty() {
+                return Err(DenyReason::StaleTarget);
+            }
+            if scoped {
+                let state = self.lock_state_recover();
+                let config = state.policy.engine().config();
+                if !config
+                    .allowed_commands
+                    .iter()
+                    .any(|key| key.eq_ignore_ascii_case(&target_client.class))
+                {
+                    return Err(DenyReason::TargetNotAllowed);
+                }
+            }
+            return Ok(Some(CheckedFocus {
+                window: AtspiWindow {
+                    address: target_client.address.clone(),
+                    app_class: target_client.class.clone(),
+                    title: target_client.title.clone(),
+                    pid: target_client.pid,
+                },
+                caret: None,
+            }));
+        } else {
+            let active = snapshot
+                .active_window
+                .as_ref()
+                .ok_or(DenyReason::StaleTarget)?;
+            let client = snapshot
+                .client(&active.address)
+                .ok_or(DenyReason::StaleTarget)?;
+            (active, client)
+        };
         if !client.mapped
             || client.hidden
             || client.class != active.class
@@ -2713,8 +2770,19 @@ impl DaemonHandle {
             if nodes.is_empty() || nodes.iter().any(|n| n.sensitive || n.role == "terminal") {
                 return Err(rules::handoff());
             }
-            if action.action == Action::Type && action.target.address.is_some() {
-                caret = CaretScope::from_nodes(&nodes);
+            if action.action == Action::Type {
+                caret = if action.target.address.is_some() {
+                    CaretScope::from_nodes(&nodes)
+                } else if let Some(monitor) = action
+                    .target
+                    .connector
+                    .as_deref()
+                    .and_then(|name| snapshot.monitor(name))
+                {
+                    CaretScope::from_nodes_in_monitor(&nodes, client, monitor)
+                } else {
+                    None
+                };
             }
         }
         Ok(Some(CheckedFocus { window, caret }))

@@ -68,3 +68,165 @@ def test_doctor_reports_hardening_attestation_status(monkeypatch: pytest.MonkeyP
         ),
     )
     assert doctor._check_hardening()["status"] == "fail"
+
+
+def test_installation_allows_absent_optional_cloud_broker(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = tmp_path / "config"
+    unit_dir = config / "systemd/user"
+    unit_dir.mkdir(parents=True)
+    for unit in (
+        "skynetd.service",
+        "skynet-agent-local.service",
+        "llama-server.service",
+    ):
+        (unit_dir / unit).write_text("[Service]\nPrivateNetwork=yes\n")
+
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(config))
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    monkeypatch.delenv("STATE_DIRECTORY", raising=False)
+    monkeypatch.delenv("XDG_RUNTIME_DIR", raising=False)
+
+    orig_is_file = Path.is_file
+    orig_access = doctor.os.access
+
+    def fake_is_file(self: Path) -> bool:
+        if self.parent == Path("/usr/bin") and self.name in {
+            "skynetd",
+            "skynet",
+            "skynet-probe",
+            "skynet-overlay",
+        }:
+            return True
+        if self.parent == Path.home() / ".local/bin" and self.name in {
+            "skynet-model-check",
+            "llama-server",
+        }:
+            return True
+        if self == Path("/usr/bin/skynet-cloud-broker"):
+            return False
+        return orig_is_file(self)
+
+    def fake_access(path: object, mode: int) -> bool:
+        p = Path(str(path))
+        if p.parent == Path("/usr/bin") and p.name in {
+            "skynetd",
+            "skynet",
+            "skynet-probe",
+            "skynet-overlay",
+        }:
+            return True
+        if p.parent == Path.home() / ".local/bin" and p.name in {
+            "skynet-model-check",
+            "llama-server",
+        }:
+            return True
+        return orig_access(path, mode)
+
+    def fake_snapshot(unit: str) -> dict[str, str]:
+        if unit == "skynet-cloud-broker.service":
+            return {"LoadState": "not-found", "ActiveState": "inactive"}
+        return {
+            "LoadState": "loaded",
+            "ActiveState": "active",
+            "SubState": "running",
+            "MainPID": "42",
+            "FragmentPath": str(unit_dir / unit),
+            "DropInPaths": "",
+            "NeedDaemonReload": "no",
+            "InvocationID": "abc",
+            "PrivateNetwork": "yes",
+            "NoNewPrivileges": "yes",
+            "ProtectSystem": "strict",
+            "ProtectHome": "read-only",
+        }
+
+    monkeypatch.setattr(Path, "is_file", fake_is_file)
+    monkeypatch.setattr(doctor.os, "access", fake_access)
+    monkeypatch.setattr(doctor, "_unit_snapshot", fake_snapshot)
+
+    report = doctor._check_installation(strict=False)
+    assert report["status"] == "pass", report["issues"]
+    assert report["issues"] == []
+
+
+def test_installation_flags_broker_binary_without_unit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = tmp_path / "config"
+    unit_dir = config / "systemd/user"
+    unit_dir.mkdir(parents=True)
+    for unit in (
+        "skynetd.service",
+        "skynet-agent-local.service",
+        "llama-server.service",
+    ):
+        (unit_dir / unit).write_text("[Service]\nPrivateNetwork=yes\n")
+
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(config))
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    monkeypatch.delenv("STATE_DIRECTORY", raising=False)
+    monkeypatch.delenv("XDG_RUNTIME_DIR", raising=False)
+
+    orig_is_file = Path.is_file
+    orig_access = doctor.os.access
+
+    def fake_is_file(self: Path) -> bool:
+        if self.parent == Path("/usr/bin") and self.name in {
+            "skynetd",
+            "skynet",
+            "skynet-probe",
+            "skynet-overlay",
+            "skynet-cloud-broker",
+        }:
+            return True
+        if self.parent == Path.home() / ".local/bin" and self.name in {
+            "skynet-model-check",
+            "llama-server",
+        }:
+            return True
+        return orig_is_file(self)
+
+    def fake_access(path: object, mode: int) -> bool:
+        p = Path(str(path))
+        if p.parent == Path("/usr/bin") and p.name in {
+            "skynetd",
+            "skynet",
+            "skynet-probe",
+            "skynet-overlay",
+            "skynet-cloud-broker",
+        }:
+            return True
+        if p.parent == Path.home() / ".local/bin" and p.name in {
+            "skynet-model-check",
+            "llama-server",
+        }:
+            return True
+        return orig_access(path, mode)
+
+    def fake_snapshot(unit: str) -> dict[str, str]:
+        if unit == "skynet-cloud-broker.service":
+            return {"LoadState": "not-found", "ActiveState": "inactive"}
+        return {
+            "LoadState": "loaded",
+            "ActiveState": "active",
+            "SubState": "running",
+            "MainPID": "42",
+            "FragmentPath": str(unit_dir / unit),
+            "DropInPaths": "",
+            "NeedDaemonReload": "no",
+            "InvocationID": "abc",
+            "PrivateNetwork": "yes",
+            "NoNewPrivileges": "yes",
+            "ProtectSystem": "strict",
+            "ProtectHome": "read-only",
+        }
+
+    monkeypatch.setattr(Path, "is_file", fake_is_file)
+    monkeypatch.setattr(doctor.os, "access", fake_access)
+    monkeypatch.setattr(doctor, "_unit_snapshot", fake_snapshot)
+
+    report = doctor._check_installation(strict=False)
+    assert report["status"] == "warn"
+    assert any("skynet-cloud-broker.service" in issue for issue in report["issues"])

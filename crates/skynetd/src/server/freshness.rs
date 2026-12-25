@@ -128,6 +128,48 @@ impl CaretScope {
         Some(Self { field, window })
     }
 
+    pub(super) fn from_nodes_in_monitor(
+        nodes: &[UiNode],
+        client: &crate::context::ClientInfo,
+        monitor: &crate::context::MonitorInfo,
+    ) -> Option<Self> {
+        if monitor.disabled
+            || monitor.transform != crate::context::Transform::Normal
+            || client.width <= 0
+            || client.height <= 0
+        {
+            return None;
+        }
+        let inner = Self::from_nodes(nodes)?;
+        let logical = monitor.logical_geometry();
+        if logical.width <= 0.0 || logical.height <= 0.0 {
+            return None;
+        }
+        let monitor_bounds = NodeBounds {
+            x: 0,
+            y: 0,
+            width: logical.width.round() as i32,
+            height: logical.height.round() as i32,
+        };
+        let shifted = NodeBounds {
+            x: client
+                .x
+                .checked_sub(monitor.x)?
+                .checked_add(inner.field.x)?,
+            y: client
+                .y
+                .checked_sub(monitor.y)?
+                .checked_add(inner.field.y)?,
+            width: inner.field.width,
+            height: inner.field.height,
+        };
+        let field = clip_bounds(shifted, monitor_bounds)?;
+        Some(Self {
+            field,
+            window: monitor_bounds,
+        })
+    }
+
     fn pixels(self, width: usize, height: usize) -> PixelRegion {
         let scale = |coordinate, logical_extent, pixel_extent| {
             (f64::from(coordinate) / f64::from(logical_extent) * pixel_extent as f64).round()
@@ -272,5 +314,78 @@ mod tests {
             (region.left, region.top, region.right, region.bottom),
             (24, 0, 128, 105)
         );
+    }
+
+    #[test]
+    fn monitor_caret_scope_translates_window_field_into_monitor_pixels() {
+        use crate::context::{ClientInfo, MonitorInfo, Transform};
+        let monitor = MonitorInfo {
+            id: 0,
+            name: "HEADLESS-1".to_owned(),
+            x: 100,
+            y: 50,
+            width: 1920,
+            height: 1080,
+            scale: 1.0,
+            transform: Transform::Normal,
+            focused: true,
+            disabled: false,
+            active_workspace_id: Some(1),
+        };
+        let client = ClientInfo {
+            address: "0xabc".to_owned(),
+            class: "dev.skynet.fixture".to_owned(),
+            title: "Fixture".to_owned(),
+            x: 300,
+            y: 250,
+            width: 400,
+            height: 300,
+            workspace_id: 1,
+            workspace_name: "1".to_owned(),
+            monitor: 0,
+            mapped: true,
+            hidden: false,
+            floating: true,
+            fullscreen: 0,
+            focus_history_id: 0,
+            pid: Some(42),
+        };
+        let nodes = vec![
+            UiNode {
+                role: "frame".to_owned(),
+                name: "Fixture".to_owned(),
+                state: vec![],
+                bounds: Some(NodeBounds {
+                    x: 0,
+                    y: 0,
+                    width: 400,
+                    height: 300,
+                }),
+                actions: vec![],
+                sensitive: false,
+                trusted: true,
+                filled: None,
+            },
+            UiNode {
+                role: "text".to_owned(),
+                name: "Code".to_owned(),
+                state: vec!["focused".to_owned(), "editable".to_owned()],
+                bounds: Some(NodeBounds {
+                    x: 20,
+                    y: 40,
+                    width: 100,
+                    height: 30,
+                }),
+                actions: vec![],
+                sensitive: false,
+                trusted: true,
+                filled: None,
+            },
+        ];
+        let scope = CaretScope::from_nodes_in_monitor(&nodes, &client, &monitor)
+            .expect("normal monitor caret scope");
+        let px = scope.pixels(1920, 1080);
+        // client offset = (200, 200), field = (20, 40, 100, 30) -> (220, 240, 320, 270)
+        assert_eq!((px.left, px.top, px.right, px.bottom), (220, 240, 320, 270));
     }
 }

@@ -2349,3 +2349,103 @@ fn scoped_workspace_requires_a_focused_output_but_no_existing_window() {
     server.finish();
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn pinned_unfocused_monitor_click_checks_target_monitor_window_not_active_monitor() {
+    use skynetd::context::{CompositorState, ContextProvider};
+    use std::sync::{Arc, Mutex};
+
+    struct DualMonitor(Mutex<String>);
+    impl ContextProvider for DualMonitor {
+        fn snapshot(&self) -> Result<CompositorState, String> {
+            let secondary_class = self.0.lock().unwrap().clone();
+            let monitors = json!([
+                {"id":0, "name":"HEADLESS-1", "width":1920, "height":1080,
+                 "x":0, "y":0, "scale":1.0, "transform":0, "disabled":false,
+                 "focused":true, "activeWorkspace":{"id":1}},
+                {"id":1, "name":"HEADLESS-2", "width":1280, "height":720,
+                 "x":1920, "y":0, "scale":1.0, "transform":0, "disabled":false,
+                 "focused":false, "activeWorkspace":{"id":2}}
+            ]);
+            let clients = json!([
+                {"address":"0x111", "mapped":true, "hidden":false, "at":[0,0],
+                 "size":[1920,1080], "workspace":{"id":1,"name":"1"}, "floating":false,
+                 "monitor":0, "class":"dev.skynet.source", "title":"Fixture Primary",
+                 "fullscreen":1, "focusHistoryID":0, "pid":101},
+                {"address":"0x222", "mapped":true, "hidden":false, "at":[1920,0],
+                 "size":[1280,720], "workspace":{"id":2,"name":"2"}, "floating":false,
+                 "monitor":1, "class":secondary_class, "title":"Fixture Secondary",
+                 "fullscreen":1, "focusHistoryID":1, "pid":102}
+            ]);
+            CompositorState::from_hyprctl(&clients.to_string(), &monitors.to_string(), None)
+                .map_err(|err| err.to_string())
+        }
+    }
+
+    let state = Arc::new(DualMonitor(Mutex::new("dev.skynet.fixture".into())));
+    let target = Target {
+        kind: TargetKind::Monitor,
+        address: None,
+        connector: Some("HEADLESS-2".into()),
+        observation_seq: 1,
+    };
+    let mut policy = skynetd::policy::rules::production(&target, false);
+    policy.allowed_commands.insert("dev.skynet.fixture".into());
+    policy.allowed_commands.insert("dev.skynet.source".into());
+
+    let root = fresh_dir("unfocused-monitor-click");
+    let choice = root.join("choice");
+    let server = TestServer::start(
+        "unfocused-monitor-click",
+        ServerConfig {
+            policy,
+            mode: SessionMode::Balanced,
+            context_provider: Some(state.clone()),
+            surface_launcher: actor_launcher(&choice, "none"),
+            ..ServerConfig::default()
+        },
+        1,
+    );
+    let mut client = server.connect();
+    let (session, _) = start_session(&mut client, &server.handle);
+    server.handle.set_observation(target.clone());
+
+    // Keyboard input must still require HEADLESS-2 to be focused.
+    let typing = json!({"action":{
+        "v":1,"id":"type-2","action":"type","effect":"unknown",
+        "target":target,"timeout_ms":2000,"text":"hi"
+    }});
+    let denied_type = client.request("action.propose", Some(&session), typing);
+    assert_error_code(&denied_type, ErrorCode::StaleTarget);
+
+    // Even when active monitor 1 hosts an allowed class, a disallowed window
+    // on unfocused monitor 2 must be denied.
+    *state.0.lock().unwrap() = "bitwarden".into();
+    let denied_app = client.request(
+        "action.propose",
+        Some(&session),
+        json!({"action":{
+            "v":1,"id":"click-disallowed","action":"click","effect":"unknown",
+            "target":target,"timeout_ms":2000,"x":0.5,"y":0.5,"button":"left","count":1
+        }}),
+    );
+    assert_error_code(&denied_app, ErrorCode::PolicyDenied);
+
+    // Switching the window on HEADLESS-2 back to an allowed class lets the
+    // pointer click reach confirmation (without weakening monitor focus for keys).
+    *state.0.lock().unwrap() = "dev.skynet.fixture".into();
+    let click = json!({"action":{
+        "v":1,"id":"click-2","action":"click","effect":"unknown",
+        "target":target,"timeout_ms":2000,"x":0.5,"y":0.5,"button":"left","count":1
+    }});
+    let allowed = client.request("action.propose", Some(&session), click);
+    assert!(
+        allowed.ok,
+        "expected allowed click on HEADLESS-2: {allowed:?}"
+    );
+    assert_eq!(allowed.result.unwrap()["decision"], "confirm");
+
+    drop(client);
+    server.finish();
+    fs::remove_dir_all(root).unwrap();
+}

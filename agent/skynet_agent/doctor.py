@@ -625,12 +625,13 @@ def _check_installation(*, strict: bool) -> dict[str, Any]:
     issues: list[str] = []
     units: dict[str, dict[str, str]] = {}
     binaries = [
-        Path("/usr/bin") / name
-        for name in ("skynetd", "skynet", "skynet-probe", "skynet-overlay", "skynet-cloud-broker")
+        Path("/usr/bin") / name for name in ("skynetd", "skynet", "skynet-probe", "skynet-overlay")
     ]
     binaries.extend(
         Path.home() / ".local/bin" / name for name in ("skynet-model-check", "llama-server")
     )
+    broker_binary = Path("/usr/bin/skynet-cloud-broker")
+    broker_binary_present = broker_binary.is_file() and os.access(broker_binary, os.X_OK)
     missing = [path.name for path in binaries if not path.is_file() or not os.access(path, os.X_OK)]
     if missing:
         issues.append("missing installed executables")
@@ -638,6 +639,16 @@ def _check_installation(*, strict: bool) -> dict[str, Any]:
         try:
             fields = _unit_snapshot(unit)
             units[unit] = fields
+            if unit == _BROKER:
+                broker_unit_absent = fields.get("LoadState") == "not-found" and fields.get(
+                    "ActiveState", "inactive"
+                ) in {"", "inactive"}
+                if broker_unit_absent and not broker_binary_present:
+                    continue
+                if not broker_binary_present:
+                    missing.append(broker_binary.name)
+                    if "missing installed executables" not in issues:
+                        issues.append("missing installed executables")
             if not _installed_fragment(unit, fields):
                 issues.append(f"{unit} missing, stale or overridden fragment")
             if any(

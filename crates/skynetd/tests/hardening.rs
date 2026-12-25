@@ -33,6 +33,39 @@ fn try_lock_sensitive_buffer_declines_when_memlock_too_small() {
 }
 
 #[test]
+fn apply_sensitive_hardening_probes_frame_sized_memlock() {
+    let pid = unsafe { libc::fork() };
+    assert!(pid >= 0, "fork failed");
+    if pid == 0 {
+        let limit = libc::rlimit {
+            rlim_cur: 4096,
+            rlim_max: 4096,
+        };
+        if unsafe { libc::setrlimit(libc::RLIMIT_MEMLOCK, &limit) } != 0 {
+            unsafe { libc::_exit(2) };
+        }
+        let attestation = match apply_sensitive_hardening() {
+            Ok(attestation) => attestation,
+            Err(_) => unsafe { libc::_exit(3) },
+        };
+        unsafe {
+            libc::_exit(if !attestation.sensitive_mlock_ok {
+                0
+            } else {
+                4
+            })
+        };
+    }
+    let mut status = 0;
+    let waited = unsafe { libc::waitpid(pid, &mut status, 0) };
+    assert_eq!(waited, pid);
+    assert!(
+        libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == 0,
+        "child exit status: {status}"
+    );
+}
+
+#[test]
 fn skynetd_attest_hardening_cli_reports_json() {
     let output = Command::new(env!("CARGO_BIN_EXE_skynetd"))
         .args(["attest-hardening", "--json"])
