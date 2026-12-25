@@ -1,5 +1,6 @@
 use serde_json::Value;
 use skynetd::hardening::{apply_sensitive_hardening, try_lock_sensitive_buffer};
+use std::os::unix::process::CommandExt;
 use std::process::Command;
 
 #[test]
@@ -67,7 +68,21 @@ fn apply_sensitive_hardening_probes_frame_sized_memlock() {
 
 #[test]
 fn skynetd_attest_hardening_cli_reports_json() {
-    let output = Command::new(env!("CARGO_BIN_EXE_skynetd"))
+    let mut command = Command::new(env!("CARGO_BIN_EXE_skynetd"));
+    // Restrict only the child, leaving the test runner's limits intact.
+    unsafe {
+        command.pre_exec(|| {
+            let limit = libc::rlimit {
+                rlim_cur: 4096,
+                rlim_max: 4096,
+            };
+            if libc::setrlimit(libc::RLIMIT_MEMLOCK, &limit) != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    let output = command
         .args(["attest-hardening", "--json"])
         .output()
         .expect("run skynetd attest-hardening");
@@ -78,6 +93,8 @@ fn skynetd_attest_hardening_cli_reports_json() {
     );
     let payload: Value = serde_json::from_slice(&output.stdout).expect("valid json");
     assert_eq!(payload["ok"], true);
+    assert_eq!(payload["memlock_soft"], 4096);
+    assert_eq!(payload["sensitive_mlock_ok"], false);
     assert_eq!(payload["dumpable"], 0);
     assert_eq!(payload["rlimit_core_soft"], 0);
     assert_eq!(payload["rlimit_core_hard"], 0);
