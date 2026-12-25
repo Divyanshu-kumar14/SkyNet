@@ -195,6 +195,10 @@ def run_task(task: Task, checker: Callable[[Task, Path], bool]) -> RunResult:
                 address = actor["find_fixture_address"](load_state(state)["window_title"])
                 if scenario == "browser":
                     target = ["--target-window", address]
+                else:
+                    extra_args.extend(
+                        ["--allowed-command", f"dev.skynet.fixture={BIN / 'fixture-gui'}"]
+                    )
             else:
                 gui = [sys.executable, "-m", "tasks.setup.gui"]
                 if scenario == "ocr-transfer":

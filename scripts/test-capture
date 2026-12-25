@@ -450,8 +450,11 @@ def main() -> int:
     settings.parent.mkdir(exist_ok=True)
     settings.write_text("[Settings]\ngtk-cursor-blink=false\n", encoding="utf-8")
     _setup_monitor()
-    # Startup notification progress bars continuously damage the top of the output.
-    subprocess.run(["hyprctl", "dismissnotify", "-1"], check=True, timeout=10)
+    startup_monitor = _capture(
+        capture_binary, ["--monitor", "HEADLESS-1", "--fresh-check", "--deadline-ms", "300"]
+    )
+    if startup_monitor.get("unchanged_checksum") is not True:
+        raise SystemExit("test-capture: idle monitor pixels changed after nested startup")
     fixtures: list[subprocess.Popen[str]] = []
     images_before = _image_files(base_state.parent)
     try:

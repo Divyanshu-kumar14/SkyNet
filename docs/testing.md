@@ -162,7 +162,10 @@ after presentation).
 contains the fixture Hyprland Lua config plus deterministic GTK settings. The
 fixture Lua config disables animations, blur, shadows, rounded corners and the
 default Hyprland logo/wallpaper so capture timing and fixture state stay
-deterministic inside the nested session. `--non-unique` lets the capture suite
+deterministic inside the nested session. It also suppresses the animated
+watchdog warning for the harness's direct Hyprland launch. The capture suite
+checks that an idle monitor stays pixel-identical immediately after startup.
+`--non-unique` lets the capture suite
 run two independent fixture windows in one session; without it GTK forwards the
 second process activation to the first window. `tasks/fixtures/basic.yaml`
 declares the basic fixture task without referring to the host user session.
