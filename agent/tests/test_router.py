@@ -119,9 +119,10 @@ def test_intent_01_open_firefox_on_workspace() -> None:
     assert policy.reason == AllowReason.ROUTINE_ADAPTER_VERIFIED.value
 
 
-def test_intent_02_switch_workspace() -> None:
+@pytest.mark.parametrize("instruction", ["switch to workspace 3", "focus workspace 3"])
+def test_intent_02_switch_workspace(instruction: str) -> None:
     router = Router()
-    decision = router.route("switch to workspace 3", target=window_target())
+    decision = router.route(instruction, target=window_target())
     assert decision.kind == "structured"
     assert decision.proposal is not None
     assert decision.proposal.action == "adapter.workspace"

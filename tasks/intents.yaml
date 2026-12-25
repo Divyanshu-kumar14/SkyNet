@@ -21,7 +21,7 @@ intents:
     action: adapter.workspace
     patterns:
       - "^(?:switch|go)\\s+to\\s+workspace\\s+(?P<workspace>[1-9][0-9]*)$"
-      - "^workspace\\s+(?P<workspace>[1-9][0-9]*)$"
+      - "^(?:focus\\s+)?workspace\\s+(?P<workspace>[1-9][0-9]*)$"
 
   - id: focus_window
     description: Focus an open window by window class or Hyprland address.

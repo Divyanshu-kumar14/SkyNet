@@ -448,6 +448,8 @@ The [2026-12-25 continuation](docs/security.md#2026-12-25-continuation) passed s
 
 ### Task 17: Complete 20-task harness and deterministic end-state checks
 
+**T03/T04 routing remains blocked.** The VM lane in `tasks/setup/runtime.py` grants only `--allowed-executable`, which permits an empty argument list. T03 needs the isolated `nmcli` script to run `radio wifi off` then `radio wifi on`. The daemon accepts only one fixed argument list per executable. T04 needs the isolated `wpctl` script with `set-volume @DEFAULT_AUDIO_SINK@ 40%`. Neither task has the required fixture permissions. The media adapter uses the host `/usr/bin/wpctl` and cannot substitute for the fixture.
+
 The [2026-12-25 continuation suite](RESULTS.md#2026-12-25-continuation--blocked) exited 1 with 20/100 passes, 40 approvals and zero manual rescues. T01, T02, T05 and T20 passed 5/5 each. T06–T19 failed all 70 end-state checks. All 100 session wrappers exited zero with no sentinel changes. **BLOCKED** by the 70% success gate and the 10 T03/T04 slots requiring a provisioned snapshot VM. Full-suite flake remains unmeasured.
 
 **Files:**
