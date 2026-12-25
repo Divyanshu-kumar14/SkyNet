@@ -574,7 +574,8 @@ def main(argv: list[str]) -> int:
         command = ["uv", "run", "--offline", "--no-project", "--python", "/usr/bin/python3",
                    "python", "-m", "pytest", *command[3:]]
 
-    root = Path(tempfile.mkdtemp(prefix="sk-", dir="/tmp"))
+    # Keep the Wayland socket paths short without resembling an API token.
+    root = Path(tempfile.mkdtemp(prefix="sky-", dir="/tmp"))
     os.chmod(root, 0o700)
     home = root / "home"
     runtime = root / "run"

@@ -14,6 +14,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from skynet_agent.redact import SecretDetector
+
 ROOT = Path(__file__).resolve().parents[2]
 PREFLIGHT = ROOT / "scripts" / "session-preflight.py"
 TEST_SESSION = ROOT / "scripts" / "test-session"
@@ -194,6 +196,7 @@ print("sandbox-uid", os.geteuid(), flush=True)
 assert os.geteuid() == 1001, os.geteuid()
 
 home = Path(os.environ["HOME"])
+print("fixture-home", home, flush=True)
 state = Path(os.environ["SKYNET_FIXTURE_STATE_DIR"])
 assert state.resolve().is_relative_to(home.resolve())
 marker_path = Path(os.environ["SKYNET_SESSION_MARKER"])
@@ -270,6 +273,12 @@ time.sleep(300)
     assert result.returncode == 124, (result.returncode, result.stdout, result.stderr)
     assert "sandbox-uid 1001" in result.stdout
     assert "sandbox-ok" in result.stdout
+    home = next(
+        line.removeprefix("fixture-home ")
+        for line in result.stdout.splitlines()
+        if line.startswith("fixture-home ")
+    )
+    assert SecretDetector().classify(f"Fixture directory: {home}") == "allow"
     assert elapsed < 15
 
     # The timed-out child process tree must be gone after test-session returns.

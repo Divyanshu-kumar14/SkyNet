@@ -105,6 +105,14 @@ def test_pending_screenshot_requires_matching_execution_and_end_state(tmp_path, 
     assert not wait_for_execution(tmp_path, "missing", timeout=0.1)
     assert wait_for_execution(tmp_path, "b", timeout=0.1)
 
+    task = runner.load_task(ROOT / "tasks/t05-screenshot")
+    details = {"approvals": 1, "confirmation_pending": False}
+    response = {"ok": True, "result": {"ok": True, "details": details}}
+    assert runner.score(task, response, checker_ok=True, latency=20).success
+    assert not runner.score(task, response, checker_ok=False, latency=20).success
+    details["confirmation_pending"] = True
+    assert not runner.score(task, response, checker_ok=True, latency=20).success
+
 
 def test_unchecked_end_state_blocks_release_at_high_success_rate(tmp_path, monkeypatch):
     tasks = runner.load_suite(ROOT / "tasks")

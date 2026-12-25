@@ -21,7 +21,7 @@ primitives (`bwrap` and unprivileged user namespaces) are available.
 ## Disposable test session
 
 `scripts/test-session` creates a short-lived session root under `/tmp`
-(`/tmp/sk-XXXXXX`, so Unix sockets remain below the socket path limit) and runs
+(`/tmp/sky-XXXXXXXX`, so Unix sockets remain below the socket path limit) and runs
 the requested command with:
 
 - a fresh user namespace mapping the invoking user to disposable UID/GID

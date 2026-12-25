@@ -78,7 +78,51 @@ mod tests {
     use super::*;
     use crate::policy::DaemonPolicy;
     use serde_json::json;
-    use skynet_protocol::{BudgetSnapshot, ObservationState, SessionBudget, SessionMode};
+    use skynet_protocol::{
+        BudgetSnapshot, ObservationState, SessionBudget, SessionMode, policy::PolicyDecision,
+    };
+
+    const FIXTURE_HOME: &str = "/tmp/sky-a1b2c3d4/home";
+
+    #[test]
+    fn screenshot_argv_for_fixture_home_reaches_confirmation_but_secrets_are_denied() {
+        let output = format!("{FIXTURE_HOME}/Pictures/SkyNet/skynet-shot.png");
+        let mut proposal: ActionProposal = serde_json::from_value(json!({
+            "v": 1, "id": "fixture-shot", "action": "run_program", "effect": "unknown",
+            "executable": "/usr/bin/grim", "shell": false, "argv": ["-o", "HEADLESS-1", output],
+            "timeout_ms": 1000,
+            "target": {"kind": "monitor", "connector": "HEADLESS-1", "observation_seq": 1}
+        }))
+        .unwrap();
+        let observation = ObservationState::new(proposal.target.clone());
+        let budget = BudgetSnapshot::from_budget(&SessionBudget::default());
+        let policy = DaemonPolicy::new(PolicyConfig::default().allow_executable("/usr/bin/grim"));
+        let evaluate = |action: &ActionProposal| {
+            policy.evaluate_for_session(action, SessionMode::Permissive, budget, Some(&observation))
+        };
+
+        assert!(evaluate(&proposal).is_confirm());
+        for secret in ["sk-abcdef123456", "Bearer example-test-token"] {
+            proposal.argv.as_mut().unwrap()[2] = secret.into();
+            assert_eq!(
+                evaluate(&proposal),
+                PolicyDecision::Deny {
+                    reason: DenyReason::CredentialExport
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn typing_fixture_home_is_not_a_credential_export() {
+        let proposal: ActionProposal = serde_json::from_value(json!({
+            "v": 1, "id": "fixture-home", "action": "type", "effect": "unknown",
+            "text": format!("Fixture directory: {FIXTURE_HOME}"), "timeout_ms": 500,
+            "target": {"kind": "window", "address": "0x1", "observation_seq": 1}
+        }))
+        .unwrap();
+        assert_eq!(keyboard(&proposal, "fixture-editor", "Notes"), None);
+    }
 
     #[test]
     fn keyboard_scope_and_secret_denials_precede_confirmation() {
