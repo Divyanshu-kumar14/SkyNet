@@ -966,6 +966,114 @@ fn approved_monitor_screenshot_survives_window_focus_changes() {
 }
 
 #[test]
+fn approved_monitor_click_requires_the_bound_window_after_overlay_close() {
+    use skynetd::context::{CompositorState, ContextProvider, HyprlandEvent};
+
+    #[derive(Default)]
+    struct Focus {
+        target_closed: AtomicBool,
+        on_snapshot: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    }
+    impl ContextProvider for Focus {
+        fn snapshot(&self) -> Result<CompositorState, String> {
+            if let Some(on_snapshot) = self.on_snapshot.lock().unwrap().take() {
+                on_snapshot();
+            }
+            let window = r#"{"address":"0xabc","class":"fixture","monitor":0,"mapped":true}"#;
+            let closed = self.target_closed.load(Ordering::SeqCst);
+            let clients = if closed {
+                "[]".to_owned()
+            } else {
+                format!("[{window}]")
+            };
+            CompositorState::from_hyprctl_with_active(
+                &clients,
+                r#"[{"id":0,"name":"HEADLESS-1","width":1920,"height":1080,"focused":true}]"#,
+                None,
+                (!closed).then_some(window),
+            )
+            .map_err(|error| error.to_string())
+        }
+    }
+
+    for (case, pause, error) in [
+        ("restored", None, None),
+        (
+            "different",
+            Some("focus_changed"),
+            Some("daemon is paused: focus_changed"),
+        ),
+        ("closed", Some("target_invalidated"), Some("stale_target")),
+    ] {
+        let target = Target {
+            kind: TargetKind::Monitor,
+            address: None,
+            connector: Some("HEADLESS-1".into()),
+            observation_seq: 0,
+        };
+        let (capture, _) = FakeCapture::new(target.clone());
+        let (executor, _) = FakeExecutor::new();
+        let (mut config, dir) =
+            base_config("click-overlay-close", executor.clone(), capture, target);
+        let decision = dir.join("decision");
+        let focus = Arc::new(Focus::default());
+        config.server.context_provider = Some(focus.clone());
+        config.server.surface_launcher = actor_launcher(&decision, "none");
+        config.capture_max_fps = 2;
+        let service = DaemonService::start(config).unwrap();
+        let serving = service.clone();
+        let server = thread::spawn(move || serving.serve());
+        let mut client = LifeClient::connect(service.server().socket_path()).unwrap();
+        let id = start_session(&mut client, &service.handle());
+        let target = wait_for_observation(&service).target;
+        let mut action = click_action(target.observation_seq);
+        action["target"] = json!(target);
+        let response = client.request("action.propose", Some(&id), json!({"action":action}));
+        assert_eq!(response.result.unwrap()["decision"], "confirm");
+        service.apply_compositor_event(
+            HyprlandEvent::parse("openlayer>>skynet-confirmation").unwrap(),
+        );
+
+        // Hyprland 0.57.2 re-emits the target address on confirmation teardown.
+        // Deliver the events after redemption, during the dispatch focus check.
+        let handoff = service.clone();
+        *focus.on_snapshot.lock().unwrap() = Some(Box::new(move || {
+            for event in [
+                "closelayer>>skynet-confirmation",
+                "activewindow>>fixture,",
+                "activewindowv2>>abc",
+            ] {
+                handoff.apply_compositor_event(HyprlandEvent::parse(event).unwrap());
+            }
+            if case == "different" {
+                handoff
+                    .apply_compositor_event(HyprlandEvent::parse("activewindowv2>>def").unwrap());
+            }
+        }));
+        focus
+            .target_closed
+            .store(case == "closed", Ordering::SeqCst);
+        fs::write(decision, "approve\n").unwrap();
+        let handle = service.handle();
+        assert!(wait_until(1500, || handle
+            .last_confirmation_resolution()
+            .is_some()));
+        let resolution = handle.last_confirmation_resolution().unwrap();
+        assert!(resolution.approved, "{case}: {resolution:?}");
+        assert_eq!(resolution.error.as_deref(), error, "{case}: {resolution:?}");
+        assert_eq!(resolution.executed, error.is_none(), "{case}");
+        assert_eq!(service.is_paused().as_deref(), pause, "{case}");
+        assert_eq!(
+            executor.call_count(),
+            usize::from(error.is_none()),
+            "{case}"
+        );
+        stop_service(&service, server);
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
 fn spatial_freshness_uses_the_pixels_around_the_click() {
     struct ChangingPixels {
         inner: FakeCapture,

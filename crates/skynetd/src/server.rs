@@ -633,18 +633,21 @@ enum ConfirmationLaunch {
     Other,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
 enum ExecutionFocus {
-    Sensitive,
+    Sensitive(Option<String>),
     Independent,
 }
 
 impl ExecutionFocus {
-    fn for_proposal(proposal: &ActionProposal, approved: bool) -> Self {
+    fn for_proposal(
+        proposal: &ActionProposal,
+        approved: bool,
+        approved_focus: Option<&CheckedFocus>,
+    ) -> Self {
         if is_desktop_transition(&proposal.action) || (approved && monitor_grim(proposal)) {
             Self::Independent
         } else {
-            Self::Sensitive
+            Self::Sensitive(approved_focus.map(|focus| focus.window.address.clone()))
         }
     }
 }
@@ -1387,8 +1390,11 @@ impl ServerState {
                             .transpose();
                         match recorded {
                             Ok(Some(())) => {
-                                self.executing =
-                                    Some(ExecutionFocus::for_proposal(&pending.proposal, true));
+                                self.executing = Some(ExecutionFocus::for_proposal(
+                                    &pending.proposal,
+                                    true,
+                                    pending.focus.as_ref(),
+                                ));
                                 self.journal_session_snapshot();
                                 let session_id = self
                                     .active_session_id()
@@ -1830,7 +1836,7 @@ impl ServerState {
                             return fail(code, message);
                         }
                         self.journal_session_snapshot();
-                        self.executing = Some(ExecutionFocus::for_proposal(&action, false));
+                        self.executing = Some(ExecutionFocus::for_proposal(&action, false, None));
                         self.deferred_execution = Some(PendingActionExecution {
                             request_id: request.id.clone(),
                             prompt: None,
@@ -3028,15 +3034,21 @@ impl DaemonHandle {
             let sensitive = state.pending_action.is_some()
                 || state.confirmation_starting.is_some()
                 || state.confirmation.injection_suspended()
-                || state.executing == Some(ExecutionFocus::Sensitive);
-            let expected = pin.or_else(|| {
-                state
-                    .pending_action
-                    .as_ref()?
-                    .focus
-                    .as_ref()
-                    .map(|focus| focus.window.address.as_str())
-            });
+                || matches!(state.executing, Some(ExecutionFocus::Sensitive(_)));
+            let expected = pin
+                .or_else(|| {
+                    state
+                        .pending_action
+                        .as_ref()?
+                        .focus
+                        .as_ref()
+                        .map(|focus| focus.window.address.as_str())
+                })
+                // Hyprland can re-emit the approved address when the overlay closes.
+                .or(match &state.executing {
+                    Some(ExecutionFocus::Sensitive(address)) => address.as_deref(),
+                    _ => None,
+                });
             let monitor_screenshot = state.confirmation_starting
                 == Some(ConfirmationLaunch::MonitorScreenshot)
                 || state
@@ -4042,7 +4054,7 @@ mod tests {
                 },
             );
             // Exercise the focus gate even for grim arguments that policy rejects.
-            state.executing = Some(ExecutionFocus::for_proposal(&proposal, true));
+            state.executing = Some(ExecutionFocus::for_proposal(&proposal, true, None));
             state.active_window_address = "abc".into();
             let handle = DaemonHandle::new(state, 0);
             handle.focus_changed("0xdef");
