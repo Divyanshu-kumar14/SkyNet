@@ -116,18 +116,12 @@ impl UserConfig {
                 );
             }
         }
-        adapters.allowed_commands.retain(|name, spec| {
-            !self.denied_commands.iter().any(|denied| {
-                name.eq_ignore_ascii_case(denied)
-                    || names(&spec.executable).any(|exe| exe.eq_ignore_ascii_case(denied))
-            })
-        });
-        adapters.allowed_executables.retain(|path| {
-            !self.denied_commands.iter().any(|denied| {
-                path.eq_ignore_ascii_case(denied)
-                    || names(Path::new(path)).any(|exe| exe.eq_ignore_ascii_case(denied))
-            })
-        });
+        adapters.denied_commands.extend(
+            self.denied_commands
+                .iter()
+                .map(|name| name.to_ascii_lowercase()),
+        );
+        adapters.remove_denied_commands();
     }
 }
 

@@ -65,6 +65,71 @@ fn policy_ctx(obs: &ObservationState, mode: SessionMode) -> PolicyContext<'_> {
 }
 
 #[test]
+fn user_denied_commands_cover_window_classes_and_running_executables() {
+    let dir = temp_dir("denied-input");
+    let exe = fs::read_link("/proc/self/exe").unwrap();
+    let exe_name = exe.file_name().unwrap().to_str().unwrap();
+    let file = dir.join("config.yaml");
+    fs::write(
+        &file,
+        format!(
+            "denied_commands: [BlockedApp, {}]\n",
+            exe_name.to_ascii_uppercase()
+        ),
+    )
+    .unwrap();
+    let mut config = AdapterConfig::default();
+    skynetd::adapters::UserConfig::load(&file)
+        .unwrap()
+        .unwrap()
+        .apply(&mut config);
+    let registry = AdapterRegistry::new(config);
+    assert_eq!(
+        registry.input_denial("blockedapp", None),
+        Some(DenyReason::TargetNotAllowed)
+    );
+    assert_eq!(
+        registry.input_denial("unrelated", Some(std::process::id())),
+        Some(DenyReason::TargetNotAllowed)
+    );
+    assert_eq!(registry.input_denial("unrelated", None), None);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn user_denied_commands_override_late_allowlist_entries() {
+    let dir = temp_dir("denied-allowlist");
+    let exe = write_executable(&dir, "blocked-app", "#!/bin/sh\nexit 0\n");
+    let allowed = write_executable(&dir, "other-app", "#!/bin/sh\nexit 0\n");
+    let alias = dir.join("renamed-app");
+    std::os::unix::fs::symlink(&exe, &alias).unwrap();
+    let file = dir.join("config.yaml");
+    fs::write(&file, "denied_commands: [Blocked-App, Blocked-Key]\n").unwrap();
+    let mut config = AdapterConfig::default();
+    skynetd::adapters::UserConfig::load(&file)
+        .unwrap()
+        .unwrap()
+        .apply(&mut config);
+    for (key, path) in [("blocked-key", allowed), ("alias", alias.clone())] {
+        config.allowed_commands.insert(
+            key.to_owned(),
+            ProgramSpec {
+                executable: path,
+                argv: vec![],
+            },
+        );
+    }
+    let alias = alias.to_str().unwrap().to_owned();
+    config.allowed_executables.insert(alias.clone());
+    config.program_argv.insert(alias, vec![]);
+    let registry = AdapterRegistry::new(config);
+    assert!(registry.config().allowed_commands.is_empty());
+    assert!(registry.config().allowed_executables.is_empty());
+    assert!(registry.config().program_argv.is_empty());
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn default_run_program_allowlist_excludes_generic_dbus_audio_and_echo_tools() {
     let config = AdapterConfig::from_environment(None);
     for executable in [

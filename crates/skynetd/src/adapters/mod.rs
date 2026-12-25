@@ -28,27 +28,26 @@ pub use desktop::UserConfig;
 pub(crate) fn raw_input_denial(
     class: &str,
     pid: Option<u32>,
-    terminal_apps: Option<&BTreeSet<String>>,
+    config: Option<&AdapterConfig>,
 ) -> Option<DenyReason> {
     if desktop::hard_denied_class(class) {
         return Some(DenyReason::TargetNotAllowed);
     }
     let executable = pid.and_then(|pid| std::fs::read_link(format!("/proc/{pid}/exe")).ok());
-    let exe_name = executable
-        .as_ref()
-        .and_then(|path| path.file_name()?.to_str());
-    let identities = std::iter::once(class).chain(exe_name);
+    let identities = std::iter::once(class.to_owned())
+        .chain(executable.iter().flat_map(|path| desktop::names(path)));
+    let mut terminal = false;
     for name in identities {
-        if desktop::hard_denied(name) {
+        let normalized = name.to_ascii_lowercase();
+        if desktop::hard_denied(&name)
+            || config.is_some_and(|config| config.denied_commands.contains(&normalized))
+        {
             return Some(DenyReason::TargetNotAllowed);
         }
-        if crate::policy::rules::terminal_name(name)
-            || terminal_apps.is_some_and(|apps| apps.contains(&name.to_ascii_lowercase()))
-        {
-            return Some(DenyReason::TerminalCommandDenied);
-        }
+        terminal |= crate::policy::rules::terminal_name(&name)
+            || config.is_some_and(|config| config.terminal_apps.contains(&normalized));
     }
-    None
+    terminal.then_some(DenyReason::TerminalCommandDenied)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -77,6 +76,7 @@ impl Default for MediaConfig {
 #[derive(Debug, Clone, Default)]
 pub struct AdapterConfig {
     pub allowed_commands: BTreeMap<String, ProgramSpec>,
+    pub denied_commands: BTreeSet<String>,
     pub allowed_executables: BTreeSet<String>,
     pub program_argv: BTreeMap<String, Vec<String>>,
     pub terminal_apps: BTreeSet<String>,
@@ -121,6 +121,7 @@ impl AdapterConfig {
             .map(PathBuf::from);
         let mut config = Self {
             allowed_commands,
+            denied_commands: BTreeSet::new(),
             allowed_executables,
             program_argv: BTreeMap::new(),
             terminal_apps: BTreeSet::new(),
@@ -141,6 +142,24 @@ impl AdapterConfig {
         }
         config
     }
+
+    fn remove_denied_commands(&mut self) {
+        let denied = &self.denied_commands;
+        if denied.is_empty() {
+            return;
+        }
+        let name_denied = |name: &str| denied.contains(&name.to_ascii_lowercase());
+        let path_denied = |path: &Path| {
+            path.to_str().is_some_and(name_denied)
+                || desktop::names(path).any(|name| name_denied(&name))
+        };
+        self.allowed_commands
+            .retain(|key, spec| !name_denied(key) && !path_denied(&spec.executable));
+        self.allowed_executables
+            .retain(|path| !path_denied(Path::new(path)));
+        self.program_argv
+            .retain(|path, _| !path_denied(Path::new(path)));
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -150,6 +169,7 @@ pub struct AdapterRegistry {
 
 impl AdapterRegistry {
     pub fn new(mut config: AdapterConfig) -> Self {
+        config.remove_denied_commands();
         config.allowed_commands.retain(|key, spec| {
             !desktop::hard_denied_class(key)
                 && desktop::program_allowed(key, &spec.executable, &spec.argv)
@@ -172,7 +192,7 @@ impl AdapterRegistry {
     }
 
     pub fn input_denial(&self, class: &str, pid: Option<u32>) -> Option<DenyReason> {
-        raw_input_denial(class, pid, Some(&self.config.terminal_apps))
+        raw_input_denial(class, pid, Some(&self.config))
     }
 
     pub fn config(&self) -> &AdapterConfig {

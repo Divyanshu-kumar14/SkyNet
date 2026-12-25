@@ -966,6 +966,7 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
             .program_argv
             .insert(exe.clone(), argv.clone());
     }
+    // AdapterRegistry reapplies config.yaml denials after these CLI allowlist entries.
     let mut config = ServiceConfig::new(&options.socket);
     config.server.mode = options.mode.or(user_config.policy.mode).unwrap_or_default();
     config.server.policy = skynetd::policy::rules::production(
