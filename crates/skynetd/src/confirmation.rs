@@ -297,6 +297,8 @@ impl SurfaceLauncher {
         let raw = surface_fd.as_raw_fd();
         let mut command = Command::new(&self.program);
         command.args(&self.args);
+        // Keep GTK4 confirmation surfaces off GL/Vulkan drivers blocked by @system-service.
+        command.env("GSK_RENDERER", "cairo");
         command.stdin(Stdio::null());
         command.stdout(Stdio::null());
         command.stderr(Stdio::null());
