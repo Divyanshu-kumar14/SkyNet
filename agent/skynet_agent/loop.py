@@ -85,6 +85,8 @@ _NON_SPATIAL_PLAN_ACTIONS = frozenset({"type", "key", "wait"})
 _SPATIAL_PLAN_ACTIONS = frozenset({"click", "drag", "move", "scroll"})
 _PLAN_MAX_ACTIONS = 2
 _MUTATION_SETTLE_SECONDS = 0.2
+_SETTLE_POLL_SECONDS = 0.15
+_SETTLE_MAX_POLLS = 3
 _ATSPI_SCROLL_NOTCHES = 2.0
 _ATSPI_SCROLL_INTENT = re.compile(
     r"\b(scroll(?:ing)?|select|choose|pick)\b",
@@ -235,6 +237,35 @@ class VisualLoop:
         """Pause briefly for focus-ring/hover transitions before re-observing."""
 
         self._stop_event.wait(_MUTATION_SETTLE_SECONDS)
+
+    def _settle_observation(
+        self,
+        observation: ObservationPacket,
+        action: str,
+    ) -> ObservationPacket:
+        """Wait for post-click/drag compositor/CSS animations to stabilize.
+
+        GTK4 focus-ring and button/scale transitions exceed 200 ms, so the first
+        post-action frame can still be mid-fade and go stale during inference.
+        """
+        if action not in {"click", "drag"} or not isinstance(self._observer, DaemonObserver):
+            return observation
+        for _ in range(_SETTLE_MAX_POLLS):
+            if self._stop_event.wait(_SETTLE_POLL_SECONDS) or self._stopped():
+                break
+            try:
+                candidate = self._capture(observation, fresh=True)
+            except Exception:
+                break
+            if not isinstance(candidate, ObservationPacket):
+                self._release(candidate)
+                break
+            stable = self._images_safely_unchanged(observation.image, candidate.image)
+            self._release(observation)
+            observation = candidate
+            if stable:
+                break
+        return observation
 
     def _elapsed_ms(self, started: float) -> float:
         return round((time.monotonic() - started) * 1000.0, 3)
@@ -1768,6 +1799,7 @@ class VisualLoop:
                         approvals=approvals,
                         latency_ms=self._elapsed_ms(started),
                     )
+                fresh_observation = self._settle_observation(fresh_observation, proposal.action)
 
                 reobserve_after_step = self._requires_reobservation(
                     proposal, packet, fresh_observation

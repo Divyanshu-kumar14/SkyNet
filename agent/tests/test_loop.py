@@ -2668,3 +2668,40 @@ def test_visual_result_audit_failure_prevents_next_action(
     assert not result.ok and result.state == "paused"
     assert "audit_error" in str(result.error)
     assert len(daemon.requests) == 1
+
+
+def test_settle_observation_waits_until_frames_stabilize_and_caps_polls() -> None:
+    from skynet_agent.observe import DaemonObserver
+
+    def _obs(seq: int, shade: int) -> ObservationPacket:
+        return packet(seq=seq, image=bytes([shade]) * 64)
+
+    class DummyObserver(DaemonObserver):
+        def __init__(self, frames: list[ObservationPacket]) -> None:
+            self._frames = list(frames)
+            self.calls = 0
+
+        def fresh(self, previous: ObservationPacket) -> ObservationPacket:
+            self.calls += 1
+            return self._frames.pop(0)
+
+    # Settles early when the second candidate matches the first.
+    obs_early = DummyObserver([_obs(2, 10), _obs(3, 10), _obs(4, 20)])
+    loop_early = VisualLoop(observer=obs_early, model=FakeModel([]), daemon=FakeDaemon())
+    settled = loop_early._settle_observation(_obs(1, 0), "click")
+    assert settled.target.observation_seq == 3
+    assert obs_early.calls == 2
+
+    # Caps polling when frames keep changing (e.g., blinking caret or animation).
+    obs_cap = DummyObserver([_obs(2, 10), _obs(3, 20), _obs(4, 30), _obs(5, 40)])
+    loop_cap = VisualLoop(observer=obs_cap, model=FakeModel([]), daemon=FakeDaemon())
+    capped = loop_cap._settle_observation(_obs(1, 0), "drag")
+    assert capped.target.observation_seq == 4
+    assert obs_cap.calls == 3
+
+    # Does not add extra polling for non-pointer actions.
+    obs_type = DummyObserver([_obs(2, 10)])
+    loop_type = VisualLoop(observer=obs_type, model=FakeModel([]), daemon=FakeDaemon())
+    same = loop_type._settle_observation(_obs(1, 0), "type")
+    assert same.target.observation_seq == 1
+    assert obs_type.calls == 0
