@@ -95,6 +95,22 @@ _ATSPI_SCROLL_INTENT = re.compile(
     r"\b(scroll(?:ing)?|select|choose|pick)\b",
     re.IGNORECASE,
 )
+_ATSPI_CLICK_ROLES = {
+    "button": {"button", "push button", "toggle button"},
+    "field": {"entry", "text", "text box"},
+    "checkbox": {"check box"},
+    "radio button": {"radio button"},
+    "link": {"link"},
+    "tab": {"tab", "page tab"},
+    "menu item": {"menu item", "check menu item", "radio menu item"},
+}
+_ATSPI_CLICK_INTENT = re.compile(
+    r"(?:click(?: on)?|focus(?: on)?) (?:the )?"
+    r'(?:"(?P<quoted>[\w][\w \'-]*)"|(?P<plain>[\w][\w \'-]*?))'
+    r"(?: (?P<role>" + "|".join(_ATSPI_CLICK_ROLES) + r"))?\.?",
+    re.IGNORECASE,
+)
+_ATSPI_CLICK_STATES = frozenset({"checked", "selected"})
 
 
 def _run_awaitable(awaitable: Any) -> Any:
@@ -862,7 +878,7 @@ class VisualLoop:
         return entry
 
     @staticmethod
-    def _atspi_nodes(packet: ObservationPacket) -> tuple[UiNode, ...]:
+    def _atspi_nodes(packet: ObservationPacket, *, screen_only: bool = False) -> tuple[UiNode, ...]:
         sources: list[Any] = []
         if (
             isinstance(packet.untrusted_screen, Mapping)
@@ -870,7 +886,7 @@ class VisualLoop:
         ):
             sources.append(packet.untrusted_screen.get("nodes"))
         raw_ctx = packet.context.get("atspi")
-        if isinstance(raw_ctx, Mapping):
+        if not screen_only and isinstance(raw_ctx, Mapping):
             sources.append(raw_ctx.get("nodes"))
         for raw_nodes in sources:
             if isinstance(raw_nodes, Sequence) and not isinstance(
@@ -880,6 +896,64 @@ class VisualLoop:
                 if nodes:
                     return nodes
         return ()
+
+    @classmethod
+    def _atspi_click_control(
+        cls, packet: ObservationPacket, instruction: str
+    ) -> tuple[UiNode, float, float] | None:
+        intent = _ATSPI_CLICK_INTENT.fullmatch(instruction.strip())
+        active = packet.context.get("active")
+        screen = packet.untrusted_screen
+        if (
+            intent is None
+            or not isinstance(active, Mapping)
+            or not isinstance(screen, Mapping)
+            or screen.get("truncated") is True
+            or packet.target.kind != "window"
+            or packet.target.address != active.get("address")
+        ):
+            return None
+        name = (intent["quoted"] or intent["plain"]).casefold()
+        if intent["plain"] and re.search(r"\b(?:and|or|then)\b", name):
+            return None
+        roles = _ATSPI_CLICK_ROLES.get((intent["role"] or "").lower())
+        if roles is None:
+            roles = set().union(*_ATSPI_CLICK_ROLES.values())
+        nodes = cls._atspi_nodes(packet, screen_only=True)
+        roots = [node for node in nodes if node.role in {"window", "frame", "dialog"}]
+        if len(roots) > 1:
+            return None
+        size: tuple[int, int] | None
+        if roots:
+            root = roots[0]
+            if root.name != active.get("title") or root.bounds is None:
+                return None
+            size = (root.bounds.width, root.bounds.height)
+        else:
+            size = cls._atspi_window_size(nodes, screen)
+        if size is None:
+            return None
+        width, height = size
+        match = None
+        for node in nodes:
+            bounds = node.bounds
+            if (
+                bounds is None
+                or node.sensitive
+                or node.role not in roles
+                or node.name.strip().casefold() != name
+                or not {"enabled", "showing", "visible"}.issubset(node.state)
+            ):
+                continue
+            left, top = max(0, bounds.x), max(0, bounds.y)
+            right = min(width, bounds.x + bounds.width)
+            bottom = min(height, bounds.y + bounds.height)
+            if left >= right or top >= bottom:
+                continue
+            if match is not None:
+                return None
+            match = (node, (left + right) / (2 * width), (top + bottom) / (2 * height))
+        return match
 
     @classmethod
     def _click_focused_control(
@@ -1276,6 +1350,30 @@ class VisualLoop:
                     decision_meta = {"intent_id": route.intent_id}
                 else:
                     route_kind = "fallback_vision"
+            atspi_click = None
+            if not plan and not executed_actions:
+                # The observation already contains the daemon's 150 ms AT-SPI lookup.
+                atspi_click = self._atspi_click_control(packet, instruction)
+                if atspi_click is not None:
+                    _, x, y = atspi_click
+                    plan = [
+                        ActionProposal.model_validate(
+                            {
+                                "v": 1,
+                                "id": f"act-{self._action_seq + 1}",
+                                "action": "click",
+                                "target": packet.target,
+                                "x": x,
+                                "y": y,
+                                "button": "left",
+                                "count": 1,
+                                "effect": "unknown",
+                                "timeout_ms": 1500,
+                            }
+                        )
+                    ]
+                    route_kind = "atspi"
+                    decision_meta = {"controller": "atspi_click", "effect": "unknown"}
             if not plan:
                 scroll_fallback = self._atspi_scroll_fallback(
                     packet,
@@ -1550,7 +1648,7 @@ class VisualLoop:
 
                 # A cached plan may outlive the model process between steps.
                 health = getattr(self._model, "health", None)
-                if route_kind != "structured" and callable(health):
+                if route_kind not in {"structured", "atspi"} and callable(health):
                     try:
                         report = health()
                         if inspect.isawaitable(report):
@@ -1910,10 +2008,27 @@ class VisualLoop:
                 )
                 last_in_plan = plan_index == len(plan) - 1
                 raw_click = proposal.action == "click" and not action_expects
-                focused_control = raw_click and self._click_focused_control(
-                    proposal, packet, fresh_observation
-                )
-                unverified_click = unverified_click or (raw_click and not focused_control)
+                control_predicate = None
+                if raw_click and atspi_click is not None:
+                    fresh_control = self._atspi_click_control(fresh_observation, instruction)
+                    before_node = atspi_click[0]
+                    if (
+                        fresh_control is not None
+                        and self._same_target_identity(packet.target, fresh_observation.target)
+                        and before_node.role == fresh_control[0].role
+                    ):
+                        new_state = fresh_control[0].state
+                        focus_gained = "focused" in new_state and "focused" not in before_node.state
+                        selection_changed = _ATSPI_CLICK_STATES.intersection(
+                            before_node.state
+                        ) != _ATSPI_CLICK_STATES.intersection(new_state)
+                        if focus_gained or (
+                            selection_changed and instruction.lstrip().lower().startswith("click")
+                        ):
+                            control_predicate = "atspi_control_changed"
+                elif raw_click and self._click_focused_control(proposal, packet, fresh_observation):
+                    control_predicate = "atspi_focused_control"
+                unverified_click = unverified_click or (raw_click and control_predicate is None)
                 if not action_expects and last_in_plan and not (raw_click or unverified_click):
                     action_expects = (FrameStable(),)
                 if not action_expects and not last_in_plan:
@@ -1950,10 +2065,10 @@ class VisualLoop:
                     frame_id=str(fresh_observation.target.observation_seq),
                 ) as verification_span:
                     verification: VerifierResult
-                    if focused_control and not unverified_click:
+                    if control_predicate and not unverified_click:
                         verification = Verified(
-                            "AT-SPI confirmed focus at the click target",
-                            predicates=("atspi_focused_control",),
+                            "AT-SPI confirmed a state change at the click target",
+                            predicates=(control_predicate,),
                             approval=approved_this_action,
                         )
                     else:

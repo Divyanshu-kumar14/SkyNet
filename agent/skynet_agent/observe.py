@@ -624,6 +624,8 @@ class DaemonObserver:
                                         atspi_nodes,
                                         window_class=window_class,
                                     )
+                                    if raw_atspi.get("truncated") is True:
+                                        local["truncated"] = True
                                     if _json_size(local, "untrusted_screen") <= (
                                         MAX_OBSERVATION_BYTES
                                     ):
