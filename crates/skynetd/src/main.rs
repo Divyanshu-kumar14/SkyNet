@@ -671,7 +671,7 @@ struct ServeOptions {
     control_socket: PathBuf,
     journal_dir: Option<PathBuf>,
     stop_socket: Option<PathBuf>,
-    mode: SessionMode,
+    mode: Option<SessionMode>,
     target_window: Option<String>,
     target_monitor: Option<String>,
     watchdog_timeout: Duration,
@@ -687,7 +687,7 @@ fn parse_serve_options(args: &[String]) -> Result<ServeOptions, String> {
     let mut control_socket: Option<PathBuf> = None;
     let mut journal_dir: Option<PathBuf> = None;
     let mut stop_socket: Option<PathBuf> = None;
-    let mut mode = SessionMode::Balanced;
+    let mut mode = None;
     let mut target_window: Option<String> = None;
     let mut target_monitor: Option<String> = None;
     let mut watchdog_timeout = skynetd::watchdog::DEFAULT_WATCHDOG_TIMEOUT;
@@ -726,8 +726,10 @@ fn parse_serve_options(args: &[String]) -> Result<ServeOptions, String> {
             }
             "--mode" => {
                 let raw = value(index, "--mode")?;
-                mode = SessionMode::parse(&raw)
-                    .ok_or_else(|| format!("unknown session mode {raw:?}"))?;
+                mode = Some(
+                    SessionMode::parse(&raw)
+                        .ok_or_else(|| format!("unknown session mode {raw:?}"))?,
+                );
                 index += 1;
             }
             "--target-window" => {
@@ -918,8 +920,16 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
     }
     let network_policy = skynetd::policy::network::NetworkPolicy::from_env()
         .map_err(|error| format!("network policy configuration: {error}"))?;
+    let user_config = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .filter(|home| home.is_absolute())
+        .map(|home| skynetd::adapters::UserConfig::load(&home.join(".config/skynet/config.yaml")))
+        .transpose()
+        .map_err(|error| format!("cannot load SkyNet config.yaml: {error}"))?
+        .flatten()
+        .unwrap_or_default();
     skynetd::policy::network::NetworkPolicy::boundary_for(
-        network_policy,
+        user_config.network_policy().unwrap_or(network_policy),
         skynetd::policy::network::ProcessRole::Daemon,
     )
     .map_err(|error| format!("network policy enforcement: {error}"))?;
@@ -937,6 +947,7 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
     let resolver = Arc::new(HyprlandTargetResolver::new(context.clone()));
     let mut adapter_config =
         skynetd::adapters::AdapterConfig::from_environment(Some(context.clone()));
+    user_config.apply(&mut adapter_config);
     for (key, path) in &options.allowed_commands {
         adapter_config.allowed_commands.insert(
             key.clone(),
@@ -956,7 +967,7 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
             .insert(exe.clone(), argv.clone());
     }
     let mut config = ServiceConfig::new(&options.socket);
-    config.server.mode = options.mode;
+    config.server.mode = options.mode.or(user_config.policy.mode).unwrap_or_default();
     config.server.policy = skynetd::policy::rules::production(
         &target,
         options.disable_logind && adapter_config.fixture_state_dir.is_some(),
@@ -981,7 +992,16 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
     config.watchdog_timeout = options.watchdog_timeout;
     config.stop_socket = options.stop_socket;
     config.capture_target = Some(target);
-    config.capture_max_width = Some(DEFAULT_CAPTURE_MAX_WIDTH);
+    config.capture_max_width = Some(
+        user_config
+            .capture
+            .max_width
+            .unwrap_or(DEFAULT_CAPTURE_MAX_WIDTH)
+            .min(DEFAULT_CAPTURE_MAX_WIDTH),
+    );
+    if let Some(fps) = user_config.capture.max_fps {
+        config.capture_max_fps = fps;
+    }
     config.capture = Some(Box::new(capture));
     config.adapters = Some(skynetd::adapters::AdapterRegistry::new(adapter_config));
     config.input_factory = Some(Box::new(move || {

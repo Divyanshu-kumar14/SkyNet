@@ -194,6 +194,14 @@ pub fn execute_launch(
             format!("command {command_key:?} is not allowlisted"),
         ));
     };
+    if super::desktop::hard_denied_class(command_key)
+        || !super::desktop::program_allowed(command_key, &spec.executable, &spec.argv)
+    {
+        return Err(ProgramError::new(
+            ErrorCode::PolicyDenied,
+            "unsafe launch executable",
+        ));
+    }
     if let Some(ws) = workspace {
         if ws == 0 || ws > u64::from(u32::MAX) {
             return Err(ProgramError::new(

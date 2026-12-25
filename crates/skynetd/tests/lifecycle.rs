@@ -2733,10 +2733,13 @@ fn focus_change_without_a_new_frame_blocks_confirmed_pointer() {
             } else {
                 "0xabc"
             };
-            let active = json!({"address":address, "class":"fixture", "mapped":true});
+            let active = json!({
+                "address": address, "class": "fixture", "mapped": true,
+                "monitor": 0, "at": [0, 0], "size": [640, 480]
+            });
             CompositorState::from_hyprctl_with_active(
                 &json!([active]).to_string(),
-                "[]",
+                r#"[{"id":0,"name":"HEADLESS-1","width":1920,"height":1080,"focused":true}]"#,
                 None,
                 Some(&active.to_string()),
             )

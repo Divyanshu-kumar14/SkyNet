@@ -81,6 +81,90 @@ fn default_run_program_allowlist_excludes_generic_dbus_audio_and_echo_tools() {
 }
 
 #[test]
+fn user_config_and_desktop_entries_keep_hard_boundaries() {
+    use skynetd::adapters::UserConfig;
+    use std::os::unix::fs::symlink;
+
+    let dir = temp_dir("user-config");
+    let config = dir.join("config.yaml");
+    assert!(UserConfig::load(&config).unwrap().is_none());
+    let app = write_executable(&dir, "custom-gui", "#!/bin/sh\nexit 0\n");
+    let vault = write_executable(&dir, "keepassxc", "#!/bin/sh\nexit 0\n");
+    let alias = dir.join("harmless");
+    symlink("/usr/bin/bash", &alias).unwrap();
+    let source = format!(
+        "allowed_commands:\n  custom: {}\n  renamed-shell: {}\n  sudo: {}\n  vault: {}\n\
+         denied_commands: [hidden-by-user]\ncapture: {{max_fps: 6, max_width: 900}}\n\
+         policy: {{mode: strict}}\nprivacy: {{mode: local}}\n",
+        app.display(),
+        alias.display(),
+        app.display(),
+        vault.display()
+    );
+    fs::write(&config, source).unwrap();
+    fs::set_permissions(&config, fs::Permissions::from_mode(0o666)).unwrap();
+    assert!(UserConfig::load(&config).is_err());
+    fs::set_permissions(&config, fs::Permissions::from_mode(0o600)).unwrap();
+    let link = dir.join("linked.yaml");
+    symlink(&config, &link).unwrap();
+    assert!(UserConfig::load(&link).is_err());
+
+    for (name, executable, extra) in [
+        (
+            "terminal-app",
+            &app,
+            "Terminal=true\nStartupWMClass=CustomTerm\n",
+        ),
+        ("hidden-by-user", &app, ""),
+        ("hidden", &app, "Hidden=true\n"),
+        ("nondisplay", &app, "NoDisplay=true\n"),
+        ("bad-shell", &alias, ""),
+        ("bad-vault", &vault, ""),
+    ] {
+        fs::write(
+            dir.join(format!("{name}.desktop")),
+            format!(
+                "[Desktop Entry]\nType=Application\nExec={} %U\n{extra}",
+                executable.display()
+            ),
+        )
+        .unwrap();
+    }
+    let mut adapters = AdapterConfig::default();
+    adapters.discover_desktop_apps(&dir);
+    let config = UserConfig::load(&config).unwrap().unwrap();
+    assert_eq!(config.capture.max_fps, Some(6));
+    assert_eq!(config.capture.max_width, Some(900));
+    assert_eq!(config.policy.mode, Some(SessionMode::Strict));
+    config.apply(&mut adapters);
+    let registry = AdapterRegistry::new(adapters);
+    let allowed = &registry.config().allowed_commands;
+    assert_eq!(
+        allowed.keys().map(String::as_str).collect::<Vec<_>>(),
+        ["custom", "terminal-app"]
+    );
+    assert!(allowed["terminal-app"].argv.is_empty());
+    let launch = proposal(json!({
+        "v": 1, "id": "terminal-launch", "action": "launch", "target": window_target(),
+        "command": "terminal-app", "effect": "unknown", "timeout_ms": 1000,
+    }));
+    assert!(registry.execute(&launch, &CancellationToken::new()).ok);
+    assert!(registry.input_denial("CustomTerm", None).is_some());
+    assert!(
+        registry
+            .input_denial("org.keepassxc.KeePassXC", None)
+            .is_some()
+    );
+    assert!(
+        registry
+            .input_denial("org.wezfurlong.wezterm", None)
+            .is_some()
+    );
+    assert!(registry.input_denial("org.mozilla.firefox", None).is_none());
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn run_program_keeps_shell_metacharacters_as_literal_argv_and_sanitizes_env() {
     let dir = temp_dir("run-program");
     let out = dir.join("argv.txt");

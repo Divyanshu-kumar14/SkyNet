@@ -167,6 +167,14 @@ impl ExecutionOutcome {
 /// Implementations must check their cancellation token between individual
 /// events and release every owned key/button on cancellation, error, or drop.
 pub trait ActionExecutor: Send + Sync {
+    fn input_denial(
+        &self,
+        class: &str,
+        pid: Option<u32>,
+    ) -> Option<skynet_protocol::policy::DenyReason> {
+        crate::adapters::raw_input_denial(class, pid, None)
+    }
+
     fn check_scope(
         &self,
         _proposal: &ActionProposal,
@@ -2692,6 +2700,10 @@ impl DaemonHandle {
             return Ok(None);
         };
         let snapshot = context.snapshot().map_err(|_| DenyReason::StaleTarget)?;
+        let input_denial = |client: &crate::context::ClientInfo| match &self.executor {
+            Some(executor) => executor.input_denial(&client.class, client.pid),
+            None => crate::adapters::raw_input_denial(&client.class, client.pid, None),
+        };
         // Switching workspaces inside `launch` can move monitor focus to the
         // monitor hosting the destination workspace. Keep `workspace` and
         // `focus` strictly bound to the focused target output, and for `launch`
@@ -2766,6 +2778,9 @@ impl DaemonHandle {
             if target_client.class.is_empty() {
                 return Err(DenyReason::StaleTarget);
             }
+            if let Some(reason) = input_denial(target_client) {
+                return Err(reason);
+            }
             if scoped {
                 let state = self.lock_state_recover();
                 let config = state.policy.engine().config();
@@ -2812,6 +2827,73 @@ impl DaemonHandle {
             })
         {
             return Err(DenyReason::StaleTarget);
+        }
+        if matches!(
+            action.action,
+            Action::Key
+                | Action::Type
+                | Action::Click
+                | Action::Scroll
+                | Action::Move
+                | Action::Drag
+                | Action::TerminalCommand
+        ) && let Some(reason) = input_denial(client)
+        {
+            return Err(reason);
+        }
+        if let Some((start, end)) = action
+            .x
+            .zip(action.y)
+            .map(|(x, y)| ((x, y), (x, y)))
+            .or_else(|| {
+                action
+                    .from
+                    .zip(action.to)
+                    .map(|(from, to)| ((from.x, from.y), (to.x, to.y)))
+            })
+            && matches!(
+                action.action,
+                Action::Click | Action::Scroll | Action::Move | Action::Drag
+            )
+        {
+            // Input on an overlaying or unfocused window must use the same deny rules.
+            let monitor = snapshot
+                .monitor_for_client(client)
+                .ok_or(DenyReason::StaleTarget)?;
+            let (x, y, w, h) = if action.target.address.is_some() {
+                (
+                    client.x,
+                    client.y,
+                    f64::from(client.width),
+                    f64::from(client.height),
+                )
+            } else {
+                let size = monitor.logical_geometry();
+                (monitor.x, monitor.y, size.width, size.height)
+            };
+            let (x1, x2) = (
+                start.0.get().min(end.0.get()),
+                start.0.get().max(end.0.get()),
+            );
+            let (y1, y2) = (
+                start.1.get().min(end.1.get()),
+                start.1.get().max(end.1.get()),
+            );
+            for candidate in snapshot.clients.iter().filter(|c| {
+                c.mapped
+                    && !c.hidden
+                    && c.address != client.address
+                    && c.monitor == client.monitor
+                    && c.workspace_id == client.workspace_id
+                    && f64::from(c.x) <= f64::from(x) + w * x2
+                    && f64::from(c.y) <= f64::from(y) + h * y2
+                    && f64::from(c.x) + f64::from(c.width) > f64::from(x) + w * x1
+                    && f64::from(c.y) + f64::from(c.height) > f64::from(y) + h * y1
+            }) {
+                if let Some(reason) = input_denial(candidate) {
+                    return Err(reason);
+                }
+            }
         }
         // A monitor identifies an output, not an application. In production
         // only a registered app may receive input via a monitor observation.

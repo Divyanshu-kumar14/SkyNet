@@ -1,5 +1,6 @@
 //! Daemon-trusted structured adapters (Hyprland, fixed-argv programs, media, fixtures).
 
+pub(crate) mod desktop;
 pub mod fixture;
 pub mod hyprland;
 pub mod media;
@@ -7,11 +8,13 @@ pub mod program;
 pub mod terminal;
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
-use skynet_protocol::policy::{PolicyConfig, TrustedAdapter, validate_adapter_parameters};
+use skynet_protocol::policy::{
+    DenyReason, PolicyConfig, TrustedAdapter, validate_adapter_parameters,
+};
 use skynet_protocol::{Action, ActionProposal, Effect, ErrorCode};
 
 use crate::adapters::program::ProgramError;
@@ -19,6 +22,34 @@ use crate::context::HyprlandContext;
 use crate::input::CancellationToken;
 use crate::policy::deny_reason_name;
 use crate::server::ExecutionOutcome;
+
+pub use desktop::UserConfig;
+
+pub(crate) fn raw_input_denial(
+    class: &str,
+    pid: Option<u32>,
+    terminal_apps: Option<&BTreeSet<String>>,
+) -> Option<DenyReason> {
+    if desktop::hard_denied_class(class) {
+        return Some(DenyReason::TargetNotAllowed);
+    }
+    let executable = pid.and_then(|pid| std::fs::read_link(format!("/proc/{pid}/exe")).ok());
+    let exe_name = executable
+        .as_ref()
+        .and_then(|path| path.file_name()?.to_str());
+    let identities = std::iter::once(class).chain(exe_name);
+    for name in identities {
+        if desktop::hard_denied(name) {
+            return Some(DenyReason::TargetNotAllowed);
+        }
+        if crate::policy::rules::terminal_name(name)
+            || terminal_apps.is_some_and(|apps| apps.contains(&name.to_ascii_lowercase()))
+        {
+            return Some(DenyReason::TerminalCommandDenied);
+        }
+    }
+    None
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProgramSpec {
@@ -48,6 +79,7 @@ pub struct AdapterConfig {
     pub allowed_commands: BTreeMap<String, ProgramSpec>,
     pub allowed_executables: BTreeSet<String>,
     pub program_argv: BTreeMap<String, Vec<String>>,
+    pub terminal_apps: BTreeSet<String>,
     pub screenshot_dir: Option<PathBuf>,
     pub fixture_state_dir: Option<PathBuf>,
     pub hyprland: Option<HyprlandContext>,
@@ -87,10 +119,11 @@ impl AdapterConfig {
         let fixture_state_dir = std::env::var_os("SKYNET_FIXTURE_STATE_DIR")
             .filter(|v| !v.is_empty())
             .map(PathBuf::from);
-        Self {
+        let mut config = Self {
             allowed_commands,
             allowed_executables,
             program_argv: BTreeMap::new(),
+            terminal_apps: BTreeSet::new(),
             screenshot_dir: std::env::var_os("HOME")
                 .map(PathBuf::from)
                 .filter(|home| home.is_absolute())
@@ -98,7 +131,15 @@ impl AdapterConfig {
             fixture_state_dir,
             hyprland,
             media: MediaConfig::default(),
+        };
+        config.discover_desktop_apps(Path::new("/usr/share/applications"));
+        if let Some(home) = std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .filter(|home| home.is_absolute())
+        {
+            config.discover_desktop_apps(&home.join(".local/share/applications"));
         }
+        config
     }
 }
 
@@ -108,8 +149,30 @@ pub struct AdapterRegistry {
 }
 
 impl AdapterRegistry {
-    pub fn new(config: AdapterConfig) -> Self {
+    pub fn new(mut config: AdapterConfig) -> Self {
+        config.allowed_commands.retain(|key, spec| {
+            !desktop::hard_denied_class(key)
+                && desktop::program_allowed(key, &spec.executable, &spec.argv)
+        });
+        let terminal_apps = &config.terminal_apps;
+        let program_allowed = |path: &str, argv: &[String]| {
+            desktop::program_allowed(path, Path::new(path), argv)
+                && !desktop::names(Path::new(path)).any(|name| {
+                    crate::policy::rules::terminal_name(&name)
+                        || terminal_apps.contains(&name.to_ascii_lowercase())
+                })
+        };
+        config
+            .allowed_executables
+            .retain(|path| program_allowed(path, &[]));
+        config
+            .program_argv
+            .retain(|path, argv| program_allowed(path, argv));
         Self { config }
+    }
+
+    pub fn input_denial(&self, class: &str, pid: Option<u32>) -> Option<DenyReason> {
+        raw_input_denial(class, pid, Some(&self.config.terminal_apps))
     }
 
     pub fn config(&self) -> &AdapterConfig {
@@ -205,7 +268,10 @@ impl AdapterRegistry {
                 let argv = proposal.argv.as_deref().unwrap_or(&[]);
                 let mut policy = PolicyConfig::default();
                 self.register_policy(&mut policy);
-                if !policy.permits_program(executable, argv, &proposal.target) {
+                if !policy.permits_program(executable, argv, &proposal.target)
+                    || !desktop::program_allowed(executable, Path::new(executable), argv)
+                    || crate::policy::rules::terminal_name(executable)
+                {
                     return Err(ProgramError::new(
                         ErrorCode::PolicyDenied,
                         "program template mismatch",

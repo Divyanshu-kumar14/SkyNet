@@ -406,6 +406,17 @@ impl ServiceExecutor {
 }
 
 impl ActionExecutor for ServiceExecutor {
+    fn input_denial(
+        &self,
+        class: &str,
+        pid: Option<u32>,
+    ) -> Option<skynet_protocol::policy::DenyReason> {
+        match &self.adapters {
+            Some(adapters) => adapters.input_denial(class, pid),
+            None => crate::adapters::raw_input_denial(class, pid, None),
+        }
+    }
+
     fn check_scope(
         &self,
         proposal: &ActionProposal,

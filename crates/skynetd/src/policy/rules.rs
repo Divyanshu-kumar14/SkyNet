@@ -71,8 +71,19 @@ pub fn keyboard(action: &ActionProposal, class: &str, title: &str) -> Option<Den
         Classification::Handoff => return Some(handoff()),
         Classification::Allow => {}
     }
-    let class = class.to_ascii_lowercase();
-    if [
+    if terminal_name(class) {
+        return Some(DenyReason::TerminalCommandDenied);
+    }
+    None
+}
+
+pub(crate) fn terminal_name(class: &str) -> bool {
+    let class = class
+        .rsplit('/')
+        .next()
+        .unwrap_or(class)
+        .to_ascii_lowercase();
+    [
         "terminal",
         "x-terminal-emulator",
         "gnome-terminal",
@@ -103,10 +114,7 @@ pub fn keyboard(action: &ActionProposal, class: &str, title: &str) -> Option<Den
             || class
                 .strip_prefix(name)
                 .is_some_and(|suffix| suffix.starts_with(['-', '_', '.']))
-    }) {
-        return Some(DenyReason::TerminalCommandDenied);
-    }
-    None
+    })
 }
 
 pub fn deny(action: &ActionProposal, config: &PolicyConfig) -> Option<DenyReason> {
