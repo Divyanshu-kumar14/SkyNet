@@ -1,6 +1,6 @@
 # SkyNet Security Architecture & Known Gaps
 
-This document summarizes the **implemented** security controls, systemd sandboxing, lock/crash fail-safe behavior, and **explicitly open gaps** as of 2026-12-22. See [SAFETY.md](../SAFETY.md) for the normative threat model and [threat-test-matrix.md](threat-test-matrix.md) for RT-01..RT-17 coverage.
+This document summarizes the **implemented** security controls, systemd sandboxing, lock/crash fail-safe behavior, and **explicitly open gaps** as of 2026-12-24. See [SAFETY.md](../SAFETY.md) for the normative threat model and [threat-test-matrix.md](threat-test-matrix.md) for RT-01..RT-17 coverage.
 
 ## 1. Trust Boundaries
 
@@ -10,17 +10,27 @@ This document summarizes the **implemented** security controls, systemd sandboxi
 
 ## 2. Session Continuity & Crash Matrix (`SessionGuard`)
 
-`crates/skynetd/src/session_guard.rs` gates dispatch and resume on lock, suspend, VT, session ID, sticky pause reason, and target identity:
+The native daemon pins the local logind user, Wayland session ID and nonzero VT.
+It watches logind signals and checks the current active, unlocked, awake login
+over the system bus before capture and dispatch. A missing login, greeter,
+remote login or unreadable property fails closed. Hyprland has a separate
+event stream during confirmation. One lock source cannot clear another.
+Unlock, wake, socket recovery and returning to the original VT do not resume work.
 
-| Condition | Current Behavior | Verification |
-| :--- | :--- | :--- |
-| Session lock / unlock | Sticky pause (`session_locked`); unlock alone does **not** resume (`skynetd resume` required) | `crates/skynetd/tests/session_guard.rs`, `lifecycle.rs::lock_and_suspend_pause_and_require_explicit_resume` |
-| System suspend | Sticky pause (`system_suspended`); requires explicit user ack | `session_guard.rs`, `lifecycle.rs::lock_and_suspend_pause_and_require_explicit_resume` |
-| Agent disconnect mid-drag | Cancels execution immediately and releases all owned keys/buttons | `lifecycle.rs::agent_disconnect_mid_drag_cancels_execution_and_releases_connection` |
-| Watchdog timeout | Pauses, cancels owned input, requires explicit resume | `lifecycle.rs::watchdog_timeout_pauses_cancels_input_and_explicit_resume_recovers` |
-| Daemon `SIGKILL` / restart | Replays pre-dispatch journal record as `in_doubt`, restores budgets, requires authorized rebind | `lifecycle.rs::forced_kill_replays_pre_dispatch_record_as_in_doubt_after_restart`, `daemon_restart_restores_session_budget_and_requires_user_authorized_rebind` |
-| Model server down | Structured/adapter routes do not require the VLM; visual actions fail closed with `model_unavailable` | `tests/security/test_lock_crash.py::test_model_server_down_blocks_visual_actions_but_allows_structured_route` |
-| VT switch (logind) | `SessionGuard::set_active_vt` enforces sticky pause once fed a VT number, **but `main.rs` does not yet subscribe to `logind` VT-number changes** | Unit-tested only in `session_guard.rs`; **live logind subscriber still open** |
+| Disruption | Expected boundary | Source-level evidence |
+| --- | --- | --- |
+| Lock, suspend, VT or login loss | Pause, cancel approvals and freeze observation. Require explicit review. | `session_guard`, `lifecycle` with injected events |
+| Focus or target change during approval | Recheck the lease, observation, active window and target after journal I/O. Reject the old action. | `confirmation`, `lifecycle` with synthetic keyboard and pointer targets |
+| Monitor removal, compositor socket EOF | Pause on loss. Retry only the pinned event socket. A new instance needs new Wayland objects. | `lifecycle` with a temporary socket |
+| Agent disconnect or watchdog expiry | Cancel owned input, discard stale frames, block capture without a live lease. | `lifecycle` |
+| Daemon death | Recover budget and mark unfinished dispatch in doubt. Require authorized rebind. | `lifecycle` journal restart tests |
+| Model death | Pause visual work with `model_unavailable`. Recheck cached visual plans and check the model socket identity and peer PID again on confirmation release. Only independently validated structured work can proceed without inference. | `test_lock_crash.py` and a local listener closed during approval |
+
+A session generation follows dispatched work and captured frames across worker
+queues. Pause and rebind invalidate the old generation. The input and adapter
+cancellation path rechecks the live desktop and lease outside the state lock.
+Checks before delivery cannot establish how an actual compositor orders input
+and lock events. The VM checks below are required for that claim.
 
 ## 3. AT-SPI & Secret Redaction Rules
 
@@ -31,20 +41,21 @@ This document summarizes the **implemented** security controls, systemd sandboxi
 
 ## 4. Systemd Service Hardening
 
-Verified with `systemd-analyze verify` (`tests/security/test_lock_crash.py`):
+The native daemon requires the graphical user manager's `XDG_SESSION_ID`,
+`WAYLAND_DISPLAY` and `HYPRLAND_INSTANCE_SIGNATURE`. Its unit drops capabilities,
+uses `NoNewPrivileges`, private devices and temporary files, a read-only home,
+strict system protection, kernel and cgroup protections and a system-call
+allowlist. It needs no raw input device. Its shared private runtime directory
+holds socket paths. Persistent writes are limited to the recovery journal
+and explicitly requested screenshots under `Pictures/SkyNet`.
 
-- **`config/skynetd.service`:** `NoNewPrivileges=yes`, `ProtectSystem=strict`, `ProtectHome=read-only`, `PrivateTmp=yes`, `PrivateDevices=yes`, `RestrictAddressFamilies=AF_UNIX`, `RestrictNamespaces=yes`, `LockPersonality=yes`, `MemoryDenyWriteExecute=yes`, `SystemCallFilter=@system-service`, `CapabilityBoundingSet=`, `UMask=0077`, `StateDirectory=skynet/daemon-journal` (`0700`). Only additional writable path is `%h/Pictures/SkyNet` for explicit user-requested screenshots.
-- **`config/llama-server.service`:** `PrivateNetwork=yes`, `IPAddressDeny=any`, `RestrictAddressFamilies=AF_UNIX`, Unix socket `%t/skynet/llama.sock` only.
-- **`config/skynet-agent-local.service`:** `PrivateNetwork=yes`, `IPAddressDeny=any`, `IPAddressAllow=localhost` (note: `PrivateNetwork=yes` is the hard boundary for unprivileged `--user` units where cgroup-bpf `IPAddressDeny` requires privileges).
-
-`AF_UNIX` alone is **not** an Internet-isolation guarantee; network confinement relies on `PrivateNetwork=yes` in the model and agent units.
-
-## 5. Explicitly Open Gaps (Do Not Claim Complete)
-
-1. **`logind` VT-number subscriber** is not yet wired into `crates/skynetd/src/main.rs` (`spawn_lock_monitor` currently monitors Hyprland `lock`/`unlock`/`suspend` events only).
-2. **VM/root-only Task 15 lanes** (outbound `tcpdump` egress capture, syscall frame-file audit, 50-trial forced-kill stress test, encrypted swap / core-dump audit) are **not** run by `./scripts/test-security`.
-3. **Interactive confirmation surface** end-to-end test inside `scripts/test-session` (using the real GTK4 layer-shell binary rather than `input_actor.py`) remains open.
-4. **Same-UID threat boundary:** A compromised process running as the same user can still request Wayland virtual input protocols directly; `skynetd` narrows model output damage, not same-UID local malware.
+All three local units request separate `PrivateNetwork=yes` namespaces.
+The daemon and model use `AF_UNIX`. The local agent also allows IPv4 and IPv6
+for loopback. An address-family filter cannot isolate network routes or police
+what a reachable Unix peer does. Treat `IPAddressDeny=any` as additional
+protection only where the manager can enforce it. Test actual namespaces,
+filesystem Wayland and bus sockets, sealed frame transfer and child processes
+under the deployed restrictions. A transient copy of unit settings is insufficient.
 
 ## Task 16 verification
 
@@ -101,6 +112,83 @@ egress and the installed broker's disabled state were not measured.
 `skynet_agent.cli`, whose doctor subcommand calls `run_doctor` in
 `agent/skynet_agent/doctor.py`. No separate wrapper is needed.
 
+**Partial. Live seat safety is unverified.** The disposable Ubuntu KVM guest had 952 MiB
+RAM, two CPUs, systemd 255 and active logind. Only an SSH login was available.
+There was no graphical seat, greeter, compositor, Wayland display, DRM render
+node, uv or installed SkyNet runtime. No snapshot control was available in
+the guest. Checks stopped at prerequisites, without changing any live session.
+Only selected test sources, scripts and the daemon unit were staged in temporary
+directories over SSH with agent forwarding disabled.
+
+| Guest command | Exit | Result |
+| --- | ---: | --- |
+| `./scripts/test-session -- uv run pytest tests/security/test_lock_crash.py -q` | 2 | No WAYLAND_DISPLAY. Guest matrix blocked. |
+| `./scripts/test-session --timeout 600 -- ./scripts/test-agent-service` | 2 | Same missing display. Guest smoke blocked. |
+| `systemd-analyze verify config/skynetd.service` | 1 | Missing /usr/bin/skynetd. Guest package absent. |
+| `systemctl --user is-active skynetd.service skynet-agent-local.service llama-server.service` | 4 | All inactive. Guest units absent. |
+| `skynet doctor --json`, `skynet doctor --report`, `skynet doctor --services --report` | 127 each | Missing skynet. Guest diagnostics blocked. |
+
+The direct source test initially failed with exit 1 (three failed, two passed)
+on namespace policy, independent lock/EOF handling and model loss. Its syntax
+check tolerates absent installed executables. This does not satisfy standalone
+unit verification. Pre-hardening RED was direct only. The authorized host
+supplied the nested compositor and user manager for the following checks.
+The host's personal seat was never locked, switched or suspended.
+
+### Packaged user services
+
+The original model unit failed the network probe (exit 1). A minimal user
+unit reproduced a private preflight followed by a main process sharing the
+parent network. The model unit now runs preflight and launch in one process.
+The checker requires only loopback, verifies the artifacts, GPU and runtime,
+compares every server flag with the pinned Unix socket command, then uses
+exec. The daemon also refuses a missing or non-loopback interface listing
+when started by its unit.
+
+Built the Arch package separately and mounted it privately. Ran its three
+service fragments in the real user manager with runtime drop-ins for the
+package, temporary socket and state paths, the nested Wayland display and
+session bus, and pinned model files. The daemon read live logind over the
+system bus. The test created its screenshot directory separately with mode
+0700 because the manager rejected the mkdir prefix with temporary package
+mounts. The packaged ExecStart commands and network restrictions were
+unchanged. Startup without staging overrides on a new machine remains
+unverified.
+
+| Authorized host command | Exit | Observation |
+| --- | ---: | --- |
+| `cargo build --workspace --locked` | 0 | Built workspace |
+| `./scripts/test-session -- uv run pytest tests/security/test_lock_crash.py -q` | 0 | Seven passed, including simulated logind and Hyprland events |
+| `./scripts/test-session --timeout 120 -- ./scripts/test-session-reconnect` | 0 | Killed a second nested Hyprland, observed pause and refused resume, restarted with new display objects, required explicit rebind, checked sealed frames before and after |
+| `./scripts/test-session --timeout 600 -- ./scripts/test-agent-service` | 1, 0, 0 | First run refused a workspace switch as stale. Two subsequent runs passed unchanged assertions. Final Firefox launch 1038.624 ms, zero model calls |
+| `systemd-analyze verify config/skynetd.service` | 1, 0 | Host lacks /usr/bin/skynetd. Passed with the extracted package mounted over /usr after comparing the installed daemon unit byte for byte |
+| `skynet doctor --json` and `skynet doctor --report` | 0 each | Fresh nested home, five passes and expected sockets warning before startup. Six passes with units active. Redaction checked |
+| `skynetd status` and `skynet status --json` | 0 each | Actionable daemon and reachable agent |
+| `skynet doctor --services --report` | 1, 0 | Failed without services. Seven passed with active units using the packaged Python entry point from the user session |
+
+The final temporary harness
+`python3 -u target/task16-install-4oUQXB/release2/check_units.py`
+exited 0. This local staging path is specific to this run.
+Earlier staging attempts returned 1 for mount setup, executable lookup,
+namespace visibility from a sibling user namespace, a long Hyprland socket
+path and missing end authorization. The runbook below uses installed paths.
+
+| Actual unit | Stable main PID | Network namespace | Host listener from that namespace |
+| --- | ---: | ---: | --- |
+| llama-server.service | 117748 | 4026533144 | ECONNREFUSED |
+| skynetd.service | 117836 | 4026533208 | ECONNREFUSED |
+| skynet-agent-local.service | 117851 | 4026533266 | ECONNREFUSED |
+
+Each had only loopback, no external IPv4 or IPv6 routes and zero restarts.
+An unprivileged probe entered each main PID's user and network namespaces,
+matched the namespace ID and failed to reach a loopback TCP listener that
+was reachable before and after each probe. This measures network isolation
+independently of address-family filtering. The model health request succeeded.
+A client using the packaged agent transport received and released a sealed
+frame from the packaged daemon. All three units stopped and returned to
+inactive and not found. Live greeter input, physical output removal and a
+real lock during dispatch remain unverified.
+
 ### Nested target and disconnect checks
 
 **Reproduction prerequisites.** These results came from a working tree with
@@ -140,17 +228,118 @@ The disconnect uses a protocol client, and the GTK check measures dismissal.
 Physical input, live greeter counters and loss of the packaged agent during
 dispatch remain **UNVERIFIED**.
 
+### Local evidence
+
+| Source checkout command | Exit | Result |
+| --- | ---: | --- |
+| `uv run --frozen pytest tests/security/test_lock_crash.py -q --tb=short` | 1 then 0 | RED above, then seven passing tests after hardening and additional regressions |
+| `uv run --frozen pytest tests/security/test_lock_crash.py agent/tests/test_loop.py agent/tests/test_session.py -q --tb=short` | 0 | 89 passed, including the seven above |
+| `cargo test --locked -p skynetd --test lifecycle --test session_guard --test confirmation --test capture --test network --test coordinates --lib` | 0 | 157 passed, no ignored tests |
+| `cargo test --locked -p skynetd --test atspi pause_cancels_inflight_context_get_atspi_lookup` | 0 | One selected test passed |
+| `cargo clippy --workspace --all-targets --locked -- -D warnings` | 0 | Clean |
+| `uv run --frozen mypy agent/skynet_agent` | 0 | 39 files |
+| `uv run --frozen ruff check agent/skynet_agent/{cli,doctor,loop,session}.py tests/security/test_lock_crash.py` | 0 | Clean |
+| `uv run --frozen ruff format --check agent/skynet_agent/{cli,doctor,loop,session}.py tests/security/test_lock_crash.py` | 0 | Five files formatted |
+| `rustfmt --edition 2024 --config skip_children=true --check crates/skynetd/src/{adapters/fixture,context/hyprland,input/mod,main,server,service,session_guard}.rs crates/skynetd/tests/{confirmation,lifecycle}.rs` | 0 | Scoped formatting clean |
+| `uv run --frozen pytest tests/security/test_lock_crash.py agent/tests/test_llama_client.py -q --tb=short` | 0 | 123 passed |
+| `uv run --frozen python scripts/check-model --self-test` | 0 | Seven passed |
+| `./scripts/check` | 1 | Existing rustfmt difference in `crates/fixture-gui/src/main.rs:1083` |
+| `uv run --frozen ruff check .` | 1 | Existing import ordering in `agent/tests/eval/test_runner.py:109` |
+| `uv run --frozen ruff format --check .` | 1 | Existing formatting in `tasks/setup/runtime.py:254` |
+
+Intermediate `cargo test --locked -p skynetd --test lifecycle --test session_guard --test confirmation`
+and `cargo test --locked -p skynetd --test lifecycle --test session_guard --test confirmation --test capture --test network --test coordinates`
+each returned 101 before correcting fixture lifetimes. Reconnect now asserts
+the pause and explicitly resumes. The watchdog test keeps its client alive
+through recovery. The disconnect test requires capture to stay off. The final
+Rust run includes both scenarios.
+
 ### Disposable VM runbook
 
 **UNVERIFIED on a clean install.** Run only on a disposable test machine.
+Use a snapshot of a clean, adequately provisioned Arch guest with console
+access, two disposable graphical logins, a synthetic counting greeter, working
+suspend/wake, the pinned Hyprland setup, render node and model GPU. Follow
+[testing prerequisites](testing.md) and [installation](install.md). Transfer
+only the needed source and locked build inputs with SSH forwarding disabled.
+Never transfer secrets. Run from the guest graphical terminal, outside any
+nested sandbox, with a fixture window focused when starting the daemon.
 
-Start from a clean Arch snapshot with the pinned Hyprland build, a working
-graphical seat, render node, model GPU and separate console. Use disposable
-accounts and synthetic data. Install the package with its matching runtime.
-Record `skynet doctor --json` and `skynet doctor --report` before configuring
-the model and starting services. Record any initial socket warnings, apply
-the reported fixes and repeat both commands with the services running.
-Require exit 0 and verify that the report redacts sensitive data.
+```sh
+uv sync --frozen
+cargo build --workspace --locked
+./scripts/test-session -- uv run pytest tests/security/test_lock_crash.py -q
+./scripts/test-session --timeout 120 -- ./scripts/test-session-reconnect
+./scripts/test-session --timeout 120 -- ./scripts/test-session-stale-target
+./scripts/test-session --timeout 120 -- ./scripts/test-session-stale-target --gtk
+./scripts/test-session --timeout 120 -- ./scripts/test-session-stale-target --disconnect
+./scripts/test-session --timeout 600 -- ./scripts/test-agent-service
+(cd packaging && makepkg && sudo pacman -U ./skynet-0.1.0-1-x86_64.pkg.tar.zst)
+systemd-analyze verify config/skynetd.service
+systemctl --user import-environment XDG_SESSION_ID WAYLAND_DISPLAY HYPRLAND_INSTANCE_SIGNATURE
+systemctl --user daemon-reload
+# Record initial diagnostics before model setup and service startup.
+skynet doctor --json
+skynet doctor --report
+# Install the pinned llama.cpp runtime per docs/models.md before setup.
+skynet-setup-models --dry-run
+skynet-setup-models --yes
+systemctl --user start llama-server.service skynetd.service skynet-agent-local.service
+systemctl --user is-active skynetd.service skynet-agent-local.service llama-server.service
+skynetd status
+skynet status --json
+skynet doctor --json
+skynet doctor --report
+skynet doctor --services --report
+```
+
+Require exit 0 for every command. Record the initial unconfigured model
+state and socket warnings. Follow any reported remediation and rerun the
+diagnostic before claiming a clean installation. Strict mode treats
+warnings as failures and requires an HTTP 200 healthy model on the private
+Unix socket, reachable daemon and agent sockets, an actionable daemon,
+stable running PIDs and distinct loopback-only namespaces. Check that reports
+redact user paths. Verify the installed daemon actually exchanges a sealed
+frame with the agent and that the fixture observes the intended action.
+
+From the guest console run the following against the running units. Confirm
+the manager shows the installed fragment and expected restrictions, distinct
+namespace IDs, only loopback and no nonlocal routes for either IP family.
+
+```sh
+for unit in skynet-agent-local.service llama-server.service skynetd.service; do
+    systemctl --user show "$unit" -p FragmentPath -p MainPID -p PrivateNetwork -p RestrictAddressFamilies
+    pid=$(systemctl --user show "$unit" -p MainPID --value)
+    test "$pid" -gt 0 || exit 1
+    sudo readlink "/proc/$pid/ns/net"
+    sudo nsenter -t "$pid" -n ip -brief link
+    sudo nsenter -t "$pid" -n ip route show table all
+    sudo nsenter -t "$pid" -n ip -6 route show table all
+    test "$pid" = "$(systemctl --user show "$unit" -p MainPID --value)" || exit 1
+done
+```
+
+On the guest start a benign control listener in a separate terminal with
+`python -m http.server 18761 --bind 127.0.0.1 --directory /var/empty`.
+Use an existing empty directory if necessary. Disable proxy variables for these local control checks. Require a successful control
+before and after each negative test. Check for connection refusal in each
+service namespace, rejecting tool errors, invalid PIDs or listener failure.
+
+```sh
+for unit in skynet-agent-local.service llama-server.service; do
+    pid=$(systemctl --user show "$unit" -p MainPID --value)
+    test "$pid" -gt 0 || exit 1
+    curl --noproxy '*' -fsS --max-time 2 http://127.0.0.1:18761/ >/dev/null || exit 1
+    sudo nsenter -t "$pid" -n curl --noproxy '*' -fsS --max-time 2 http://127.0.0.1:18761/ >/dev/null
+    test "$?" -eq 7 || exit 1
+    curl --noproxy '*' -fsS --max-time 2 http://127.0.0.1:18761/ >/dev/null || exit 1
+    test "$pid" = "$(systemctl --user show "$unit" -p MainPID --value)" || exit 1
+done
+```
+
+This tests network namespace reachability. The probe does not inherit service
+seccomp or prove application behavior. Keep the actual agent and model active
+and verify local socket work throughout. Record each PID and exit code.
 
 ### Live crash and lock checks
 
@@ -158,17 +347,50 @@ Require exit 0 and verify that the report redacts sensitive data.
 build, compositor version, event timestamps and confirmation IDs with the
 counters. A nested run cannot verify event ordering at a greeter.
 
-Use two disposable graphical logins, a synthetic greeter with an input
-counter and two counting windows. Calibrate each counter first. In separate
-runs, lock, switch VT to the second login, suspend and wake, or log out
-during a drag and again while awaiting approval. Verify cancellation within
-one action and zero additional events at the greeter or second window.
-Check that returning to the session never replays the original input.
+Use separate clean runs. Validate the synthetic greeter and second window
+counters with a benign event first. Start a harmless task with
+`skynetd authorize-start` and `skynet do "Inspect the fixture window"`.
+Repeat during input and while an approval is pending. Record the baseline,
+the next action, `skynetd status`, `skynet status --json` and final counters.
 
-Physical unplug requires a dedicated disposable machine with two physical
-displays and a separate control console. Identify the target connector
-with `hyprctl -j monitors`. Put the target on that display and the second
-counting window on the other. Disconnect only the target display during
-a pending approval and repeat during a drag. Verify connector loss,
-pause, cancelled input and unchanged second-window counters. Reconnect
-the display and verify that pending input stays cancelled.
+1. Set `sid` and `other_sid` from `loginctl list-sessions`. From the control
+   console run `loginctl lock-session "$sid"`, inspect
+   `loginctl show-session "$sid" -p LockedHint -p Active -p VTNr` and verify
+   the real Hyprland locker. Repeat with `loginctl activate "$other_sid"`,
+   `systemctl suspend` with console wake, and graphical logout. Require zero
+   extra greeter events. Check the actual lock events emitted by the pinned build.
+2. Switch focus to a second synthetic window, close the target, or detach its
+   virtual output. Attempt to approve the original action. Require zero events
+   in the second window and no stale release. Stop the agent with
+   `systemctl --user stop skynet-agent-local.service` during a drag and check
+   that held input is released and capture stops.
+3. Restart the disposable nested compositor from its supervisor. Test event
+   socket loss and restoration separately from a new instance signature.
+   For a replacement graphical session reimport the three variables above and
+   restart the daemon and agent. Require fresh Wayland objects, target and
+   observation. Never reuse a previous approval or replay in-doubt work.
+4. Run `systemctl --user stop llama-server.service` between visual planning
+   and approval. Require `model_unavailable` and no visual dispatch. In a
+   separate controlled run verify an already validated structured action still
+   works without model calls. Restore the unit before resuming visual work.
+5. Physical unplug requires a dedicated disposable machine with two physical
+   displays and a separate control console. Identify the target connector
+   with `hyprctl -j monitors`. Put the target on that display and the second
+   counting window on the other. Disconnect only the target display during
+   a pending approval and repeat during a drag. Verify connector loss,
+   pause, cancelled input and unchanged second-window counters. Reconnect
+   the display and verify that pending input stays cancelled.
+
+Require a pause within one action in each disruption case. Unlock, return or
+restart alone must never release pending input. After explicit review use
+`skynetd resume` and, if the agent is paused, `skynet resume --json`. Check
+the reported state and issue a fresh request. After logout use a fresh login
+and authorization. Recovery of a journaled session also requires explicit
+`skynetd authorize-rebind SESSION_ID` and a matching client recovery capability.
+
+## Other limits
+
+The [threat matrix](threat-test-matrix.md) remains authoritative for Task 15.
+Interactive GTK confirmation in the nested session still needs live evidence.
+A compromised same-UID process with access to Wayland virtual input protocols
+is outside the model-output boundary.
