@@ -97,12 +97,10 @@ def test_installation_allows_absent_optional_cloud_broker(
             "skynet",
             "skynet-probe",
             "skynet-overlay",
+            "skynet-model-check",
         }:
             return True
-        if self.parent == Path.home() / ".local/bin" and self.name in {
-            "skynet-model-check",
-            "llama-server",
-        }:
+        if self.parent == Path.home() / ".local/bin" and self.name == "llama-server":
             return True
         if self == Path("/usr/bin/skynet-cloud-broker"):
             return False
@@ -115,12 +113,10 @@ def test_installation_allows_absent_optional_cloud_broker(
             "skynet",
             "skynet-probe",
             "skynet-overlay",
+            "skynet-model-check",
         }:
             return True
-        if p.parent == Path.home() / ".local/bin" and p.name in {
-            "skynet-model-check",
-            "llama-server",
-        }:
+        if p.parent == Path.home() / ".local/bin" and p.name == "llama-server":
             return True
         return orig_access(path, mode)
 
@@ -178,13 +174,11 @@ def test_installation_flags_broker_binary_without_unit(
             "skynet",
             "skynet-probe",
             "skynet-overlay",
+            "skynet-model-check",
             "skynet-cloud-broker",
         }:
             return True
-        if self.parent == Path.home() / ".local/bin" and self.name in {
-            "skynet-model-check",
-            "llama-server",
-        }:
+        if self.parent == Path.home() / ".local/bin" and self.name == "llama-server":
             return True
         return orig_is_file(self)
 
@@ -195,13 +189,11 @@ def test_installation_flags_broker_binary_without_unit(
             "skynet",
             "skynet-probe",
             "skynet-overlay",
+            "skynet-model-check",
             "skynet-cloud-broker",
         }:
             return True
-        if p.parent == Path.home() / ".local/bin" and p.name in {
-            "skynet-model-check",
-            "llama-server",
-        }:
+        if p.parent == Path.home() / ".local/bin" and p.name == "llama-server":
             return True
         return orig_access(path, mode)
 

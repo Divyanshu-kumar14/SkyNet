@@ -474,6 +474,38 @@ def test_masked_daemon_journal_preserves_agent_intent_gate(
         restarted.replay()
 
 
+def test_masked_daemon_journal_ignores_prior_daemon_cursor(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    journal = tmp_path / "daemon-journal"
+    _write_lines(
+        journal / "journal.jsonl",
+        [
+            _journal_record(epoch="boot_" + "a" * 32, seq=1, kind="daemon.started"),
+            _journal_record(epoch="boot_" + "a" * 32, seq=2, kind="stop"),
+            _journal_record(epoch="boot_" + "a" * 32, seq=3, kind="daemon.stopping"),
+        ],
+    )
+    path = tmp_path / "audit.jsonl"
+    # Initial unmasked replay records daemon.replayed cursor (like pre-b2949b8 installs).
+    initial = AgentAudit(path, journal)
+    assert not initial.is_blocked
+
+    # Now simulate systemd InaccessiblePaths masking the daemon journal.
+    masked = tmp_path / "masked-daemon-journal"
+    read_text = Path.read_text
+
+    def confined_read(target: Path, *args: Any, **kwargs: Any) -> str:
+        if target.parent == masked:
+            raise PermissionError(target)
+        return read_text(target, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", confined_read)
+    restarted = AgentAudit(path, masked)
+    assert not restarted.is_blocked
+    assert restarted.replay().in_doubt == ()
+
+
 def test_resolve_journal_dir_handles_systemd_skynet_state_directory(tmp_path: Path) -> None:
     import unittest.mock
 

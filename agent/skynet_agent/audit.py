@@ -525,6 +525,7 @@ class AgentAudit:
     def replay(self, journal_dir: Path | None = None) -> ReplayOutcome:
         directory = journal_dir if journal_dir is not None else self._journal_dir
         with self._lock:
+            journal_masked = False
             try:
                 records = load_daemon_records(directory, strict=True)
             except PermissionError:
@@ -532,6 +533,7 @@ class AgentAudit:
                     raise
                 # The local service masks daemon state. Replay the agent's
                 # own intents and treat any prior daemon cursor as missing.
+                journal_masked = True
                 records = []
             existing = _existing_audit_records(self._path)
             resolved_keys = _resolved_audit_keys(existing)
@@ -644,7 +646,7 @@ class AgentAudit:
                     )
                 track(record)
 
-            if prior_epochs:
+            if prior_epochs and not journal_masked:
                 latest = prior_epochs[-1]
                 if latest not in last_by_epoch or last_by_epoch[latest] < cursor[latest]:
                     doubts.append(InDoubt(latest, None, cursor[latest], None, None, "epoch_gap"))

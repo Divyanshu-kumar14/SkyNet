@@ -625,11 +625,10 @@ def _check_installation(*, strict: bool) -> dict[str, Any]:
     issues: list[str] = []
     units: dict[str, dict[str, str]] = {}
     binaries = [
-        Path("/usr/bin") / name for name in ("skynetd", "skynet", "skynet-probe", "skynet-overlay")
+        Path("/usr/bin") / name
+        for name in ("skynetd", "skynet", "skynet-probe", "skynet-overlay", "skynet-model-check")
     ]
-    binaries.extend(
-        Path.home() / ".local/bin" / name for name in ("skynet-model-check", "llama-server")
-    )
+    binaries.append(Path.home() / ".local/bin/llama-server")
     broker_binary = Path("/usr/bin/skynet-cloud-broker")
     broker_binary_present = broker_binary.is_file() and os.access(broker_binary, os.X_OK)
     missing = [path.name for path in binaries if not path.is_file() or not os.access(path, os.X_OK)]

@@ -22,6 +22,6 @@ skynet do "open firefox on workspace 2"
 skynet stop
 ```
 
-For visual operation, install the pinned runtime described in [models.md](models.md) under `~/.local/bin/llama-server`. Review the download using `skynet-setup-models --dry-run`, then run `skynet-setup-models --yes` to fetch, verify and start the model. Setup checks the local Unix socket for readiness. The example YAML describes the defaults. The executable reads the model lock and the environment defined in the user units.
+For visual operation, install the pinned runtime described in [models.md](models.md) under `~/.local/bin/llama-server`. Review the download using `skynet-setup-models --dry-run`, then run `skynet-setup-models --yes` to fetch, verify and start the model. Keep `~/.local/share/skynet/models` as a real directory (not a symlink), because `skynet-model-check` rejects symlinked model directories. Setup checks the local Unix socket for readiness. The example YAML describes the defaults. The executable reads the model lock and the environment defined in the user units.
 
 To remove the core, stop its user units with `systemctl --user stop skynet-agent-local skynetd llama-server`, then remove the installed packages with pacman. User model files, configuration, screenshots and audit state live outside the package.
