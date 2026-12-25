@@ -37,19 +37,22 @@ use rustix::net::{
 use serde::Serialize;
 use serde_json::{Value, json};
 use skynet_protocol::{
-    Action, ActionProposal, ErrorCode, Event, MAX_FDS_PER_FRAME, MAX_FRAME_BYTES, Op, PolicyConfig,
-    Request, Response, SessionBudget, SessionMode, ValidatedPayload, WireError, encode_frame,
-    parse_json_bounded,
+    Action, ActionProposal, Button, Effect, ErrorCode, Event, MAX_FDS_PER_FRAME, MAX_FRAME_BYTES,
+    Op, PolicyConfig, Request, Response, SessionBudget, SessionMode, ValidatedPayload, WireError,
+    encode_frame, parse_json_bounded,
 };
 
-use crate::accessibility::{AtspiProvider, AtspiWindow, DEFAULT_ATSPI_DEADLINE, UiNode};
+use crate::accessibility::{
+    AtspiProvider, AtspiWindow, DEFAULT_ATSPI_DEADLINE, MAX_ATSPI_NODES, NodeBounds, UiNode,
+    atspi::is_interactive_role, clip_bounds,
+};
 use crate::adapters::terminal::Prompt;
 use crate::confirmation::{
     ConfirmationBroker, ConfirmationError, ConfirmationOutcome, ConfirmationSpawnSpec,
     ConfirmationView, DEFAULT_CONFIRMATION_TTL_SECONDS, DEFAULT_SURFACE_TIMEOUT, SurfaceLauncher,
     spawn_confirmation,
 };
-use crate::context::ContextProvider;
+use crate::context::{CompositorState, ContextProvider};
 use crate::frames::{
     BgraFrame, Frame, FrameError, FrameLease as DaemonFrameLease, FrameRegistry, LeaseId,
 };
@@ -579,6 +582,92 @@ struct ModelListener {
     pid: i32,
 }
 
+fn delegated_pointer_effect(action: &ActionProposal) -> Option<Effect> {
+    // Raw wire actions have no trusted effect. The result is a candidate
+    // classification that only applies after daemon-side pointer verification.
+    if action.effect != Effect::Unknown {
+        return None;
+    }
+    match action.action {
+        Action::Click if action.button == Some(Button::Left) && action.count == Some(1) => {
+            Some(Effect::Focus)
+        }
+        Action::Move => Some(Effect::Focus),
+        Action::Scroll => Some(Effect::Navigate),
+        _ => None,
+    }
+}
+
+fn pointer_is_verified(
+    nodes: &[UiNode],
+    title: &str,
+    viewport: NodeBounds,
+    [x, y]: [f64; 2],
+) -> bool {
+    const SENSITIVE_WORDS: &[&str] = &[
+        "send",
+        "delete",
+        "remove",
+        "buy",
+        "purchase",
+        "pay",
+        "share",
+        "upload",
+        "allow",
+        "grant",
+        "install",
+        "uninstall",
+        "submit",
+        "post",
+        "confirm",
+        "password",
+        "token",
+        "secret",
+        "key",
+    ];
+    if nodes.len() >= MAX_ATSPI_NODES {
+        return false;
+    }
+    // The AT-SPI backend enumerates one application's tree. Require a single
+    // identifiable top-level surface before using its window-relative bounds.
+    let mut roots = nodes
+        .iter()
+        .filter(|node| matches!(node.role.as_str(), "window" | "frame" | "dialog"));
+    if !roots
+        .next()
+        .is_some_and(|node| node.name == title && node.bounds == Some(viewport))
+        || roots.next().is_some()
+    {
+        return false;
+    }
+    let mut hits = nodes.iter().filter_map(|node| {
+        if !node.sensitive && !is_interactive_role(&node.role) {
+            return None;
+        }
+        let bounds = clip_bounds(node.bounds?, viewport)?;
+        let (left, top) = (f64::from(bounds.x), f64::from(bounds.y));
+        let (right, bottom) = (
+            left + f64::from(bounds.width),
+            top + f64::from(bounds.height),
+        );
+        (left <= x && x <= right && top <= y && y <= bottom)
+            .then_some((node, left < x && x < right && top < y && y < bottom))
+    });
+    let Some((node, true)) = hits.next() else {
+        return false;
+    };
+    let name = node.name.to_lowercase();
+    hits.next().is_none()
+        && !node.sensitive
+        && !name.trim().is_empty()
+        && ["enabled", "showing", "visible"]
+            .iter()
+            .all(|state| node.state.iter().any(|s| s == state))
+        && !SENSITIVE_WORDS
+            .iter()
+            .any(|word| name.contains(word) || node.role.contains(word))
+}
+
 struct PendingAction {
     request_id: String,
     prompt: Option<Prompt>,
@@ -596,6 +685,12 @@ struct UserGrants {
     start: bool,
     end: Option<String>,
     rebind: Option<String>,
+}
+
+struct ProposalChecks {
+    focus: FocusCheck,
+    model: Option<ModelListener>,
+    delegation: Option<CancellationToken>,
 }
 
 struct ConnectionRecord {
@@ -630,6 +725,7 @@ pub(crate) struct PendingActionExecution {
     model: Option<ModelListener>,
     generation: u64,
     focus: Option<CheckedFocus>,
+    delegation: Option<CancellationToken>,
     pub connection_id: u64,
     pub proposal: ActionProposal,
     pub decision: &'static str,
@@ -708,6 +804,7 @@ struct ServerState {
     executing: Option<ExecutionFocus>,
     confirmation_ttl_seconds: u64,
     grants: UserGrants,
+    delegated_apps: HashMap<String, CancellationToken>,
     connections: HashMap<u64, ConnectionRecord>,
     all_connections: HashMap<u64, UnixStream>,
     outstanding_leases: HashMap<u64, Vec<(u64, LeaseId)>>,
@@ -868,6 +965,7 @@ impl ServerState {
             executing: None,
             confirmation_ttl_seconds: config.confirmation_ttl_seconds,
             grants: UserGrants::default(),
+            delegated_apps: HashMap::new(),
             connections: HashMap::new(),
             all_connections: HashMap::new(),
             outstanding_leases: HashMap::new(),
@@ -904,6 +1002,12 @@ impl ServerState {
                 .as_ref()
                 .map(|o| target_identity(&o.target)),
         );
+    }
+
+    fn clear_delegations(&mut self) {
+        for token in self.delegated_apps.drain().map(|(_, token)| token) {
+            token.cancel();
+        }
     }
 
     fn active_session_id(&self) -> Option<String> {
@@ -950,6 +1054,16 @@ impl ServerState {
             return Err((
                 ErrorCode::InjectionSuspended,
                 format!("daemon is paused: {reason}"),
+            ));
+        }
+        if pending
+            .delegation
+            .as_ref()
+            .is_some_and(CancellationToken::is_cancelled)
+        {
+            return Err((
+                ErrorCode::InjectionSuspended,
+                "app delegation revoked".into(),
             ));
         }
         if pending
@@ -1266,6 +1380,7 @@ impl ServerState {
         }
         self.all_connections.remove(&connection_id);
         if let Some(session_id) = active_session {
+            self.clear_delegations();
             self.paused.get_or_insert_with(|| "agent_disconnect".into());
             self.clear_stale_target_and_frames();
             self.queue_journal(
@@ -1447,6 +1562,7 @@ impl ServerState {
                                     generation: pending.generation,
                                     model: pending.model,
                                     focus: pending.focus,
+                                    delegation: None,
                                     connection_id: pending.connection_id,
                                     proposal: pending.proposal.clone(),
                                     decision: "confirm",
@@ -1555,9 +1671,13 @@ impl ServerState {
         request: &Request,
         validated: ValidatedPayload,
         notify_stream: Option<UnixStream>,
-        focus_check: FocusCheck,
-        model: Option<ModelListener>,
+        checks: ProposalChecks,
     ) -> RequestResult {
+        let ProposalChecks {
+            focus: focus_check,
+            model,
+            delegation,
+        } = checks;
         let op_decision = self.policy.engine().evaluate_op(request.op);
         if !op_decision.is_allow() {
             return fail(ErrorCode::PolicyDenied, "op_not_allowed");
@@ -1591,6 +1711,7 @@ impl ServerState {
                     );
                 }
                 self.rebuild_guard(Some(started.handle.id.clone()));
+                self.clear_delegations();
                 self.queue_journal(
                     "session.started",
                     Some(&started.handle.id),
@@ -1656,6 +1777,7 @@ impl ServerState {
                 }
                 self.clear_stale_target_and_frames();
                 self.rebuild_guard(Some(handle_id));
+                self.clear_delegations();
                 self.queue_journal(
                     "session.rebound",
                     Some(&rebound.handle.id),
@@ -1711,6 +1833,7 @@ impl ServerState {
                 self.connections.remove(&connection_id);
                 self.clear_stale_target_and_frames();
                 self.rebuild_guard(None);
+                self.clear_delegations();
                 self.queue_journal("session.ended", Some(&ended.session_id), json!({}));
                 Ok((
                     json!({
@@ -1829,12 +1952,25 @@ impl ServerState {
                     snapshot,
                     verified_observation.as_ref(),
                 );
-                let (decision, focus) = match focus_check {
+                let (mut decision, focus) = match focus_check {
                     Err(reason) if !decision.is_deny() => {
                         (skynet_protocol::PolicyDecision::deny(reason), None)
                     }
                     other => (decision, other.ok().flatten()),
                 };
+                let delegation = delegation.filter(|token| {
+                    matches!(
+                        decision,
+                        skynet_protocol::PolicyDecision::Confirm {
+                            reason: skynet_protocol::ConfirmReason::UnknownRawInput
+                        }
+                    ) && !token.is_cancelled()
+                });
+                if delegation.is_some() {
+                    decision = skynet_protocol::PolicyDecision::allow(
+                        skynet_protocol::AllowReason::DelegatedAtspiPointer,
+                    );
+                }
                 let (decision_name, reason_name): (&str, String) = match &decision {
                     skynet_protocol::PolicyDecision::Allow { reason } => {
                         ("allow", allow_reason_name(reason).to_owned())
@@ -1877,6 +2013,9 @@ impl ServerState {
                             return fail(code, message);
                         }
                         self.journal_session_snapshot();
+                        if action.action == Action::Stop {
+                            self.clear_delegations();
+                        }
                         self.executing = Some(ExecutionFocus::for_proposal(&action, false, None));
                         self.deferred_execution = Some(PendingActionExecution {
                             request_id: request.id.clone(),
@@ -1885,6 +2024,7 @@ impl ServerState {
                             generation: self.generation,
                             model,
                             focus,
+                            delegation,
                             connection_id,
                             proposal: action.clone(),
                             decision: "allow",
@@ -2163,6 +2303,7 @@ impl DaemonHandle {
         }
         let pending_journal = {
             let mut state = self.lock_state_recover();
+            state.clear_delegations();
             for token in state.context_cancels.values() {
                 token.cancel();
             }
@@ -2179,7 +2320,11 @@ impl DaemonHandle {
     }
 
     pub fn notify_lock(&self, locked: bool) {
-        self.lock_state_recover().guard.compositor_lock(locked);
+        let mut state = self.lock_state_recover();
+        if locked {
+            state.clear_delegations();
+        }
+        state.guard.compositor_lock(locked);
     }
 
     pub fn notify_suspend(&self) {
@@ -2353,7 +2498,9 @@ impl DaemonHandle {
         snapshot: crate::session::SessionSnapshot,
     ) -> Result<(), SessionError> {
         let mut state = self.state.lock().expect("server state lock");
-        state.sessions.restore(snapshot)
+        state.sessions.restore(snapshot)?;
+        state.clear_delegations();
+        Ok(())
     }
 
     /// Open daemon socket clients, including peers awaiting session authorization.
@@ -2390,7 +2537,11 @@ impl DaemonHandle {
     pub fn record_stop_with_detail(&self, source: StopSource, detail: Option<&str>) {
         self.clear_annotations();
         // Recover on poison and release state lock before journal disk I/O.
-        let session_id = self.lock_state_recover().active_session_id();
+        let session_id = {
+            let mut state = self.lock_state_recover();
+            state.clear_delegations();
+            state.active_session_id()
+        };
         let _ = self.append_service_journal(
             "stop",
             session_id.as_deref(),
@@ -2409,6 +2560,7 @@ impl DaemonHandle {
     pub fn shutdown_all_connections(&self) {
         let pending_journal = {
             let mut state = self.lock_state_recover();
+            state.clear_delegations();
             for token in state.context_cancels.values() {
                 token.cancel();
             }
@@ -2470,6 +2622,46 @@ impl DaemonHandle {
         state.grants.start = true;
     }
 
+    /// Grant through the same-UID control socket for the current bound lease.
+    pub fn delegate_app(&self, class: &str) -> Result<(), String> {
+        if class.is_empty()
+            || class
+                .chars()
+                .any(|ch| ch.is_control() || ch.is_whitespace())
+        {
+            return Err("expected one window class".into());
+        }
+        let denied = match &self.executor {
+            Some(executor) => executor.input_denial(class, None),
+            None => crate::adapters::raw_input_denial(class, None, None),
+        };
+        if denied.is_some() {
+            return Err("window class is blocked by input policy".into());
+        }
+        let mut state = self.lock_state_recover();
+        if state.paused.is_some()
+            || state.guard.assert_session().is_err()
+            || !state.sessions.active().is_some_and(|session| {
+                session.is_bound()
+                    && !session.expired()
+                    && state
+                        .connections
+                        .get(&session.connection_id())
+                        .is_some_and(ConnectionRecord::connected)
+            })
+        {
+            return Err("no active, unpaused session".into());
+        }
+        state.delegated_apps.entry(class.to_owned()).or_default();
+        Ok(())
+    }
+
+    pub fn revoke_app(&self, class: &str) {
+        if let Some(token) = self.lock_state_recover().delegated_apps.remove(class) {
+            token.cancel();
+        }
+    }
+
     /// Explicit same-UID control operation. Never exposed as an agent RPC.
     pub fn force_end_session(&self, id: &str) -> Result<(), String> {
         let records = {
@@ -2484,6 +2676,7 @@ impl DaemonHandle {
                 .end(owner, id, true)
                 .map_err(|_| "invalid session id")?;
             state.grants = UserGrants::default();
+            state.clear_delegations();
             state.revoke_connection(owner, "control_force_end");
             state.clear_stale_target_and_frames();
             state.rebuild_guard(None);
@@ -2706,6 +2899,14 @@ impl DaemonHandle {
     /// Bind keyboard approval to the compositor's focused window, even for
     /// monitor captures. Never trust an app class or role supplied by the agent.
     fn checked_focus(&self, action: &ActionProposal) -> FocusCheck {
+        self.check_focus_and_delegation(action, None)
+    }
+
+    fn check_focus_and_delegation(
+        &self,
+        action: &ActionProposal,
+        delegation: Option<&mut Option<CancellationToken>>,
+    ) -> FocusCheck {
         use crate::policy::rules;
         use skynet_protocol::policy::DenyReason;
         if let Some(executor) = &self.executor {
@@ -2993,7 +3194,67 @@ impl DaemonHandle {
                 };
             }
         }
+        if let Some(delegation) = delegation {
+            *delegation = self.pointer_delegation(action, &snapshot, &window);
+        }
         Ok(Some(CheckedFocus { window, caret }))
+    }
+
+    fn pointer_delegation(
+        &self,
+        action: &ActionProposal,
+        snapshot: &CompositorState,
+        window: &AtspiWindow,
+    ) -> Option<CancellationToken> {
+        let effect = delegated_pointer_effect(action)?;
+        let (provider, grant) = {
+            let state = self.lock_state_recover();
+            let policy = state.policy.engine().config();
+            if policy.confirm_effects.contains(&effect) || policy.deny_effects.contains(&effect) {
+                return None;
+            }
+            (
+                state.atspi_provider.clone()?,
+                state.delegated_apps.get(&window.app_class)?.clone(),
+            )
+        };
+        window.pid?;
+        let active = snapshot.active_window.as_ref()?;
+        let client = snapshot.client(&window.address)?;
+        if active.address != window.address
+            || active.title != window.title
+            || active.class != window.app_class
+        {
+            return None;
+        }
+        let resolved = snapshot.resolve_target(&action.target).ok()?;
+        let geometry = resolved.logical;
+        let point = [
+            geometry.x + action.x?.get() * geometry.width,
+            geometry.y + action.y?.get() * geometry.height,
+        ];
+        if snapshot.clients.iter().any(|other| {
+            other.address != client.address
+                && other.mapped
+                && !other.hidden
+                && other.monitor == client.monitor
+                && other.workspace_id == client.workspace_id
+                && pointer_path_hits(other, point, point)
+        }) {
+            return None;
+        }
+        let relative = [
+            point[0] - f64::from(client.x),
+            point[1] - f64::from(client.y),
+        ];
+        let viewport = NodeBounds {
+            x: 0,
+            y: 0,
+            width: client.width,
+            height: client.height,
+        };
+        let nodes = provider.fresh_focused_nodes(window, DEFAULT_ATSPI_DEADLINE, &grant)?;
+        pointer_is_verified(&nodes, &window.title, viewport, relative).then_some(grant)
     }
 
     // This check travels with queued input and adapters. Do not hold the state
@@ -3010,6 +3271,7 @@ impl DaemonHandle {
         let connection = pending.connection_id;
         let generation = pending.generation;
         let expiry = pending.expires_at;
+        let delegation = pending.delegation.clone();
         let model = pending.model;
         let first = AtomicBool::new(true);
         let reason = Arc::new(OnceLock::new());
@@ -3021,6 +3283,13 @@ impl DaemonHandle {
             // Validate again on worker handoff, without opening a model
             // connection for every motion event during a drag.
             let first_check = first.swap(false, Ordering::SeqCst);
+            if delegation
+                .as_ref()
+                .is_some_and(CancellationToken::is_cancelled)
+            {
+                record("app_delegation_revoked".to_owned());
+                return false;
+            }
             if first_check
                 && model.is_some()
                 && !handle
@@ -3609,7 +3878,7 @@ impl DaemonHandle {
             }
             return RequestOutcome::Reply(Ok((payload, None)));
         }
-        let (focus_check, generation, model) = match &validated {
+        let (generation, checks) = match &validated {
             ValidatedPayload::ActionPropose { action } => {
                 let session_id = self.lock_state_recover().active_session_id();
                 if let Err(error) = self.append_service_journal(
@@ -3653,9 +3922,25 @@ impl DaemonHandle {
                         "model_unavailable: visual input paused",
                     ));
                 };
-                (self.checked_focus(action), Some(generation), model)
+                let mut delegation = None;
+                let focus = self.check_focus_and_delegation(action, Some(&mut delegation));
+                (
+                    Some(generation),
+                    ProposalChecks {
+                        focus,
+                        model,
+                        delegation,
+                    },
+                )
             }
-            _ => (Ok(None), None, None),
+            _ => (
+                None,
+                ProposalChecks {
+                    focus: Ok(None),
+                    model: None,
+                    delegation: None,
+                },
+            ),
         };
         let (result, deferred_execution, deferred_confirmation, pending_journal) = {
             let mut state = self.state.lock().expect("server state lock");
@@ -3665,14 +3950,8 @@ impl DaemonHandle {
                     "desktop changed during proposal",
                 ));
             }
-            let result = state.handle_request(
-                connection_id,
-                request,
-                validated,
-                notify_stream,
-                focus_check,
-                model,
-            );
+            let result =
+                state.handle_request(connection_id, request, validated, notify_stream, checks);
             (
                 result,
                 state.deferred_execution.take(),

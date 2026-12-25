@@ -610,6 +610,273 @@ fn descriptor_transport_release_disconnect_and_reconnect_budget_preservation() {
 }
 
 #[test]
+fn delegated_pointer_input_requires_live_daemon_evidence_and_scope() {
+    use skynetd::accessibility::atspi::{
+        AtspiClient, AtspiError, AtspiProvider, AtspiWindow, NodeBounds, UiNode,
+    };
+    use skynetd::context::{CompositorState, ContextProvider};
+    use skynetd::input::CancellationToken;
+    use skynetd::server::{ActionExecutor, ExecutionOutcome};
+    use std::sync::{Arc, Mutex};
+
+    struct Desktop(CompositorState);
+    impl ContextProvider for Desktop {
+        fn snapshot(&self) -> Result<CompositorState, String> {
+            Ok(self.0.clone())
+        }
+    }
+    struct Tree(Arc<Mutex<&'static str>>);
+    impl AtspiClient for Tree {
+        fn fetch_window_nodes(
+            &self,
+            window: &AtspiWindow,
+            deadline: Duration,
+            _: &CancellationToken,
+        ) -> Result<Option<Vec<UiNode>>, AtspiError> {
+            assert_eq!(window.app_class, "Fixture");
+            assert_eq!(window.address, "0xabc");
+            assert_eq!(deadline, Duration::from_millis(150));
+            let scenario = *self.0.lock().unwrap();
+            if scenario == "timeout" {
+                return Err(AtspiError::Timeout);
+            }
+            let node = |role: &str, name: &str, bounds| UiNode {
+                role: role.into(),
+                name: name.into(),
+                bounds: Some(bounds),
+                state: ["enabled", "showing", "visible"].map(String::from).to_vec(),
+                actions: vec![],
+                sensitive: false,
+                trusted: false,
+                filled: None,
+            };
+            let mut nodes = vec![node(
+                "frame",
+                "Fixture window",
+                NodeBounds {
+                    x: 0,
+                    y: 0,
+                    width: 100,
+                    height: 100,
+                },
+            )];
+            let button = node(
+                if scenario == "password" {
+                    "password text"
+                } else {
+                    "button"
+                },
+                if scenario == "normal" || scenario == "duplicate" || scenario == "edge" {
+                    "Details"
+                } else {
+                    scenario
+                },
+                NodeBounds {
+                    x: if scenario == "edge" { 42 } else { 35 },
+                    y: 65,
+                    width: 20,
+                    height: 20,
+                },
+            );
+            nodes.push(button.clone());
+            if scenario == "duplicate" {
+                nodes.push(button);
+            }
+            Ok(Some(nodes))
+        }
+    }
+    struct Execute;
+    impl ActionExecutor for Execute {
+        fn execute(&self, _: &ActionProposal, _: u64) -> ExecutionOutcome {
+            ExecutionOutcome::success(1, 1)
+        }
+        fn cancel_connection(&self, _: u64) {}
+        fn cancel_all(&self) {}
+    }
+
+    let dir = fresh_dir("delegation");
+    let choice = dir.join("choice");
+    let active = json!({
+        "address":"0xabc", "class":"Fixture", "title":"Fixture window",
+        "mapped":true, "pid":123, "at":[10,20], "size":[100,100],
+        "workspace":{"id":1,"name":"1"}, "monitor":0
+    });
+    let desktop = CompositorState::from_hyprctl_with_active(
+        &json!([active]).to_string(),
+        r#"[{"id":0,"name":"DP-1","width":300,"height":200,"scale":1,"focused":true}]"#,
+        None,
+        Some(&active.to_string()),
+    )
+    .unwrap();
+    let tree = Arc::new(Mutex::new("normal"));
+    let effects = [
+        (
+            "send",
+            Effect::Send,
+            json!({"draft_id":"a","recipient":"test@example.invalid"}),
+        ),
+        ("delete", Effect::Delete, json!({"path":"draft.txt"})),
+        ("purchase", Effect::Purchase, json!({})),
+        (
+            "upload",
+            Effect::Upload,
+            json!({"path":"draft.txt","destination":"fixture"}),
+        ),
+        ("share", Effect::Share, json!({})),
+        (
+            "permission",
+            Effect::Permission,
+            json!({"scope":"app","subject":"fixture","action":"grant"}),
+        ),
+        (
+            "install",
+            Effect::PackageInstall,
+            json!({"manager":"flatpak","operation":"install","package":"fixture"}),
+        ),
+    ];
+    let mut policy = PolicyConfig {
+        restricted_terminal: Some(env!("CARGO_BIN_EXE_skynetd").into()),
+        ..PolicyConfig::default()
+    };
+    for (name, effect, _) in &effects {
+        policy = policy.trust_adapter(*name, TrustedAdapter::consequential(*effect));
+    }
+    let server = TestServer::start(
+        "delegation",
+        ServerConfig {
+            atspi_provider: Some(Arc::new(AtspiProvider::new(Box::new(Tree(tree.clone()))))),
+            context_provider: Some(Arc::new(Desktop(desktop))),
+            surface_launcher: actor_launcher(&choice, "none"),
+            executor: Some(Arc::new(Execute)),
+            policy,
+            ..ServerConfig::default()
+        },
+        3,
+    );
+    let mut client = server.connect();
+    let handle = &server.handle;
+    assert!(handle.delegate_app("Fixture").is_err());
+    let (session, recovery_token) = start_session(&mut client, handle);
+    let confirm = |client: &mut TestClient, session: &str, action: Value| {
+        let reply = client.request("action.propose", Some(session), json!({"action":action}));
+        assert_eq!(
+            reply.result.as_ref().map(|r| &r["decision"]),
+            Some(&json!("confirm")),
+            "{reply:?}"
+        );
+        fs::write(&choice, "deny\n").unwrap();
+        assert!(wait_until(3000, || {
+            wait_for_decision(handle, Duration::from_millis(50)).unwrap()
+                == Some(ConfirmationOutcome::Denied)
+        }));
+        fs::remove_file(&choice).unwrap();
+    };
+    handle.set_observation(target());
+    confirm(&mut client, &session, click_action_value());
+    let mut spoof = click_action_value();
+    spoof["atspi_verified"] = json!(true);
+    let reply = client.request("action.propose", Some(&session), json!({"action":spoof}));
+    assert_error_code(&reply, ErrorCode::SchemaInvalid);
+
+    handle.delegate_app("fixture").unwrap();
+    confirm(&mut client, &session, click_action_value());
+    handle.delegate_app("Fixture").unwrap();
+    let reply = client.request(
+        "action.propose",
+        Some(&session),
+        json!({"action":click_action_value()}),
+    );
+    assert_eq!(
+        reply.result.as_ref().map(|r| &r["reason"]),
+        Some(&json!("delegated_atspi_pointer")),
+        "{reply:?}"
+    );
+    assert_eq!(reply.result.unwrap()["executed"], true);
+    for scenario in ["Send", "Delete", "password", "duplicate", "edge", "timeout"] {
+        *tree.lock().unwrap() = scenario;
+        confirm(&mut client, &session, click_action_value());
+    }
+    *tree.lock().unwrap() = "normal";
+    for (name, effect, parameters) in effects {
+        let mut raw = click_action_value();
+        raw["effect"] = json!(effect);
+        assert_error_code(
+            &client.request("action.propose", Some(&session), json!({"action":raw})),
+            ErrorCode::SchemaInvalid,
+        );
+        let adapter = json!({
+            "v":1,"id":"effect","action":format!("adapter.{name}"),"effect":effect,
+            "target":action_target_value(),"parameters":parameters,"timeout_ms":1000
+        });
+        if matches!(effect, Effect::Purchase | Effect::Share) {
+            assert_error_code(
+                &client.request("action.propose", Some(&session), json!({"action":adapter})),
+                ErrorCode::PolicyDenied,
+            );
+        } else {
+            confirm(&mut client, &session, adapter);
+        }
+    }
+    for (action, key, value) in [
+        ("type", "text", "ordinary"),
+        ("terminal.command", "utf8_command_with_enter", "status"),
+    ] {
+        let mut proposal = wait_action_value();
+        proposal.as_object_mut().unwrap().remove("ms");
+        proposal["action"] = json!(action);
+        proposal[key] = json!(value);
+        confirm(&mut client, &session, proposal);
+    }
+    handle.revoke_app("Fixture");
+    confirm(&mut client, &session, click_action_value());
+    for stop in [false, true] {
+        handle.delegate_app("Fixture").unwrap();
+        if stop {
+            handle.record_stop(skynetd::stop::StopSource::Cli);
+        } else {
+            handle.pause("test_pause");
+            assert!(handle.resume());
+            handle.set_observation(target());
+        }
+        confirm(&mut client, &session, click_action_value());
+    }
+    handle.delegate_app("Fixture").unwrap();
+    handle.notify_lock(true);
+    assert!(handle.delegate_app("Fixture").is_err());
+    handle.notify_lock(false);
+    handle
+        .with_guard_mut(|guard| guard.resume_after_user_ack())
+        .unwrap();
+    confirm(&mut client, &session, click_action_value());
+    handle.delegate_app("Fixture").unwrap();
+    drop(client);
+    assert!(wait_until(3000, || handle.is_paused().as_deref()
+        == Some("agent_disconnect")));
+    let mut client = server.connect();
+    handle.authorize_session_rebind(&session);
+    let rebound = client.request(
+        "session.rebind",
+        Some(&session),
+        json!({"recovery_token": recovery_token}),
+    );
+    assert!(rebound.ok, "{rebound:?}");
+    assert!(handle.resume());
+    handle.set_observation(target());
+    confirm(&mut client, &session, click_action_value());
+    handle.delegate_app("Fixture").unwrap();
+    handle.force_end_session(&session).unwrap();
+    drop(client);
+    assert!(handle.delegate_app("Fixture").is_err());
+    let mut client = server.connect();
+    let (next_session, _) = start_session(&mut client, handle);
+    handle.set_observation(target());
+    confirm(&mut client, &next_session, click_action_value());
+    drop(client);
+    server.finish();
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn raw_unknown_input_requires_confirmation_and_only_independent_actor_approves() {
     let dir = fresh_dir("confirmation-actor");
     let decision_file = dir.join("decision.txt");

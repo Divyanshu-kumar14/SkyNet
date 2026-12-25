@@ -184,12 +184,36 @@ impl AtspiProvider {
                 return entry.nodes.clone();
             }
         }
+        let result = self.fresh_focused_nodes(window, deadline, cancel);
+        if !cancel.is_cancelled() {
+            let mut guard = self
+                .cache
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            *guard = Some(CacheEntry {
+                window: window.clone(),
+                stored_at: Instant::now(),
+                nodes: result.clone(),
+            });
+        }
+        result
+    }
+
+    pub(crate) fn fresh_focused_nodes(
+        &self,
+        window: &AtspiWindow,
+        deadline: Duration,
+        cancel: &CancellationToken,
+    ) -> Option<Vec<UiNode>> {
+        if cancel.is_cancelled() || deadline.is_zero() {
+            return None;
+        }
         let started = Instant::now();
         let fetched = self.client.fetch_window_nodes(window, deadline, cancel);
         if cancel.is_cancelled() || matches!(fetched, Err(AtspiError::Cancelled)) {
             return None;
         }
-        let result = if started.elapsed() > deadline {
+        if started.elapsed() > deadline {
             None
         } else {
             match fetched {
@@ -208,17 +232,7 @@ impl AtspiProvider {
                 }
                 _ => None,
             }
-        };
-        let mut guard = self
-            .cache
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        *guard = Some(CacheEntry {
-            window: window.clone(),
-            stored_at: Instant::now(),
-            nodes: result.clone(),
-        });
-        result
+        }
     }
 }
 
@@ -396,7 +410,7 @@ fn is_leaf_role(role: &str) -> bool {
     )
 }
 
-fn is_interactive_role(role: &str) -> bool {
+pub(crate) fn is_interactive_role(role: &str) -> bool {
     matches!(
         role,
         "button"

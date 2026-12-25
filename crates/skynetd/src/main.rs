@@ -213,6 +213,22 @@ fn handle_control_client(mut stream: UnixStream, service: DaemonService) -> bool
             },
             _ => json!({"ok":false, "error":"end-session requires one session id"}),
         },
+        "delegate-app" | "revoke-app" => match parts.as_slice() {
+            [_, class] => {
+                let handle = service.handle();
+                let result = if command == "delegate-app" {
+                    handle.delegate_app(class)
+                } else {
+                    handle.revoke_app(class);
+                    Ok(())
+                };
+                match result {
+                    Ok(()) => json!({"ok":true, "command":command, "window_class":class}),
+                    Err(error) => json!({"ok":false, "error":error}),
+                }
+            }
+            _ => json!({"ok":false, "error":format!("{command} requires one window class")}),
+        },
         "authorize-end" => {
             if let Some(session_id) = parts.get(1) {
                 service.handle().authorize_session_end(*session_id);
@@ -600,6 +616,8 @@ fn usage() -> String {
      [--watchdog-timeout-ms MS] [--ready-file PATH] [--disable-logind]\n\
   skynetd authorize-start [--control-socket PATH]\n\
   skynetd end-session SESSION_ID [--control-socket PATH]\n\
+  skynetd delegate-app WINDOW_CLASS [--control-socket PATH]\n\
+  skynetd revoke-app WINDOW_CLASS [--control-socket PATH]\n\
   skynetd authorize-end SESSION_ID [--control-socket PATH]\n\
   skynetd authorize-rebind SESSION_ID [--control-socket PATH]\n\
   skynetd resume [--control-socket PATH]\n\
@@ -637,6 +655,8 @@ fn run_control_cli(args: &[String]) -> Option<Result<Value, String>> {
         "authorize-start"
             | "authorize-end"
             | "end-session"
+            | "delegate-app"
+            | "revoke-app"
             | "authorize-rebind"
             | "resume"
             | "status"
@@ -668,7 +688,19 @@ fn run_control_cli(args: &[String]) -> Option<Result<Value, String>> {
         command,
         "authorize-end" | "end-session" | "authorize-rebind"
     );
-    let line = if needs_session {
+    let line = if matches!(command, "delegate-app" | "revoke-app") {
+        match positional.as_slice() {
+            [class]
+                if !class.is_empty()
+                    && !class
+                        .chars()
+                        .any(|ch| ch.is_control() || ch.is_whitespace()) =>
+            {
+                format!("{command} {class}")
+            }
+            _ => return Some(Err(format!("{command} requires one window class"))),
+        }
+    } else if needs_session {
         let Some(session_id) = positional.first() else {
             return Some(Err(format!("{command} requires a session id")));
         };
@@ -1209,14 +1241,21 @@ fn status_requires_an_actionable_desktop_and_a_running_unpaused_service() {
     config.journal_dir = Some(dir.join("journal"));
     let service = DaemonService::start(config).unwrap();
     service.handle().set_desktop_check(|| true);
-    let status = || {
+    let control = |command: &str| {
         let (mut client, server) = UnixStream::pair().unwrap();
-        client.write_all(b"status\n").unwrap();
+        writeln!(client, "{command}").unwrap();
         handle_control_client(server, service.clone());
         serde_json::from_reader::<_, Value>(client).unwrap()
     };
+    let status = || control("status");
 
     assert_eq!(status()["desktop_actionable"], true);
+    assert_eq!(
+        control("delegate-app Fixture")["error"],
+        "no active, unpaused session"
+    );
+    assert_eq!(control("revoke-app Fixture")["window_class"], "Fixture");
+    assert_eq!(control("delegate-app Fixture extra")["ok"], false);
     service.notify_lock(true);
     let locked = status();
     service.stop();

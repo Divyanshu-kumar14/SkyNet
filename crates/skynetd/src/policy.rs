@@ -166,6 +166,7 @@ pub fn allow_reason_name(reason: &skynet_protocol::policy::AllowReason) -> &'sta
     match reason {
         skynet_protocol::policy::AllowReason::DaemonLocalNoEffect => "daemon_local_no_effect",
         skynet_protocol::policy::AllowReason::RoutineAdapterVerified => "routine_adapter_verified",
+        skynet_protocol::policy::AllowReason::DelegatedAtspiPointer => "delegated_atspi_pointer",
     }
 }
 

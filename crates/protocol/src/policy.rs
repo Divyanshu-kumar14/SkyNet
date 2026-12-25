@@ -55,6 +55,8 @@ pub enum AllowReason {
     DaemonLocalNoEffect,
     /// A daemon-trusted adapter verified a routine effect.
     RoutineAdapterVerified,
+    /// Explicit app delegation and a daemon-verified pointer target.
+    DelegatedAtspiPointer,
 }
 
 /// Why an action needs explicit user confirmation.
