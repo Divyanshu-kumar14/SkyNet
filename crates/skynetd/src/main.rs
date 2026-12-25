@@ -206,12 +206,13 @@ fn handle_control_client(mut stream: UnixStream, service: DaemonService) -> bool
             json!({"ok": true, "command": "resume", "resumed": resumed})
         }
         "status" => {
+            let desktop_ready = service.handle().desktop_actionable();
             let paused = service.is_paused();
-            let actionable = service.handle().desktop_actionable();
             let stopped = service.is_stopped();
+            let actionable = desktop_ready && paused.is_none() && !stopped;
             json!({
                 "running": true,
-                "healthy": actionable && !stopped && paused.is_none(),
+                "healthy": actionable,
                 "active_connections": service.handle().active_connections(),
                 "ok": true,
                 "command": "status",
@@ -1101,6 +1102,34 @@ fn main() -> ExitCode {
             ExitCode::from(1)
         }
     }
+}
+
+#[test]
+fn status_requires_an_actionable_desktop_and_a_running_unpaused_service() {
+    let dir = std::env::temp_dir().join(format!("skynetd-status-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    let mut config = ServiceConfig::new(dir.join("daemon.sock"));
+    config.journal_dir = Some(dir.join("journal"));
+    let service = DaemonService::start(config).unwrap();
+    service.handle().set_desktop_check(|| true);
+    let status = || {
+        let (mut client, server) = UnixStream::pair().unwrap();
+        client.write_all(b"status\n").unwrap();
+        handle_control_client(server, service.clone());
+        serde_json::from_reader::<_, Value>(client).unwrap()
+    };
+
+    assert_eq!(status()["desktop_actionable"], true);
+    service.notify_lock(true);
+    let locked = status();
+    service.stop();
+    let stopped = status();
+    fs::remove_dir_all(dir).unwrap();
+
+    assert_eq!(locked["paused"], "lock");
+    assert_eq!(locked["desktop_actionable"], false);
+    assert_eq!(stopped["stopped"], true);
+    assert_eq!(stopped["desktop_actionable"], false);
 }
 
 #[test]
