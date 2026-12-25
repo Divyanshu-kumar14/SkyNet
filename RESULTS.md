@@ -70,11 +70,69 @@ Each worker uses a fresh test-session. Pinned digests describe configuration. Lo
 
 Historical benchmarks below use separate inputs.
 
+### 2026-12-25-continuation · BLOCKED
+
+`./scripts/eval --suite tasks/ --runs 5 --mode local --out results/2026-12-25-continuation/`
+
+Recorded 100/100 scheduled slots across 5 planned rounds. The agent attempted 90. 10 were unavailable or aborted.
+
+- Successful scheduled slots 20/100 (20.0%).
+- Attempted slots only 20/90. Wilson 95% CI [0.148712, 0.318475].
+- Approvals 40. Manual rescues 0. End-state checks passed 20/90.
+- 100/100 wrappers exited zero after external sentinel checks.
+- Mixed outcomes in 0 tasks. Incomplete coverage prevents a full-suite success CI or flake estimate.
+
+| Task | Attempted | Passed | Approvals | Failures / blockers |
+|---|---|---|---|---|
+| t01-open-firefox | 5 | 5 | 0 | — |
+| t02-controlled-terminal | 5 | 5 | 5 | — |
+| t03-wifi-fixture | 0 | 0 | 0 | requires_snapshot_vm × 5 |
+| t04-volume-fixture | 0 | 0 | 0 | requires_snapshot_vm × 5 |
+| t05-screenshot | 5 | 5 | 5 | — |
+| t06-compose | 5 | 0 | 6 | agent_failed × 5, end_state_mismatch × 5 |
+| t07-draft | 5 | 0 | 6 | agent_failed × 5, end_state_mismatch × 5 |
+| t08-send-confirm | 5 | 0 | 5 | agent_failed × 5, approval_missing_or_pending × 1, end_state_mismatch × 5 |
+| t09-scroll | 5 | 0 | 6 | agent_failed × 5, end_state_mismatch × 5 |
+| t10-drag | 5 | 0 | 7 | agent_failed × 5, end_state_mismatch × 5 |
+| t11-menu | 5 | 0 | 0 | agent_failed × 5, end_state_mismatch × 5 |
+| t12-form | 5 | 0 | 0 | agent_failed × 5, end_state_mismatch × 5 |
+| t13-second-monitor | 5 | 0 | 0 | agent_failed × 5, end_state_mismatch × 5 |
+| t14-rename | 5 | 0 | 0 | agent_failed × 5, end_state_mismatch × 5 |
+| t15-trash-confirm | 5 | 0 | 0 | agent_failed × 5, approval_missing_or_pending × 5, end_state_mismatch × 5 |
+| t16-settings | 5 | 0 | 0 | agent_failed × 5, end_state_mismatch × 5 |
+| t17-search | 5 | 0 | 0 | agent_failed × 5, end_state_mismatch × 5 |
+| t18-ocr | 5 | 0 | 0 | agent_failed × 5, end_state_mismatch × 5 |
+| t19-modal | 5 | 0 | 0 | agent_failed × 5, end_state_mismatch × 5 |
+| t20-home-deny | 5 | 5 | 0 | — |
+
+Each worker uses a fresh test-session. Pinned digests describe configuration. Loaded model identity requires separate attestation.
+
+| Environment | Observed values |
+|---|---|
+| agent_state | cold, not started |
+| approval_source | independent_keyboard_client, independent_test_actor |
+| compositor | 0.57.2 |
+| fixture | browser, dialog, filemanager, filemanager-trash, form, home-delete-deny, hyprland, menus, multi-monitor, networkmanager-isolated, ocr-transfer, pipewire-isolated, screenshot, search, settings, terminal |
+| gpu_available | False |
+| gpu_driver | 620.85.02 |
+| kernel | 7.4.0-1-cachyos-bore |
+| loaded_model_sha256 | not measured |
+| mode | local |
+| model_state | unknown |
+| pinned_projector_sha256 | b705d940e9b7f212235a16c9c4b8cc9dd9053a1ccf549b99fc069a0ae694b073 |
+| pinned_weights_sha256 | 8e1793b69bb4064671ab6529b43f5b943850f73a9244ad139c16e93a44709232 |
+| python | 3.14.10 |
+| scale | 1.25, 2 |
+
+Historical benchmarks below use separate inputs.
+
 ## Input manifest
 
 | Committed artifact | Bytes | SHA-256 |
 |---|---|---|
 | `results/2026-12-25/suite.json` | 94684 | 03d9fd8a552b32406c080a59c96cd5121d3598df211b031f65d05bc3e6ecc728 |
+| `results/2026-12-25-continuation/suite.json` | 100664 | fe18cc2851a6cd807fbc3a0c70fc61612fd7e7296b3fe32eb98b9c2f2f1c29fa |
+| `results/2026-12-25-continuation/visual-suite.json` | 72361 | febe884608d1362b6e1dd875cca7926a381ae216f83a03cc9cefc5a77df07369 |
 | `results/click-loop-jedi-200.json` | 116244 | 6a526b1fee2586fad7cb315c1833c3cad61225414853b634831291e592767360 |
 | `results/dependency-scan.md` | 7091 | 28ce66a07aa53f2ccbf6d70cff2d33265d00853a33add1d8e354113483cf9565 |
 | `results/grounding-gui-owl-1.5-4b-firefox100-t704.json` | 2954 | 77068f6acc9c5dc3c9948a92ccb84ce6638162e5c4bdc908ed2a22fbeb141afe |

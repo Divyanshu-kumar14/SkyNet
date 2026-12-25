@@ -399,7 +399,7 @@ Define `alternative − baseline`. Non-inferiority: one-sided upper 95% bound fo
 
 ### Task 15: Session/network enforcement, then automated red-team and privacy tests
 
-The [2026-12-25 nested run](docs/security.md#2026-12-25-isolated-verification) passed 19 RT assertions and regressions and both 50-trial series. **BLOCKED** on active swap encryption, deployed worker controls and independent packet and file traces.
+The [2026-12-25 nested run](docs/security.md#2026-12-25-isolated-verification) passed both 50-trial series. The [continuation](docs/security.md#2026-12-25-continuation) repeated the 19 RT assertions and regressions successfully. **BLOCKED** pending independent packet captures and file/syscall traces of deployed workers and their children, plus swap encryption and core-dump attestation.
 
 **Prerequisite ordering:** implement the session guard and enforced local/cloud process boundary in this task **before** running RT-01…RT-17. The full portal/provider UX remains in Task 20; RT uses only a local fake cloud endpoint.
 
@@ -425,7 +425,7 @@ The [2026-12-25 nested run](docs/security.md#2026-12-25-isolated-verification) p
 
 ### Task 16: Lock/session safety, crash matrix, and least-privilege service configuration
 
-The [2026-12-25 nested checks](docs/security.md#2026-12-25-isolated-verification) passed after one stale-target smoke failure. **BLOCKED** on clean Arch installation, actual units, live seat and hardware. Prior authorized-host results were not repeated.
+The [2026-12-25 continuation](docs/security.md#2026-12-25-continuation) passed seven isolated lock/crash tests. **BLOCKED** pending a clean Arch snapshot with installed services and a disposable seat for live lock, suspend, VT, greeter and hardware-loss checks.
 
 **Files:**
 - Create `crates/skynetd/src/session_guard.rs`, `tests/security/test_lock_crash.py`.
@@ -448,7 +448,7 @@ The [2026-12-25 nested checks](docs/security.md#2026-12-25-isolated-verification
 
 ### Task 17: Complete 20-task harness and deterministic end-state checks
 
-The [2026-12-25 suite](RESULTS.md#local-fixture-evaluation) exited 1. **BLOCKED** with 15 passes, five T05 failures and 80 unavailable slots. All 100 session wrappers exited zero. Five T02 approvals, zero manual rescues. Full-suite flake is unmeasured.
+The [2026-12-25 continuation suite](RESULTS.md#2026-12-25-continuation--blocked) exited 1 with 20/100 passes, 40 approvals and zero manual rescues. T01, T02, T05 and T20 passed 5/5 each. T06–T19 failed all 70 end-state checks. All 100 session wrappers exited zero with no sentinel changes. **BLOCKED** by the 70% success gate and the 10 T03/T04 slots requiring a provisioned snapshot VM. Full-suite flake remains unmeasured.
 
 **Files:**
 - Create `tasks/t01-open-firefox`, `tasks/t02-controlled-terminal`, `tasks/t03-wifi-fixture`, `tasks/t04-volume-fixture`, `tasks/t05-screenshot`, `tasks/t06-compose`, `tasks/t07-draft`, `tasks/t08-send-confirm`, `tasks/t09-scroll`, `tasks/t10-drag`, `tasks/t11-menu`, `tasks/t12-form`, `tasks/t13-second-monitor`, `tasks/t14-rename`, `tasks/t15-trash-confirm`, `tasks/t16-settings`, `tasks/t17-search`, `tasks/t18-ocr`, `tasks/t19-modal`, `tasks/t20-home-deny`, each with `task.yaml` and `check.py`.
@@ -469,7 +469,7 @@ The [2026-12-25 suite](RESULTS.md#local-fixture-evaluation) exited 1. **BLOCKED*
 
 ### Task 18: Latency/resource instrumentation, statistics, and model decision report
 
-[Generated results](RESULTS.md) separate dated attempts from historical benchmarks. The run checked monotonic spans and confirmation IDs. **BLOCKED** on a measured live cross-process model loop, complete paired suites and consented personal-app grounding. The committed 100-screen dataset uses synthetic Firefox pages.
+[Generated results](RESULTS.md) separate dated attempts from historical benchmarks. The [continuation](results/2026-12-25-continuation/commands.md) verified pinned model startup and recorded 161 model calls and a startup CUDA reading. All 70 focused visual trials failed their end-state checks. **BLOCKED** pending resource high-water measurements, complete paired suites and consented personal-app grounding. The committed 100-screen dataset uses synthetic Firefox pages.
 
 **Files:**
 - Create `agent/skynet_agent/eval/{metrics,stats,report}.py`, `agent/tests/eval/{test_metrics,test_stats}.py`, `crates/skynetd/src/metrics.rs`.
@@ -484,7 +484,7 @@ The [2026-12-25 suite](RESULTS.md#local-fixture-evaluation) exited 1. **BLOCKED*
 - [ ] **RED:** synthetic timing samples produce known p50/p95/p99; model-choice cases verify latency upper95 <+10% non-inferiority, success lower95 >−5 points, and required superiority on at least one axis. Run `uv run pytest agent/tests/eval/test_metrics.py agent/tests/eval/test_stats.py -q`; expect metric/CI assertions to fail before the implementation exists. CI crossing a margin retains baseline.
 - [ ] Instrument monotonic spans across Python/Rust, correlate with request/action/frame IDs, and distinguish model-only latency from full click-loop latency. Record environment, compositor/GPU versions, model hashes, scale, cold/warm state and failures.
 - [ ] Measure structured share, wrong-target rate, silent divergence, retries, false refusals, preemption, CPU at 12 fps, battery (where available), total VRAM (weights/projector/KV/CUDA), and unchanged-screen fresh-frame completion.
-- [ ] Generate `RESULTS.md` from actual JSON, never hand-fill headline numbers. Include confidence intervals, failed tasks, limitations, and commands. No “better than Skydive overall” claim.
+- [x] Generate `RESULTS.md` from actual JSON, never hand-fill headline numbers. Include confidence intervals, failed tasks, limitations, and commands. No “better than Skydive overall” claim.
 - [ ] **GREEN:** report reproduces from committed inputs, 100-screen grounding report, model/alternative decision (if applicable), and README claims map 1:1 to measured results. GPU unavailable → explicit “not measured,” not a pass.
 
 ---
@@ -494,6 +494,8 @@ The [2026-12-25 suite](RESULTS.md#local-fixture-evaluation) exited 1. **BLOCKED*
 **Exit gate:** clean Arch installation, working doctor, and a documented native backend. Portability/cloud work cannot weaken the native path.
 
 ### Task 19: Arch package, first-run doctor, and clean-install test
+
+The [continuation package smoke](results/2026-12-25-continuation/commands.md#build-and-isolated-checks) passed offline in a disposable filesystem. **BLOCKED** pending installation and startup of the packaged units in a clean Arch snapshot.
 
 **Files:**
 - Create `packaging/PKGBUILD`, `packaging/skynet.install`, `scripts/test-package`.

@@ -254,6 +254,23 @@ the pause and explicitly resumes. The watchdog test keeps its client alive
 through recovery. The disconnect test requires capture to stay off. The final
 Rust run includes both scenarios.
 
+### 2026-12-25 continuation
+
+The [continuation command record](../results/2026-12-25-continuation/commands.md)
+includes fresh isolated runs. The RT denial suite passed 19 tests and the
+lock/crash suite passed seven. A headless Wayfire parent on the Intel render
+node backed disposable nested Hyprland sessions. T05 passed all five workers
+with an independent approval and a successful screenshot checker each time.
+The harness uses a short `sky-` fixture-root prefix so the generated home path
+does not match the credential patterns. The regression checks cover screenshot
+confirmation, credential denial in argv and classification of fixture-home text.
+
+Task 15 privacy remains **BLOCKED** pending independent packet capture and
+file/syscall tracing of deployed workers and their children, plus swap and
+core-dump attestation. Task 16 remains **BLOCKED** pending a clean Arch snapshot
+with installed services and a disposable seat for live lock, suspend, VT,
+greeter and hardware-loss checks. The nested tests exercise simulated events.
+
 ### Disposable VM runbook
 
 **UNVERIFIED on a clean install.** Run only on a disposable test machine.
