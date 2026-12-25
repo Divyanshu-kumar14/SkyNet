@@ -23,7 +23,7 @@ use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, PermissionsExt}
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
@@ -2689,7 +2689,10 @@ impl DaemonHandle {
     // This check travels with queued input and adapters. Do not hold the state
     // lock across compositor, accessibility or D-Bus calls. New frames during
     // a drag are normal, but the target, focus and lease must stay unchanged.
-    fn execution_token(&self, pending: &PendingActionExecution) -> CancellationToken {
+    fn execution_token(
+        &self,
+        pending: &PendingActionExecution,
+    ) -> (CancellationToken, Arc<OnceLock<String>>) {
         let handle = self.clone();
         let action = pending.proposal.clone();
         let focus = pending.focus.clone();
@@ -2699,7 +2702,12 @@ impl DaemonHandle {
         let expiry = pending.expires_at;
         let model = pending.model;
         let first = AtomicBool::new(true);
-        CancellationToken::guarded(move || {
+        let reason = Arc::new(OnceLock::new());
+        let recorded = Arc::clone(&reason);
+        let record = move |detail: String| {
+            let _ = recorded.set(detail);
+        };
+        let token = CancellationToken::guarded(move || {
             // Validate again on worker handoff, without opening a model
             // connection for every motion event during a drag.
             let first_check = first.swap(false, Ordering::SeqCst);
@@ -2709,51 +2717,104 @@ impl DaemonHandle {
                     .visual_model(&action.action)
                     .is_ok_and(|now| now == model)
             {
+                record("model_unavailable".to_owned());
                 handle.pause("model_unavailable");
                 return false;
             }
             if !handle.desktop_ready() {
+                record("desktop_unavailable".to_owned());
                 return false;
             }
-            if !handle.checked_focus(&action).is_ok_and(|now| now == focus) {
-                handle.pause("target_invalidated");
-                return false;
+            match handle.checked_focus(&action) {
+                Ok(now) if now == focus => {}
+                Ok(now) => {
+                    let detail =
+                        if now.as_ref().map(|f| &f.window) != focus.as_ref().map(|f| &f.window) {
+                            "focus_window_changed"
+                        } else {
+                            "focus_caret_changed"
+                        };
+                    record(detail.to_owned());
+                    handle.pause("target_invalidated");
+                    return false;
+                }
+                Err(deny) => {
+                    record(format!("focus_check:{}", deny_reason_name(&deny)));
+                    handle.pause("target_invalidated");
+                    return false;
+                }
             }
             let state = handle.lock_state_recover();
-            state.paused.is_none()
-                && expiry.is_none_or(|deadline| unix_now_seconds() < deadline)
-                && !state.confirmation_starting
-                && !state.confirmation.injection_suspended()
-                && state.generation == generation
-                && state
-                    .verify_connection(connection, Some(&session))
-                    .is_ok_and(|live| !live.expired())
-                && state
-                    .connections
-                    .get(&connection)
-                    .is_some_and(ConnectionRecord::connected)
-                && !state.watchdog.as_ref().is_some_and(|clock| clock.expired())
-                && (matches!(
-                    action.action,
-                    Action::Wait
-                        | Action::Stop
-                        | Action::OverlayPoint
-                        | Action::OverlayCircle
-                        | Action::OverlayText
-                        | Action::OverlayClear
-                ) || if first_check {
-                    state.action_observation_fresh(&action, connection, focus.as_ref())
-                } else {
-                    state.observation.as_ref().is_some_and(|obs| {
-                        target_identity(&obs.target) == target_identity(&action.target)
-                    })
+            if let Some(paused) = state.paused.as_deref() {
+                record(format!("paused:{paused}"));
+                return false;
+            }
+            if !expiry.is_none_or(|deadline| unix_now_seconds() < deadline) {
+                record("confirmation_expired".to_owned());
+                return false;
+            }
+            if state.confirmation_starting {
+                record("confirmation_starting".to_owned());
+                return false;
+            }
+            if state.confirmation.injection_suspended() {
+                record("confirmation_suspended".to_owned());
+                return false;
+            }
+            if state.generation != generation {
+                record("generation_changed".to_owned());
+                return false;
+            }
+            if !state
+                .verify_connection(connection, Some(&session))
+                .is_ok_and(|live| !live.expired())
+            {
+                record("session_invalid".to_owned());
+                return false;
+            }
+            if !state
+                .connections
+                .get(&connection)
+                .is_some_and(ConnectionRecord::connected)
+            {
+                record("connection_disconnected".to_owned());
+                return false;
+            }
+            if state.watchdog.as_ref().is_some_and(|clock| clock.expired()) {
+                record("watchdog_expired".to_owned());
+                return false;
+            }
+            let obs_ok = matches!(
+                action.action,
+                Action::Wait
+                    | Action::Stop
+                    | Action::OverlayPoint
+                    | Action::OverlayCircle
+                    | Action::OverlayText
+                    | Action::OverlayClear
+            ) || if first_check {
+                state.action_observation_fresh(&action, connection, focus.as_ref())
+            } else {
+                state.observation.as_ref().is_some_and(|obs| {
+                    target_identity(&obs.target) == target_identity(&action.target)
                 })
-                && if matches!(action.action, Action::Wait | Action::Stop) {
-                    state.guard.assert_session().is_ok()
-                } else {
-                    state.guard.assert_actionable().is_ok()
-                }
-        })
+            };
+            if !obs_ok {
+                record("observation_stale".to_owned());
+                return false;
+            }
+            let guard_ok = if matches!(action.action, Action::Wait | Action::Stop) {
+                state.guard.assert_session().is_ok()
+            } else {
+                state.guard.assert_actionable().is_ok()
+            };
+            if !guard_ok {
+                record("guard_not_actionable".to_owned());
+                return false;
+            }
+            true
+        });
+        (token, reason)
     }
 
     pub(crate) fn focus_changed(&self, address: &str) {
@@ -2881,21 +2942,27 @@ impl DaemonHandle {
             span.set_attribute("dispatch_seq", seq as i64);
         }
         if pending.proposal.action == Action::TerminalCommand {
-            let outcome = match pending.prompt.take() {
+            let (token, cancel_reason) = self.execution_token(&pending);
+            let mut outcome = match pending.prompt.take() {
                 Some(prompt) if pending.confirmation_id.is_some() => {
-                    prompt.submit(&pending.proposal, &self.execution_token(&pending))
+                    prompt.submit(&pending.proposal, &token)
                 }
                 _ => {
                     ExecutionOutcome::failure(0, ErrorCode::PolicyDenied, "missing approved prompt")
                 }
             };
+            if let Some((ErrorCode::InjectionSuspended, ref mut message)) = outcome.error
+                && let Some(reason) = cancel_reason.get()
+            {
+                message.push_str(&format!(" ({reason})"));
+            }
             span.set_attribute("ok", outcome.ok && outcome.error.is_none());
             span.set_attribute("event_count", outcome.event_count as i64);
             span.set_attribute("executor_duration_ms", outcome.duration_ms as i64);
             drop(span);
             return self.complete_action(&pending, outcome);
         }
-        let outcome = match &self.executor {
+        let mut outcome = match &self.executor {
             Some(executor) => {
                 let observation = {
                     let state = self.lock_state_recover();
@@ -2911,15 +2978,28 @@ impl DaemonHandle {
                         })
                         .map(|frame| frame.observation.clone())
                 };
-                executor.execute_observed(
+                let (token, cancel_reason) = self.execution_token(&pending);
+                let mut outcome = executor.execute_observed(
                     &pending.proposal,
                     pending.connection_id,
-                    self.execution_token(&pending),
+                    token,
                     observation.as_ref(),
-                )
+                );
+                if let Some((ErrorCode::InjectionSuspended, ref mut message)) = outcome.error
+                    && let Some(reason) = cancel_reason.get()
+                {
+                    message.push_str(&format!(" ({reason})"));
+                }
+                outcome
             }
             None => ExecutionOutcome::success(0, 0),
         };
+        if let Some((ErrorCode::InjectionSuspended, ref mut message)) = outcome.error
+            && !message.contains('(')
+            && let Some(paused) = self.is_paused()
+        {
+            message.push_str(&format!(" (paused:{paused})"));
+        }
         span.set_attribute("ok", outcome.ok && outcome.error.is_none());
         span.set_attribute("event_count", outcome.event_count as i64);
         span.set_attribute("executor_duration_ms", outcome.duration_ms as i64);
@@ -2964,7 +3044,7 @@ impl DaemonHandle {
         if let Some(data) = snapshot {
             append("session.snapshot", data)?;
         }
-        let result_data = json!({
+        let mut result_data = json!({
             "action_id": audit_id(&pending.proposal.id),
             "action": audit_id(&pending.proposal.action.wire_name()),
             "target": redacted_target(&pending.proposal.target),
@@ -2975,6 +3055,15 @@ impl DaemonHandle {
             "error_code": error_code.map(error_code_name),
             "error": error_code.map(error_code_name),
         });
+        if error_code == Some(ErrorCode::InjectionSuspended)
+            && let Some(message) = error_message.as_deref()
+            && let Some(map) = result_data.as_object_mut()
+        {
+            map.insert(
+                "detail".to_owned(),
+                Value::String(sanitize_message(message)),
+            );
+        }
         append("action.result", result_data)?;
         if let Some(code) = error_code {
             append(
