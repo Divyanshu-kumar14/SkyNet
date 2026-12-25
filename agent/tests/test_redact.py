@@ -11,7 +11,8 @@ def test_secret_policy_matches_shared_cases() -> None:
     for text in cases["allow"]:
         assert detector.classify(text) == "allow", text
         assert redact_text(text) == text
-    for text in cases["deny"]:
+    deny_cases = [*cases["deny"], *("".join(parts) for parts in cases["deny_parts"])]
+    for text in deny_cases:
         assert detector.classify(text) == "deny", text
         assert "<redacted-secret>" in redact_text(text)
     for classification in ("allow", "handoff"):

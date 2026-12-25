@@ -101,6 +101,15 @@ mod tests {
                 );
             }
         }
+        for case in cases["deny_parts"].as_array().unwrap() {
+            let text: String = case
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|part| part.as_str().unwrap())
+                .collect();
+            assert!(SecretDetector::redact_in_log(&text), "{text:?}");
+        }
         for (group, expected) in [
             ("allow_targets", Classification::Allow),
             ("handoff_targets", Classification::Handoff),
