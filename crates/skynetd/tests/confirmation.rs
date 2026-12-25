@@ -2285,6 +2285,70 @@ fn restricted_prompt_uses_one_child_per_approval_and_rechecks_focus() {
 }
 
 #[test]
+fn animated_monitor_screenshot_still_requires_bound_approval() {
+    let root = fresh_dir("animated-shot");
+    let choice = root.join("choice");
+    let policy = PolicyConfig {
+        screenshot_dir: Some(root.clone()),
+        ..PolicyConfig::default().allow_executable("/usr/bin/grim")
+    };
+    let server = TestServer::start(
+        "animated-shot",
+        ServerConfig {
+            policy,
+            surface_launcher: actor_launcher(&choice, "none"),
+            ..ServerConfig::default()
+        },
+        1,
+    );
+    let mut client = server.connect();
+    let (session, _) = start_session(&mut client, &server.handle);
+    let monitor = |seq, name: &str| Target {
+        kind: TargetKind::Monitor,
+        connector: Some(name.into()),
+        address: None,
+        observation_seq: seq,
+    };
+    let output = root.join("shot.png");
+    let payload = json!({"action":{
+        "v":1,"id":"shot","action":"run_program","effect":"unknown","shell":false,
+        "executable":"/usr/bin/grim","argv":["-o","HEADLESS-1",output],
+        "target":monitor(10, "HEADLESS-1"),"timeout_ms":2000
+    }});
+    for current in [monitor(11, "HEADLESS-2"), monitor(9, "HEADLESS-1")] {
+        server.handle.set_observation(current);
+        let denied = client.request("action.propose", Some(&session), payload.clone());
+        assert_error_code(&denied, ErrorCode::StaleTarget);
+    }
+    server.handle.set_observation(monitor(11, "HEADLESS-1"));
+    for argv in [
+        json!(["-g", "HEADLESS-1", output]),
+        json!(["-o", "HEADLESS-1", output, "extra"]),
+        json!(["-o", "HEADLESS-2", output]),
+    ] {
+        let mut invalid = payload.clone();
+        invalid["action"]["argv"] = argv;
+        let denied = client.request("action.propose", Some(&session), invalid);
+        assert_error_code(&denied, ErrorCode::PolicyDenied);
+    }
+    let pending = client.request("action.propose", Some(&session), payload);
+    assert_eq!(pending.result.expect("confirmation")["decision"], "confirm");
+    server.handle.set_observation(monitor(12, "HEADLESS-1"));
+    fs::write(&choice, "approve\n").unwrap();
+    wait_for_decision(&server.handle, Duration::from_secs(2)).unwrap();
+    assert!(
+        server
+            .handle
+            .last_confirmation_resolution()
+            .unwrap()
+            .executed
+    );
+    drop(client);
+    server.finish();
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
 fn scoped_workspace_requires_a_focused_output_but_no_existing_window() {
     use skynetd::context::{CompositorState, ContextProvider};
     use std::sync::{
@@ -2334,6 +2398,10 @@ fn scoped_workspace_requires_a_focused_output_but_no_existing_window() {
     let denied = client.request("action.propose", Some(&session), payload.clone());
     assert_error_code(&denied, ErrorCode::StaleTarget);
     output.0.store(true, Ordering::SeqCst);
+    server.handle.set_observation(Target {
+        observation_seq: 2,
+        ..target
+    });
     let pending = client.request("action.propose", Some(&session), payload);
     assert_eq!(pending.result.unwrap()["decision"], "confirm");
     output.0.store(false, Ordering::SeqCst);

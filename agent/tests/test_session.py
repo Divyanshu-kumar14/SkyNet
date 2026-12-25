@@ -148,6 +148,77 @@ def test_session_preempts_on_stop_and_blocks_subsequent_side_effect(tmp_path: Pa
     assert len(daemon.requests) == before
 
 
+class MonitorDaemon(FakeDaemonTransport):
+    connector = "HEADLESS-1"
+
+    def get_context(self) -> dict[str, Any]:
+        context = super().get_context()
+        context["observation"]["target"] = {"kind": "monitor", "connector": self.connector}
+        return context
+
+
+@pytest.mark.parametrize(
+    "instruction",
+    ["take a screenshot", "open firefox on workspace 2", "focus firefox", "switch to workspace 3"],
+)
+def test_monitor_actions_tolerate_animation(tmp_path: Path, instruction: str) -> None:
+    daemon = MonitorDaemon()
+    session = AgentSession(daemon=daemon, router=Router(), audit=make_audit(tmp_path))
+
+    def advance() -> dict[str, Any]:
+        daemon.seq += 1
+        return daemon.get_context()
+
+    session.set_pre_dispatch_context_probe(advance)
+    result = session.run_instruction(instruction)
+    assert result.ok, result.error
+    assert len(daemon.requests) == 1
+
+
+@pytest.mark.parametrize("connector", [None, "HEADLESS-2", "HEADLESS-1"])
+def test_screenshot_requires_same_monitor_and_non_regressing_seq(
+    tmp_path: Path, connector: str | None
+) -> None:
+    daemon = MonitorDaemon()
+    session = AgentSession(daemon=daemon, router=Router(), audit=make_audit(tmp_path))
+
+    def change() -> dict[str, Any]:
+        if connector is None:
+            return {}
+        daemon.seq += -1 if connector == daemon.connector else 1
+        daemon.connector = connector
+        return daemon.get_context()
+
+    session.set_pre_dispatch_context_probe(change)
+    result = session.run_instruction("take a screenshot")
+    assert "stale_target" in (result.error or "")
+    assert not daemon.requests
+
+
+@pytest.mark.parametrize("argv", [["-g", "HEADLESS-1", "x.png"], ["-o", "HEADLESS-1"]])
+def test_other_grim_arguments_require_exact_freshness(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, argv: list[str]
+) -> None:
+    daemon = MonitorDaemon()
+    router = Router()
+    context = daemon.get_context()
+    target = dict(context["observation"]["target"], observation_seq=daemon.seq)
+    decision = router.route("take a screenshot", target=target, context=context)
+    assert decision.proposal is not None
+    decision.proposal.argv = argv
+    monkeypatch.setattr(router, "route", lambda *args, **kwargs: decision)
+    session = AgentSession(daemon=daemon, router=router, audit=make_audit(tmp_path))
+
+    def advance() -> dict[str, Any]:
+        daemon.seq += 1
+        return daemon.get_context()
+
+    session.set_pre_dispatch_context_probe(advance)
+    result = session.run_instruction("take a screenshot")
+    assert "stale_target" in (result.error or "")
+    assert not daemon.requests
+
+
 def test_session_revalidates_target_freshness_before_side_effect(tmp_path: Path) -> None:
     daemon = FakeDaemonTransport()
     session = AgentSession(

@@ -801,6 +801,52 @@ fn capture_pauses_when_idle_and_publishes_when_session_starts() {
 }
 
 #[test]
+fn animated_monitor_screenshot_supplies_current_frame_to_executor() {
+    let target = Target {
+        kind: TargetKind::Monitor,
+        address: None,
+        connector: Some("HEADLESS-1".into()),
+        observation_seq: 0,
+    };
+    let (capture, _) = FakeCapture::new(target.clone());
+    let (executor, started) = FakeExecutor::new();
+    let (mut config, dir) = base_config("shot-frame", executor.clone(), capture, target);
+    let decision = dir.join("decision");
+    config.server.surface_launcher = actor_launcher(&decision, "none");
+    config.server.policy = PolicyConfig {
+        screenshot_dir: Some(dir.clone()),
+        ..PolicyConfig::default().allow_executable("/usr/bin/grim")
+    };
+    let service = DaemonService::start(config).unwrap();
+    let serving = service.clone();
+    let server = thread::spawn(move || serving.serve());
+    let socket = service.server().socket_path();
+    wait_socket(socket);
+    let mut client = LifeClient::connect(socket).unwrap();
+    let id = start_session(&mut client, &service.handle());
+    let first = wait_for_observation(&service);
+    assert!(wait_until(1500, || service
+        .latest_observation()
+        .is_some_and(|o| o.seq > first.seq)));
+    let response = client.request(
+        "action.propose",
+        Some(&id),
+        json!({"action":{
+            "v":1,"id":"shot","action":"run_program","effect":"unknown","shell":false,
+            "executable":"/usr/bin/grim","argv":["-o","HEADLESS-1",dir.join("shot.png")],
+            "target":first.target,"timeout_ms":2000
+        }}),
+    );
+    assert_eq!(response.result.unwrap()["decision"], "confirm");
+    fs::write(decision, "approve\n").unwrap();
+    started.recv_timeout(Duration::from_secs(3)).unwrap();
+    let supplied = *executor.observation_seq.lock().unwrap();
+    stop_service(&service, server);
+    let _ = fs::remove_dir_all(dir);
+    assert!(supplied.is_some_and(|seq| seq > first.seq), "{supplied:?}");
+}
+
+#[test]
 fn spatial_freshness_uses_the_pixels_around_the_click() {
     struct ChangingPixels {
         inner: FakeCapture,
@@ -884,6 +930,12 @@ fn spatial_freshness_uses_the_pixels_around_the_click() {
                 .latest_observation()
                 .is_some_and(|o| o.seq > seq + frame_advance)
         }));
+        if !should_execute {
+            for action in [type_action(seq, "test"), drag_action(seq)] {
+                let stale = client.request("action.propose", Some(&id), json!({"action": action}));
+                assert_eq!(stale.error.unwrap().code, ErrorCode::StaleTarget);
+            }
+        }
         let mut action = click_action(seq);
         action["x"] = json!(0.5);
         action["y"] = json!(0.5);

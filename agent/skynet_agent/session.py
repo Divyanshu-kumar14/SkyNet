@@ -384,6 +384,21 @@ def _extract_observation_target(context: dict[str, Any]) -> tuple[dict[str, Any]
     return None
 
 
+def _monitor_action(proposal: ActionProposal) -> bool:
+    connector = proposal.target.connector
+    if proposal.target.kind != "monitor" or not connector:
+        return False
+    if proposal.action in {"adapter.launch", "adapter.focus", "adapter.workspace"}:
+        return True
+    argv = proposal.argv or []
+    return (
+        proposal.action == "run_program"
+        and proposal.executable == "/usr/bin/grim"
+        and len(argv) == 3
+        and argv[:2] == ["-o", connector]
+    )
+
+
 def _verify_expectation(
     expect: Expectation | None,
     *,
@@ -782,7 +797,11 @@ class AgentSession:
                 latency_ms=elapsed_ms(),
             )
         fresh_target, fresh_seq = fresh_extracted
-        if fresh_seq != observed_seq or fresh_target != target:
+        # Keep the original proposal (including its approval-bound sequence).
+        # These structured operations depend on the output, not its pixels.
+        if fresh_seq > observed_seq and _monitor_action(proposal):
+            fresh_target["observation_seq"] = observed_seq
+        if fresh_target != target:
             self._transition_unless_stopped("idle")
             return SessionResult(
                 ok=False,

@@ -94,6 +94,26 @@ fn is_desktop_transition(action: &Action) -> bool {
         || matches!(action, Action::Adapter(name) if matches!(name.as_str(), "launch" | "focus" | "workspace"))
 }
 
+fn monitor_grim(action: &ActionProposal) -> bool {
+    action.target.kind == skynet_protocol::TargetKind::Monitor
+        && action.action == Action::RunProgram
+        && action.executable.as_deref() == Some("/usr/bin/grim")
+        && matches!(action.argv.as_deref(), Some([flag, connector, _])
+            if flag == "-o" && action.target.connector.as_ref() == Some(connector))
+}
+
+// Policy and confirmation keep the original proposal. Only the live
+// observation used to resolve a monitor operation may advance.
+fn accepts_monitor_advance(action: &ActionProposal, current: &skynet_protocol::Target) -> bool {
+    action.target.kind == skynet_protocol::TargetKind::Monitor
+        && action.target.connector.is_some()
+        && current.kind == action.target.kind
+        && current.connector == action.target.connector
+        && current.address == action.target.address
+        && current.observation_seq > action.target.observation_seq
+        && (is_desktop_transition(&action.action) || monitor_grim(action))
+}
+
 struct PendingJournalRecord {
     kind: String,
     session_id: Option<String>,
@@ -985,6 +1005,9 @@ impl ServerState {
             return false;
         };
         if observation.is_fresh_for(&action.target) {
+            return true;
+        }
+        if accepts_monitor_advance(action, &observation.target) {
             return true;
         }
         let Some(latest) = &self.latest_frame else {
@@ -2648,9 +2671,6 @@ impl DaemonHandle {
                     .and_then(Value::as_i64)
             })
             .flatten();
-            let monitor_grim = action.action == Action::RunProgram
-                && action.executable.as_deref() == Some("/usr/bin/grim")
-                && action.argv.as_ref().and_then(|a| a.get(1)) == Some(connector);
             let monitor_program = action.action == Action::RunProgram
                 && action.executable.as_deref().is_some_and(|exe| {
                     let state = self.lock_state_recover();
@@ -2662,7 +2682,7 @@ impl DaemonHandle {
                         .get(exe)
                         .is_some_and(|allowed| action.argv.as_deref() == Some(allowed.as_slice()))
                 });
-            if is_desktop_transition(&action.action) || monitor_grim || monitor_program {
+            if is_desktop_transition(&action.action) || monitor_grim(action) || monitor_program {
                 let dest_focused = launch_workspace.is_some_and(|ws| {
                     snapshot
                         .monitors
@@ -3127,13 +3147,19 @@ impl DaemonHandle {
                     state
                         .latest_frame
                         .iter()
-                        .chain(state.presented_frames.iter().filter_map(|(owner, frame)| {
-                            (*owner == pending.connection_id).then_some(frame)
-                        }))
-                        .find(|frame| {
-                            frame.generation == pending.generation
-                                && frame.observation.target == pending.proposal.target
+                        .filter(|frame| {
+                            frame.observation.target == pending.proposal.target
+                                || accepts_monitor_advance(
+                                    &pending.proposal,
+                                    &frame.observation.target,
+                                )
                         })
+                        .chain(state.presented_frames.iter().filter_map(|(owner, frame)| {
+                            (*owner == pending.connection_id
+                                && frame.observation.target == pending.proposal.target)
+                                .then_some(frame)
+                        }))
+                        .find(|frame| frame.generation == pending.generation)
                         .map(|frame| frame.observation.clone())
                 };
                 let (token, cancel_reason) = self.execution_token(&pending);
