@@ -1,0 +1,6 @@
+=== TASK 17 T03/T04 VM LANE CHECK ===
+kvm
+vm_lane_enabled= True
+t03_args= ['--allowed-executable', '/home/omarchy/SkyNet/tests/fixtures/networkmanager/nmcli']
+t04_args= ['--allowed-executable', '/home/omarchy/SkyNet/tests/fixtures/pipewire/wpctl']
+NOTE: full end-to-end T03/T04 agent run requires router.py routes (per Task 2 ruling)

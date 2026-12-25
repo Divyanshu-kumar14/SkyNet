@@ -1,0 +1,30 @@
+=== TASK 16 LIVE SEAT & CRASH MATRIX ===
+seat0 sid=1
+VTNr=1
+Active=yes
+State=active
+LockedHint=no
+--- Baseline status ---
+{"ok":true,"running":true,"healthy":true,"desktop_actionable":true,"paused":null,"active_connections":0}
+--- 1. Live loginctl lock-session ---
+[sudo] password for omarchy: VTNr=1
+Active=yes
+LockedHint=no
+{"ok":true,"running":true,"healthy":false,"desktop_actionable":true,"paused":"lock"}
+--- 2. Live unlock (must NOT auto-resume if paused) ---
+VTNr=1
+Active=yes
+LockedHint=no
+{"ok":true,"running":true,"healthy":false,"desktop_actionable":true,"paused":"lock"}
+--- 3. Explicit resume ---
+{"ok":true,"paused":null,"error":null}
+{"ok":true,"running":true,"healthy":true,"desktop_actionable":true,"paused":null}
+--- 4. Agent stop (check daemon stays healthy, no crash) ---
+agent state: inactive
+{"ok":true,"running":true,"healthy":true,"desktop_actionable":true,"paused":null,"active_connections":0}
+--- 5. Model unit stop/unavailable ---
+{"ok":false,"services":{"issues":["llama-server.service requires a running, inspectable loopback-only PrivateNetwork","llama.sock did not report a healthy local model"],"journal_dir":"<home>/.local/state/skynet/daemon-journal","status":"fail"}}
+--- 6. Check VT switch & suspend capabilities ---
+-rw-r--r-- 1 root root 4096 Dec 25 11:25 /sys/power/state
+freeze mem disk
+NOTE: physical 2-display unplug BLOCKED (virtio single-GPU guest)

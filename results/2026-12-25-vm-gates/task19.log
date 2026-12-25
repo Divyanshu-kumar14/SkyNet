@@ -1,0 +1,128 @@
+=== CLEAN INSTALL skynet ===
+checking for file conflicts...
+checking available disk space...
+:: Processing package changes...
+installing skynet...
+Run skynet doctor --report from a Hyprland session.
+See /usr/share/doc/skynet/install.md for user services and optional local model setup.
+Optional dependencies for skynet
+    wireplumber: volume controls [installed]
+    nvidia-utils: local GPU inference
+:: Running post-transaction hooks...
+(1/2) Reloading user manager configuration...
+(2/2) Arming ConditionNeedsUpdate...
+error: package 'skynet-cloud-broker' was not found
+broker absent as expected
+skynet: 3021 total files, 0 missing files
+=== INSTALL skynet-cloud-broker ===
+:: Proceed with installation? [Y/n] 
+checking keyring...
+checking package integrity...
+loading package files...
+checking for file conflicts...
+checking available disk space...
+:: Processing package changes...
+installing skynet-cloud-broker...
+:: Running post-transaction hooks...
+(1/1) Arming ConditionNeedsUpdate...
+skynet-cloud-broker: 7 total files, 0 missing files
+broker is-enabled: not-found
+broker is-active: inactive
+=== UNIT VERIFY ===
+systemd-analyze exit=0
+=== IMPORT ENV & START ===
+sessions:
+1 1000 omarchy seat0 927   user    tty1 no -
+2 1000 omarchy -     991   manager -    no -
+8 1000 omarchy -     11008 user    -    no -
+sid=1
+VTNr=1
+Type=wayland
+Active=yes
+State=active
+LockedHint=no
+wdisp=wayland-1 hsig=11cbc6c577b84ffb1edf4df3fc5b6128c3ae6947_1798197935_1800708750
+Environment variable $WAYLAND_DISPLAY not set, ignoring.
+Environment variable $HYPRLAND_INSTANCE_SIGNATURE not set, ignoring.
+active
+active
+=== HARDENING ATTESTATION ===
+{"dumpable":0,"memlock_hard":8388608,"memlock_soft":8388608,"ok":true,"rlimit_core_hard":0,"rlimit_core_soft":0,"sensitive_mlock_ok":true}
+=== STATUS & DOCTOR ===
+0.1.0
+{
+  "active_connections": 0,
+  "active_session_id": null,
+  "boot_epoch": "boot_a2114a1c5bbf7d10913dc8721da0932e",
+  "command": "status",
+  "desktop_actionable": true,
+  "healthy": true,
+  "journal_dir": "/home/omarchy/.local/state/skynet/daemon-journal",
+  "ok": true,
+  "paused": null,
+  "running": true,
+  "stopped": false
+}
+{"id": "cli-415553329231", "ok": true, "result": {"active_connections": 1, "healthy": true, "in_doubt": false, "journal_dir": "/home/omarchy/.local/state/skynet/daemon-journal", "model_calls": 0, "running": true, "sealed_frames_received": 0, "session_id": null, "state": "idle", "state_dir": "/home/omarchy/.local/state/skynet", "stopped": false}}
+{"checks": {"capture_and_overlay": {"capture_available": false, "layer_shell_available": false, "overlay_binary_found": true, "status": "warn"}, "hardening": {"dumpable": 0, "memlock_hard": 8388608, "memlock_soft": 8388608, "rlimit_core_hard": 0, "rlimit_core_soft": 0, "sensitive_mlock_ok": true, "status": "pass"}, "installation": {"issues": ["missing installed executables", "llama-server.service requires a running private service", "skynet-cloud-broker.service missing, stale or overridden fragment", "skynet-cloud-broker.service sandbox exposure", "local mode requires the isolated opt-in broker to be inactive"], "journal_dir": "<home>/.local/state/skynet/daemon-journal", "missing_binaries": ["skynet-model-check", "llama-server"], "state_dir": "<home>/.local/state/skynet", "status": "warn", "units": {"llama-server.service": {"ActiveState": "inactive", "DropInPaths": "", "FragmentPath": "/usr/lib/systemd/user/llama-server.service", "IPAddressAllow": "", "IPAddressDeny": "0.0.0.0/0 ::/0", "InvocationID": "", "LoadState": "loaded", "MainPID": "0", "NRestarts": "0", "NeedDaemonReload": "no", "NetworkNamespacePath": "", "NoNewPrivileges": "yes", "PrivateNetwork": "yes", "ProtectHome": "read-only", "ProtectSystem": "strict", "RestrictAddressFamilies": "AF_UNIX", "RuntimeDirectory": "skynet", "StateDirectory": "", "SubState": "dead", "UnitFileState": "disabled"}, "skynet-agent-local.service": {"ActiveState": "active", "DropInPaths": "", "FragmentPath": "/usr/lib/systemd/user/skynet-agent-local.service", "IPAddressAllow": "::1/128 127.0.0.0/8", "IPAddressDeny": "0.0.0.0/0 ::/0", "InvocationID": "40733380dc7146b1b4aaf93c3bb15c9d", "LoadState": "loaded", "MainPID": "11159", "NRestarts": "0", "NeedDaemonReload": "no", "NetworkNamespacePath": "", "NoNewPrivileges": "yes", "PrivateNetwork": "yes", "ProtectHome": "read-only", "ProtectSystem": "strict", "RestrictAddressFamilies": "AF_INET AF_INET6 AF_UNIX", "RuntimeDirectory": "skynet", "StateDirectory": "skynet", "SubState": "running", "UnitFileState": "disabled"}, "skynet-cloud-broker.service": {"ActiveState": "inactive", "DropInPaths": "", "FragmentPath": "", "IPAddressAllow": "", "IPAddressDeny": "", "InvocationID": "", "LoadState": "not-found", "MainPID": "0", "NRestarts": "0", "NeedDaemonReload": "no", "NetworkNamespacePath": "", "NoNewPrivileges": "no", "PrivateNetwork": "no", "ProtectHome": "no", "ProtectSystem": "no", "RestrictAddressFamilies": "~", "RuntimeDirectory": "", "StateDirectory": "", "SubState": "dead", "UnitFileState": ""}, "skynetd.service": {"ActiveState": "active", "DropInPaths": "", "FragmentPath": "/usr/lib/systemd/user/skynetd.service", "IPAddressAllow": "", "IPAddressDeny": "0.0.0.0/0 ::/0", "InvocationID": "5e1f23dc67674f2db5a479f3860fd49d", "LoadState": "loaded", "MainPID": "11145", "NRestarts": "0", "NeedDaemonReload": "no", "NetworkNamespacePath": "", "NoNewPrivileges": "yes", "PrivateNetwork": "yes", "ProtectHome": "read-only", "ProtectSystem": "strict", "RestrictAddressFamilies": "AF_UNIX", "RuntimeDirectory": "skynet", "StateDirectory": "skynet/daemon-journal", "SubState": "running", "UnitFileState": "disabled"}}}, "isolation": {"issues": [], "no_new_privs": "0", "non_loopback_proxy_env": [], "seccomp": "0", "status": "pass", "systemd_ip_address_deny": "0.0.0.0/0 ::/0", "systemd_load_state": "loaded", "systemd_private_network": "yes", "systemd_protect_system": "strict"}, "model": {"default_model": "gui-owl-1.5-4b-instruct", "detail": "no local VLM configured (structured-first mode)", "mode": "structured_only", "models_lock": "<workspace>/config/models.lock", "status": "pass"}, "protocols_and_input": {"detail": "WAYLAND_DISPLAY is unset; skipped live Wayland probe", "probe_found": true, "status": "warn"}, "sockets": {"dir_mode": "0o700", "dir_present": true, "dir_same_uid": true, "entries": {"agent": {"mode": "0o600", "ok": true, "path": "<runtime>/skynet/agent.sock", "present": true, "same_uid": true}, "control": {"mode": "0o600", "ok": true, "path": "<runtime>/skynet/control.sock", "present": true, "same_uid": true}, "daemon": {"mode": "0o600", "ok": true, "path": "<runtime>/skynet/daemon.sock", "present": true, "same_uid": true}, "stop": {"ok": true, "present": false}}, "status": "pass"}, "wayland_hyprland": {"detail": "WAYLAND_DISPLAY is not set in current environment", "hyprland_signature_set": false, "status": "warn", "wayland_display_set": false}}, "ok": true, "redacted": true, "summary": {"fail": 0, "pass": 4, "warn": 4}}
+doctor --services exit:
+{"checks": {"capture_and_overlay": {"capture_available": false, "layer_shell_available": false, "overlay_binary_found": true, "status": "fail"}, "hardening": {"dumpable": 0, "memlock_hard": 8388608, "memlock_soft": 8388608, "rlimit_core_hard": 0, "rlimit_core_soft": 0, "sensitive_mlock_ok": true, "status": "pass"}, "installation": {"issues": ["missing installed executables", "llama-server.service requires a running private service", "skynet-cloud-broker.service missing, stale or overridden fragment", "skynet-cloud-broker.service sandbox exposure", "local mode requires the isolated opt-in broker to be inactive"], "journal_dir": "<home>/.local/state/skynet/daemon-journal", "missing_binaries": ["skynet-model-check", "llama-server"], "state_dir": "<home>/.local/state/skynet", "status": "fail", "units": {"llama-server.service": {"ActiveState": "inactive", "DropInPaths": "", "FragmentPath": "/usr/lib/systemd/user/llama-server.service", "IPAddressAllow": "", "IPAddressDeny": "0.0.0.0/0 ::/0", "InvocationID": "", "LoadState": "loaded", "MainPID": "0", "NRestarts": "0", "NeedDaemonReload": "no", "NetworkNamespacePath": "", "NoNewPrivileges": "yes", "PrivateNetwork": "yes", "ProtectHome": "read-only", "ProtectSystem": "strict", "RestrictAddressFamilies": "AF_UNIX", "RuntimeDirectory": "skynet", "StateDirectory": "", "SubState": "dead", "UnitFileState": "disabled"}, "skynet-agent-local.service": {"ActiveState": "active", "DropInPaths": "", "FragmentPath": "/usr/lib/systemd/user/skynet-agent-local.service", "IPAddressAllow": "::1/128 127.0.0.0/8", "IPAddressDeny": "0.0.0.0/0 ::/0", "InvocationID": "40733380dc7146b1b4aaf93c3bb15c9d", "LoadState": "loaded", "MainPID": "11159", "NRestarts": "0", "NeedDaemonReload": "no", "NetworkNamespacePath": "", "NoNewPrivileges": "yes", "PrivateNetwork": "yes", "ProtectHome": "read-only", "ProtectSystem": "strict", "RestrictAddressFamilies": "AF_INET AF_INET6 AF_UNIX", "RuntimeDirectory": "skynet", "StateDirectory": "skynet", "SubState": "running", "UnitFileState": "disabled"}, "skynet-cloud-broker.service": {"ActiveState": "inactive", "DropInPaths": "", "FragmentPath": "", "IPAddressAllow": "", "IPAddressDeny": "", "InvocationID": "", "LoadState": "not-found", "MainPID": "0", "NRestarts": "0", "NeedDaemonReload": "no", "NetworkNamespacePath": "", "NoNewPrivileges": "no", "PrivateNetwork": "no", "ProtectHome": "no", "ProtectSystem": "no", "RestrictAddressFamilies": "~", "RuntimeDirectory": "", "StateDirectory": "", "SubState": "dead", "UnitFileState": ""}, "skynetd.service": {"ActiveState": "active", "DropInPaths": "", "FragmentPath": "/usr/lib/systemd/user/skynetd.service", "IPAddressAllow": "", "IPAddressDeny": "0.0.0.0/0 ::/0", "InvocationID": "5e1f23dc67674f2db5a479f3860fd49d", "LoadState": "loaded", "MainPID": "11145", "NRestarts": "0", "NeedDaemonReload": "no", "NetworkNamespacePath": "", "NoNewPrivileges": "yes", "PrivateNetwork": "yes", "ProtectHome": "read-only", "ProtectSystem": "strict", "RestrictAddressFamilies": "AF_UNIX", "RuntimeDirectory": "skynet", "StateDirectory": "skynet/daemon-journal", "SubState": "running", "UnitFileState": "disabled"}}}, "isolation": {"issues": [], "no_new_privs": "0", "non_loopback_proxy_env": [], "seccomp": "0", "status": "pass", "systemd_ip_address_deny": "0.0.0.0/0 ::/0", "systemd_load_state": "loaded", "systemd_private_network": "yes", "systemd_protect_system": "strict"}, "model": {"default_model": "gui-owl-1.5-4b-instruct", "detail": "no local VLM configured (structured-first mode)", "mode": "structured_only", "models_lock": "<workspace>/config/models.lock", "status": "pass"}, "protocols_and_input": {"detail": "WAYLAND_DISPLAY is unset; skipped live Wayland probe", "probe_found": true, "status": "fail"}, "services": {"issues": ["llama-server.service requires a running, inspectable loopback-only PrivateNetwork", "llama.sock did not report a healthy local model"], "journal_dir": "<home>/.local/state/skynet/daemon-journal", "status": "fail"}, "sockets": {"dir_mode": "0o700", "dir_present": true, "dir_same_uid": true, "entries": {"agent": {"mode": "0o600", "ok": true, "path": "<runtime>/skynet/agent.sock", "present": true, "same_uid": true}, "control": {"mode": "0o600", "ok": true, "path": "<runtime>/skynet/control.sock", "present": true, "same_uid": true}, "daemon": {"mode": "0o600", "ok": true, "path": "<runtime>/skynet/daemon.sock", "present": true, "same_uid": true}, "stop": {"ok": true, "present": false}}, "status": "pass"}, "wayland_hyprland": {"detail": "WAYLAND_DISPLAY is not set in current environment", "hyprland_signature_set": false, "status": "fail", "wayland_display_set": false}}, "ok": false, "redacted": true, "summary": {"fail": 5, "pass": 4, "warn": 0}}
+doctor_services_rc=1
+=== NAMESPACES & LIMITS ===
+--- skynetd.service MainPID=11145 ---
+FragmentPath=/usr/lib/systemd/user/skynetd.service
+DropInPaths=
+NRestarts=0
+LimitCORE=0
+LimitCORESoft=0
+LimitMEMLOCK=8388608
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+net:[4026532327]
+lo               UNKNOWN        00:00:00:00:00:00 <LOOPBACK,UP,LOWER_UP> 
+local 127.0.0.0/8 dev lo table local proto kernel scope host src 127.0.0.1 
+local 127.0.0.1 dev lo table local proto kernel scope host src 127.0.0.1 
+broadcast 127.255.255.255 dev lo table local proto kernel scope link src 127.0.0.1 
+local ::1 dev lo table local proto kernel metric 0 pref medium
+local ::1 dev lo table local proto kernel metric 0 pref medium
+Max core file size        0                    0                    bytes     
+Max locked memory         8388608              8388608              bytes     
+VmLck:	       0 kB
+--- skynet-agent-local.service MainPID=11159 ---
+FragmentPath=/usr/lib/systemd/user/skynet-agent-local.service
+DropInPaths=
+NRestarts=0
+LimitCORE=0
+LimitCORESoft=0
+LimitMEMLOCK=8388608
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+net:[4026532564]
+lo               UNKNOWN        00:00:00:00:00:00 <LOOPBACK,UP,LOWER_UP> 
+local 127.0.0.0/8 dev lo table local proto kernel scope host src 127.0.0.1 
+local 127.0.0.1 dev lo table local proto kernel scope host src 127.0.0.1 
+broadcast 127.255.255.255 dev lo table local proto kernel scope link src 127.0.0.1 
+local ::1 dev lo table local proto kernel metric 0 pref medium
+local ::1 dev lo table local proto kernel metric 0 pref medium
+Max core file size        0                    0                    bytes     
+Max locked memory         8388608              8388608              bytes     
+VmLck:	       0 kB
+=== SWAP & CORE PATTERN ===
+NAME       TYPE      SIZE USED
+/dev/zram0 partition 5.8G   0B
+NAME     TYPE  PKNAME FSTYPE      MOUNTPOINT
+sr0      rom                      
+zram0    disk         swap        [SWAP]
+vda      disk                     
+|-vda1   part  vda    vfat        /boot
+`-vda2   part  vda    crypto_LUKS 
+  `-root crypt vda2   btrfs       /run/omarchy-boot/top
+/sys/block/zram0/backing_dev: none
+kernel.core_pattern = |/usr/lib/systemd/systemd-coredump %P %u %g %s %t %c %h %d %F %I
+WARNING: /crypto_keyfile.bin exists (passwordless LUKS unlock enabled)
+=== NON-DEFAULT XDG_STATE_HOME ===
+{
+  "ok": true,
+  "hardening": "pass",
+  "install_journal": "/tmp/skynet-alt-state/skynet/daemon-journal"
+}

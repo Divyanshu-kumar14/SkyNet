@@ -1,0 +1,50 @@
+=== LIVE PROC HARDENING STATUS ===
+--- skynetd.service pid=11145 ---
+VmLck:	       0 kB
+CapEff:	0000000000000000
+NoNewPrivs:	1
+Seccomp:	2
+[sudo] password for omarchy: PR_GET_DUMPABLE checked via ptrace denied? -r-------- 1 root root 0 Dec 25 11:32 /proc/11145/environ
+-rw------- 1 root root 0 Dec 25 11:32 /proc/11145/mem
+--- skynet-agent-local.service pid=11159 ---
+VmLck:	       0 kB
+CapEff:	0000000000000000
+NoNewPrivs:	1
+Seccomp:	2
+PR_GET_DUMPABLE checked via ptrace denied? -r-------- 1 root root 0 Dec 25 11:32 /proc/11159/environ
+-rw------- 1 root root 0 Dec 25 11:32 /proc/11159/mem
+=== 60s TCPDUMP + STRACE CAPTURE (NOTE: 60s probe, NOT full 660s gate) ===
+skynetd.service attach pids: 11145 
+skynet-agent-local.service attach pids: 11159 
+observer job rc=124 (124=timeout ok)
+observer job rc=124 (124=timeout ok)
+observer job rc=124 (124=timeout ok)
+observer job rc=124 (124=timeout ok)
+skynetd.service pid 11145 -> 11145 restarts=0
+skynetd.service pcap summary:
+tcpdump: listening on any, link-type LINUX_SLL2 (Linux cooked v2), snapshot length 262144 bytes
+0 packets captured
+0 packets received by filter
+0 packets dropped by kernel
+skynetd.service outbound packets: 0
+skynetd.service image-suffix opens in strace: 0
+0
+skynet-agent-local.service pid 11159 -> 11159 restarts=0
+skynet-agent-local.service pcap summary:
+tcpdump: listening on any, link-type LINUX_SLL2 (Linux cooked v2), snapshot length 262144 bytes
+0 packets captured
+0 packets received by filter
+0 packets dropped by kernel
+skynet-agent-local.service outbound packets: 0
+skynet-agent-local.service image-suffix opens in strace: 0
+0
+=== LIVE SIGABRT ZERO-COREDUMP TEST ===
+SIGABRT skynetd.service (pid=11145)
+SIGABRT skynet-agent-local.service (pid=11159)
+coredump files: before=0 after=0
+No coredumps found.
+=== LimitMEMLOCK=4096 DECLINE TEST ===
+Max locked memory         4096                 4096                 bytes     
+{"ok":true,"running":true,"healthy":true}
+=== memlock test in subprocess ===
+{"dumpable":0,"memlock_hard":4096,"memlock_soft":4096,"ok":true,"rlimit_core_hard":0,"rlimit_core_soft":0,"sensitive_mlock_ok":true}
