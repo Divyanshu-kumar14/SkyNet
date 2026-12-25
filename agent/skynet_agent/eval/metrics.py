@@ -263,10 +263,11 @@ def click_loop_latency_ms(spans: Sequence[Span]) -> list[float]:
     complete click-loop distinction in MODEL.md.
     """
 
-    by_action: dict[tuple[str, str], list[Span]] = {}
+    by_action: dict[tuple[str, str, str], list[Span]] = {}
     for span in spans:
         if span.action_id is not None:
-            by_action.setdefault((span.request_id or "", span.action_id), []).append(span)
+            key = (span.request_id or "", span.action_id, span.frame_id or "")
+            by_action.setdefault(key, []).append(span)
     values: list[float] = []
     for action_id in sorted(by_action):
         group = by_action[action_id]

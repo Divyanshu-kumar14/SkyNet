@@ -14,6 +14,7 @@ pub mod frames;
 pub mod image;
 pub mod input;
 pub mod journal;
+pub mod metrics;
 pub mod policy;
 pub mod server;
 pub mod service;

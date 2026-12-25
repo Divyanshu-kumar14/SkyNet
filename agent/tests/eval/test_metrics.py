@@ -147,3 +147,15 @@ def test_click_loop_requires_capture_and_inject_and_excludes_verify() -> None:
     assert metrics.model_only_latency_ms(spans) == [1.0]
     assert metrics.click_loop_latency_ms(spans) == [3.0]
     assert metrics.spans_by_name(spans)["inject"][0].duration_ms == 1.0
+
+
+def test_click_loop_rejects_unrelated_and_failed_dispatches() -> None:
+    spans = [
+        metrics.Span("capture", 0, 1, request_id="r", action_id="a", frame_id="4"),
+        metrics.Span("inject", 2, 3, request_id="other", action_id="a", frame_id="4"),
+        metrics.Span("inject", 4, 5, request_id="r", action_id="a", frame_id="5"),
+        metrics.Span(
+            "inject", 6, 7, request_id="r", action_id="a", frame_id="4", attributes={"ok": False}
+        ),
+    ]
+    assert metrics.click_loop_latency_ms(spans) == []
