@@ -44,6 +44,7 @@ from skynet_agent.router import Router
 from skynet_agent.verify import (
     ActionReceipt,
     Expect,
+    FirefoxAddressBar,
     FixtureState,
     FrameStable,
     Mismatch,
@@ -88,6 +89,11 @@ _PLAN_MAX_ACTIONS = 2
 _MUTATION_SETTLE_SECONDS = 0.2
 _SETTLE_POLL_SECONDS = 0.15
 _SETTLE_MAX_POLLS = 3
+_FIREFOX_ADDRESS_BAR = re.compile(
+    r"click (?:on )?(?:the )?(?:(?:mozilla )?firefox(?:'s)? (?:address|url|location) bar"
+    r"|(?:address|url|location) bar (?:in|of) (?:mozilla )?firefox)[.!]?",
+    re.IGNORECASE,
+)
 _ATSPI_SCROLL_NOTCHES = 2.0
 _ATSPI_SCROLL_INTENT = re.compile(
     r"\b(scroll(?:ing)?|select|choose|pick)\b",
@@ -1008,12 +1014,15 @@ class VisualLoop:
             expected_list = ()
         elif isinstance(
             expects,
-            (WindowClass, TitleContains, Workspace, FixtureState, FrameStable),
+            (WindowClass, TitleContains, Workspace, FixtureState, FrameStable, FirefoxAddressBar),
         ):
             expected_list = (expects,)
         else:
             expected_list = tuple(expects)
 
+        address_bar_request = not expected_list and bool(
+            _FIREFOX_ADDRESS_BAR.fullmatch(" ".join(instruction.split()))
+        )
         reset_pointer = getattr(self._model, "reset_jedi_pointer", None)
         if callable(reset_pointer):
             reset_pointer()
@@ -1466,6 +1475,15 @@ class VisualLoop:
                         latency_ms=self._elapsed_ms(started),
                     )
 
+                address_bar = None
+                if address_bar_request:
+                    address_bar = FirefoxAddressBar.locate(packet, proposal)
+                    if address_bar is None:
+                        plan_failure = Mismatch(
+                            "could not match the click to the Firefox address bar"
+                        )
+                        break
+
                 # A cached plan may outlive the model process between steps.
                 health = getattr(self._model, "health", None)
                 if route_kind != "structured" and callable(health):
@@ -1818,6 +1836,8 @@ class VisualLoop:
                 made_progress = made_progress or step_visual_change
                 if task_mode:
                     action_expects: tuple[Expect, ...] = expected_list
+                elif address_bar is not None:
+                    action_expects = (address_bar,)
                 else:
                     action_expects = expectations_from_wire(proposal.expect)
                     if not action_expects and plan_index == len(plan) - 1:
@@ -1969,7 +1989,9 @@ class VisualLoop:
                 if plan_failure is not None
                 else "plan ended without a verifiable expectation"
             )
-            if plan_failure is None or made_progress:
+            # An onboarding repaint can look like progress. Hand back control
+            # after a single unverified address-bar attempt.
+            if plan_failure is None or (made_progress and not address_bar_request):
                 error_retries = 0
                 current_observation = packet
                 continue
@@ -1978,7 +2000,7 @@ class VisualLoop:
             if step + 1 >= self._max_steps:
                 self._release(packet)
                 break
-            if error_retries < self._max_retries:
+            if not address_bar_request and error_retries < self._max_retries:
                 error_retries += 1
                 current_observation = packet
                 continue
