@@ -39,7 +39,7 @@ bwrap --unshare-all --die-with-parent --clearenv \
         if ldd "/usr/bin/$binary" | grep -q "not found"; then exit 1; fi
     done
     status=0
-    skynet doctor --report >/tmp/report.json || status=$?
+    skynet doctor --services --report >/tmp/report.json || status=$?
     test "$status" = 1
     python3 -ISB - <<PY
 import sys, json
