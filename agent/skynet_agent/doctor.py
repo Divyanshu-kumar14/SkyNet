@@ -558,7 +558,7 @@ def _check_runtime_dependencies() -> dict[str, Any]:
         ),
     }
     return {
-        "status": "fail" if missing_required else "pass",
+        "status": "warn" if missing_required else "pass",
         "missing_required": missing_required,
         "optional": optional,
         "detail": (

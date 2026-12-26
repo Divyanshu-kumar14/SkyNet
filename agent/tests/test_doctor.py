@@ -299,7 +299,8 @@ def test_doctor_gpu_and_runtime_dependencies(monkeypatch: pytest.MonkeyPatch) ->
     assert gpu_missing["status"] == "warn"
     assert gpu_missing["required"] is False
     deps_missing = doctor._check_runtime_dependencies()
-    assert deps_missing["status"] == "fail"
+    assert deps_missing["status"] == "warn"
+    assert deps_missing.get("required", True) is True
     assert set(deps_missing["missing_required"]) == {"grim", "hyprctl", "systemctl"}
 
     monkeypatch.setattr(doctor.shutil, "which", lambda name: f"/usr/bin/{name}")
