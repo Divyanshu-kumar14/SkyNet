@@ -12,7 +12,6 @@ Type=simple
 # server stay PrivateNetwork=yes with no external route.
 Environment=PYTHONUNBUFFERED=1
 Environment=SKYNET_NETWORK_POLICY=hybrid_consented
-Environment=PYTHONPATH=/usr/lib/skynet
 Environment=XDG_STATE_HOME=%S
 ExecStart=/usr/bin/skynet-cloud-broker --mode hybrid --provider-config %h/.config/skynet/cloud-provider.json --consent-file %S/skynet-cloud/consent.json --audit-log %S/skynet-cloud/audit.jsonl
 Restart=no

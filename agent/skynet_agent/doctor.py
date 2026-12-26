@@ -41,6 +41,9 @@ from skynet_agent.service import (
 from skynet_agent.transport import verify_same_uid
 
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+VERIFIED_HYPRLAND_VERSION = "0.57.2"
+MIN_RECOMMENDED_VRAM_MIB = 5120
+_REQUIRED_CLI_TOOLS = ("grim", "hyprctl", "systemctl")
 _PROXY_ENV_KEYS = (
     "HTTP_PROXY",
     "HTTPS_PROXY",
@@ -101,9 +104,13 @@ def _check_wayland_hyprland() -> dict[str, Any]:
     if not wayland_display:
         return {
             "status": "warn",
-            "detail": "WAYLAND_DISPLAY is not set in current environment",
+            "detail": (
+                "WAYLAND_DISPLAY is not set; run from a Hyprland session or import "
+                "WAYLAND_DISPLAY and HYPRLAND_INSTANCE_SIGNATURE into systemd --user"
+            ),
             "wayland_display_set": False,
             "hyprland_signature_set": bool(sig),
+            "verified_hyprland_version": VERIFIED_HYPRLAND_VERSION,
         }
 
     socket_ok = wayland_display.startswith("/") or bool(
@@ -123,14 +130,28 @@ def _check_wayland_hyprland() -> dict[str, Any]:
         except OSError, subprocess.SubprocessError, json.JSONDecodeError:
             version = None
 
+    hyprland_verified = version == VERIFIED_HYPRLAND_VERSION if version is not None else None
     ok = socket_ok and (not hyprctl or not sig or version is not None)
-    return {
+    detail: str | None = None
+    if not socket_ok:
+        detail = f"Wayland socket for WAYLAND_DISPLAY={wayland_display!r} not found"
+    elif version is not None and not hyprland_verified:
+        detail = (
+            f"Hyprland {version} differs from verified profile {VERIFIED_HYPRLAND_VERSION}; "
+            "confirm protocol support in docs/compatibility.md"
+        )
+    result: dict[str, Any] = {
         "status": "pass" if ok else "warn",
         "wayland_display_set": True,
         "wayland_socket_present": socket_ok,
         "hyprland_signature_set": bool(sig),
         "hyprland_version": version,
+        "verified_hyprland_version": VERIFIED_HYPRLAND_VERSION,
+        "hyprland_verified": hyprland_verified,
     }
+    if detail is not None:
+        result["detail"] = detail
+    return result
 
 
 def _check_probe_and_overlay(
@@ -322,32 +343,46 @@ def _check_model() -> dict[str, Any]:
         if lock_issue is not None:
             issues.append(lock_issue)
 
+    llama_sock_path: Path | None = None
     llama_sock_override = os.environ.get("SKYNET_LLAMA_SOCKET", "").strip()
     if llama_sock_override:
-        sock_issue = _check_runtime_socket_file(
-            Path(llama_sock_override).expanduser(),
-            "SKYNET_LLAMA_SOCKET",
-        )
+        llama_sock_path = Path(llama_sock_override).expanduser()
+        sock_issue = _check_runtime_socket_file(llama_sock_path, "SKYNET_LLAMA_SOCKET")
         if sock_issue is not None:
             issues.append(sock_issue)
     else:
         runtime_dir = os.environ.get("XDG_RUNTIME_DIR", "").strip()
         if runtime_dir:
-            runtime_sock = Path(runtime_dir) / "skynet" / "llama.sock"
-            sock_issue = _check_runtime_socket_file(runtime_sock, "llama.sock")
+            llama_sock_path = Path(runtime_dir) / "skynet" / "llama.sock"
+            sock_issue = _check_runtime_socket_file(llama_sock_path, "llama.sock")
             if sock_issue is not None:
                 issues.append(sock_issue)
 
     if not endpoint and not model_path:
+        socket_present = bool(
+            not issues and llama_sock_path is not None and llama_sock_path.is_socket()
+        )
         return {
             "status": "fail" if issues else "pass",
             "mode": "invalid" if issues else "structured_only",
             "default_model": default_id,
             "models_lock": str(lock_path) if lock_path is not None else None,
+            "socket_present": socket_present,
             "detail": (
-                "; ".join(issues) if issues else "Structured tasks are available without a VLM."
+                "; ".join(issues)
+                if issues
+                else (
+                    "No client VLM override set; local llama.sock is present "
+                    "(run skynet doctor --services or --verify-model for live validation)."
+                    if socket_present
+                    else "Structured tasks are available without a VLM."
+                )
             ),
-            "availability": "invalid" if issues else "structured_only",
+            "availability": (
+                "invalid"
+                if issues
+                else ("local_socket_present" if socket_present else "structured_only")
+            ),
         }
 
     if model_path and not Path(model_path).exists():
@@ -428,6 +463,108 @@ def check_voice() -> dict[str, Any]:
             " ".join(missing)
             if missing
             else "Voice is off. The first recording verifies and initializes the local model."
+        ),
+    }
+
+
+def _check_gpu() -> dict[str, Any]:
+    """Inspect optional CUDA GPU and driver visibility without loading model weights."""
+    nvidia_smi = shutil.which("nvidia-smi")
+    if nvidia_smi is None:
+        return {
+            "status": "warn",
+            "required": False,
+            "available": False,
+            "detail": (
+                "nvidia-smi not found; install nvidia-utils for local GPU VLM inference. "
+                "Structured tasks work without a GPU."
+            ),
+        }
+    try:
+        rc, stdout, stderr = _run_short(
+            [
+                nvidia_smi,
+                "--query-gpu=name,driver_version,memory.total,memory.free",
+                "--format=csv,noheader,nounits",
+            ]
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        return {
+            "status": "warn",
+            "required": False,
+            "available": False,
+            "detail": f"nvidia-smi failed ({exc}); check NVIDIA driver installation.",
+        }
+    if rc != 0:
+        err = (stderr or stdout).strip() or f"exit {rc}"
+        return {
+            "status": "warn",
+            "required": False,
+            "available": False,
+            "detail": f"NVIDIA driver error ({err}); verify kernel module and driver version.",
+        }
+    for raw in stdout.splitlines():
+        parts = [item.strip() for item in raw.split(",")]
+        if len(parts) != 4 or not parts[0]:
+            continue
+        try:
+            total_mb = int(parts[2])
+            free_mb = int(parts[3])
+        except ValueError:
+            continue
+        if total_mb <= 0 or free_mb < 0 or free_mb > total_mb:
+            continue
+        if total_mb < MIN_RECOMMENDED_VRAM_MIB:
+            return {
+                "status": "warn",
+                "required": False,
+                "available": True,
+                "name": parts[0],
+                "driver_version": parts[1],
+                "total_mb": total_mb,
+                "free_mb": free_mb,
+                "detail": (
+                    f"{parts[0]} has {total_mb} MiB VRAM "
+                    f"(below recommended {MIN_RECOMMENDED_VRAM_MIB} MiB for the default 4B VLM)."
+                ),
+            }
+        return {
+            "status": "pass",
+            "required": False,
+            "available": True,
+            "name": parts[0],
+            "driver_version": parts[1],
+            "total_mb": total_mb,
+            "free_mb": free_mb,
+            "detail": f"{parts[0]}, driver {parts[1]}, {free_mb}/{total_mb} MiB free",
+        }
+    return {
+        "status": "warn",
+        "required": False,
+        "available": False,
+        "detail": "nvidia-smi returned no usable GPU row; check driver compatibility.",
+    }
+
+
+def _check_runtime_dependencies() -> dict[str, Any]:
+    """Report missing required and optional host tools without importing them."""
+    missing_required = [name for name in _REQUIRED_CLI_TOOLS if shutil.which(name) is None]
+    optional = {
+        "wpctl": shutil.which("wpctl") is not None,
+        "audio_capture": any(shutil.which(name) for name in ("pw-record", "parec")),
+        "llama_server": (
+            shutil.which("llama-server") is not None
+            or (Path.home() / ".local/bin/llama-server").is_file()
+        ),
+    }
+    return {
+        "status": "fail" if missing_required else "pass",
+        "missing_required": missing_required,
+        "optional": optional,
+        "detail": (
+            f"Missing required host tools: {', '.join(missing_required)}."
+            if missing_required
+            else "Required host tools available."
         ),
     }
 
@@ -771,7 +908,7 @@ def _check_installation(*, strict: bool) -> dict[str, Any]:
                     issues.append(f"unsafe {path.name} directory")
             except OSError:
                 issues.append(f"missing {path.name} directory")
-    return {
+    report: dict[str, Any] = {
         "status": ("fail" if strict else "warn") if issues else "pass",
         "units": units,
         "missing_binaries": missing,
@@ -779,6 +916,9 @@ def _check_installation(*, strict: bool) -> dict[str, Any]:
         "journal_dir": str(journal),
         "issues": issues,
     }
+    if issues:
+        report["detail"] = "; ".join(issues)
+    return report
 
 
 def _unit_network(unit: str, proc: Path = Path("/proc")) -> str:
@@ -952,7 +1092,9 @@ def run_doctor(
         "protocols_and_input": protocols_check,
         "capture_and_overlay": capture_overlay_check,
         "model": _check_model(),
+        "gpu": _check_gpu(),
         "voice": check_voice(),
+        "runtime_dependencies": _check_runtime_dependencies(),
         "sockets": _check_socket_permissions(agent_socket),
         "isolation": _check_isolation(),
         "hardening": _check_hardening(),

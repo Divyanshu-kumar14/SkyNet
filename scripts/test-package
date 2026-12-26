@@ -5,7 +5,7 @@ cd "$(dirname "$0")/.."
 for tool in makepkg uv cargo bwrap bsdtar; do
     command -v "$tool" >/dev/null || { echo "test-package: missing $tool" >&2; exit 2; }
 done
-for path in packaging/PKGBUILD packaging/skynet.install scripts/setup-models; do
+for path in packaging/PKGBUILD packaging/skynet.install packaging/THIRD-PARTY-NOTICES.md scripts/setup-models; do
     [[ -f $path ]] || { echo "test-package: missing $path" >&2; exit 1; }
 done
 work=$(mktemp -d)
@@ -15,12 +15,59 @@ mkdir -p "$work/packages" "$work/image"
     cd packaging
     PKGDEST="$work/packages" BUILDDIR="$work" makepkg --noconfirm
 )
-if command -v namcap >/dev/null; then namcap "$work/packages/"*.pkg.tar.*; fi
-bsdtar -xf "$work"/packages/skynet-[0-9]*.pkg.tar.* -C "$work/image"
-[[ ! -e "$work/image/usr/bin/skynet-cloud-broker" ]]
-bsdtar -tf "$work"/packages/skynet-cloud-broker-*.pkg.tar.* >"$work/broker-files"
+if command -v namcap >/dev/null; then
+    namcap "$work/packages/"*.pkg.tar.*
+else
+    echo "test-package: namcap unavailable; skipped Arch linter"
+fi
+pkg=$(ls "$work"/packages/skynet-[0-9]*.pkg.tar.*)
+broker_pkg=$(ls "$work"/packages/skynet-cloud-broker-*.pkg.tar.*)
+bsdtar -tf "$pkg" >"$work/skynet-files"
+bsdtar -tf "$broker_pkg" >"$work/broker-files"
+
+# Archive hygiene and license checks before extraction.
+! grep -Eq '(\.pyc$|/direct_url\.json$|^usr/lib/skynet/agent/bin/|/home/)' "$work/skynet-files"
+for required in \
+    usr/bin/skynet \
+    usr/bin/skynetd \
+    usr/bin/skynet-overlay \
+    usr/bin/skynet-probe \
+    usr/bin/skynet-stop \
+    usr/bin/skynet-model-check \
+    usr/bin/skynet-setup-models \
+    usr/share/licenses/skynet/LICENSE \
+    usr/share/licenses/skynet/THIRD-PARTY-NOTICES.md \
+    usr/share/licenses/skynet/Cargo.lock \
+    usr/share/licenses/skynet/uv.lock; do
+    grep -Fxq "$required" "$work/skynet-files" || { echo "missing packaged file: $required" >&2; exit 1; }
+done
 grep -Fxq usr/share/skynet/cloud/skynet-cloud-broker.service "$work/broker-files"
+grep -Fxq usr/share/licenses/skynet-cloud-broker/LICENSE "$work/broker-files"
 ! grep -q '^usr/lib/systemd/' "$work/broker-files"
+
+bsdtar -xf "$pkg" -C "$work/image"
+[[ ! -e "$work/image/usr/bin/skynet-cloud-broker" ]]
+! grep -q '%h/\.local/bin/skynet-model-check' "$work/image/usr/lib/systemd/user/llama-server.service"
+! bsdtar -xOf "$broker_pkg" usr/share/skynet/cloud/skynet-cloud-broker.service | grep -q 'PYTHONPATH=/usr/lib/skynet'
+for unit in skynetd skynet-agent-local llama-server; do
+    unit_file="$work/image/usr/lib/systemd/user/$unit.service"
+    for setting in PrivateNetwork=yes NoNewPrivileges=yes ProtectSystem=strict ProtectHome=read-only; do
+        grep -Fxq "$setting" "$unit_file" || { echo "$unit.service missing $setting" >&2; exit 1; }
+    done
+done
+python3 - "$work/image" <<'PY'
+import sys
+from pathlib import Path
+
+image = Path(sys.argv[1])
+metas = list((image / "usr/lib/skynet/agent").glob("skynet_agent-*.dist-info/METADATA"))
+assert len(metas) == 1, f"expected one skynet_agent METADATA, got {metas}"
+text = metas[0].read_text(encoding="utf-8")
+assert "License-Expression: MIT" in text, text
+lic_files = list(metas[0].parent.glob("licenses/LICENSE"))
+assert len(lic_files) == 1, f"missing bundled LICENSE in {metas[0].parent}"
+PY
+
 bwrap --unshare-all --die-with-parent --clearenv \
     --overlay-src /usr --overlay-src "$work/image/usr" --ro-overlay /usr \
     --symlink usr/bin /bin --symlink usr/lib /lib --symlink usr/lib /lib64 \
@@ -30,10 +77,21 @@ bwrap --unshare-all --die-with-parent --clearenv \
     mkdir -m700 /tmp/user /tmp/run
     skynet --version
     skynet-setup-models --dry-run
+    if skynet-setup-models --yes >/tmp/setup.out 2>&1; then
+        echo "expected skynet-setup-models --yes to fail without llama-server" >&2
+        exit 1
+    fi
+    test ! -e /tmp/user/.config/systemd/user/llama-server.service.d
     skynet-model-check --self-test >/dev/null
     for unit in skynetd skynet-agent-local llama-server; do
         test -s "/usr/lib/systemd/user/$unit.service"
     done
+    if command -v systemd-analyze >/dev/null; then
+        # --recursive-errors=no skips host app.slice missing inside the isolated sandbox.
+        systemd-analyze verify --user --man=no --recursive-errors=no \
+            /usr/lib/systemd/user/skynetd.service \
+            /usr/lib/systemd/user/skynet-agent-local.service
+    fi
     for binary in skynetd skynet-overlay skynet-stop skynet-probe; do
         test -x "/usr/bin/$binary"
         if ldd "/usr/bin/$binary" | grep -q "not found"; then exit 1; fi
@@ -51,6 +109,9 @@ report = json.load(open("/tmp/report.json"))
 assert report["redacted"] and not report["ok"]
 assert report["checks"]["model"]["mode"] == "structured_only"
 assert report["checks"]["wayland_hyprland"]["status"] == "fail"
+assert report["checks"]["gpu"]["required"] is False
+assert report["checks"]["runtime_dependencies"]["status"] == "pass", report["checks"]["runtime_dependencies"]
 PY
 '
-echo 'Packaged runtime, unit files, schema and headless diagnostics passed in the offline sandbox.'
+echo 'Packaged runtime, unit files, license notices, setup preflight, schema and headless diagnostics passed in the offline sandbox.'
+echo 'NOTE: Clean-root pacman install and live systemd --user service-start tests require a disposable Arch VM.'

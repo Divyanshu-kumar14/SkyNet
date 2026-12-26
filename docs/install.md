@@ -1,6 +1,6 @@
 # Install on Arch Linux
 
-Build from the repository with the locked Rust toolchain, Python 3.14, uv, base-devel, GTK4, gtk4-layer-shell, Hyprland and libxkbcommon installed.
+Build from the repository with the locked Rust toolchain, Python 3.14, uv, `base-devel`, GTK4, `gtk4-layer-shell`, Hyprland, `grim`, `libxkbcommon`, and `systemd` installed.
 
 ```sh
 cd packaging
@@ -8,9 +8,17 @@ makepkg
 sudo pacman -U ./skynet-0.1.0-1-x86_64.pkg.tar.zst
 ```
 
-The main package installs the native binaries and a private Python runtime. The optional broker package contains its own launcher and an inactive unit template. The model weights and llama.cpp runtime are separate downloads.
+The build sets `PYTHONDONTWRITEBYTECODE=1` and `PYTHONNOUSERSITE=1`, clears staging directories before each build, compiles release Rust binaries with `--locked`, exports frozen hash-pinned Python wheels from `uv.lock`, and builds the local wheel with `--no-sources`. The built package does not depend on your repository `.venv` or home directory.
 
-From the Hyprland session, run these commands as your own user.
+## Package layout and footprint
+
+- `skynet` (~393 MiB installed): native binaries in `/usr/bin/`, a private Python 3.14 runtime in `/usr/lib/skynet/agent/` (including optional voice dependencies pulled by `faster-whisper`), unit files in `/usr/lib/systemd/user/`, configuration/schemas/scripts in `/usr/share/skynet/`, docs in `/usr/share/doc/skynet/`, and license notices (including `THIRD-PARTY-NOTICES.md` covering bundled `av.libs/` codecs) in `/usr/share/licenses/skynet/`.
+- `skynet-cloud-broker` (optional): installs `/usr/bin/skynet-cloud-broker` and an inactive template at `/usr/share/skynet/cloud/skynet-cloud-broker.service`. It never installs or enables a systemd unit automatically.
+- Model weights and `llama.cpp` runtime are separate user-owned downloads outside the package.
+
+## First run (from a Hyprland session)
+
+Run these commands as your own user:
 
 ```sh
 systemctl --user import-environment WAYLAND_DISPLAY HYPRLAND_INSTANCE_SIGNATURE
@@ -22,6 +30,43 @@ skynet do "open firefox on workspace 2"
 skynet stop
 ```
 
-For visual operation, install the pinned runtime described in [models.md](models.md) under `~/.local/bin/llama-server`. Review the download using `skynet-setup-models --dry-run`, then run `skynet-setup-models --yes` to fetch, verify and start the model. Keep `~/.local/share/skynet/models` as a real directory (not a symlink), because `skynet-model-check` rejects symlinked model directories. Setup checks the local Unix socket for readiness. The example YAML describes the defaults. The executable reads the model lock and the environment defined in the user units.
+### Optional local visual model setup
 
-To remove the core, stop its user units with `systemctl --user stop skynet-agent-local skynetd llama-server`, then remove the installed packages with pacman. User model files, configuration, screenshots and audit state live outside the package.
+1. Build and install the pinned `llama.cpp` runtime described in [models.md](models.md) at `~/.local/bin/llama-server`.
+2. Inspect the locked download plan without touching the network: `skynet-setup-models --dry-run`.
+3. Download, verify, and start the local model service: `skynet-setup-models --yes`.
+
+`skynet-setup-models --yes` verifies `XDG_RUNTIME_DIR`, the pinned `llama-server` commit, `nvidia-smi` GPU visibility, and free disk space **before** downloading weights. Keep `~/.local/share/skynet/models` as a real directory (not a symlink), because `skynet-model-check` rejects symlinked directories. `llama-server.service` already sets `SKYNET_MODELS_DIR=%h/.local/share/skynet/models`, so no systemd drop-in override is needed. Readiness is checked over `$XDG_RUNTIME_DIR/skynet/llama.sock`.
+
+## Upgrade
+
+```sh
+cd packaging
+makepkg -f
+sudo pacman -U ./skynet-0.1.0-1-x86_64.pkg.tar.zst
+systemctl --user daemon-reload
+systemctl --user restart skynetd.service skynet-agent-local.service
+systemctl --user try-restart llama-server.service
+skynet doctor --services
+```
+
+If an earlier install created `~/.config/systemd/user/llama-server.service.d/10-skynet-models.conf`, remove that redundant drop-in and run `systemctl --user daemon-reload` so `skynet doctor` reports a clean unit fragment.
+
+## Rollback and uninstall
+
+To roll back to a previous package version cached by pacman:
+
+```sh
+sudo pacman -U /var/cache/pacman/pkg/skynet-<prev>-x86_64.pkg.tar.zst
+systemctl --user daemon-reload
+systemctl --user restart skynetd.service skynet-agent-local.service
+```
+
+To remove SkyNet:
+
+```sh
+systemctl --user disable --now skynet-agent-local.service skynetd.service llama-server.service
+sudo pacman -Rns skynet
+```
+
+If `skynet-cloud-broker` was installed, include it in `pacman -Rns`. User model files (`~/.local/share/skynet`), audit state (`~/.local/state/skynet`), configuration (`~/.config/skynet`), and screenshots (`~/Pictures/SkyNet`) are intentionally preserved.

@@ -2,3 +2,17 @@ post_install() {
     echo 'Run skynet doctor --report from a Hyprland session.'
     echo 'See /usr/share/doc/skynet/install.md for user services and optional local model setup.'
 }
+
+post_upgrade() {
+    echo 'Reload and restart user services from your Hyprland session:'
+    echo '  systemctl --user daemon-reload'
+    echo '  systemctl --user restart skynetd.service skynet-agent-local.service'
+    echo '  systemctl --user try-restart llama-server.service'
+    echo 'Then run: skynet doctor --services'
+}
+
+post_remove() {
+    echo 'Stop or disable any remaining user units if still loaded:'
+    echo '  systemctl --user disable --now skynet-agent-local.service skynetd.service llama-server.service'
+    echo 'User data under ~/.local/share/skynet, ~/.local/state/skynet, ~/.config/skynet, and ~/Pictures/SkyNet is preserved.'
+}

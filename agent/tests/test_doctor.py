@@ -255,3 +255,65 @@ def test_doctor_reports_malformed_local_model_address(monkeypatch):
     check = doctor._check_model()
     assert check["status"] == "fail"
     assert "invalid local model endpoint" in check["detail"]
+
+
+def test_doctor_flags_unverified_hyprland_version_and_local_socket(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import socket as sock_mod
+
+    runtime = tmp_path / "run"
+    sock_dir = runtime / "skynet"
+    sock_dir.mkdir(parents=True, mode=0o700)
+    (runtime / "wayland-1").write_text("")
+    llama_sock = sock_dir / "llama.sock"
+    server = sock_mod.socket(sock_mod.AF_UNIX, sock_mod.SOCK_STREAM)
+    server.bind(str(llama_sock))
+    llama_sock.chmod(0o600)
+    try:
+        monkeypatch.setenv("WAYLAND_DISPLAY", "wayland-1")
+        monkeypatch.setenv("XDG_RUNTIME_DIR", str(runtime))
+        monkeypatch.setenv("HYPRLAND_INSTANCE_SIGNATURE", "sig")
+        monkeypatch.delenv("SKYNET_MODEL_ENDPOINT", raising=False)
+        monkeypatch.delenv("SKYNET_MODEL_PATH", raising=False)
+        monkeypatch.delenv("SKYNET_LLAMA_SOCKET", raising=False)
+        monkeypatch.setattr(doctor.shutil, "which", lambda name: f"/usr/bin/{name}")
+        monkeypatch.setattr(
+            doctor, "_run_short", lambda args, **kw: (0, '{"version":"0.58.0"}', "")
+        )
+        wl = doctor._check_wayland_hyprland()
+        assert wl["status"] == "pass"
+        assert wl["hyprland_verified"] is False
+        assert "0.58.0" in wl["detail"]
+        model = doctor._check_model()
+        assert model["mode"] == "structured_only"
+        assert model["availability"] == "local_socket_present"
+        assert model["socket_present"] is True
+    finally:
+        server.close()
+
+
+def test_doctor_gpu_and_runtime_dependencies(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(doctor.shutil, "which", lambda name: None)
+    gpu_missing = doctor._check_gpu()
+    assert gpu_missing["status"] == "warn"
+    assert gpu_missing["required"] is False
+    deps_missing = doctor._check_runtime_dependencies()
+    assert deps_missing["status"] == "fail"
+    assert set(deps_missing["missing_required"]) == {"grim", "hyprctl", "systemctl"}
+
+    monkeypatch.setattr(doctor.shutil, "which", lambda name: f"/usr/bin/{name}")
+    monkeypatch.setattr(
+        doctor, "_run_short", lambda args, **kw: (0, "NVIDIA RTX 3050, 620.85.02, 6144, 5800\n", "")
+    )
+    gpu_ok = doctor._check_gpu()
+    assert gpu_ok["status"] == "pass" and gpu_ok["driver_version"] == "620.85.02"
+    monkeypatch.setattr(
+        doctor, "_run_short", lambda args, **kw: (0, "Old GPU, 535.10, 4096, 3800\n", "")
+    )
+    gpu_low = doctor._check_gpu()
+    assert gpu_low["status"] == "warn" and "4096 MiB" in gpu_low["detail"]
+    monkeypatch.setattr(doctor, "_run_short", lambda args, **kw: (9, "", "driver mismatch"))
+    gpu_err = doctor._check_gpu()
+    assert gpu_err["status"] == "warn" and "driver mismatch" in gpu_err["detail"]
+    assert doctor._check_runtime_dependencies()["status"] == "pass"

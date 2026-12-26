@@ -2,6 +2,8 @@
 name = "skynet-agent"
 version = "0.1.0"
 description = "SkyNet local-first structured desktop agent"
+license = "MIT"
+license-files = ["LICENSE"]
 requires-python = ">=3.14,<3.15"
 dependencies = [
     "faster-whisper>=1.2.1",

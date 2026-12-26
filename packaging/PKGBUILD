@@ -11,10 +11,13 @@ options=(!debug !lto !strip)
 
 build() {
     cd "$startdir/.."
+    export PYTHONDONTWRITEBYTECODE=1
+    export PYTHONNOUSERSITE=1
+    rm -rf "$srcdir/runtime" "$srcdir/wheels"
     cargo build --release --locked -p skynetd -p skynet-overlay
     uv export --frozen --no-dev --no-emit-project --format requirements-txt -o "$srcdir/runtime.txt" --quiet
-    # uv build lacks --frozen. Install the wheel without resolving its dependencies.
-    uv build --wheel --out-dir "$srcdir/wheels"
+    # uv build lacks --frozen; --no-sources blocks local overrides and --no-deps uses runtime.txt hashes.
+    uv build --wheel --no-sources --out-dir "$srcdir/wheels"
     uv pip install --python /usr/bin/python3 --target "$srcdir/runtime" --link-mode copy \
         --no-deps --require-hashes --only-binary :all: -r "$srcdir/runtime.txt"
     uv pip install --python /usr/bin/python3 --target "$srcdir/runtime" --link-mode copy \
@@ -23,8 +26,12 @@ build() {
 
 package_skynet() {
     pkgdesc="Local desktop agent and native Hyprland daemon"
-    depends=('python>=3.14' 'python<3.15' gtk4-layer-shell libxkbcommon hyprland grim)
-    optdepends=('wireplumber: volume controls' 'nvidia-utils: local GPU inference')
+    depends=('python>=3.14' 'python<3.15' bash glibc libgcc gtk4 gtk4-layer-shell libxkbcommon hyprland grim systemd)
+    optdepends=(
+        'wireplumber: volume controls'
+        'pipewire: optional push-to-talk audio capture (pw-record)'
+        'nvidia-utils: local GPU inference'
+    )
     install=skynet.install
     cd "$startdir/.."
     local share="$pkgdir/usr/share/skynet" private="$pkgdir/usr/lib/skynet"
@@ -51,7 +58,7 @@ package_skynet() {
     sed -i 's|%h/.local/bin/skynet-model-check|/usr/bin/skynet-model-check|g' \
         "$pkgdir/usr/lib/systemd/user/llama-server.service"
     install -Dm644 README.md SAFETY.md docs/{install,models,troubleshooting,compatibility}.md -t "$pkgdir/usr/share/doc/skynet"
-    install -Dm644 LICENSE proto/xml/LICENSE* Cargo.lock uv.lock -t "$pkgdir/usr/share/licenses/skynet"
+    install -Dm644 LICENSE packaging/THIRD-PARTY-NOTICES.md proto/xml/LICENSE* Cargo.lock uv.lock -t "$pkgdir/usr/share/licenses/skynet"
 }
 
 package_skynet-cloud-broker() {
@@ -59,6 +66,7 @@ package_skynet-cloud-broker() {
     depends=("skynet=$pkgver-$pkgrel")
     cd "$startdir/.."
     install -Dm644 config/skynet-cloud-broker.service -t "$pkgdir/usr/share/skynet/cloud"
-    install -d "$pkgdir/usr/bin"
+    install -d "$pkgdir/usr/bin" "$pkgdir/usr/share/licenses/skynet-cloud-broker"
     ln -s skynet "$pkgdir/usr/bin/skynet-cloud-broker"
+    ln -s ../skynet/LICENSE "$pkgdir/usr/share/licenses/skynet-cloud-broker/LICENSE"
 }

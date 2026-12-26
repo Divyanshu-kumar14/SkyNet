@@ -12,32 +12,126 @@ case "${1:-}" in
     --yes|--dry-run) ;;
     *) echo 'usage: skynet-setup-models --dry-run | --yes' >&2; exit 2 ;;
 esac
+if [[ -z ${HOME:-} ]]; then
+    echo 'HOME must be set.' >&2
+    exit 1
+fi
 models="$HOME/.local/share/skynet/models"
 runtime="$HOME/.local/bin/llama-server"
-if [[ $1 == --yes && ! -x $runtime ]]; then
-    echo 'Install the pinned runtime at ~/.local/bin/llama-server first. See docs/models.md.' >&2
-    exit 1
+if [[ $1 == --yes ]]; then
+    if [[ -z ${XDG_RUNTIME_DIR:-} ]]; then
+        echo 'XDG_RUNTIME_DIR must be set before starting llama-server.service.' >&2
+        exit 1
+    fi
+    if [[ ! -x $runtime ]]; then
+        echo 'Install the pinned runtime at ~/.local/bin/llama-server first. See docs/models.md.' >&2
+        exit 1
+    fi
+    # Fail before downloading gigabytes if the runtime commit, GPU, or free disk space is wrong.
+    "$python" -sB - "$models" "$runtime" <<'PY'
+import shutil
+import sys
+from pathlib import Path
+
+from skynet_agent.models.base import (
+    ModelError,
+    default_model_id,
+    load_model_manifest,
+    resolve_models_lock,
+    sha256_file,
+)
+from skynet_agent.models.runtime import probe_gpu, verify_runtime_version
+
+models_dir = Path(sys.argv[1])
+runtime = Path(sys.argv[2])
+try:
+    if models_dir.is_symlink():
+        raise ModelError(f"refusing symlink models directory: {models_dir}")
+    lock = resolve_models_lock()
+    manifest = load_model_manifest(lock, default_model_id(lock))
+    verify_runtime_version(runtime, manifest.runtime_version)
+    probe_gpu()
+    needed = 256 * 1024 * 1024
+    for filename, sha, size in (
+        (manifest.weights_file, manifest.weights_sha256, manifest.weights_size),
+        (manifest.mmproj_file, manifest.mmproj_sha256, manifest.mmproj_size),
+    ):
+        target = models_dir / filename
+        if size is None:
+            raise ModelError("lockfile must pin positive weights_size and mmproj_size")
+        if (
+            target.is_file()
+            and not target.is_symlink()
+            and target.stat().st_size == size
+            and sha256_file(target) == sha
+        ):
+            continue
+        needed += size
+    probe_dir = models_dir
+    while not probe_dir.exists() and probe_dir != probe_dir.parent:
+        probe_dir = probe_dir.parent
+    free = shutil.disk_usage(probe_dir).free
+    if free < needed:
+        raise ModelError(
+            f"insufficient disk space in {probe_dir}: need at least {needed // (1024 * 1024)} MiB free, "
+            f"have {free // (1024 * 1024)} MiB"
+        )
+except (ModelError, OSError, FileNotFoundError) as exc:
+    print(f"preflight failed: {exc}", file=sys.stderr)
+    raise SystemExit(1) from exc
+PY
 fi
 "$python" -sB "$root/scripts/fetch-model" --models-dir "$models" "$1"
 if [[ $1 == --dry-run ]]; then exit 0; fi
 "$python" -sB "$root/scripts/check-model" --llama-server "$runtime" --models-dir "$models"
-umask 077
-config="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/llama-server.service.d"
-mkdir -p "$config"
-file=$(mktemp "$config/.skynet-XXXXXX")
-trap 'rm -f "$file"' EXIT
-cat >"$file" <<'EOF'
-[Service]
-Environment=SKYNET_MODELS_DIR=%h/.local/share/skynet/models
-EOF
-mv -f "$file" "$config/10-skynet-models.conf"
+# llama-server.service already sets SKYNET_MODELS_DIR=%h/.local/share/skynet/models;
+# avoid creating a drop-in override because skynet doctor flags DropInPaths.
+legacy_dropin="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/llama-server.service.d/10-skynet-models.conf"
+if [[ -e $legacy_dropin ]]; then
+    echo "note: remove legacy $legacy_dropin so skynet doctor reports a clean unit." >&2
+fi
 systemctl --user daemon-reload
 systemctl --user restart llama-server.service
-for attempt in {1..60}; do
-    if curl --silent --fail --max-time 2 --unix-socket "$XDG_RUNTIME_DIR/skynet/llama.sock" http://localhost/health; then
-        exit 0
-    fi
-    sleep 1
-done
-echo 'Model service health check timed out. Inspect journalctl --user -u llama-server.service.' >&2
-exit 1
+"$python" -sB - "$XDG_RUNTIME_DIR/skynet/llama.sock" <<'PY'
+import http.client
+import socket
+import sys
+import time
+
+sock_path = sys.argv[1]
+
+
+class UnixHTTPConnection(http.client.HTTPConnection):
+    def __init__(self, path: str, timeout: float = 2.0) -> None:
+        super().__init__("localhost", timeout=timeout)
+        self._path = path
+
+    def connect(self) -> None:
+        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        sock.settimeout(self.timeout)
+        sock.connect(self._path)
+        self.sock = sock
+
+
+for _ in range(60):
+    conn = UnixHTTPConnection(sock_path, timeout=2.0)
+    try:
+        conn.request("GET", "/health")
+        resp = conn.getresponse()
+        body = resp.read(4096)
+        if resp.status == 200:
+            if body:
+                sys.stdout.buffer.write(body + (b"" if body.endswith(b"\n") else b"\n"))
+            raise SystemExit(0)
+    except OSError:
+        pass
+    finally:
+        conn.close()
+    time.sleep(1)
+
+print(
+    "Model service health check timed out. Inspect journalctl --user -u llama-server.service.",
+    file=sys.stderr,
+)
+raise SystemExit(1)
+PY

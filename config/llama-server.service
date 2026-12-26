@@ -6,8 +6,8 @@ PartOf=graphical-session.target
 [Service]
 Type=simple
 Environment=SKYNET_MODELS_DIR=%h/.local/share/skynet/models
-# Verify pinned artifacts hashes, model manifest, GPU visibility, and runtime commit.
-# Install %h/.local/bin/skynet-model-check from scripts/check-model (packaging tracked in Task 19).
+# Verify pinned artifact hashes, model manifest, GPU visibility, and runtime commit.
+# Packaged installs rewrite the checker path to /usr/bin/skynet-model-check.
 # Keep validation and exec in the same private namespace. A user manager
 # may fail to re-enter the preflight namespace for a second command.
 ExecStart=%h/.local/bin/skynet-model-check --serve %h/.local/bin/llama-server \
