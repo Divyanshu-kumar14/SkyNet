@@ -426,10 +426,45 @@ def _process_identity(pid: int) -> tuple[int, int, int] | None:
         return None
 
 
+def _window_class_aliases(expected: str, actual: str) -> bool:
+    """Match a launch expectation to a reverse-DNS desktop window class.
+
+    Callers must already have corroborated the window through launch PID,
+    transient unit cgroup, or executable handoff ownership.
+    """
+    expected = expected.lower()
+    actual = actual.lower()
+    if expected == actual:
+        return True
+
+    def reverse_dns_tail(name: str) -> str | None:
+        if "." not in name:
+            return None
+        head, tail = name.rsplit(".", 1)
+        return tail if head and tail else None
+
+    expected_tail = reverse_dns_tail(expected)
+    if expected_tail is not None and "." not in actual and expected_tail == actual:
+        return True
+    actual_tail = reverse_dns_tail(actual)
+    return actual_tail is not None and "." not in expected and actual_tail == expected
+
+
 def _wrapper_owner(executable: Path, owner: int, identity: tuple[int, int]) -> bool:
     try:
         with executable.open("rb") as script:
             contents = script.read(4097)
+        argv0 = Path(os.fsdecode(Path(f"/proc/{owner}/cmdline").read_bytes().split(b"\0", 1)[0]))
+        if not argv0.is_absolute():
+            return False
+        if contents.startswith(b"\x7fELF"):
+            # A native launcher trampoline may exec a sibling -bin binary while
+            # preserving argv[0] and the existing application process.
+            launcher = executable.resolve(strict=True)
+            if argv0.resolve(strict=True) != launcher:
+                return False
+            binary = launcher.with_name(launcher.name + "-bin").stat()
+            return (binary.st_dev, binary.st_ino) == identity
         shebang, _, body = contents.partition(b"\n")
         if len(contents) > 4096 or not re.fullmatch(
             rb"#![ \t]*/(?:usr/)?bin/(?:sh|bash|dash)", shebang
@@ -447,8 +482,7 @@ def _wrapper_owner(executable: Path, owner: int, identity: tuple[int, int]) -> b
         if command is None:
             return False
         delegate = Path(os.fsdecode(command[1])).resolve(strict=True)
-        argv0 = Path(os.fsdecode(Path(f"/proc/{owner}/cmdline").read_bytes().split(b"\0", 1)[0]))
-        if not argv0.is_absolute() or argv0.resolve(strict=True) != delegate:
+        if argv0.resolve(strict=True) != delegate:
             return False
         exe = delegate.stat()
         if (exe.st_dev, exe.st_ino) == identity:
@@ -513,7 +547,10 @@ class _LaunchHandoff:
             if identity[1:] == (exe.st_dev, exe.st_ino)
         ]
         if not owners and stat.S_ISREG(exe.st_mode):
-            candidates = self.classes.get(window_class.lower(), set())
+            candidates: set[int] = set()
+            for class_name, pids in self.classes.items():
+                if _window_class_aliases(window_class, class_name):
+                    candidates.update(pids)
             if len(candidates) == 1:
                 (owner,) = candidates
                 identity = self.owners.get(owner)
@@ -537,7 +574,7 @@ class _LaunchHandoff:
             return None
         client = new[0]
         if (
-            str(client.get("class")).lower() == window_class.lower()
+            _window_class_aliases(window_class, str(client.get("class") or ""))
             and not client.get("hidden")
             and client.get("workspace") == workspace
             and re.fullmatch(r"0x[0-9a-fA-F]+", str(client.get("address")))
@@ -554,23 +591,26 @@ def _launch_client(
     for client in context.get("clients", []):
         if not isinstance(client, dict) or client.get("hidden"):
             continue
-        if str(client.get("class")).lower() != window_class.lower():
-            continue
         pid = client.get("pid")
         if type(pid) is not int or pid <= 0:
             continue
         if not re.fullmatch(r"0x[0-9a-fA-F]+", str(client.get("address"))):
             continue
-        if detail.get("pid") == pid:
+        corroborated = detail.get("pid") == pid
+        if not corroborated:
+            unit = detail.get("unit")
+            if isinstance(unit, str) and unit.startswith("skynet-launch-"):
+                try:
+                    groups = Path(f"/proc/{pid}/cgroup").read_text().splitlines()
+                except OSError:
+                    continue
+                corroborated = any(
+                    line.startswith("0::") and unit in line.split("/") for line in groups
+                )
+        if not corroborated:
+            continue
+        if _window_class_aliases(window_class, str(client.get("class") or "")):
             return client
-        unit = detail.get("unit")
-        if isinstance(unit, str) and unit.startswith("skynet-launch-"):
-            try:
-                groups = Path(f"/proc/{pid}/cgroup").read_text().splitlines()
-            except OSError:
-                continue
-            if any(line.startswith("0::") and unit in line.split("/") for line in groups):
-                return client
     return None
 
 
@@ -1138,6 +1178,12 @@ class AgentSession:
                 # Focus may have changed between launch and mapping. Submit one
                 # class-scoped correction through the full audit and policy path.
                 placed_address = client["address"]
+                move_class = expect.active_window_class
+                if move_class is None:
+                    break
+                actual_class = str(client.get("class") or "")
+                if actual_class and actual_class.lower() != move_class.lower():
+                    move_class = actual_class
                 move = ActionProposal(
                     v=1,
                     id=f"{proposal.id}-place",
@@ -1145,7 +1191,7 @@ class AgentSession:
                     target=proposal.target,
                     effect="workspace",
                     timeout_ms=proposal.timeout_ms,
-                    parameters={"class": expect.active_window_class, "workspace": expect.workspace},
+                    parameters={"class": move_class, "workspace": expect.workspace},
                 )
                 if not self._transition_unless_stopped("proposing"):
                     break

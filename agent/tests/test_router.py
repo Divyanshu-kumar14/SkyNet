@@ -119,6 +119,20 @@ def test_intent_01_open_firefox_on_workspace() -> None:
     assert policy.reason == AllowReason.ROUTINE_ADAPTER_VERIFIED.value
 
 
+def test_launch_on_workspace_defers_allowlisting_to_daemon_policy() -> None:
+    intents = {intent.id: intent for intent in load_intents(default_intents_path())}
+    assert "launch_on_workspace" in intents
+    assert intents["launch_on_workspace"].allowlisted_commands == ()
+
+    router = Router()
+    decision = router.route("open omacalc on workspace 3", target=window_target())
+    assert decision.kind == "structured"
+    assert decision.intent_id == "launch_on_workspace"
+    assert decision.proposal is not None
+    assert decision.proposal.action == "adapter.launch"
+    assert decision.proposal.parameters == {"command": "omacalc", "workspace": 3}
+
+
 @pytest.mark.parametrize("instruction", ["switch to workspace 3", "focus workspace 3"])
 def test_intent_02_switch_workspace(instruction: str) -> None:
     router = Router()

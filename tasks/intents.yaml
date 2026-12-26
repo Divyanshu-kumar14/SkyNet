@@ -1,19 +1,11 @@
 version: 1
 intents:
   - id: launch_on_workspace
-    description: Launch an allowlisted application, optionally on a target workspace.
+    description: Launch an installed desktop application, optionally on a target workspace.
     effect: launch
     action: adapter.launch
     patterns:
       - "^(?:open|launch|start)\\s+(?P<command>[a-z0-9._-]+)(?:\\s+on\\s+workspace\\s+(?P<workspace>[1-9][0-9]*))?[.]?$"
-    allowlisted_commands:
-      - firefox
-      - alacritty
-      - code
-      - nautilus
-      - mpv
-      - gimp
-      - fixture-gui
 
   - id: switch_workspace
     description: Switch focus to a numbered Hyprland workspace.

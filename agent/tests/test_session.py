@@ -1168,6 +1168,55 @@ def test_launch_verifies_mapped_address_even_if_focus_changes(
     assert len(daemon.requests) == result.executed_actions == steps
 
 
+def test_launch_accepts_reverse_dns_window_class_corroborated_by_unit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    unit = "skynet-launch-123-456-1.service"
+    read_text = Path.read_text
+
+    def cgroup(path: Path, *args: Any, **kwargs: Any) -> str:
+        if path.name == "cgroup" and path.parent.name == "456":
+            return f"0::/user.slice/app.slice/{unit}\n"
+        return read_text(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", cgroup)
+
+    class ReverseDnsLaunch(MonitorDaemon):
+        def propose(self, action: dict[str, Any]) -> dict[str, Any]:
+            response = super().propose(action)
+            response["result"]["detail"] = {
+                "command": "nautilus",
+                "executable": "/usr/bin/nautilus",
+                "workspace": 3,
+                "pid": 0,
+                "unit": unit,
+            }
+            return response
+
+        def get_context(self) -> dict[str, Any]:
+            ctx = super().get_context()
+            if self.requests:
+                client = {
+                    "address": "0xdef",
+                    "class": "org.gnome.Nautilus",
+                    "workspace": 3,
+                    "pid": 456,
+                }
+                ctx["clients"].append(client)
+                ctx["active"] = client
+            return ctx
+
+    daemon = ReverseDnsLaunch()
+    session = AgentSession(
+        daemon=daemon,
+        router=Router(),
+        audit=make_audit(tmp_path),
+        max_launch_wait_s=0,
+    )
+    result = session.run_instruction("open nautilus on workspace 3")
+    assert result.ok, result.error
+
+
 @pytest.mark.parametrize(
     "case",
     [
@@ -1180,6 +1229,7 @@ def test_launch_verifies_mapped_address_even_if_focus_changes(
         "gone",
         "wrapper",
         "wrapper_trampoline",
+        "direct_trampoline",
         "wrapper_ambiguous",
         "wrapper_pid_swap",
         "wrapper_inode_swap",
@@ -1199,6 +1249,10 @@ def test_single_instance_launch_handoff(
     delegate = tmp_path / "app"
     if case == "spoof":
         exe.touch()
+    elif case == "direct_trampoline":
+        exe.write_bytes(b"\x7fELF" + b"\0" * 5000)
+        exe.chmod(0o755)
+        (tmp_path / "nautilus-bin").symlink_to(running_exe)
     elif case.startswith("wrapper"):
         exe.write_text(f'#!/bin/sh\nexec {delegate} "$@"\n')
         if case == "wrapper_trampoline":
@@ -1228,11 +1282,11 @@ def test_single_instance_launch_handoff(
         return stat(path, **kwargs)
 
     def proc_read(path: Path) -> bytes:
-        if case.startswith("wrapper") and path in {
+        if (case.startswith("wrapper") or case == "direct_trampoline") and path in {
             owner_proc / "cmdline",
             Path(f"/proc/{owner + 1}/cmdline"),
         }:
-            argv0 = exe if case == "wrapper_wrong_argv" else delegate
+            argv0 = exe if case in {"wrapper_wrong_argv", "direct_trampoline"} else delegate
             return os.fsencode(argv0) + b"\0--new-window\0"
         return read_bytes(path)
 
@@ -1287,7 +1341,9 @@ def test_single_instance_launch_handoff(
 
         session.set_pre_dispatch_context_probe(probe)
     result = session.run_instruction("open nautilus on workspace 3")
-    assert result.ok == (case in {"child", "unit", "wrapper", "wrapper_trampoline"})
+    assert result.ok == (
+        case in {"child", "unit", "wrapper", "wrapper_trampoline", "direct_trampoline"}
+    )
     assert len(daemon.requests) == result.executed_actions == 1
     assert result.model_calls == 0
 
