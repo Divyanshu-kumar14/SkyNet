@@ -18,6 +18,7 @@ from typing import Any
 from skynet_agent.action import ActionProposal, Target
 from skynet_agent.audit import load_daemon_records
 from skynet_agent.context import NodeBounds, UiNode, needs_handoff, sanitize_nodes
+from skynet_agent.controls import align_slider, control_step
 from skynet_agent.decide import (
     InvalidModelProposal,
     ModelDecider,
@@ -88,8 +89,7 @@ _NON_SPATIAL_PLAN_ACTIONS = frozenset({"type", "key", "wait"})
 _SPATIAL_PLAN_ACTIONS = frozenset({"click", "drag", "move", "scroll"})
 _PLAN_MAX_ACTIONS = 2
 _MUTATION_SETTLE_SECONDS = 0.2
-_SETTLE_POLL_SECONDS = 0.15
-_SETTLE_MAX_POLLS = 3
+_SETTLE_DELAYS = (0.075, 0.150, 0.225)
 _ATSPI_SCROLL_NOTCHES = 2.0
 _ATSPI_SCROLL_INTENT = re.compile(
     r"\b(scroll(?:ing)?|select|choose|pick)\b",
@@ -269,8 +269,9 @@ class VisualLoop:
         """
         if action not in {"click", "drag"} or not isinstance(self._observer, DaemonObserver):
             return observation
-        for _ in range(_SETTLE_MAX_POLLS):
-            if self._stop_event.wait(_SETTLE_POLL_SECONDS) or self._stopped():
+        # Probe quiet frames early, then back off within the original 450 ms budget.
+        for delay in _SETTLE_DELAYS:
+            if self._stop_event.wait(delay) or self._stopped():
                 break
             try:
                 candidate = self._capture(observation, fresh=True)
@@ -1196,6 +1197,11 @@ class VisualLoop:
         last_no_change_sig: tuple[str, tuple[float | None, ...]] | None = None
         repeat_no_change_count = 0
         unverified_click = False
+        search_stage = 0
+        control_window: str | None = None
+        control_failed = False
+        typed_controls: set[str] = set()
+        stalled: list[tuple[str, tuple[float | None, ...]]] = []
 
         def audit_failed(packet: ObservationPacket) -> LoopResult:
             self._release(packet)
@@ -1359,6 +1365,19 @@ class VisualLoop:
                     decision_meta = {"intent_id": route.intent_id}
                 else:
                     route_kind = "fallback_vision"
+            if (
+                not plan
+                and expected_list
+                and not control_failed
+                and (control_window is None or packet.target.address == control_window)
+            ):
+                candidate = control_step(
+                    packet, instruction, f"act-{self._action_seq + 1}", search_stage
+                )
+                if candidate is not None and candidate.text not in typed_controls:
+                    plan = [candidate]
+                    route_kind = "atspi"
+                    decision_meta = {"controller": "atspi_step", "effect": "unknown"}
             atspi_click = None
             if not plan and not executed_actions:
                 # The observation already contains the daemon's 150 ms AT-SPI lookup.
@@ -1409,6 +1428,8 @@ class VisualLoop:
                         (time.monotonic() - t_model_start) * 1000.0, 3
                     )
                     plan = [decision.proposal for decision in decisions]
+                    if len(plan) == 1 and expected_list:
+                        plan[0] = align_slider(packet, instruction, plan[0])
                 except ModelDecisionCancelled, ModelCancelledError:
                     self._release(packet)
                     return LoopResult(
@@ -1554,6 +1575,11 @@ class VisualLoop:
                         probe,
                         decision_meta,
                     )
+                    if (
+                        decision_meta.get("controller") == "atspi_step"
+                        and control_step(packet, instruction, proposal.id, search_stage) != proposal
+                    ):
+                        raise StaleObservationError("accessible control changed")
                     decision_meta["reval_ms"] = round(
                         (time.monotonic() - t_reval_start) * 1000.0, 3
                     )
@@ -1955,6 +1981,19 @@ class VisualLoop:
                 last_result_map = result_map
                 stale_retries = 0
                 executed_actions += 1
+                if decision_meta.get("controller") == "atspi_step":
+                    control_window = packet.target.address
+                    if proposal.text:
+                        typed_controls.add(proposal.text)
+                    if instruction.lower().startswith("search"):
+                        if proposal.action == "type":
+                            search_stage = 1
+                        elif search_stage == 1:
+                            search_stage = 2
+                        elif search_stage == 2:
+                            control_failed = True
+                elif search_stage:
+                    control_failed = True
                 commit_state = getattr(self._model, "commit_jedi_state", None)
                 if (
                     callable(commit_state)
@@ -2111,9 +2150,14 @@ class VisualLoop:
                 )
                 repeat_sig = self._repeat_signature(proposal)
                 if step_made_progress:
+                    stalled.clear()
                     last_no_change_sig = None
                     repeat_no_change_count = 0
                 else:
+                    stalled.append(repeat_sig)
+                    stalled = stalled[-4:]
+                    if decision_meta.get("controller") == "atspi_step":
+                        control_failed = True
                     history[-1]["status_hint"] = "no_state_change"
                     if repeat_sig == last_no_change_sig:
                         repeat_no_change_count += 1
@@ -2122,7 +2166,10 @@ class VisualLoop:
                         repeat_no_change_count = 1
                 self._release(packet)
                 packet = fresh_observation
-                if repeat_no_change_count >= 3 and not isinstance(verification, Verified):
+                oscillating = len(stalled) == 4 and stalled[:2] == stalled[2:]
+                if (repeat_no_change_count >= 3 or oscillating) and not isinstance(
+                    verification, Verified
+                ):
                     self._release(packet)
                     self._call_state("idle")
                     return LoopResult(

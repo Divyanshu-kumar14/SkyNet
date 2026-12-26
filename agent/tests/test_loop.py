@@ -2317,7 +2317,8 @@ def test_caret_reject_reason_reports_specific_branch() -> None:
     assert VisualLoop._caret_only_reject_reason(p1, p3, prop) == "atspi_empty"
 
 
-def test_loop_marks_no_state_change_and_breaks_after_three_identical_repeats() -> None:
+@pytest.mark.parametrize("alternating", [False, True])
+def test_stalled_repeated_or_alternating_clicks(alternating: bool) -> None:
     static_pil = Image.new("RGB", (200, 100), (255, 255, 255))
     static_img = ImageBuffer.from_rgb(static_pil.tobytes(), static_pil.width, static_pil.height)
     packets = [packet(seq=i, instruction="open Compose", image=static_img) for i in range(1, 10)]
@@ -2339,7 +2340,7 @@ def test_loop_marks_no_state_change_and_breaks_after_three_identical_repeats() -
             model_calls_seen.append({"observation": observation, "history": history})
             seq = int(observation["typed_target"]["observation_seq"])
             latest_seq[0] = seq
-            return click(seq=seq)
+            return click(seq=seq, x=0.3 if alternating and seq % 2 else 0.5)
 
     class MatchingSeqDaemon(FakeDaemon):
         def get_context(self) -> dict[str, Any]:
@@ -2365,7 +2366,7 @@ def test_loop_marks_no_state_change_and_breaks_after_three_identical_repeats() -
     )
     assert result.ok is False
     assert "repeated_no_state_change" in (result.error or "")
-    assert result.executed_actions == 3
+    assert result.executed_actions == (4 if alternating else 3)
     assert any(
         entry.get("status_hint") == "no_state_change" for entry in model_calls_seen[-1]["history"]
     )
@@ -2881,3 +2882,134 @@ def test_visual_confirmation_can_return_without_waiting(monkeypatch: pytest.Monk
     assert result.error == "confirmation_pending"
     assert result.confirmation_pending and result.executed_actions == 0
     assert phases == ["observing", "proposing", "pointing", "acting", "confirming"]
+
+
+def _control_packet(*nodes, seq=4, **extra):
+    return packet(
+        seq=seq,
+        screen=dict(
+            provenance="untrusted_atspi", window_size=[500, 400], nodes=list(nodes), **extra
+        ),
+    )
+
+
+def _node(role, name, y, **kwargs):
+    return dict(
+        role=role,
+        name=name,
+        bounds=dict(x=50, y=y, width=400, height=30),
+        state=["visible", "enabled", "showing", *kwargs.pop("states", [])],
+        **kwargs,
+    )
+
+
+def test_form_planner_requires_fresh_unique_empty_field():
+    from skynet_agent.controls import control_step
+
+    goal = 'Fill the profile form with City "Rome", and Team "East"; do not submit it.'
+    city = _node("entry", "City", 10, states=["editable"], filled=False)
+    team = _node("entry", "Team", 70, states=["editable"], filled=False)
+
+    def step(*nodes):
+        return control_step(_control_packet(*nodes), goal, "step")
+
+    assert step(city, team).action == "click"
+    city["state"].append("focused")
+    assert step(city, team).text == "Rome"
+    assert step(city, city, team) is None
+    assert step(city, team, _node("password text", "Code", 130)) is None
+    city["filled"] = True
+    assert step(city, team).y == pytest.approx(85 / 400)
+    team["filled"] = True
+    assert step(city, team) is None
+
+
+def test_search_stages_and_ambiguous_results():
+    from skynet_agent.controls import control_step
+
+    goal = "Search the catalogue for mug and open the second result."
+    entry = _node("entry", "Search", 10, states=["editable", "focused"], filled=False)
+    button = _node("button", "Search", 60)
+    hits = [_node("button", "Blue mug", 230), _node("button", "Red mug", 140)]
+    assert control_step(_control_packet(entry), goal, "a").text == "mug"
+    assert control_step(_control_packet(entry), goal, "a", 1) is None
+    entry["filled"] = True
+    obs = _control_packet(entry, button, *hits)
+    assert control_step(obs, goal, "a") is None
+    assert control_step(obs, goal, "a", 1).y == pytest.approx(75 / 400)
+    assert control_step(obs, goal, "a", 2).y == pytest.approx(245 / 400)
+    assert control_step(_control_packet(entry, *hits, hits[0]), goal, "a", 2) is None
+    assert control_step(_control_packet(entry, *hits, truncated=True), goal, "a", 2) is None
+
+
+def test_slider_refines_only_same_frame_and_direction():
+    from skynet_agent.controls import align_slider
+
+    slider = _node("slider", "Brightness", 185)
+    obs = _control_packet(slider)
+    goal = "Drag the slider to about 70% and release."
+    drag = ActionProposal.model_validate(
+        {
+            "v": 1,
+            "id": "a",
+            "target": obs.target,
+            "action": "drag",
+            "from": {"x": 0.5, "y": 0.5},
+            "to": {"x": 0.6, "y": 0.5},
+            "duration_ms": 250,
+            "effect": "unknown",
+            "timeout_ms": 1500,
+        }
+    )
+    assert align_slider(obs, goal, drag).to.x == pytest.approx((50 + 399 * 0.7) / 500)
+    assert align_slider(_control_packet(slider, seq=5), goal, drag) == drag
+    assert align_slider(_control_packet(slider, slider), goal, drag) == drag
+    assert align_slider(obs, "Move slider to 40%", drag) == drag
+
+
+def test_accessible_form_dispatch_preserves_daemon_denial():
+    class DenyingDaemon(FakeDaemon):
+        def propose(self, action):
+            self.requests.append(action)
+            return {"ok": False, "error": {"code": "policy_denied", "message": "denied"}}
+
+    goal = 'Fill form with City "Rome"; do not submit it.'
+    entry = _node("entry", "City", 10, states=["editable", "focused"], filled=False)
+    loop, _, daemon = make_loop(
+        observations=[_control_packet(entry)],
+        model=FakeModel([]),
+        daemon=DenyingDaemon(),
+    )
+    result = loop.run_instruction(goal, expects=FixtureState({"done": True}))
+    assert not result.ok and result.model_calls == 0
+    assert len(daemon.requests) == 1 and daemon.requests[0]["effect"] == "unknown"
+
+
+def test_search_executes_three_verified_steps_without_inference():
+    goal = "Search inventory for mug and open the second result."
+    button = _node("button", "Search", 60)
+    hits = [_node("button", "Blue mug", 230), _node("button", "Red mug", 140)]
+    frames = []
+    for seq in range(4, 8):
+        entry = _node("entry", "Search", 10, states=["editable", "focused"], filled=seq > 4)
+        screen = dict(
+            provenance="untrusted_atspi",
+            window_size=[500, 400],
+            nodes=[entry, button] + (hits if seq >= 6 else []),
+        )
+        frames.append(
+            packet(
+                seq=seq, screen=screen, instruction=goal, image=rgb_image(color=(seq * 30, 10, 10))
+            )
+        )
+    daemon = FakeDaemon()
+    loop = VisualLoop(
+        observer=FakeObserver(frames),
+        model=FakeModel([]),
+        daemon=daemon,
+        fixture_state_provider=lambda: {"opened": len(daemon.requests) == 3},
+    )
+    result = loop.run_instruction(goal, expects=FixtureState({"opened": True}))
+    assert result.ok and result.model_calls == 0
+    assert [r["action"] for r in daemon.requests] == ["type", "click", "click"]
+    assert daemon.requests[-1]["y"] == pytest.approx(245 / 400)

@@ -1,0 +1,194 @@
+"""Single-step proposals from a fresh window. All effects remain unknown."""
+
+import re
+from collections.abc import Mapping
+
+from skynet_agent.action import ActionProposal
+from skynet_agent.context import UiNode, sanitize_nodes
+from skynet_agent.observe import ObservationPacket
+
+_SEARCH = re.compile(
+    r"search(?: (?:the )?[\w -]{1,48})? for [\"]?([\w-]+)[\"]? and "
+    r"(?:open|select|click) (?:the )?(first|second|third|fourth|fifth) result[.]?",
+    re.I,
+)
+_READY = {"enabled", "showing", "visible"}
+_FIELDS = {"entry", "text", "text box"}
+
+
+def _window(packet: ObservationPacket) -> tuple[int, int, list[UiNode]] | None:
+    screen = packet.untrusted_screen
+    active = packet.context.get("active")
+    if (
+        not isinstance(screen, Mapping)
+        or screen.get("provenance") != "untrusted_atspi"
+        or screen.get("truncated")
+        or packet.target.kind != "window"
+        or not isinstance(active, Mapping)
+        or active.get("address") != packet.target.address
+    ):
+        return None
+    raw = screen.get("nodes")
+    if not isinstance(raw, (list, tuple)):
+        return None
+    nodes = sanitize_nodes(raw)
+    if len(nodes) != len(raw) or any(n.sensitive for n in nodes):
+        return None
+    roots = [n for n in nodes if n.role in {"window", "frame", "dialog"}]
+    size = screen.get("window_size")
+    if roots:
+        root = roots[0]
+        if len(roots) != 1 or root.name != active.get("title") or not root.bounds:
+            return None
+        size = (root.bounds.width, root.bounds.height)
+    if (
+        not isinstance(size, (list, tuple))
+        or len(size) != 2
+        or not all(type(x) is int and x > 0 for x in size)
+    ):
+        return None
+    return size[0], size[1], list(nodes)
+
+
+def control_step(
+    packet: ObservationPacket, goal: str, action_id: str, search_stage: int = 0
+) -> ActionProposal | None:
+    """Resolve one explicit focus/type step. Never submit a form or press Enter."""
+    window = _window(packet)
+    if not window:
+        return None
+    w, h, nodes = window
+    fields = [n for n in nodes if n.role in _FIELDS]
+    search = _SEARCH.fullmatch(goal.strip())
+    if search:
+        pairs = [("search", search[1])]
+    elif re.fullmatch(
+        r"fill [\w -]{0,48}form with .+?[;,.]? do not submit(?: it)?[.]?", goal, re.I
+    ):
+        body = re.split(r"form with ", goal, maxsplit=1, flags=re.I)[1]
+        body = re.split(r"[;,.]? do not submit", body, flags=re.I)[0]
+        if not re.fullmatch(r'[\w-]+ "[^"\n]+"(?:(?:, (?:and )?| and )[\w-]+ "[^"\n]+")*', body):
+            return None
+        pairs = re.findall(r'\b([\w-]+)\s+"([^"\r\n]{1,120})"', goal)
+        if (
+            not pairs
+            or len(pairs) != goal.count('"') // 2
+            or len({k.casefold() for k, _ in pairs}) != len(pairs)
+        ):
+            return None
+    else:
+        return None
+
+    def ready(n: UiNode) -> bool:
+        b = n.bounds
+        return bool(
+            b and _READY.issubset(n.state) and 0 <= b.x <= w - b.width and 0 <= b.y <= h - b.height
+        )
+
+    def proposal(action: str, **kwargs: object) -> ActionProposal:
+        return ActionProposal.model_validate(
+            dict(
+                v=1,
+                id=action_id,
+                action=action,
+                target=packet.target,
+                effect="unknown",
+                timeout_ms=1500,
+                **kwargs,
+            )
+        )
+
+    def click(n: UiNode) -> ActionProposal:
+        assert n.bounds
+        b = n.bounds
+        return proposal(
+            "click", x=(b.x + b.width / 2) / w, y=(b.y + b.height / 2) / h, button="left", count=1
+        )
+
+    for label, value in pairs:
+        matches = [n for n in fields if n.name.strip().casefold() == label.casefold()]
+        if len(matches) != 1 or not ready(matches[0]):
+            return None
+        field = matches[0]
+        if field.filled is None or "editable" not in field.state:
+            return None
+        if field.filled:
+            continue
+        if search_stage:
+            return None
+        if "focused" not in field.state:
+            return click(field)
+        if sum("focused" in n.state for n in nodes) != 1 or not value.isprintable():
+            return None
+        return proposal("type", text=value)
+    if search and search_stage:
+        buttons = [n for n in nodes if n.role in {"button", "push button", "link", "list item"}]
+        if search_stage == 1:
+            submit = [
+                n
+                for n in buttons
+                if n.role in {"button", "push button"} and n.name.casefold() == "search"
+            ]
+            return click(submit[0]) if len(submit) == 1 and ready(submit[0]) else None
+        results = [
+            n for n in buttons if search[1].casefold() in re.findall(r"[\w-]+", n.name.casefold())
+        ]
+        rank = ("first", "second", "third", "fourth", "fifth").index(search[2].casefold())
+        if len(results) <= rank or not all(ready(n) for n in results):
+            return None
+        results.sort(key=lambda n: n.bounds.y if n.bounds else -1)
+        for left, right in zip(results, results[1:], strict=False):
+            if (
+                not left.bounds
+                or not right.bounds
+                or left.bounds.y + left.bounds.height > right.bounds.y
+            ):
+                return None
+        return click(results[rank])
+    return None
+
+
+def align_slider(packet: ObservationPacket, goal: str, action: ActionProposal) -> ActionProposal:
+    """Refine only a model-located drag on a single horizontal track."""
+    if (
+        action.action != "drag"
+        or not action.from_
+        or not action.to
+        or action.target != packet.target
+    ):
+        return action
+    match = re.fullmatch(
+        r"(?:in [\w -]+, )?(?:drag|move) (?:the )?slider to "
+        r"(?:about |approximately )?([0-9]{1,3})%(?: and release)?[.]?",
+        goal.strip(),
+        re.I,
+    )
+    if not match or int(match[1]) > 100:
+        return action
+    window = _window(packet)
+    if not window:
+        return action
+    w, h, nodes = window
+    sliders = [n for n in nodes if n.role == "slider"]
+    if len(sliders) != 1 or not _READY.issubset(sliders[0].state):
+        return action
+    b = sliders[0].bounds
+    if (
+        not b
+        or b.width < 3 * b.height
+        or not (0 <= b.x <= w - b.width and 0 <= b.y <= h - b.height)
+    ):
+        return action
+    if not all(
+        b.x <= p.x * w < b.x + b.width and b.y <= p.y * h < b.y + b.height
+        for p in (action.from_, action.to)
+    ):
+        return action
+    x = (b.x + (b.width - 1) * int(match[1]) / 100) / w
+    if (x - action.from_.x) * (action.to.x - action.from_.x) <= 0 or abs(
+        x - action.to.x
+    ) * w > b.width * 0.15:
+        return action
+    data = action.model_dump(by_alias=True, exclude_none=True)
+    data["to"] = {"x": x, "y": action.from_.y}
+    return ActionProposal.model_validate(data)
