@@ -30,9 +30,11 @@ enum OwnerPolicy {
 
 impl OwnerPolicy {
     fn system() -> Self {
+        let overflow_uid = overflow_uid();
+        let root_unmapped = overflow_represents_unmapped_root(&uid_map_in_proc(), overflow_uid);
         Self::SystemDesktop {
-            overflow_uid: overflow_uid(),
-            root_unmapped: root_uid_unmapped_in_proc(),
+            overflow_uid,
+            root_unmapped,
         }
     }
 
@@ -47,13 +49,14 @@ impl OwnerPolicy {
     }
 }
 
-/// Parse `<inside> <outside> <len>` lines from `/proc/self/uid_map`.
-/// Returns `Some(true)` only when uid 0 lies in a mapped range, `Some(false)`
-/// when a valid map proves it is unmapped, and `None` when the map is malformed,
-/// empty, or overflows.
-fn root_uid_mapped(uid_map: &str) -> Option<bool> {
+/// Prove that `overflow_uid` in `/proc/self/uid_map` names only an unmapped
+/// host root. A valid map must be non-empty, parse cleanly without overflow,
+/// leave host uid 0 outside the `outside` ranges, and leave `overflow_uid`
+/// outside the `inside` ranges so it cannot alias a real local account.
+fn overflow_represents_unmapped_root(uid_map: &str, overflow_uid: u32) -> bool {
     let mut found = false;
-    let mut mapped = false;
+    let mut root_mapped = false;
+    let mut overflow_mapped = false;
     for line in uid_map.lines() {
         let mut fields = line.split_whitespace();
         let (Some(inside), Some(outside), Some(len), None) =
@@ -62,30 +65,36 @@ fn root_uid_mapped(uid_map: &str) -> Option<bool> {
             if line.trim().is_empty() {
                 continue;
             }
-            return None;
+            return false;
         };
-        let inside = inside.parse::<u64>().ok()?;
-        outside.parse::<u64>().ok()?;
-        let len = len.parse::<u64>().ok()?;
-        let end = inside.checked_add(len)?;
+        let (Ok(inside), Ok(outside), Ok(len)) = (
+            inside.parse::<u64>(),
+            outside.parse::<u64>(),
+            len.parse::<u64>(),
+        ) else {
+            return false;
+        };
+        if len == 0 {
+            return false;
+        }
+        let (Some(inside_end), Some(outside_end)) =
+            (inside.checked_add(len), outside.checked_add(len))
+        else {
+            return false;
+        };
         found = true;
-        if (inside..end).contains(&0) {
-            mapped = true;
+        if (outside..outside_end).contains(&0) {
+            root_mapped = true;
+        }
+        if (inside..inside_end).contains(&u64::from(overflow_uid)) {
+            overflow_mapped = true;
         }
     }
-    found.then_some(mapped)
-}
-
-fn root_uid_unmapped(uid_map: &str) -> bool {
-    root_uid_mapped(uid_map) == Some(false)
+    found && !root_mapped && !overflow_mapped
 }
 
 fn uid_map_in_proc() -> String {
     fs::read_to_string(UID_MAP_PATH).unwrap_or_default()
-}
-
-fn root_uid_unmapped_in_proc() -> bool {
-    root_uid_unmapped(&uid_map_in_proc())
 }
 
 fn overflow_uid() -> u32 {
@@ -424,30 +433,34 @@ mod tests {
     }
 
     #[test]
-    fn uid_map_parser_requires_valid_proof_that_root_is_unmapped() {
-        assert_eq!(
-            root_uid_mapped("         0          0          1\n"),
-            Some(true)
-        );
-        assert_eq!(
-            root_uid_mapped("         0       1000       65536\n"),
-            Some(true)
-        );
-        assert_eq!(
-            root_uid_mapped("         1000       1000          1\n"),
-            Some(false)
-        );
-        assert_eq!(
-            root_uid_mapped("       65534      65534          1\n"),
-            Some(false)
-        );
-        assert_eq!(root_uid_mapped(""), None);
-        assert_eq!(root_uid_mapped("0 0\n"), None);
-        assert_eq!(root_uid_mapped("0 0 0\n"), Some(false));
-        assert_eq!(root_uid_mapped("18446744073709551615 0 2\n"), None);
-        assert!(root_uid_unmapped("1000 1000 1\n"));
-        assert!(!root_uid_unmapped("0 0 1\n"));
-        assert!(!root_uid_unmapped("not a uid map\n"));
+    fn uid_map_requires_valid_proof_that_overflow_uid_is_unmapped_root() {
+        assert!(!overflow_represents_unmapped_root("1000 0 1\n", 65_534));
+        assert!(!overflow_represents_unmapped_root(
+            "65534 65534 1\n",
+            65_534
+        ));
+        assert!(!overflow_represents_unmapped_root("0 0 1\n", 65_534));
+        assert!(overflow_represents_unmapped_root("1000 1000 1\n", 65_534));
+        assert!(overflow_represents_unmapped_root(
+            "1000 1000 1\n2000 2000 1\n",
+            65_534
+        ));
+        assert!(!overflow_represents_unmapped_root("", 65_534));
+        assert!(!overflow_represents_unmapped_root("   \n", 65_534));
+        assert!(!overflow_represents_unmapped_root("0 0\n", 65_534));
+        assert!(!overflow_represents_unmapped_root("0 0 0\n", 65_534));
+        assert!(!overflow_represents_unmapped_root(
+            "18446744073709551615 0 2\n",
+            65_534
+        ));
+        assert!(!overflow_represents_unmapped_root(
+            "1000 18446744073709551615 2\n",
+            65_534
+        ));
+        assert!(!overflow_represents_unmapped_root(
+            "not a uid map\n",
+            65_534
+        ));
     }
 
     #[test]
