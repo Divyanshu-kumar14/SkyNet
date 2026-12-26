@@ -260,6 +260,12 @@ def _render_inputs(results_dir: Path) -> list[str]:
     return lines
 
 
+def _trial_total(trials: list[dict[str, Any]], key: str) -> int | str:
+    if not trials or any(type(t.get(key)) is not int or t[key] < 0 for t in trials):
+        return "unavailable"
+    return sum(int(t[key]) for t in trials)
+
+
 def _render_local_suites(results_dir: Path) -> list[str]:
     lines = ["## Local fixture evaluation", ""]
     for path in sorted(results_dir.glob("*/suite.json")):
@@ -326,6 +332,13 @@ def _render_local_suites(results_dir: Path) -> list[str]:
             ),
             "",
         ]
+        if attempted:
+            lines += [
+                f"Attempted trials recorded {_trial_total(attempted, 'model_calls')} model calls, "
+                f"{_trial_total(attempted, 'executed_actions')} executed actions and "
+                f"{_trial_total(attempted, 'retries')} retries.",
+                "",
+            ]
         rows = []
         for name, group in sorted(groups.items()):
             reasons = Counter(reason for t in group for reason in t["errors"])
@@ -335,10 +348,15 @@ def _render_local_suites(results_dir: Path) -> list[str]:
                     sum(t["attempts"] > 0 for t in group),
                     sum(t["success"] for t in group),
                     sum(t["approvals"] for t in group),
+                    _trial_total([t for t in group if t["attempts"]], "model_calls"),
+                    _trial_total([t for t in group if t["attempts"]], "retries"),
                     ", ".join(f"{k} × {v}" for k, v in sorted(reasons.items())) or "—",
                 ]
             )
-        lines += _table(("Task", "Attempted", "Passed", "Approvals", "Failures / blockers"), rows)
+        lines += _table(
+            ("Task", "Attempted", "Passed", "Approvals", "Calls", "Retries", "Failures / blockers"),
+            rows,
+        )
         lines += [
             "",
             "Each worker uses a fresh test-session. Pinned digests describe configuration. "
@@ -1973,9 +1991,8 @@ def _render_not_measured(results_dir: Path, phase2: dict[str, Any] | None) -> li
         ["Silent divergence", "not measured/unavailable", "No committed JSON metric."],
         [
             "Retries",
-            "not measured/unavailable",
-            "No retry counter in committed JSON; grounding `invalid_predictions` is "
-            "invalid-model-output count, not retries.",
+            "See local fixture evaluation",
+            "Attempted trial counters only. Missing counters are unavailable.",
         ],
         ["False refusals", "not measured/unavailable", "No committed JSON metric."],
         [

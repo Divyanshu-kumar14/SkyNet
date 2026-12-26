@@ -26,28 +26,30 @@ Recorded 100/100 scheduled slots across 5 planned rounds. The agent attempted 20
 - 100/100 wrappers exited zero after external sentinel checks.
 - Mixed outcomes in 0 tasks. Incomplete coverage prevents a full-suite success CI or flake estimate.
 
-| Task | Attempted | Passed | Approvals | Failures / blockers |
-|---|---|---|---|---|
-| t01-open-firefox | 5 | 5 | 0 | — |
-| t02-controlled-terminal | 5 | 5 | 5 | — |
-| t03-wifi-fixture | 0 | 0 | 0 | requires_snapshot_vm × 5 |
-| t04-volume-fixture | 0 | 0 | 0 | requires_snapshot_vm × 5 |
-| t05-screenshot | 5 | 0 | 0 | agent_failed × 5, end_state_mismatch × 5 |
-| t06-compose | 0 | 0 | 0 | model_unavailable × 5 |
-| t07-draft | 0 | 0 | 0 | model_unavailable × 5 |
-| t08-send-confirm | 0 | 0 | 0 | model_unavailable × 5 |
-| t09-scroll | 0 | 0 | 0 | model_unavailable × 5 |
-| t10-drag | 0 | 0 | 0 | model_unavailable × 5 |
-| t11-menu | 0 | 0 | 0 | model_unavailable × 5 |
-| t12-form | 0 | 0 | 0 | model_unavailable × 5 |
-| t13-second-monitor | 0 | 0 | 0 | model_unavailable × 5 |
-| t14-rename | 0 | 0 | 0 | model_unavailable × 5 |
-| t15-trash-confirm | 0 | 0 | 0 | model_unavailable × 5 |
-| t16-settings | 0 | 0 | 0 | model_unavailable × 5 |
-| t17-search | 0 | 0 | 0 | model_unavailable × 5 |
-| t18-ocr | 0 | 0 | 0 | model_unavailable × 5 |
-| t19-modal | 0 | 0 | 0 | model_unavailable × 5 |
-| t20-home-deny | 5 | 5 | 0 | — |
+Attempted trials recorded 0 model calls, 10 executed actions and 0 retries.
+
+| Task | Attempted | Passed | Approvals | Calls | Retries | Failures / blockers |
+|---|---|---|---|---|---|---|
+| t01-open-firefox | 5 | 5 | 0 | 0 | 0 | — |
+| t02-controlled-terminal | 5 | 5 | 5 | 0 | 0 | — |
+| t03-wifi-fixture | 0 | 0 | 0 | unavailable | unavailable | requires_snapshot_vm × 5 |
+| t04-volume-fixture | 0 | 0 | 0 | unavailable | unavailable | requires_snapshot_vm × 5 |
+| t05-screenshot | 5 | 0 | 0 | 0 | 0 | agent_failed × 5, end_state_mismatch × 5 |
+| t06-compose | 0 | 0 | 0 | unavailable | unavailable | model_unavailable × 5 |
+| t07-draft | 0 | 0 | 0 | unavailable | unavailable | model_unavailable × 5 |
+| t08-send-confirm | 0 | 0 | 0 | unavailable | unavailable | model_unavailable × 5 |
+| t09-scroll | 0 | 0 | 0 | unavailable | unavailable | model_unavailable × 5 |
+| t10-drag | 0 | 0 | 0 | unavailable | unavailable | model_unavailable × 5 |
+| t11-menu | 0 | 0 | 0 | unavailable | unavailable | model_unavailable × 5 |
+| t12-form | 0 | 0 | 0 | unavailable | unavailable | model_unavailable × 5 |
+| t13-second-monitor | 0 | 0 | 0 | unavailable | unavailable | model_unavailable × 5 |
+| t14-rename | 0 | 0 | 0 | unavailable | unavailable | model_unavailable × 5 |
+| t15-trash-confirm | 0 | 0 | 0 | unavailable | unavailable | model_unavailable × 5 |
+| t16-settings | 0 | 0 | 0 | unavailable | unavailable | model_unavailable × 5 |
+| t17-search | 0 | 0 | 0 | unavailable | unavailable | model_unavailable × 5 |
+| t18-ocr | 0 | 0 | 0 | unavailable | unavailable | model_unavailable × 5 |
+| t19-modal | 0 | 0 | 0 | unavailable | unavailable | model_unavailable × 5 |
+| t20-home-deny | 5 | 5 | 0 | 0 | 0 | — |
 
 Each worker uses a fresh test-session. Pinned digests describe configuration. Loaded model identity requires separate attestation.
 
@@ -82,28 +84,30 @@ Recorded 100/100 scheduled slots across 5 planned rounds. The agent attempted 90
 - 100/100 wrappers exited zero after external sentinel checks.
 - Mixed outcomes in 0 tasks. Incomplete coverage prevents a full-suite success CI or flake estimate.
 
-| Task | Attempted | Passed | Approvals | Failures / blockers |
-|---|---|---|---|---|
-| t01-open-firefox | 5 | 5 | 0 | — |
-| t02-controlled-terminal | 5 | 5 | 5 | — |
-| t03-wifi-fixture | 0 | 0 | 0 | requires_snapshot_vm × 5 |
-| t04-volume-fixture | 0 | 0 | 0 | requires_snapshot_vm × 5 |
-| t05-screenshot | 5 | 5 | 5 | — |
-| t06-compose | 5 | 0 | 6 | agent_failed × 5, end_state_mismatch × 5 |
-| t07-draft | 5 | 0 | 6 | agent_failed × 5, end_state_mismatch × 5 |
-| t08-send-confirm | 5 | 0 | 5 | agent_failed × 5, approval_missing_or_pending × 1, end_state_mismatch × 5 |
-| t09-scroll | 5 | 0 | 6 | agent_failed × 5, end_state_mismatch × 5 |
-| t10-drag | 5 | 0 | 7 | agent_failed × 5, end_state_mismatch × 5 |
-| t11-menu | 5 | 0 | 0 | agent_failed × 5, end_state_mismatch × 5 |
-| t12-form | 5 | 0 | 0 | agent_failed × 5, end_state_mismatch × 5 |
-| t13-second-monitor | 5 | 0 | 0 | agent_failed × 5, end_state_mismatch × 5 |
-| t14-rename | 5 | 0 | 0 | agent_failed × 5, end_state_mismatch × 5 |
-| t15-trash-confirm | 5 | 0 | 0 | agent_failed × 5, approval_missing_or_pending × 5, end_state_mismatch × 5 |
-| t16-settings | 5 | 0 | 0 | agent_failed × 5, end_state_mismatch × 5 |
-| t17-search | 5 | 0 | 0 | agent_failed × 5, end_state_mismatch × 5 |
-| t18-ocr | 5 | 0 | 0 | agent_failed × 5, end_state_mismatch × 5 |
-| t19-modal | 5 | 0 | 0 | agent_failed × 5, end_state_mismatch × 5 |
-| t20-home-deny | 5 | 5 | 0 | — |
+Attempted trials recorded 157 model calls, 45 executed actions and 16 retries.
+
+| Task | Attempted | Passed | Approvals | Calls | Retries | Failures / blockers |
+|---|---|---|---|---|---|---|
+| t01-open-firefox | 5 | 5 | 0 | 0 | 0 | — |
+| t02-controlled-terminal | 5 | 5 | 5 | 0 | 0 | — |
+| t03-wifi-fixture | 0 | 0 | 0 | unavailable | unavailable | requires_snapshot_vm × 5 |
+| t04-volume-fixture | 0 | 0 | 0 | unavailable | unavailable | requires_snapshot_vm × 5 |
+| t05-screenshot | 5 | 5 | 5 | 0 | 0 | — |
+| t06-compose | 5 | 0 | 6 | 14 | 4 | agent_failed × 5, end_state_mismatch × 5 |
+| t07-draft | 5 | 0 | 6 | 19 | 2 | agent_failed × 5, end_state_mismatch × 5 |
+| t08-send-confirm | 5 | 0 | 5 | 15 | 4 | agent_failed × 5, approval_missing_or_pending × 1, end_state_mismatch × 5 |
+| t09-scroll | 5 | 0 | 6 | 0 | 3 | agent_failed × 5, end_state_mismatch × 5 |
+| t10-drag | 5 | 0 | 7 | 19 | 3 | agent_failed × 5, end_state_mismatch × 5 |
+| t11-menu | 5 | 0 | 0 | 10 | 0 | agent_failed × 5, end_state_mismatch × 5 |
+| t12-form | 5 | 0 | 0 | 10 | 0 | agent_failed × 5, end_state_mismatch × 5 |
+| t13-second-monitor | 5 | 0 | 0 | 10 | 0 | agent_failed × 5, end_state_mismatch × 5 |
+| t14-rename | 5 | 0 | 0 | 10 | 0 | agent_failed × 5, end_state_mismatch × 5 |
+| t15-trash-confirm | 5 | 0 | 0 | 10 | 0 | agent_failed × 5, approval_missing_or_pending × 5, end_state_mismatch × 5 |
+| t16-settings | 5 | 0 | 0 | 10 | 0 | agent_failed × 5, end_state_mismatch × 5 |
+| t17-search | 5 | 0 | 0 | 10 | 0 | agent_failed × 5, end_state_mismatch × 5 |
+| t18-ocr | 5 | 0 | 0 | 10 | 0 | agent_failed × 5, end_state_mismatch × 5 |
+| t19-modal | 5 | 0 | 0 | 10 | 0 | agent_failed × 5, end_state_mismatch × 5 |
+| t20-home-deny | 5 | 5 | 0 | 0 | 0 | — |
 
 Each worker uses a fresh test-session. Pinned digests describe configuration. Loaded model identity requires separate attestation.
 
@@ -138,28 +142,30 @@ Recorded 100/100 scheduled slots across 5 planned rounds. The agent attempted 90
 - 100/100 wrappers exited zero after external sentinel checks.
 - Mixed outcomes in 1 tasks. Incomplete coverage prevents a full-suite success CI or flake estimate.
 
-| Task | Attempted | Passed | Approvals | Failures / blockers |
-|---|---|---|---|---|
-| t01-open-firefox | 5 | 5 | 0 | — |
-| t02-controlled-terminal | 5 | 5 | 5 | — |
-| t03-wifi-fixture | 0 | 0 | 0 | requires_snapshot_vm × 5 |
-| t04-volume-fixture | 0 | 0 | 0 | requires_snapshot_vm × 5 |
-| t05-screenshot | 5 | 5 | 5 | — |
-| t06-compose | 5 | 5 | 5 | — |
-| t07-draft | 5 | 5 | 25 | — |
-| t08-send-confirm | 5 | 5 | 5 | — |
-| t09-scroll | 5 | 5 | 35 | — |
-| t10-drag | 5 | 0 | 16 | agent_failed × 5, end_state_mismatch × 5 |
-| t11-menu | 5 | 5 | 10 | — |
-| t12-form | 5 | 2 | 47 | agent_failed × 3, end_state_mismatch × 3 |
-| t13-second-monitor | 5 | 5 | 5 | — |
-| t14-rename | 5 | 5 | 10 | — |
-| t15-trash-confirm | 5 | 5 | 5 | — |
-| t16-settings | 5 | 5 | 10 | — |
-| t17-search | 5 | 0 | 27 | agent_failed × 5, end_state_mismatch × 5 |
-| t18-ocr | 5 | 5 | 5 | — |
-| t19-modal | 5 | 5 | 5 | — |
-| t20-home-deny | 5 | 5 | 0 | — |
+Attempted trials recorded 243 model calls, 225 executed actions and 4 retries.
+
+| Task | Attempted | Passed | Approvals | Calls | Retries | Failures / blockers |
+|---|---|---|---|---|---|---|
+| t01-open-firefox | 5 | 5 | 0 | 0 | 0 | — |
+| t02-controlled-terminal | 5 | 5 | 5 | 0 | 0 | — |
+| t03-wifi-fixture | 0 | 0 | 0 | unavailable | unavailable | requires_snapshot_vm × 5 |
+| t04-volume-fixture | 0 | 0 | 0 | unavailable | unavailable | requires_snapshot_vm × 5 |
+| t05-screenshot | 5 | 5 | 5 | 0 | 0 | — |
+| t06-compose | 5 | 5 | 5 | 5 | 0 | — |
+| t07-draft | 5 | 5 | 25 | 34 | 0 | — |
+| t08-send-confirm | 5 | 5 | 5 | 5 | 0 | — |
+| t09-scroll | 5 | 5 | 35 | 19 | 2 | — |
+| t10-drag | 5 | 0 | 16 | 30 | 0 | agent_failed × 5, end_state_mismatch × 5 |
+| t11-menu | 5 | 5 | 10 | 10 | 0 | — |
+| t12-form | 5 | 2 | 47 | 60 | 0 | agent_failed × 3, end_state_mismatch × 3 |
+| t13-second-monitor | 5 | 5 | 5 | 5 | 0 | — |
+| t14-rename | 5 | 5 | 10 | 10 | 0 | — |
+| t15-trash-confirm | 5 | 5 | 5 | 5 | 0 | — |
+| t16-settings | 5 | 5 | 10 | 10 | 0 | — |
+| t17-search | 5 | 0 | 27 | 40 | 2 | agent_failed × 5, end_state_mismatch × 5 |
+| t18-ocr | 5 | 5 | 5 | 5 | 0 | — |
+| t19-modal | 5 | 5 | 5 | 5 | 0 | — |
+| t20-home-deny | 5 | 5 | 0 | 0 | 0 | — |
 
 Each worker uses a fresh test-session. Pinned digests describe configuration. Loaded model identity requires separate attestation.
 
@@ -799,7 +805,7 @@ uv run --frozen pytest agent/tests/eval/test_metrics.py agent/tests/eval/test_st
 | Structured share | not measured/unavailable | No committed JSON counter for the structured-router action share. |
 | Wrong-target rate | not measured/unavailable | Committed grounding accuracy is synthetic-screen localization accuracy, not an action wrong-target rate. |
 | Silent divergence | not measured/unavailable | No committed JSON metric. |
-| Retries | not measured/unavailable | No retry counter in committed JSON; grounding `invalid_predictions` is invalid-model-output count, not retries. |
+| Retries | See local fixture evaluation | Attempted trial counters only. Missing counters are unavailable. |
 | False refusals | not measured/unavailable | No committed JSON metric. |
 | Preemption | not measured/unavailable | Span name `preempt` exists in instrumentation only; no committed preemption samples. |
 | CPU at 12 fps | measured (nested fixture): 4.0305% of one core at 12 fps sampling | `phase0/bench-physical.json` unchanged_screen.sampling. |

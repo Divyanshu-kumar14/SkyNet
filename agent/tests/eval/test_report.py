@@ -43,3 +43,12 @@ def test_blocked_slot_cannot_be_counted_as_success(tmp_path):
     path.write_text(json.dumps(data))
     with pytest.raises(ValueError, match="invalid success"):
         generate_report(tmp_path)
+
+
+def test_trial_totals_distinguish_missing_from_zero():
+    from skynet_agent.eval.report import _trial_total
+
+    assert _trial_total([{"retries": 0}], "retries") == 0
+    assert _trial_total([{"retries": 2}, {"retries": 3}], "retries") == 5
+    for rows in ([], [{}], [{"retries": 1}, {}], [{"retries": False}], [{"retries": -1}]):
+        assert _trial_total(rows, "retries") == "unavailable"

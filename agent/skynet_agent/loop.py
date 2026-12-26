@@ -843,6 +843,15 @@ class VisualLoop:
             self._stop_heartbeat(heartbeat)
 
     @staticmethod
+    def _repeat_signature(proposal: ActionProposal) -> tuple[str, tuple[float | None, ...]]:
+        # Keep text out of the signature. Distinguish corrective drags and scroll direction.
+        coords = [proposal.x, proposal.y, proposal.dx, proposal.dy]
+        for point in (proposal.from_, proposal.to):
+            if point is not None:
+                coords.extend((point.x, point.y))
+        return proposal.action, tuple(round(v, 3) if v is not None else None for v in coords)
+
+    @staticmethod
     def _history_entry(
         proposal: ActionProposal,
         packet: ObservationPacket,
@@ -1184,7 +1193,7 @@ class VisualLoop:
         route_kind = "visual"
         baseline_seeded = False
         prior_satisfied: set[str] = set()
-        last_no_change_sig: tuple[str, float | None, float | None] | None = None
+        last_no_change_sig: tuple[str, tuple[float | None, ...]] | None = None
         repeat_no_change_count = 0
         unverified_click = False
 
@@ -2100,11 +2109,7 @@ class VisualLoop:
                         verification.reason,
                     )
                 )
-                repeat_sig = (
-                    proposal.action,
-                    round(proposal.x, 3) if isinstance(proposal.x, (int, float)) else None,
-                    round(proposal.y, 3) if isinstance(proposal.y, (int, float)) else None,
-                )
+                repeat_sig = self._repeat_signature(proposal)
                 if step_made_progress:
                     last_no_change_sig = None
                     repeat_no_change_count = 0

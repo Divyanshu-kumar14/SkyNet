@@ -1548,7 +1548,8 @@ fn production_scope_templates_and_redacted_rotation() {
     action.executable = Some("/usr/bin/grim".into());
     let shot = |file: &str| dir.join(file).display().to_string();
     action.argv = Some(vec!["-o".into(), "HEADLESS-1".into(), shot("ok.png")]);
-    assert!(evaluate(&action).is_confirm());
+    let decision = evaluate(&action);
+    assert!(decision.is_confirm(), "screenshot policy: {decision:?}");
     for file in [
         "../other.png",
         "private.txt",

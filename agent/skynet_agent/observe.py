@@ -254,7 +254,7 @@ class ImageBuffer:
 
         if (self.width, self.height) != (other.width, other.height):
             return None
-        if self.identical(other):
+        if self.format == other.format and self.stride == other.stride and self.data == other.data:
             return {
                 "width": self.width,
                 "height": self.height,

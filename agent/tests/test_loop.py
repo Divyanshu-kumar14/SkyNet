@@ -2287,6 +2287,13 @@ def test_retry_history_keeps_both_drag_endpoints() -> None:
     history = VisualLoop._history_entry(proposal, obs, {"executed": True}, "mismatch")
     assert history["action"]["from"] == {"x": 0.1235, "y": 0.2}
     assert history["action"]["to"] == {"x": 0.8, "y": 0.8765}
+    corrected = proposal.model_copy(deep=True)
+    assert corrected.to is not None
+    corrected = corrected.model_copy(update={"to": corrected.to.model_copy(update={"x": 0.7})})
+    assert VisualLoop._repeat_signature(proposal) != VisualLoop._repeat_signature(corrected)
+    assert VisualLoop._repeat_signature(proposal) == VisualLoop._repeat_signature(
+        proposal.model_copy(update={"id": "drag-2"})
+    )
 
 
 def test_caret_reject_reason_reports_specific_branch() -> None:
