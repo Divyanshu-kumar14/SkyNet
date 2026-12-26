@@ -251,7 +251,6 @@ and benchmark reproduction commands.
 | [docs/compatibility.md](docs/compatibility.md) | Supported compositor profiles and status |
 | [docs/threat-test-matrix.md](docs/threat-test-matrix.md) | Red-team test matrix and VM runbook |
 | [docs/troubleshooting.md](docs/troubleshooting.md) | Common startup and service failures |
-| [SKYDIVE-RESEARCH.md](SKYDIVE-RESEARCH.md) | Research notes on Skydive and design trade-offs |
 
 ## Non-goals (v1)
 
