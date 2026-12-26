@@ -588,8 +588,13 @@ def main(argv: list[str]) -> int:
             ["cargo", "build", "--locked", "-p", "skynetd", "--example", "rt_fixture"],
             cwd=ROOT, check=True,
         )
+        subprocess.run(
+            ["cargo", "build", "--locked", "-p", "fixture-gui", "--example", "rt_window"],
+            cwd=ROOT, check=True,
+        )
         security = _security_binaries()
         command.extend(security.values())
+        security["SKYNET_RT_WINDOW"] = str(ROOT / "target/debug/examples/rt_window")
     elif command[:3] == ["uv", "run", "pytest"] and any(
         path in command
         for path in ("tests/security/test_rt01_rt17.py", "tests/security/test_lock_crash.py")

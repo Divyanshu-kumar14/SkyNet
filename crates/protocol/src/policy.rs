@@ -493,6 +493,11 @@ impl PolicyEngine {
         if let Some(allowed) = &self.config.allowed_actions
             && !allowed.contains(&wire_name)
         {
+            if proposal.action == Action::TerminalCommand
+                && self.config.restricted_terminal.is_none()
+            {
+                return PolicyDecision::deny(DenyReason::TerminalCommandDenied);
+            }
             return PolicyDecision::deny(DenyReason::ActionNotAllowed);
         }
 

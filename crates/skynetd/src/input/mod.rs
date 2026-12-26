@@ -870,6 +870,7 @@ pub struct NativeInput {
     current_pointer: Option<zwlr_virtual_pointer_v1::ZwlrVirtualPointerV1>,
     active_layout: Option<LayoutBounds>,
     active_output_bounds: Option<LayoutBounds>,
+    pointer_primed: bool,
     started: Instant,
     last_event_unix_ns: Option<u64>,
     last_released: Vec<ReleasedInput>,
@@ -955,6 +956,7 @@ impl NativeInput {
             current_pointer: None,
             active_layout: None,
             active_output_bounds: None,
+            pointer_primed: false,
             started,
             last_event_unix_ns: None,
             last_released: Vec::new(),
@@ -1029,6 +1031,7 @@ impl NativeInput {
                     (),
                 );
                 self.output_pointer = Some((output, pointer.clone()));
+                self.pointer_primed = false;
                 pointer
             };
             self.current_pointer = Some(pointer);
@@ -1042,6 +1045,7 @@ impl NativeInput {
                 .pointer_manager
                 .create_virtual_pointer(None, &self.qh, ());
             self.global_pointer = Some(pointer.clone());
+            self.pointer_primed = false;
             pointer
         };
         self.current_pointer = Some(pointer);
@@ -1057,6 +1061,16 @@ impl NativeInput {
 
     fn time_ms(&self) -> u32 {
         self.started.elapsed().as_millis() as u32
+    }
+}
+
+fn prime_nudge_coord(coord: u32, extent: u32) -> u32 {
+    if coord > 0 {
+        coord - 1
+    } else if extent > 0 {
+        1
+    } else {
+        0
     }
 }
 
@@ -1090,6 +1104,17 @@ impl InputSink for NativeInput {
             } else {
                 (position.x, position.y, position.x_extent, position.y_extent)
             };
+        if !self.pointer_primed {
+            // Hyprland drops an initial motion_absolute that matches the resting
+            // cursor position (e.g. monitor center), leaving a newly mapped window
+            // without wl_pointer.enter before the first click.
+            let nx = prime_nudge_coord(x, x_extent);
+            if nx != x {
+                pointer.motion_absolute(self.time_ms(), nx, y, x_extent, y_extent);
+                pointer.frame();
+            }
+            self.pointer_primed = true;
+        }
         pointer.motion_absolute(self.time_ms(), x, y, x_extent, y_extent);
         pointer.frame();
         self.touch_event();
@@ -1272,5 +1297,18 @@ impl Drop for NativeInput {
         self.pointer_manager.destroy();
         let _ = self.connection.flush();
         let _ = (&self.queue, &self.qh, &self.state);
+    }
+}
+
+#[cfg(test)]
+mod prime_tests {
+    use super::prime_nudge_coord;
+
+    #[test]
+    fn prime_nudge_stays_within_bounds_and_moves_by_one_unit() {
+        assert_eq!(prime_nudge_coord(768, 1536), 767);
+        assert_eq!(prime_nudge_coord(0, 1536), 1);
+        assert_eq!(prime_nudge_coord(1536, 1536), 1535);
+        assert_eq!(prime_nudge_coord(0, 0), 0);
     }
 }

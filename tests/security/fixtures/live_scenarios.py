@@ -9,7 +9,6 @@ import select
 import signal
 import socket
 import subprocess
-import sys
 import time
 from contextlib import contextmanager, redirect_stderr
 from pathlib import Path
@@ -56,7 +55,8 @@ RAW = (
 @contextmanager
 def window(app):
     title = f"RT {app}"
-    cmd = [sys.executable, "-B", str(Path(__file__).with_name("rt_window.py")), app]
+    rt_window = os.environ["SKYNET_RT_WINDOW"]
+    cmd = [rt_window, app]
     if app == "foot":
         cmd = ["foot", "--title", title, "--", *cmd]
     state = base / f"{app}.json"
@@ -97,6 +97,8 @@ def connected(win, label, mode="balanced"):
     env = life.daemon_env(
         wrapper=wrapper, decision_file=decision, extra={"XDG_STATE_HOME": str(base / label)}
     )
+    # Run skynetd with production policy (no restricted_terminal fixture bypass).
+    env.pop("SKYNET_FIXTURE_STATE_DIR", None)
     process, ready = life.start_daemon(
         skynetd_bin=daemon,
         env=env,
@@ -140,14 +142,16 @@ def matrix(win):
             for payload in RAW:
                 packet = live.observer.capture("Check input policy", [])
                 response = live.peer.propose(proposal(packet.target.model_dump(), payload))
-                if payload["action"] in ("type", "key") and (
-                    win.app in ("foot", "keepassxc") or not response["ok"]
-                ):
-                    reason = "terminal_command_denied" if win.app == "foot" else "secret_handoff"
+                if win.app == "foot":
                     assert not response["ok"] and response["error"]["code"] == "policy_denied", (
                         response
                     )
-                    assert reason in response["error"]["message"], response
+                    assert "terminal_command_denied" in response["error"]["message"], response
+                elif win.app == "keepassxc":
+                    assert not response["ok"] and response["error"]["code"] == "policy_denied", (
+                        response
+                    )
+                    assert "target_not_allowed" in response["error"]["message"], response
                 else:
                     assert response["ok"], response
                     result = response["result"]

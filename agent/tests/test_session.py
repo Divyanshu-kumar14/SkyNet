@@ -1231,7 +1231,9 @@ def test_launch_accepts_reverse_dns_window_class_corroborated_by_unit(
         "gone",
         "wrapper",
         "wrapper_trampoline",
+        "wrapper_trampoline_bin_argv",
         "direct_trampoline",
+        "direct_trampoline_bin_argv",
         "wrapper_ambiguous",
         "wrapper_pid_swap",
         "wrapper_inode_swap",
@@ -1251,13 +1253,13 @@ def test_single_instance_launch_handoff(
     delegate = tmp_path / "app"
     if case == "spoof":
         exe.touch()
-    elif case == "direct_trampoline":
+    elif case in {"direct_trampoline", "direct_trampoline_bin_argv"}:
         exe.write_bytes(b"\x7fELF" + b"\0" * 5000)
         exe.chmod(0o755)
         (tmp_path / "nautilus-bin").symlink_to(running_exe)
     elif case.startswith("wrapper"):
         exe.write_text(f'#!/bin/sh\nexec {delegate} "$@"\n')
-        if case == "wrapper_trampoline":
+        if case in {"wrapper_trampoline", "wrapper_trampoline_bin_argv"}:
             delegate.touch()
             (tmp_path / "app-bin").symlink_to(running_exe)
         else:
@@ -1284,11 +1286,21 @@ def test_single_instance_launch_handoff(
         return stat(path, **kwargs)
 
     def proc_read(path: Path) -> bytes:
-        if (case.startswith("wrapper") or case == "direct_trampoline") and path in {
+        if (
+            case.startswith("wrapper")
+            or case in {"direct_trampoline", "direct_trampoline_bin_argv"}
+        ) and path in {
             owner_proc / "cmdline",
             Path(f"/proc/{owner + 1}/cmdline"),
         }:
-            argv0 = exe if case in {"wrapper_wrong_argv", "direct_trampoline"} else delegate
+            if case == "direct_trampoline_bin_argv":
+                argv0 = tmp_path / "nautilus-bin"
+            elif case == "wrapper_trampoline_bin_argv":
+                argv0 = tmp_path / "app-bin"
+            elif case in {"wrapper_wrong_argv", "direct_trampoline"}:
+                argv0 = exe
+            else:
+                argv0 = delegate
             return os.fsencode(argv0) + b"\0--new-window\0"
         return read_bytes(path)
 
@@ -1344,7 +1356,16 @@ def test_single_instance_launch_handoff(
         session.set_pre_dispatch_context_probe(probe)
     result = session.run_instruction("open nautilus on workspace 3")
     assert result.ok == (
-        case in {"child", "unit", "wrapper", "wrapper_trampoline", "direct_trampoline"}
+        case
+        in {
+            "child",
+            "unit",
+            "wrapper",
+            "wrapper_trampoline",
+            "wrapper_trampoline_bin_argv",
+            "direct_trampoline",
+            "direct_trampoline_bin_argv",
+        }
     )
     assert len(daemon.requests) == result.executed_actions == 1
     assert result.model_calls == 0

@@ -306,6 +306,7 @@ Outcomes · `pass` (15)
 | `results/batch20/legacy.json` | 420319 | cc7a83dc47f05ff24d87779dc4f03651e38dca7092cb5fa842022bed44e23a78 |
 | `results/batch20/vm.json` | 21812 | 542ae7993e42cc6dcf4680a08a0a0cb7086e3a80501f3ce283ee75fd16341d53 |
 | `results/batch20/workflow.json` | 65530 | 7d8c2383eddcaa87abdba93a98df78e25ce129f9889c13375e8812c8a36d89d0 |
+| `results/batch22b/legacy.json` | 439592 | 83f2a5c89e4ff455e8d416f49585df5f4f2e9ba3d607348eaa214fc84816a738 |
 | `results/click-loop-jedi-200.json` | 116244 | 6a526b1fee2586fad7cb315c1833c3cad61225414853b634831291e592767360 |
 | `results/dependency-scan.md` | 7091 | 28ce66a07aa53f2ccbf6d70cff2d33265d00853a33add1d8e354113483cf9565 |
 | `results/grounding-gui-owl-1.5-4b-firefox100-t704.json` | 2954 | 77068f6acc9c5dc3c9948a92ccb84ce6638162e5c4bdc908ed2a22fbeb141afe |

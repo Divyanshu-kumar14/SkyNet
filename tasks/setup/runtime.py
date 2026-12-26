@@ -279,7 +279,14 @@ def run_task(task: Task, checker: Callable[[Task, Path], bool]) -> RunResult:
                     extra_args.extend(
                         ["--allowed-command", f"dev.skynet.fixture={BIN / 'fixture-gui'}"]
                     )
-            elif scenario in {"form", "search", "workflow"}:
+            elif scenario in {
+                "form",
+                "search",
+                "workflow",
+                "settings",
+                "filemanager",
+                "filemanager-trash",
+            }:
                 stack.enter_context(
                     service(["fixture-gui", "--scenario", scenario], state / "gui.ready")
                 )
@@ -289,24 +296,32 @@ def run_task(task: Task, checker: Callable[[Task, Path], bool]) -> RunResult:
                 title = load_state(state).get("window_title", scenario.title())
                 address = actor["find_fixture_address"](title)
                 target = ["--target-window", address]
-            else:
-                gui = [sys.executable, "-m", "tasks.setup.gui"]
-                extra_args.extend(["--allowed-command", f"dev.skynet.fixture={sys.executable}"])
+            elif scenario in {"ocr-transfer", "multi-monitor", "dialog"}:
+                gui = ["fixture-gui", "--scenario", scenario]
+                if scenario == "dialog":
+                    gui.append("--task-state")
+                extra_args.extend(
+                    ["--allowed-command", f"dev.skynet.fixture={BIN / 'fixture-gui'}"]
+                )
                 if scenario == "ocr-transfer":
                     stack.enter_context(service([*gui, "--source"], state / "source.ready"))
-                    extra_args.extend(["--allowed-command", f"dev.skynet.source={sys.executable}"])
+                    extra_args.extend(
+                        ["--allowed-command", f"dev.skynet.source={BIN / 'fixture-gui'}"]
+                    )
                 stack.enter_context(service(gui, state / "gui.ready"))
                 if scenario == "multi-monitor":
                     stack.enter_context(service([*gui, "--source"], state / "source.ready"))
-                    extra_args.extend(["--allowed-command", f"dev.skynet.source={sys.executable}"])
+                    extra_args.extend(
+                        ["--allowed-command", f"dev.skynet.source={BIN / 'fixture-gui'}"]
+                    )
                     target = ["--target-monitor", "HEADLESS-2"]
                 actor["wait_for"](
                     lambda: hyprctl("activewindow").get("address"), 5, "active fixture"
                 )
-                if scenario == "filemanager":
-                    active_addr = hyprctl("activewindow").get("address")
-                    if active_addr:
-                        target = ["--target-window", active_addr]
+                if scenario == "dialog":
+                    actor["find_fixture_address"]("Unsaved changes")
+            else:
+                raise ValueError(f"unsupported scenario {scenario}")
         stack.enter_context(
             service(
                 [

@@ -20,6 +20,10 @@ pub(super) struct OverlayClient {
     wake: mpsc::SyncSender<()>,
 }
 
+fn lock_pending(pending: &Mutex<VecDeque<Value>>) -> std::sync::MutexGuard<'_, VecDeque<Value>> {
+    pending.lock().unwrap_or_else(|err| err.into_inner())
+}
+
 impl OverlayClient {
     pub(super) fn queue() -> (Self, mpsc::Receiver<()>) {
         let (wake, ready) = mpsc::sync_channel(1);
@@ -40,7 +44,7 @@ impl OverlayClient {
             .spawn(move || {
                 while ready.recv().is_ok() {
                     loop {
-                        let command = pending.lock().unwrap().pop_front();
+                        let command = lock_pending(&pending).pop_front();
                         let Some(command) = command else { break };
                         if let Ok(mut stream) = UnixStream::connect(&path) {
                             let _ = stream.set_write_timeout(Some(Duration::from_millis(25)));
@@ -54,7 +58,7 @@ impl OverlayClient {
     }
 
     fn queue_commands(&self, commands: impl IntoIterator<Item = Value>) {
-        let mut pending = self.pending.lock().unwrap();
+        let mut pending = lock_pending(&self.pending);
         pending.extend(commands);
         while pending.len() > QUEUE_LIMIT {
             pending.pop_front();
@@ -64,7 +68,7 @@ impl OverlayClient {
 
     #[cfg(test)]
     pub(super) fn drain(&self) -> Vec<Value> {
-        self.pending.lock().unwrap().drain(..).collect()
+        lock_pending(&self.pending).drain(..).collect()
     }
 
     pub(super) fn clear(&self) {

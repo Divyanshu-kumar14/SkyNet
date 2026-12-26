@@ -9,17 +9,31 @@ use std::rc::Rc;
 
 use gtk::prelude::*;
 use gtk::{
-    Application, ApplicationWindow, Box as GtkBox, Button, DrawingArea, Entry, GestureClick, Label,
-    MenuButton, Orientation, Popover, Scale, ScrolledWindow, Window,
+    Application, ApplicationWindow, Box as GtkBox, Button, CheckButton, DrawingArea, Entry,
+    GestureClick, Label, MenuButton, Orientation, Popover, Scale, ScrolledWindow, Window,
 };
 use gtk4 as gtk;
 use serde::{Deserialize, Serialize};
 
 mod task_forms;
 
-const SCENARIOS: [&str; 11] = [
-    "basic", "unicode", "menus", "canvas", "mail", "shop", "dialog", "browser", "form", "search",
+const SCENARIOS: [&str; 16] = [
+    "basic",
+    "unicode",
+    "menus",
+    "canvas",
+    "mail",
+    "shop",
+    "dialog",
+    "browser",
+    "form",
+    "search",
     "workflow",
+    "settings",
+    "filemanager",
+    "filemanager-trash",
+    "ocr-transfer",
+    "multi-monitor",
 ];
 
 const SENSITIVE_EXACT: [&str; 20] = [
@@ -248,7 +262,7 @@ fn check_sentinel(raw: &str, uid: u32, home: &Path, runtime: &Path) -> Result<Pa
     Ok(resolved)
 }
 
-fn validate_guard() -> Result<PathBuf, String> {
+fn validate_guard() -> Result<(PathBuf, PathBuf), String> {
     let uid = effective_uid();
     check_no_credentials()?;
     let (marker, _marker_path) = read_marker(uid)?;
@@ -401,7 +415,7 @@ fn validate_guard() -> Result<PathBuf, String> {
     if !command_socket.exists() {
         return Err("isolated Hyprland command socket is unavailable".to_string());
     }
-    Ok(resolved_state)
+    Ok((resolved_state, home))
 }
 
 #[derive(Clone, Serialize)]
@@ -1018,10 +1032,20 @@ fn build_ui(
     }
 }
 
-fn parse_scenario() -> Result<(String, bool, Option<f64>), String> {
+struct CliOptions {
+    scenario: String,
+    non_unique: bool,
+    scroll_offset: Option<f64>,
+    source: bool,
+    task_state: bool,
+}
+
+fn parse_scenario() -> Result<CliOptions, String> {
     let mut scenario = "basic".to_string();
     let mut non_unique = false;
     let mut scroll_offset: Option<f64> = None;
+    let mut source = false;
+    let mut task_state = false;
     let mut args = env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -1031,6 +1055,8 @@ fn parse_scenario() -> Result<(String, bool, Option<f64>), String> {
                     .ok_or_else(|| "--scenario requires a value".to_string())?;
             }
             "--non-unique" => non_unique = true,
+            "--source" => source = true,
+            "--task-state" => task_state = true,
             "--scroll-offset" => {
                 let raw = args
                     .next()
@@ -1045,7 +1071,7 @@ fn parse_scenario() -> Result<(String, bool, Option<f64>), String> {
             }
             "--help" | "-h" => {
                 return Err(format!(
-                    "usage: fixture-gui --scenario <{}> [--non-unique] [--scroll-offset PIXELS]",
+                    "usage: fixture-gui --scenario <{}> [--non-unique] [--source] [--task-state] [--scroll-offset PIXELS]",
                     SCENARIOS.join("|")
                 ));
             }
@@ -1058,27 +1084,50 @@ fn parse_scenario() -> Result<(String, bool, Option<f64>), String> {
             SCENARIOS.join(", ")
         ));
     }
-    Ok((scenario, non_unique, scroll_offset))
+    if source && !matches!(scenario.as_str(), "ocr-transfer" | "multi-monitor") {
+        return Err("--source is only valid for ocr-transfer and multi-monitor".to_string());
+    }
+    if task_state && scenario != "dialog" {
+        return Err("--task-state is only valid for dialog".to_string());
+    }
+    Ok(CliOptions {
+        scenario,
+        non_unique,
+        scroll_offset,
+        source,
+        task_state,
+    })
 }
 
 fn main() -> ExitCode {
-    let (scenario, non_unique, initial_scroll_offset) = match parse_scenario() {
+    let opts = match parse_scenario() {
         Ok(value) => value,
         Err(message) => {
             eprintln!("fixture-gui: {message}");
             return ExitCode::from(2);
         }
     };
-    let state_dir = match validate_guard() {
-        Ok(path) => path,
+    let (state_dir, home_dir) = match validate_guard() {
+        Ok(paths) => paths,
         Err(_message) => {
             eprintln!("fixture-gui: REFUSED");
             return ExitCode::from(2);
         }
     };
 
-    if matches!(scenario.as_str(), "form" | "search" | "workflow") {
-        return match task_forms::run(&scenario, &state_dir) {
+    if matches!(
+        opts.scenario.as_str(),
+        "form"
+            | "search"
+            | "workflow"
+            | "settings"
+            | "filemanager"
+            | "filemanager-trash"
+            | "ocr-transfer"
+            | "multi-monitor"
+    ) || (opts.scenario == "dialog" && opts.task_state)
+    {
+        return match task_forms::run(&opts.scenario, &state_dir, &home_dir, opts.source) {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => {
                 eprintln!("fixture-gui: {error}");
@@ -1086,6 +1135,9 @@ fn main() -> ExitCode {
             }
         };
     }
+    let scenario = opts.scenario;
+    let non_unique = opts.non_unique;
+    let initial_scroll_offset = opts.scroll_offset;
     let mut initial = scenario_state(&scenario);
     if scenario == "browser" && env::var_os("SKYNET_FIXTURE_PREPARED_DRAFT").is_some() {
         let draft = fs::read(state_dir.join("draft.json"))

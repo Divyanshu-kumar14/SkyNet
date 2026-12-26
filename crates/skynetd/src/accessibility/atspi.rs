@@ -683,6 +683,14 @@ fn decode_states(words: &[u32]) -> Vec<String> {
     out
 }
 
+fn role_from_id(role_id: u32) -> Option<String> {
+    if role_id == 0 {
+        return None;
+    }
+    let name = atspi_role_name(role_id);
+    (name != "unknown").then_some(name)
+}
+
 fn call_role(
     conn: &Connection,
     dest: &str,
@@ -690,6 +698,15 @@ fn call_role(
     end: Instant,
     cancel: &CancellationToken,
 ) -> Result<String, AtspiError> {
+    remaining(end, cancel)?;
+    // Prefer numeric GetRole because GTK4 exposes ATSPI_ROLE_PASSWORD_TEXT (40)
+    // via GetRole while returning generic "text box" from GetRoleName.
+    if let Ok(msg) = conn.call_method(Some(dest), path, Some(ACCESSIBLE_IFACE), "GetRole", &())
+        && let Ok(role_id) = msg.body().deserialize::<u32>()
+        && let Some(role) = role_from_id(role_id)
+    {
+        return Ok(role);
+    }
     remaining(end, cancel)?;
     let msg = conn
         .call_method(Some(dest), path, Some(ACCESSIBLE_IFACE), "GetRoleName", &())
@@ -1620,6 +1637,10 @@ mod tests {
         assert_eq!(atspi_role_name(69), "window");
         assert_eq!(atspi_role_name(132), "button");
         assert_eq!(atspi_role_name(999), "unknown");
+        assert_eq!(role_from_id(40).as_deref(), Some("password text"));
+        assert!(is_sensitive_role(&role_from_id(40).unwrap()));
+        assert_eq!(role_from_id(0), None);
+        assert_eq!(role_from_id(999), None);
     }
 
     #[test]

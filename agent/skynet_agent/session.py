@@ -459,11 +459,12 @@ def _wrapper_owner(executable: Path, owner: int, identity: tuple[int, int]) -> b
             return False
         if contents.startswith(b"\x7fELF"):
             # A native launcher trampoline may exec a sibling -bin binary while
-            # preserving argv[0] and the existing application process.
+            # preserving argv[0] or rewriting argv[0] to the sibling -bin path.
             launcher = executable.resolve(strict=True)
-            if argv0.resolve(strict=True) != launcher:
+            binary_path = launcher.with_name(launcher.name + "-bin").resolve(strict=True)
+            if argv0.resolve(strict=True) not in {launcher, binary_path}:
                 return False
-            binary = launcher.with_name(launcher.name + "-bin").stat()
+            binary = binary_path.stat()
             return (binary.st_dev, binary.st_ino) == identity
         shebang, _, body = contents.partition(b"\n")
         if len(contents) > 4096 or not re.fullmatch(
@@ -482,13 +483,16 @@ def _wrapper_owner(executable: Path, owner: int, identity: tuple[int, int]) -> b
         if command is None:
             return False
         delegate = Path(os.fsdecode(command[1])).resolve(strict=True)
-        if argv0.resolve(strict=True) != delegate:
-            return False
+        resolved_argv0 = argv0.resolve(strict=True)
         exe = delegate.stat()
-        if (exe.st_dev, exe.st_ino) == identity:
+        if resolved_argv0 == delegate and (exe.st_dev, exe.st_ino) == identity:
             return True
-        # Arch's Firefox trampoline execs its -bin sibling with argv unchanged.
-        binary = delegate.with_name(delegate.name + "-bin").stat()
+        # Arch's Firefox trampoline execs its -bin sibling with argv unchanged
+        # (or the running process may record the -bin sibling path in argv[0]).
+        binary_path = delegate.with_name(delegate.name + "-bin").resolve(strict=True)
+        if resolved_argv0 not in {delegate, binary_path}:
+            return False
+        binary = binary_path.stat()
         return (binary.st_dev, binary.st_ino) == identity
     except OSError, ValueError:
         return False

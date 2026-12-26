@@ -85,14 +85,15 @@ laptop (Arch Linux, Hyprland `0.57.2`, default `gui-owl-1.5-4b-instruct` at
 - **Platform:** Arch Linux `x86_64` with Hyprland `0.57.2` only. Portal capture,
   other compositors, and privileged input helpers are not implemented
   ([docs/compatibility.md](docs/compatibility.md)).
-- **Evaluation coverage:** Batch 20 ran both release gates on the pinned
-  default (`GUI-Owl-1.5-4B-Instruct`; see [RESULTS.md](RESULTS.md) and
-  [results/batch20/commands.md](results/batch20/commands.md)). The independent
-  workflow gate **passed** (`15/15`, `0` flaky, `0` manual rescues), while the
-  legacy 20-task gate is **BLOCKED** (`58/90` observed passes across `100`
-  planned slots; `10` KVM slots failed with `vm_render_output_unavailable`,
-  `t13`/`t15`/`t16`/`t18`/`t19` hit `/usr/bin/python3` hard-deny, `t14` hit
-  `stale_target`, and `t07`/`t10` were `4/5` flaky). A 100-screen consented
+- **Evaluation coverage:** Batch 20 passed the independent workflow gate (`15/15`,
+  `0` flaky, `0` manual rescues; [results/batch20/commands.md](results/batch20/commands.md)).
+  In Batch 22B ([results/batch22b/commands.md](results/batch22b/commands.md),
+  [RESULTS.md](RESULTS.md)), the release-binary host sweep of the pinned
+  default (`GUI-Owl-1.5-4B-Instruct`) improved from `58/90` to **`89/90`
+  observed passes (`98.9%`) across `100` planned slots** (`0` manual rescues).
+  The legacy 20-task gate remains **BLOCKED** by `10` unavailable KVM VM slots
+  (`t03`/`t04`; host QEMU lacks `virtio-vga-gl` / virgl) and `1` flaky task
+  (`t14-rename` `4/5`, `1/20 = 5.0%` vs `< 5%`). A 100-screen consented
   personal-app grounding set and induced CUDA OOM recovery remain unmeasured.
 - **Thermal caveat:** In Batch 15, the closing `baseline-repeat` drifted `+9.5%`
   at `p95` (`1,528 → 1,674 ms`, starting GPU temp `39.1 → 83.1 °C`), so no
@@ -233,7 +234,7 @@ and benchmark reproduction commands.
 | `tests/` | Contract, security, compatibility, and isolation tests |
 | `docs/` | Install, model, testing, security, compatibility, troubleshooting, ADRs |
 | `packaging/` | Arch `PKGBUILD`, launcher, and user service packaging |
-| `results/` | Committed measurement artifacts (incl. Batch 15, Batch 16, and Batch 20) |
+| `results/` | Committed measurement artifacts (incl. Batch 15, Batch 16, Batch 20, and Batch 22B) |
 | `spike/` | Phase 0 capture, input, and overlay prototype |
 
 ## Documentation
@@ -256,7 +257,7 @@ and benchmark reproduction commands.
 | [docs/security.md](docs/security.md) | Trust boundaries, hardening, verification evidence |
 | [docs/compatibility.md](docs/compatibility.md) | Supported compositor profiles and status |
 | [docs/threat-test-matrix.md](docs/threat-test-matrix.md) | Red-team test matrix and VM runbook |
-| [docs/release-v0.1.md](docs/release-v0.1.md) | Batch 22 production-readiness audit, release checklist, and GO/NO-GO verdict |
+| [docs/release-v0.1.md](docs/release-v0.1.md) | Batch 22B production-readiness audit, release checklist, and GO/NO-GO verdict |
 | [docs/troubleshooting.md](docs/troubleshooting.md) | Common startup and service failures |
 
 ## Non-goals (v1)
