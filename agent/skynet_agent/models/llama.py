@@ -1365,6 +1365,7 @@ class VLMClient:
         if not isinstance(parsed, dict):
             raise ModelResponseError("model response must be an object")
         self._usage = self._usage.response(parsed.get("usage"))
+        self._usage = self._usage.server_timings(parsed.get("timings"))
         choices = parsed.get("choices")
         if not isinstance(choices, list) or not choices:
             raise ModelResponseError("model response is missing choices")

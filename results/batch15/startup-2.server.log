@@ -1,0 +1,36 @@
+0.00.152.219 I srv  llama_server: initializing ...
+0.00.152.242 I cmn  common_param: common_params_print_info: verbosity = 3 (adjust with the `-lv N` CLI arg)
+0.00.152.444 I srv  init_listene: The UI is disabled
+0.00.152.446 I srv  init_listene: Use --ui/--no-ui (or deprecated --webui/--no-webui) to enable/disable
+0.00.152.555 W srv  server_setup: security: no API key is set and CORS allows all origins (see https://github.com/ggml-org/llama.cpp/pull/25655)
+0.00.154.807 I srv    load_model: loading model '/home/rtx/skynet-vlm-bench/gui-owl-4b/GUI-Owl-1.5-4B-Instruct.Q4_K_M.gguf'
+0.00.416.087 W load: control-looking token: 128247 '</s>' was not control-type; this is probably a bug in the model. its type will be overridden
+0.00.748.916 I cmn          init: llama threadpool init, n_threads = 6
+0.00.813.114 W load_hparams: Qwen-VL models require at minimum 1024 image tokens to function correctly on grounding tasks
+0.00.813.116 W load_hparams: if you encounter problems with accuracy, try adding --image-min-tokens 1024
+0.00.813.116 W load_hparams: more info: https://github.com/ggml-org/llama.cpp/issues/16842
+
+0.00.929.660 I srv    load_model: loaded multimodal model, '/home/rtx/skynet-vlm-bench/gui-owl-4b/GUI-Owl-1.5-4B-Instruct.mmproj-Q8_0.gguf'
+0.00.962.640 I srv    load_model: initializing, n_slots = 1, n_ctx_slot = 8192, kv_unified = 'false'
+0.00.965.276 I srv  server_run_i: model loaded
+0.00.965.514 I srv  server_on_li: listening on unix:///tmp/skynet-inference-b2d6r6w3/model.sock
+0.01.067.546 I slot       select: id  0 | task -1 | selected slot by LRU, n_tokens = 0, t_last = -1
+0.01.067.809 I slot launch_slot_: id  0 | task 0 | processing task, is_child = 0
+0.03.298.415 I slot print_timing: id  0 | task 0 | prompt eval time =    1205.62 ms /  1769 tokens (    0.68 ms per token,  1467.29 tokens per second)
+0.03.298.418 I slot print_timing: id  0 | task 0 |        eval time =    1024.96 ms /    51 tokens (   20.50 ms per token,    48.78 tokens per second)
+0.03.298.418 I slot print_timing: id  0 | task 0 |       total time =    2230.58 ms /  1820 tokens
+0.03.298.422 I slot print_timing: id  0 | task 0 |    graphs reused =         49
+0.03.298.422 I slot print_timing: id  0 | task 0 |   graph reallocs =          0    /     0        (same size) / (changed size)
+0.03.298.491 I slot      release: id  0 | task 0 | stop processing: n_tokens = 1819, truncated = 0
+0.03.342.533 I slot       select: id  0 | task -1 | selected slot by LCP similarity, f_sim_best = 1.000 (> 0.100 thold), f_keep = 0.973
+0.03.342.723 I slot launch_slot_: id  0 | task 53 | processing task, is_child = 0
+0.03.342.738 W slot   operator(): id  0 | task 53 | need to evaluate at least 1 token for each active slot (n_past = 1769, task.n_tokens() = 1769)
+0.03.342.739 W slot   operator(): id  0 | task 53 | n_past was set to 1768
+0.04.388.844 I slot print_timing: id  0 | task 53 | prompt eval time =      21.71 ms /     1 tokens (   21.71 ms per token,    46.07 tokens per second)
+0.04.388.848 I slot print_timing: id  0 | task 53 |        eval time =    1024.39 ms /    51 tokens (   20.49 ms per token,    48.81 tokens per second)
+0.04.388.849 I slot print_timing: id  0 | task 53 |       total time =    1046.10 ms /    52 tokens
+0.04.388.850 I slot print_timing: id  0 | task 53 |    graphs reused =         98
+0.04.388.850 I slot print_timing: id  0 | task 53 |   graph reallocs =          0    /     0        (same size) / (changed size)
+0.04.388.923 I slot      release: id  0 | task 53 | stop processing: n_tokens = 1819, truncated = 0
+0.04.390.706 I srv    operator(): operator(): cleaning up before exit...
+0.04.391.733 W ~llama_context:      CUDA0 compute buffer size of 190.6523 MiB, does not match expectation of 136.0197 MiB

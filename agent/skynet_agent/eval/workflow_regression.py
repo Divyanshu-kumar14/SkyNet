@@ -194,6 +194,26 @@ def compare(
                 }
             )
         info["request_profile"] = {"baseline": profiles[0], "candidate": profiles[1]}
+        server_profiles = [
+            {
+                metric: sum(getattr(t, metric) for t in telemetries)
+                for metric in (
+                    "server_timing_samples",
+                    "server_prompt_ns",
+                    "server_generation_ns",
+                    "server_cache_tokens",
+                )
+            }
+            if all(
+                t is not None
+                and t.server_timing_samples == t.http_requests > 0
+                and t.untracked_inferences == 0
+                for t in telemetries
+            )
+            else None
+            for telemetries in (old_telemetry, new_telemetry)
+        ]
+        info["server_profile"] = {"baseline": server_profiles[0], "candidate": server_profiles[1]}
         before_latency = percentile_summary(
             [t.latency for t in (old[k] for k in paired) if t.latency is not None]
         )

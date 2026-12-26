@@ -270,6 +270,7 @@ def evidence_summary(trials: list[RunResult], planned: int) -> dict[str, Any]:
         "complete_usage_trials": token_complete,
         "preparation_coverage": sum(t.build_attempts > 0 for t in telemetries),
         "transport_coverage": sum(t.transport_samples > 0 for t in telemetries),
+        "server_timing_coverage": sum(t.server_timing_samples > 0 for t in telemetries),
         "model_calls": sum(t.model_calls for t in observed),
         "executed_actions": sum(t.executed_actions for t in observed),
         "reported_counters": counters,

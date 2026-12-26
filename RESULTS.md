@@ -196,6 +196,25 @@ Historical benchmarks below use separate inputs.
 | `results/2026-12-25-continuation/suite.json` | 100664 | fe18cc2851a6cd807fbc3a0c70fc61612fd7e7296b3fe32eb98b9c2f2f1c29fa |
 | `results/2026-12-25-continuation/visual-suite.json` | 72361 | febe884608d1362b6e1dd875cca7926a381ae216f83a03cc9cefc5a77df07369 |
 | `results/2026-12-25-host-sweep/suite.json` | 96947 | bb7876b2a507908aae264936868ad782c0fc8f4ec45c7bae3115157d143e3e86 |
+| `results/batch15/baseline-repeat.json` | 149520 | 2c72edb143eb8a693992a588192ab218305ee0219cfd181487c95be107824d4c |
+| `results/batch15/baseline.json` | 146979 | bb8a15835ec4371e05da2d6b462bdfe03a752d9592ce9346e0482483fc4940bb |
+| `results/batch15/cache-512.json` | 147490 | 009d54a02c9955c78562a25106f1030437eef4854e8932c816778448e173259b |
+| `results/batch15/comparison.json` | 3270 | e935570655a6ee60f2ac8c81af6071b58916c11e8ac2a7a52d71bdbee1103419 |
+| `results/batch15/context-4096.json` | 149140 | b16020fea06718d8f12fcc4755aaf6d310aae71c307735ddde4f247c2d3858f4 |
+| `results/batch15/fixtures/startup-workload.json` | 267 | b979ed7e76e100fbd08a2f4c4614027ba9574d53e1b3d2a54bafa865ac93ed89 |
+| `results/batch15/fixtures/workload.json` | 2128 | af3f0d79e2a45dba2c8dfdeb9a815bdf5eeab653ac7155e76b2b0ca08b40a1e5 |
+| `results/batch15/flash-off.json` | 5616 | 4695d67f635efa83b5fbfd3cab6bc4833cbeb137c5c0659859cc574cfb05baa8 |
+| `results/batch15/image-512.json` | 147856 | 520e1255ed490a8c05a25ced84be8c90d1ac94a24bde79a50128be3412232f00 |
+| `results/batch15/kv-q8.json` | 150559 | 07364f586f7529156943b3bb217f346ba33b259594bce733e415b629df88b6f3 |
+| `results/batch15/offload-24.json` | 217194 | d7b5420ff3bc1a94ad4e75ba5c57ff35ceb8b0bca5164a7115cdcdbfa344493d |
+| `results/batch15/pcie-baseline.json` | 22584 | dc6a503621a019d7e6f9c8940e6307f027c2ac1c37e280968b2299eadc512450 |
+| `results/batch15/pcie-offload-24.json` | 29496 | 2abbd6038573df63f87939db139dd139ea654cd17680d9683d20f371440196ba |
+| `results/batch15/startup-2.json` | 8935 | 18eb7baf6b942c0695e80a381850d75fa70432548ec5b045bab5bedbd6941b92 |
+| `results/batch15/startup-3.json` | 8930 | eaab9282878fabc186ff683ef609fb2982f162ab9886b55b4fa3d6ccede0ed89 |
+| `results/batch15/startup-4.json` | 8928 | 05656e61f1c57aa3f8985e992b7ca2118dbe6dbc2ebdb2b008a35a75815a20cf |
+| `results/batch15/startup-5.json` | 8930 | b7d183a05282088f0ddee5e651127eb266e4ce0dcd385b459d40339cedb9ad38 |
+| `results/batch15/trace.json` | 8955 | 46c2c936310eb93d8843286685002d25bd333db58b42c23fe6e8b0840e253501 |
+| `results/batch15/ubatch-256.json` | 148858 | a406c7bdc062c7d6ee1c871c23eca4d8fb0f9b66e65f89a65b917603c24d02b8 |
 | `results/click-loop-jedi-200.json` | 116244 | 6a526b1fee2586fad7cb315c1833c3cad61225414853b634831291e592767360 |
 | `results/dependency-scan.md` | 7091 | 28ce66a07aa53f2ccbf6d70cff2d33265d00853a33add1d8e354113483cf9565 |
 | `results/grounding-gui-owl-1.5-4b-firefox100-t704.json` | 2954 | 77068f6acc9c5dc3c9948a92ccb84ce6638162e5c4bdc908ed2a22fbeb141afe |
@@ -521,6 +540,26 @@ These historical comparisons cover T06-T10 only. The local fixture evaluation re
 
 Component breakdown of total VRAM (weights + projector + KV cache + CUDA runtime) is only partially recorded; KV cache and CUDA runtime are null/not exposed in `model-smoke.json` and are marked not measured below.
 
+## Batch 15 isolated inference profiling
+
+GPU: NVIDIA GeForce RTX 3050 6GB Laptop GPU (6144 MiB, driver 620.85.02); CPU: 13th Gen Intel(R) Core(TM) i5-13450HX; RAM: 16040220 kB.
+
+The benchmark uses labelled synthetic screenshots and validates proposals without dispatching actions. Startup is process-to-health with an unflushed OS file cache. Incomplete or over-budget trials have no comparable latency distribution.
+
+| Profile | Status | Hits/attempted | Failure fraction | Unattempted | Startup ms | p50 ms | p95 ms | p99 ms | Peak VRAM MiB | Context peak |
+|---|---|---|---|---|---|---|---|---|---|---|
+| baseline | measured | 80/80 | 0.000 | 0 | 1209 | 1086 | 1528 | 2081 | 4414 | 1828 |
+| cache-512 | measured | 80/80 | 0.000 | 0 | 984 | 1099 | 1538 | 2071 | 4414 | 1828 |
+| kv-q8 | measured | 80/80 | 0.000 | 0 | 982 | 1152 | 1792 | 2260 | 3878 | 1828 |
+| ubatch-256 | measured | 80/80 | 0.000 | 0 | 1020 | 1128 | 1666 | 2261 | 4410 | 1828 |
+| context-4096 | measured | 80/80 | 0.000 | 0 | 986 | 1126 | 1642 | 2214 | 3932 | 1828 |
+| flash-off | incomplete | 0/1 | 1.000 | 79 | 1097 | not measured | not measured | not measured | 5434 | not measured |
+| offload-24 | measured | 80/80 | 0.000 | 0 | 1092 | 2776 | 3340 | 4306 | 3304 | 1828 |
+| image-512 | measured | 70/80 | 0.000 | 0 | 1110 | 1136 | 1442 | 2038 | 4430 | 1668 |
+| baseline-repeat | measured | 80/80 | 0.000 | 0 | 1129 | 1141 | 1674 | 2280 | 4508 | 1828 |
+
+See [Batch 15 results](results/batch15/README.md) for warm repeats, prompt and generation timing, memory/accuracy trade-offs, GPU diagnostics and reproducibility. These model-only comparisons do not establish full-task non-inferiority.
+
 ## Model smoke test (pinned Jedi-3B-1080p)
 
 - Measured `2026-12-18`; status `measured`.
@@ -811,11 +850,11 @@ uv run --frozen pytest agent/tests/eval/test_metrics.py agent/tests/eval/test_st
 | CPU at 12 fps | measured (nested fixture): 4.0305% of one core at 12 fps sampling | `phase0/bench-physical.json` unchanged_screen.sampling. |
 | Battery | not measured/unavailable | No battery drain benchmark is committed. |
 | Unchanged-screen fresh-frame completion | measured (nested fixture): fresh checks n=5, all_deadline_met=yes, all_seq_advanced=yes, all_unchanged_checksum=yes; sampling frames=120, errors=0, unique_seqs=120, actual_fps=11.9999 | `phase0/bench-physical.json` unchanged_screen. |
-| Total VRAM: weights + projector + KV + CUDA | total VRAM high-water measured in `results/vram-soak-30min.json` and `results/vram-soak-gui-owl-1.5-4b-30m.json`; weights/projector artifact sizes in `results/model-smoke.json`; KV-cache and CUDA-runtime breakdown not measured | `model-smoke.json` memory_high_water_mb: weights=1840.5 MB, projector=1276.4 MB, breakdown: kv_cache=not measured, cuda_runtime=not measured. |
+| Total VRAM: weights + projector + KV + CUDA | total VRAM high-water measured in `results/vram-soak-30min.json` and `results/vram-soak-gui-owl-1.5-4b-30m.json`; weights/projector artifact sizes in `results/model-smoke.json`; Batch 15 samples total VRAM and logs KV/model/compute buffers; CUDA-runtime overhead not isolated | `model-smoke.json` memory_high_water_mb: weights=1840.5 MB, projector=1276.4 MB, breakdown: kv_cache=not measured, cuda_runtime=not measured. |
 | 100-screen consented personal-app grounding | not present / not measured | Committed grounding is 100 locally generated Firefox kiosk pages; dataset caveat: real Firefox kiosk screenshots of locally generated pages, not 100 consented personal-app screens; dataset outside git |
 | Overlay / stop latency | not measured/unavailable | No overlay or stop latency fields in committed JSON; phase1 behavior flag stop_clears_overlay_and_blocks_followup=yes. |
 | Full 20-task T01-T20 suite | See local fixture evaluation | Historical Phase 2 runs cover T06-T10 only. |
-| Warm/cold state | measured in model-smoke only | `model-smoke.json` reports cold and warm latency separately; click-loop/grounding/soak artifacts do not record cold/warm labels. |
+| Warm/cold state | measured in model-smoke and Batch 15 | `model-smoke.json` reports cold and warm latency separately. Batch 15 measures process startup and adjacent warm requests; disk-cold startup is unmeasured. |
 
 ### Scope and interpretation limitations
 

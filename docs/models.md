@@ -2,14 +2,21 @@
 
 SkyNet is local-first and structured-first. Known actions use deterministic
 adapters with no model call. Local visual proposals come from one pinned
-`Jedi-3B-1080p` GGUF model served by a pinned `llama.cpp` build over a shared
-runtime Unix socket. `Qwen3-VL-4B-Instruct` remains a pinned fallback baseline in
-the same lockfile. Nothing is downloaded on application startup and no model
+`GUI-Owl-1.5-4B-Instruct` GGUF model served by a pinned `llama.cpp` build over a shared
+runtime Unix socket. `Jedi-3B-1080p` and `Qwen3-VL-4B-Instruct` remain pinned
+alternatives in the same lockfile. Nothing is downloaded on application startup and no model
 code is executed from a remote repository.
 
 ## Pinned artifacts
 
-`config/models.lock` pins the default baseline (`jedi-3b-1080p`) and runtime:
+`config/models.lock` pins the default (`gui-owl-1.5-4b-instruct`), its Q4_K_M
+weights and Q8_0 projector, and the runtime. The manifest is authoritative for
+artifact hashes and sizes. The default has an 8192-token context, 704-token
+image cap, `-ngl 99`, 120-token output cap and the `gui-owl-1.5` prompt
+convention. See [Batch 15](../results/batch15/README.md) for the measured
+inference baseline.
+
+The retained Jedi alternative has these pins:
 
 | Field | Value |
 |---|---|
@@ -155,9 +162,10 @@ proposal = await VLMClient(socket_path).propose(
 smart-resizes it in memory for Jedi and encodes once at the HTTP boundary.
 Provenance-tagged prompts come from `agent/skynet_agent/models/prompts.py`.
 
-The client defaults to `Jedi-3B-1080p` and its native `jedi-3b-1080p` prompt
-convention; the agent service selects the manifest entry (`jedi-3b-1080p` by
-default, `qwen3-vl-4b-instruct` via `SKYNET_MODEL_ID`) and passes its model,
+The client defaults to `GUI-Owl-1.5-4B-Instruct` and its native `gui-owl-1.5`
+prompt convention. The agent service selects the manifest entry
+(`gui-owl-1.5-4b-instruct` by default, or a pinned alternative via
+`SKYNET_MODEL_ID`) and passes its model,
 prompt convention, and token bounds:
 
 - creates `httpx.AsyncHTTPTransport(uds="$XDG_RUNTIME_DIR/skynet/llama.sock", trust_env=False)`

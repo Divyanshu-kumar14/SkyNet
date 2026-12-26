@@ -1,0 +1,201 @@
+{
+  "version": 1,
+  "status": "incomplete",
+  "profile": "flash-off",
+  "scope": "labelled_model_only_no_actions_not_a_release_gate",
+  "promotion": "not_evaluated_requires_matched_full_task_gate",
+  "workload_sha256": "40ccab3c9dc2c95b5a0f1942d10e8098df07b5c30c342ba78ed41ed974904cbd",
+  "model": {
+    "repo": "mradermacher/GUI-Owl-1.5-4B-Instruct-GGUF",
+    "revision": "f77e8a457158e773d9f3135ff0cac5811878d3b7",
+    "weights_file": "GUI-Owl-1.5-4B-Instruct.Q4_K_M.gguf",
+    "weights_sha256": "8e1793b69bb4064671ab6529b43f5b943850f73a9244ad139c16e93a44709232",
+    "mmproj_file": "GUI-Owl-1.5-4B-Instruct.mmproj-Q8_0.gguf",
+    "mmproj_sha256": "b705d940e9b7f212235a16c9c4b8cc9dd9053a1ccf549b99fc069a0ae694b073",
+    "license": "MIT",
+    "runtime_version": "v1.2.0@7b923e60af99239b876f33c192b736623ab573cf",
+    "weights_size": 2497282208,
+    "mmproj_size": 453974336,
+    "runtime": "llama.cpp",
+    "context": 8192,
+    "image_max_tokens": 704,
+    "ngl": 99,
+    "max_output_tokens": 120,
+    "prompt_convention": "gui-owl-1.5",
+    "model_id": "gui-owl-1.5-4b-instruct"
+  },
+  "runtime": "version: 1.2.0-dev (build 13368, commit 7b923e60a)\nbuilt with GNU 13.3.0 for Linux x86_64",
+  "hardware": {
+    "gpu": {
+      "uuid": "GPU-59a0a4df-3978-e7fe-f669-7d7f19bf31a9",
+      "name": "NVIDIA GeForce RTX 3050 6GB Laptop GPU",
+      "driver": "620.85.02",
+      "total_mib": 6144,
+      "used_mib": 104,
+      "temperature_c": "81.53",
+      "power_w": "31.09"
+    },
+    "cpu": "13th Gen Intel(R) Core(TM) i5-13450HX",
+    "memory": {
+      "MemTotal": "16040220 kB",
+      "MemAvailable": "10091384 kB",
+      "SwapTotal": "16039932 kB",
+      "SwapFree": "16039248 kB"
+    },
+    "kernel": "7.4.0-1-cachyos-bore",
+    "python": "3.14.7"
+  },
+  "runs": 5,
+  "vram_budget_bytes": 5500000000,
+  "startup_semantics": "process spawn to healthy; OS file cache not flushed",
+  "command": [
+    "/home/rtx/.local/bin/llama-server",
+    "-m",
+    "/home/rtx/skynet-vlm-bench/gui-owl-4b/GUI-Owl-1.5-4B-Instruct.Q4_K_M.gguf",
+    "--mmproj",
+    "/home/rtx/skynet-vlm-bench/gui-owl-4b/GUI-Owl-1.5-4B-Instruct.mmproj-Q8_0.gguf",
+    "-ngl",
+    "99",
+    "-c",
+    "8192",
+    "--image-max-tokens",
+    "704",
+    "--image-min-tokens",
+    "4",
+    "-np",
+    "1",
+    "--no-webui",
+    "--no-webui-mcp-proxy",
+    "--host",
+    "<socket>",
+    "--flash-attn",
+    "off"
+  ],
+  "startup_ms": 1097.0699990000412,
+  "samples": [
+    {
+      "run": 0,
+      "case": "01-settings-apply",
+      "repeat": 0,
+      "valid": false,
+      "hit": false,
+      "error": "ModelUnavailableError",
+      "wall_ms": 56.21807,
+      "telemetry": {
+        "http_requests": 1,
+        "usage_reported": 0,
+        "untracked_inferences": 0,
+        "reported_prompt_tokens": 0,
+        "reported_completion_tokens": 0,
+        "build_attempts": 1,
+        "prepared_requests": 1,
+        "preparation_ns": 33553656,
+        "frame_cache_hits": 0,
+        "grammar_cache_hits": 0,
+        "image_uri_bytes": 82558,
+        "prompt_text_bytes": 5556,
+        "grammar_bytes": 2121,
+        "transport_samples": 1,
+        "transport_ns": 22547233,
+        "response_bytes": 85,
+        "server_timing_samples": 0,
+        "server_prompt_ns": 0,
+        "server_generation_ns": 0,
+        "server_cache_tokens": 0,
+        "recovery_attempts": 0,
+        "recovery_successes": 0,
+        "stale_recoveries": 0,
+        "continuation_attempts": 0,
+        "continuation_accepted": 0,
+        "no_effect_actions": 0,
+        "suppressed_dispatches": 0,
+        "deferred_followups": 0
+      }
+    }
+  ],
+  "resources": [
+    {
+      "elapsed_s": 0.029,
+      "used_mib": 104,
+      "VmHWM_kib": 112284,
+      "VmRSS_kib": 112284
+    },
+    {
+      "elapsed_s": 0.252,
+      "used_mib": 626,
+      "VmHWM_kib": 444420,
+      "VmRSS_kib": 444420
+    },
+    {
+      "elapsed_s": 0.473,
+      "used_mib": 192,
+      "VmHWM_kib": 481328,
+      "VmRSS_kib": 481020
+    },
+    {
+      "elapsed_s": 0.696,
+      "used_mib": 2568,
+      "VmHWM_kib": 2919832,
+      "VmRSS_kib": 2919832
+    },
+    {
+      "elapsed_s": 0.92,
+      "used_mib": 4788,
+      "VmHWM_kib": 2918792,
+      "VmRSS_kib": 948540
+    },
+    {
+      "elapsed_s": 1.148,
+      "used_mib": 5434,
+      "VmHWM_kib": 2918792,
+      "VmRSS_kib": 968160
+    }
+  ],
+  "resource_sampling_errors": 0,
+  "resource_poll_interval_s": 0.2,
+  "budget_exceeded": true,
+  "summary": {
+    "planned": 80,
+    "attempted": 1,
+    "failed": 1,
+    "not_attempted": 79,
+    "failure_rate": 1.0,
+    "grounding_hits": 0,
+    "grounding_accuracy": 0.0,
+    "wall_ms_including_failures": {
+      "p50": 56.218,
+      "p95": 56.218,
+      "p99": 56.218
+    },
+    "first_request_ms": 56.21807,
+    "warm_repeat_ms": {
+      "p50": null,
+      "p95": null,
+      "p99": null
+    },
+    "server_prompt_ms": null,
+    "server_generation_ms": null,
+    "server_prompt_ms_by_repeat": null,
+    "server_cached_tokens_by_repeat": null,
+    "decode_tokens_per_second": null,
+    "timing_coverage": 0,
+    "context_tokens_high_water": null,
+    "context_fraction_high_water": null,
+    "vision_encoder_ms": null,
+    "cpu_gpu_transfer_bytes": null
+  },
+  "vram_high_water_mib_sampled": 5434,
+  "server_rss_high_water_kib_sampled": 2919832,
+  "server_returncode": 1,
+  "post_shutdown_gpu": {
+    "uuid": "GPU-59a0a4df-3978-e7fe-f669-7d7f19bf31a9",
+    "name": "NVIDIA GeForce RTX 3050 6GB Laptop GPU",
+    "driver": "620.85.02",
+    "total_mib": 6144,
+    "used_mib": 104,
+    "temperature_c": "83.72",
+    "power_w": "33.50"
+  },
+  "request_timeout_s": 60,
+  "reason": "sampled total VRAM exceeded budget"
+}

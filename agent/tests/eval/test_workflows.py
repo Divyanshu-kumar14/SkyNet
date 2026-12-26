@@ -243,6 +243,18 @@ def test_comparator_flags_cost_latency_and_missing_usage():
     assert f"{task}.reported_prompt_tokens.unmeasured" in result["regressions"]
 
 
+def test_comparator_server_timing_coverage():
+    base = _mock_report()
+    current = deepcopy(base)
+    for row in current["trials"]:
+        row["telemetry"].update(server_timing_samples=8, server_prompt_ns=100)
+    result = workflow_regression.compare(base, current)
+    profile = result["comparisons"][runner.WORKFLOW_IDS[0]]["server_profile"]
+    assert profile["baseline"] is None
+    assert profile["candidate"]["server_prompt_ns"] == 500
+    assert result["status"] == "no_regression"
+
+
 def test_explicit_frame_reuse_experiment_requires_uniform_single_treatment(tmp_path, monkeypatch):
     tasks = runner.load_suite(runner.WORKFLOWS)
     calls = []

@@ -1,0 +1,20 @@
+0.00.150.270 I srv  llama_server: initializing ...
+0.00.150.289 I cmn  common_param: common_params_print_info: verbosity = 3 (adjust with the `-lv N` CLI arg)
+0.00.150.497 I srv  init_listene: The UI is disabled
+0.00.150.499 I srv  init_listene: Use --ui/--no-ui (or deprecated --webui/--no-webui) to enable/disable
+0.00.150.606 W srv  server_setup: security: no API key is set and CORS allows all origins (see https://github.com/ggml-org/llama.cpp/pull/25655)
+0.00.152.883 I srv    load_model: loading model '/home/rtx/skynet-vlm-bench/gui-owl-4b/GUI-Owl-1.5-4B-Instruct.Q4_K_M.gguf'
+0.00.392.733 W common_fit_params: failed to fit params to free device memory: n_gpu_layers already set by user to 99, abort
+0.00.457.946 W load: control-looking token: 128247 '</s>' was not control-type; this is probably a bug in the model. its type will be overridden
+0.00.795.054 I cmn          init: llama threadpool init, n_threads = 6
+0.00.857.698 W load_hparams: Qwen-VL models require at minimum 1024 image tokens to function correctly on grounding tasks
+0.00.857.700 W load_hparams: if you encounter problems with accuracy, try adding --image-min-tokens 1024
+0.00.857.700 W load_hparams: more info: https://github.com/ggml-org/llama.cpp/issues/16842
+
+0.00.977.114 I srv    load_model: loaded multimodal model, '/home/rtx/skynet-vlm-bench/gui-owl-4b/GUI-Owl-1.5-4B-Instruct.mmproj-Q8_0.gguf'
+0.01.010.329 I srv    load_model: initializing, n_slots = 1, n_ctx_slot = 8192, kv_unified = 'false'
+0.01.013.436 I srv  server_run_i: model loaded
+0.01.013.727 I srv  server_on_li: listening on unix:///tmp/skynet-inference-zc3dl6h8/model.sock
+0.01.142.111 I srv    operator(): operator(): cleaning up before exit...
+0.01.146.553 W srv          stop: cancel task, id_task = 0
+Received second interrupt, terminating immediately.

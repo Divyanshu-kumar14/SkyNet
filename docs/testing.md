@@ -1270,3 +1270,49 @@ changing desktop and from 1,543,810 to 1,600,058 bytes for the changing
 textured region. The frame cache is deliberately opt-in because hashing
 changing frames adds overhead. These small synthetic samples are not
 statistical accuracy, token savings, GPU or end-to-end latency evidence.
+
+### Batch 15 isolated inference profiling
+
+Use the pinned runtime and verified local artifacts on an otherwise idle GPU.
+From the repository root, with `MODELS_DIR` set to the default model's artifact
+directory and `LLAMA_SERVER` set to the pinned executable:
+
+```sh
+for profile in baseline cache-512 kv-q8 ubatch-256 context-4096 flash-off offload-24 image-512; do
+  unshare -rn uv run --frozen python -m skynet_agent.eval.inference \
+    --models-dir "$MODELS_DIR" --llama-server "$LLAMA_SERVER" \
+    --workload results/batch15/fixtures/workload.json --runs 5 \
+    --profile "$profile" --out "/tmp/skynet-b15/$profile.json"
+done
+```
+
+Compare two complete, in-budget reports from the same hardware and workload:
+
+```sh
+uv run --frozen python -m skynet_agent.eval.inference_comparison \
+  /tmp/skynet-b15/baseline.json /tmp/skynet-b15/kv-q8.json
+```
+
+For process-start repetitions, launch the baseline independently with
+`--workload results/batch15/fixtures/startup-workload.json --runs 1` and a
+distinct output path each time. The timer starts after artifact verification,
+so it measures startup with a potentially warm filesystem cache.
+
+Benchmark profiles are fixed treatments and use the production proposal
+builder, parser and action schema. Each process is loaded once, serves
+adjacent pairs of requests over a private Unix socket, then exits. No actions
+are dispatched. The report records workload and artifact pins, hardware,
+startup-to-health time, request and server-stage percentiles, grounding hits,
+failed and unattempted requests, reported context occupancy, and sampled
+whole-device VRAM and server RSS. Use `--trace` for a separate diagnostic run
+with more verbose server logs. Keep this run out of the latency comparison.
+If GPU access or the isolated namespace is unavailable, the report marks the
+experiment unmeasured. Sampling gaps or interrupted workloads are incomplete.
+
+The benchmark stops its own server after observing usage above the 5.5 GB
+(total device, decimal bytes) budget. Sampling cannot rule out short-lived
+allocations between polls. Run profiles sequentially, avoid other GPU jobs,
+and keep the same power and thermal conditions. The JSON and server logs in
+[Batch 15 results](../results/batch15/README.md) show the measured screening
+workload, limitations and next comparison gate. Any production profile change
+requires the existing matched full-task accuracy, latency and memory gate.

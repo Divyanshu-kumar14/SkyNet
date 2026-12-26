@@ -1,0 +1,114 @@
+[
+  {
+    "id": "01-settings-apply",
+    "image": "settings.png",
+    "w": 1440,
+    "h": 900,
+    "prompt": "Click the Apply button at the bottom right of the window.",
+    "target": "apply",
+    "bbox_px": [
+      1290,
+      830,
+      1410,
+      872
+    ]
+  },
+  {
+    "id": "02-settings-reset",
+    "image": "settings.png",
+    "w": 1440,
+    "h": 900,
+    "prompt": "Click the Reset button next to the Apply button.",
+    "target": "reset",
+    "bbox_px": [
+      1150,
+      830,
+      1270,
+      872
+    ]
+  },
+  {
+    "id": "03-settings-sidebar_notifications",
+    "image": "settings.png",
+    "w": 1440,
+    "h": 900,
+    "prompt": "Click the Notifications item in the left sidebar.",
+    "target": "sidebar_notifications",
+    "bbox_px": [
+      12,
+      222,
+      288,
+      258
+    ]
+  },
+  {
+    "id": "04-settings-toggle_night_light",
+    "image": "settings.png",
+    "w": 1440,
+    "h": 900,
+    "prompt": "Click the toggle switch on the right side of the Night Light row.",
+    "target": "toggle_night_light",
+    "bbox_px": [
+      1340,
+      188,
+      1386,
+      214
+    ]
+  },
+  {
+    "id": "05-browser-url_bar",
+    "image": "browser.png",
+    "w": 1600,
+    "h": 1000,
+    "prompt": "Click the address bar at the top of the window.",
+    "target": "url_bar",
+    "bbox_px": [
+      150,
+      54,
+      1300,
+      88
+    ]
+  },
+  {
+    "id": "06-browser-sign_in",
+    "image": "browser.png",
+    "w": 1600,
+    "h": 1000,
+    "prompt": "Click the Sign in button in the top right corner.",
+    "target": "sign_in",
+    "bbox_px": [
+      1330,
+      56,
+      1440,
+      90
+    ]
+  },
+  {
+    "id": "07-browser-reload",
+    "image": "browser.png",
+    "w": 1600,
+    "h": 1000,
+    "prompt": "Click the reload button with the circular arrow in the toolbar.",
+    "target": "reload",
+    "bbox_px": [
+      100,
+      54,
+      132,
+      86
+    ]
+  },
+  {
+    "id": "08-browser-new_tab",
+    "image": "browser.png",
+    "w": 1600,
+    "h": 1000,
+    "prompt": "Click the New tab button in the tab bar.",
+    "target": "new_tab",
+    "bbox_px": [
+      338,
+      6,
+      480,
+      40
+    ]
+  }
+]

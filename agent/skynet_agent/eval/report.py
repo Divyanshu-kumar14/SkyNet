@@ -1944,10 +1944,18 @@ def _render_not_measured(results_dir: Path, phase2: dict[str, Any] | None) -> li
         "summary",
         "stop_clears_overlay_and_blocks_followup",
     )
+    inference_baseline = _load_json(results_dir / "batch15" / "baseline.json") or {}
+    inference_measured = inference_baseline.get("status") == "measured"
     vram_status = (
         "total VRAM high-water measured in `results/vram-soak-30min.json` and "
         "`results/vram-soak-gui-owl-1.5-4b-30m.json`; weights/projector artifact sizes "
-        "in `results/model-smoke.json`; KV-cache and CUDA-runtime breakdown not measured"
+        "in `results/model-smoke.json`; "
+        + (
+            "Batch 15 samples total VRAM and logs KV/model/compute buffers; "
+            "CUDA-runtime overhead not isolated"
+            if inference_measured
+            else "KV-cache and CUDA-runtime breakdown not measured"
+        )
         if any(results_dir.glob("vram-soak*.json"))
         else "not measured/unavailable"
     )
@@ -2038,8 +2046,14 @@ def _render_not_measured(results_dir: Path, phase2: dict[str, Any] | None) -> li
         ],
         [
             "Warm/cold state",
-            "measured in model-smoke only",
-            "`model-smoke.json` reports cold and warm latency separately; "
+            "measured in model-smoke and Batch 15"
+            if inference_measured
+            else "measured in model-smoke only",
+            "`model-smoke.json` reports cold and warm latency separately. "
+            "Batch 15 measures process startup and adjacent warm requests; "
+            "disk-cold startup is unmeasured."
+            if inference_measured
+            else "`model-smoke.json` reports cold and warm latency separately; "
             "click-loop/grounding/soak artifacts do not record cold/warm labels.",
         ],
     ]
@@ -2071,6 +2085,83 @@ def _render_not_measured(results_dir: Path, phase2: dict[str, Any] | None) -> li
     return lines
 
 
+def _render_batch15(results_dir: Path) -> list[str]:
+    directory = results_dir / "batch15"
+    baseline = _load_json(directory / "baseline.json")
+    if baseline is None:
+        return []
+    lines = ["## Batch 15 isolated inference profiling", ""]
+    lines += [
+        f"GPU: {_text(_key(baseline, 'hardware', 'gpu', 'name'))} "
+        f"({_int(_key(baseline, 'hardware', 'gpu', 'total_mib'))} MiB, "
+        f"driver {_text(_key(baseline, 'hardware', 'gpu', 'driver'))}); "
+        f"CPU: {_text(_key(baseline, 'hardware', 'cpu'))}; "
+        f"RAM: {_text(_key(baseline, 'hardware', 'memory', 'MemTotal'))}.",
+        "",
+        "The benchmark uses labelled synthetic screenshots and validates proposals without "
+        "dispatching actions. Startup is process-to-health with an unflushed OS file cache. "
+        "Incomplete or over-budget trials have no comparable latency distribution.",
+        "",
+    ]
+    rows = []
+    for name in (
+        "baseline",
+        "cache-512",
+        "kv-q8",
+        "ubatch-256",
+        "context-4096",
+        "flash-off",
+        "offload-24",
+        "image-512",
+        "baseline-repeat",
+    ):
+        report = _load_json(directory / f"{name}.json") or {}
+        summary = report.get("summary", {})
+        measured = report.get("status") == "measured" and report.get("budget_exceeded") is False
+        rows.append(
+            [
+                name,
+                _text(report.get("status")),
+                _int(_key(summary, "grounding_hits")) + "/" + _int(_key(summary, "attempted")),
+                _num(_key(summary, "failure_rate"), 3),
+                _int(_key(summary, "not_attempted")),
+                _num(report.get("startup_ms"), 0),
+                *(
+                    _num(_key(summary, "wall_ms_including_failures", p), 0)
+                    if measured
+                    else "not measured"
+                    for p in ("p50", "p95", "p99")
+                ),
+                _int(report.get("vram_high_water_mib_sampled")),
+                _int(_key(summary, "context_tokens_high_water")),
+            ]
+        )
+    lines += _table(
+        (
+            "Profile",
+            "Status",
+            "Hits/attempted",
+            "Failure fraction",
+            "Unattempted",
+            "Startup ms",
+            "p50 ms",
+            "p95 ms",
+            "p99 ms",
+            "Peak VRAM MiB",
+            "Context peak",
+        ),
+        rows,
+    )
+    lines += [
+        "",
+        "See [Batch 15 results](results/batch15/README.md) for warm repeats, prompt and "
+        "generation timing, memory/accuracy trade-offs, GPU diagnostics and reproducibility. "
+        "These model-only comparisons do not establish full-task non-inferiority.",
+        "",
+    ]
+    return lines
+
+
 def generate_report(results_dir: Path) -> str:
     """Render the full deterministic RESULTS.md text for ``results_dir``."""
 
@@ -2086,6 +2177,7 @@ def generate_report(results_dir: Path) -> str:
     lines += _render_task_runs(results_dir)
     lines += _render_model_decision(results_dir, phase2)
     lines += _render_vram(results_dir)
+    lines += _render_batch15(results_dir)
     lines += _render_model_smoke(results_dir, phase2)
     lines += _render_phase0(results_dir)
     lines += _render_phase1(results_dir)

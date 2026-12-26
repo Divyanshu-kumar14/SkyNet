@@ -25,6 +25,38 @@ class UsageSnapshot:
     transport_samples: int = 0
     transport_ns: int = 0
     response_bytes: int = 0
+    server_timing_samples: int = 0
+    server_prompt_ns: int = 0
+    server_generation_ns: int = 0
+    server_cache_tokens: int = 0
+
+    def server_timings(self, timings: Any) -> UsageSnapshot:
+        """Server-reported processing time, not TTFT or isolated vision encoding."""
+        if not isinstance(timings, dict):
+            return self
+        prompt, generation, cache = (
+            timings.get("prompt_ms", -1),
+            timings.get("predicted_ms", -1),
+            timings.get("cache_n", -1),
+        )
+        if (
+            any(
+                type(value) not in (int, float) or not 0 <= value <= 86_400_000
+                for value in (prompt, generation)
+            )
+            or type(cache) is not int
+            or not 0 <= cache <= 2**31 - 1
+        ):
+            return self
+        assert isinstance(prompt, (int, float)) and isinstance(generation, (int, float))
+        assert isinstance(cache, int)
+        return replace(
+            self,
+            server_timing_samples=self.server_timing_samples + 1,
+            server_prompt_ns=self.server_prompt_ns + round(prompt * 1_000_000),
+            server_generation_ns=self.server_generation_ns + round(generation * 1_000_000),
+            server_cache_tokens=self.server_cache_tokens + cache,
+        )
 
     def attempted(self) -> UsageSnapshot:
         return replace(self, requests=self.requests + 1)
@@ -67,6 +99,10 @@ class TaskTelemetry(BaseModel):
     transport_samples: int = Field(default=0, ge=0)
     transport_ns: int = Field(default=0, ge=0)
     response_bytes: int = Field(default=0, ge=0)
+    server_timing_samples: int = Field(default=0, ge=0)
+    server_prompt_ns: int = Field(default=0, ge=0)
+    server_generation_ns: int = Field(default=0, ge=0)
+    server_cache_tokens: int = Field(default=0, ge=0)
     recovery_attempts: int = Field(default=0, ge=0)
     recovery_successes: int = Field(default=0, ge=0)
     stale_recoveries: int = Field(default=0, ge=0)
@@ -88,6 +124,11 @@ class TaskTelemetry(BaseModel):
             or self.frame_cache_hits > self.build_attempts
             or self.grammar_cache_hits > self.build_attempts
             or self.transport_samples > self.http_requests
+            or self.server_timing_samples > self.http_requests
+            or (
+                self.server_timing_samples == 0
+                and (self.server_prompt_ns or self.server_generation_ns or self.server_cache_tokens)
+            )
             or (self.build_attempts == 0 and self.preparation_ns != 0)
             or (
                 self.prepared_requests == 0
@@ -120,6 +161,10 @@ class TaskTelemetry(BaseModel):
             "transport_samples": after.transport_samples - before.transport_samples,
             "transport_ns": after.transport_ns - before.transport_ns,
             "response_bytes": after.response_bytes - before.response_bytes,
+            "server_timing_samples": after.server_timing_samples - before.server_timing_samples,
+            "server_prompt_ns": after.server_prompt_ns - before.server_prompt_ns,
+            "server_generation_ns": after.server_generation_ns - before.server_generation_ns,
+            "server_cache_tokens": after.server_cache_tokens - before.server_cache_tokens,
         }
         if min(requests, reported, prompt, completion, *extra.values()) < 0 or reported > requests:
             self.untracked_inferences += 1

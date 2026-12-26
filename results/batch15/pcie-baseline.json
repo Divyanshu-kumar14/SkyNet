@@ -1,0 +1,889 @@
+{
+  "version": 1,
+  "status": "measured",
+  "profile": "baseline",
+  "scope": "labelled_model_only_no_actions_not_a_release_gate",
+  "promotion": "not_evaluated_requires_matched_full_task_gate",
+  "workload_sha256": "fc5f059d99c01ac1dcf11fd7d2085efd25865274a86c7f4ed40419ec03810e82",
+  "model": {
+    "repo": "mradermacher/GUI-Owl-1.5-4B-Instruct-GGUF",
+    "revision": "f77e8a457158e773d9f3135ff0cac5811878d3b7",
+    "weights_file": "GUI-Owl-1.5-4B-Instruct.Q4_K_M.gguf",
+    "weights_sha256": "8e1793b69bb4064671ab6529b43f5b943850f73a9244ad139c16e93a44709232",
+    "mmproj_file": "GUI-Owl-1.5-4B-Instruct.mmproj-Q8_0.gguf",
+    "mmproj_sha256": "b705d940e9b7f212235a16c9c4b8cc9dd9053a1ccf549b99fc069a0ae694b073",
+    "license": "MIT",
+    "runtime_version": "v1.2.0@7b923e60af99239b876f33c192b736623ab573cf",
+    "weights_size": 2497282208,
+    "mmproj_size": 453974336,
+    "runtime": "llama.cpp",
+    "context": 8192,
+    "image_max_tokens": 704,
+    "ngl": 99,
+    "max_output_tokens": 120,
+    "prompt_convention": "gui-owl-1.5",
+    "model_id": "gui-owl-1.5-4b-instruct"
+  },
+  "runtime": "version: 1.2.0-dev (build 13368, commit 7b923e60a)\nbuilt with GNU 13.3.0 for Linux x86_64",
+  "hardware": {
+    "gpu": {
+      "uuid": "GPU-59a0a4df-3978-e7fe-f669-7d7f19bf31a9",
+      "name": "NVIDIA GeForce RTX 3050 6GB Laptop GPU",
+      "driver": "620.85.02",
+      "total_mib": 6144,
+      "used_mib": 104,
+      "temperature_c": "67.44",
+      "power_w": "9.36"
+    },
+    "cpu": "13th Gen Intel(R) Core(TM) i5-13450HX",
+    "memory": {
+      "MemTotal": "16040220 kB",
+      "MemAvailable": "10112856 kB",
+      "SwapTotal": "16039932 kB",
+      "SwapFree": "16038892 kB"
+    },
+    "kernel": "7.4.0-1-cachyos-bore",
+    "python": "3.14.7"
+  },
+  "runs": 5,
+  "request_timeout_s": 60,
+  "vram_budget_bytes": 5500000000,
+  "startup_semantics": "process spawn to healthy; OS file cache not flushed",
+  "command": [
+    "/home/rtx/.local/bin/llama-server",
+    "-m",
+    "/home/rtx/skynet-vlm-bench/gui-owl-4b/GUI-Owl-1.5-4B-Instruct.Q4_K_M.gguf",
+    "--mmproj",
+    "/home/rtx/skynet-vlm-bench/gui-owl-4b/GUI-Owl-1.5-4B-Instruct.mmproj-Q8_0.gguf",
+    "-ngl",
+    "99",
+    "-c",
+    "8192",
+    "--image-max-tokens",
+    "704",
+    "--image-min-tokens",
+    "4",
+    "-np",
+    "1",
+    "--no-webui",
+    "--no-webui-mcp-proxy",
+    "--host",
+    "<socket>"
+  ],
+  "startup_ms": 1093.5351010000431,
+  "samples": [
+    {
+      "run": 0,
+      "case": "01-settings-apply",
+      "repeat": 0,
+      "valid": true,
+      "hit": true,
+      "error": null,
+      "wall_ms": 2074.453243,
+      "telemetry": {
+        "http_requests": 1,
+        "usage_reported": 1,
+        "untracked_inferences": 0,
+        "reported_prompt_tokens": 1769,
+        "reported_completion_tokens": 51,
+        "build_attempts": 1,
+        "prepared_requests": 1,
+        "preparation_ns": 28612739,
+        "frame_cache_hits": 0,
+        "grammar_cache_hits": 0,
+        "image_uri_bytes": 82558,
+        "prompt_text_bytes": 5556,
+        "grammar_bytes": 2121,
+        "transport_samples": 1,
+        "transport_ns": 2045581469,
+        "response_bytes": 895,
+        "server_timing_samples": 1,
+        "server_prompt_ns": 1038237000,
+        "server_generation_ns": 988733000,
+        "server_cache_tokens": 0,
+        "recovery_attempts": 0,
+        "recovery_successes": 0,
+        "stale_recoveries": 0,
+        "continuation_attempts": 0,
+        "continuation_accepted": 0,
+        "no_effect_actions": 0,
+        "suppressed_dispatches": 0,
+        "deferred_followups": 0
+      }
+    },
+    {
+      "run": 0,
+      "case": "01-settings-apply",
+      "repeat": 1,
+      "valid": true,
+      "hit": true,
+      "error": null,
+      "wall_ms": 1045.194615,
+      "telemetry": {
+        "http_requests": 1,
+        "usage_reported": 1,
+        "untracked_inferences": 0,
+        "reported_prompt_tokens": 1769,
+        "reported_completion_tokens": 51,
+        "build_attempts": 1,
+        "prepared_requests": 1,
+        "preparation_ns": 24108371,
+        "frame_cache_hits": 0,
+        "grammar_cache_hits": 0,
+        "image_uri_bytes": 82558,
+        "prompt_text_bytes": 5556,
+        "grammar_bytes": 2121,
+        "transport_samples": 1,
+        "transport_ns": 1020860061,
+        "response_bytes": 875,
+        "server_timing_samples": 1,
+        "server_prompt_ns": 20938000,
+        "server_generation_ns": 980594000,
+        "server_cache_tokens": 1768,
+        "recovery_attempts": 0,
+        "recovery_successes": 0,
+        "stale_recoveries": 0,
+        "continuation_attempts": 0,
+        "continuation_accepted": 0,
+        "no_effect_actions": 0,
+        "suppressed_dispatches": 0,
+        "deferred_followups": 0
+      }
+    },
+    {
+      "run": 1,
+      "case": "01-settings-apply",
+      "repeat": 0,
+      "valid": true,
+      "hit": true,
+      "error": null,
+      "wall_ms": 1057.018822,
+      "telemetry": {
+        "http_requests": 1,
+        "usage_reported": 1,
+        "untracked_inferences": 0,
+        "reported_prompt_tokens": 1769,
+        "reported_completion_tokens": 51,
+        "build_attempts": 1,
+        "prepared_requests": 1,
+        "preparation_ns": 29155103,
+        "frame_cache_hits": 0,
+        "grammar_cache_hits": 0,
+        "image_uri_bytes": 82558,
+        "prompt_text_bytes": 5556,
+        "grammar_bytes": 2121,
+        "transport_samples": 1,
+        "transport_ns": 1027651732,
+        "response_bytes": 875,
+        "server_timing_samples": 1,
+        "server_prompt_ns": 21637000,
+        "server_generation_ns": 984027000,
+        "server_cache_tokens": 1768,
+        "recovery_attempts": 0,
+        "recovery_successes": 0,
+        "stale_recoveries": 0,
+        "continuation_attempts": 0,
+        "continuation_accepted": 0,
+        "no_effect_actions": 0,
+        "suppressed_dispatches": 0,
+        "deferred_followups": 0
+      }
+    },
+    {
+      "run": 1,
+      "case": "01-settings-apply",
+      "repeat": 1,
+      "valid": true,
+      "hit": true,
+      "error": null,
+      "wall_ms": 1054.234875,
+      "telemetry": {
+        "http_requests": 1,
+        "usage_reported": 1,
+        "untracked_inferences": 0,
+        "reported_prompt_tokens": 1769,
+        "reported_completion_tokens": 51,
+        "build_attempts": 1,
+        "prepared_requests": 1,
+        "preparation_ns": 25985461,
+        "frame_cache_hits": 0,
+        "grammar_cache_hits": 0,
+        "image_uri_bytes": 82558,
+        "prompt_text_bytes": 5556,
+        "grammar_bytes": 2121,
+        "transport_samples": 1,
+        "transport_ns": 1028021157,
+        "response_bytes": 870,
+        "server_timing_samples": 1,
+        "server_prompt_ns": 20900000,
+        "server_generation_ns": 987882000,
+        "server_cache_tokens": 1768,
+        "recovery_attempts": 0,
+        "recovery_successes": 0,
+        "stale_recoveries": 0,
+        "continuation_attempts": 0,
+        "continuation_accepted": 0,
+        "no_effect_actions": 0,
+        "suppressed_dispatches": 0,
+        "deferred_followups": 0
+      }
+    },
+    {
+      "run": 2,
+      "case": "01-settings-apply",
+      "repeat": 0,
+      "valid": true,
+      "hit": true,
+      "error": null,
+      "wall_ms": 1054.962772,
+      "telemetry": {
+        "http_requests": 1,
+        "usage_reported": 1,
+        "untracked_inferences": 0,
+        "reported_prompt_tokens": 1769,
+        "reported_completion_tokens": 51,
+        "build_attempts": 1,
+        "prepared_requests": 1,
+        "preparation_ns": 24467940,
+        "frame_cache_hits": 0,
+        "grammar_cache_hits": 0,
+        "image_uri_bytes": 82558,
+        "prompt_text_bytes": 5556,
+        "grammar_bytes": 2121,
+        "transport_samples": 1,
+        "transport_ns": 1030254844,
+        "response_bytes": 873,
+        "server_timing_samples": 1,
+        "server_prompt_ns": 21280000,
+        "server_generation_ns": 990346000,
+        "server_cache_tokens": 1768,
+        "recovery_attempts": 0,
+        "recovery_successes": 0,
+        "stale_recoveries": 0,
+        "continuation_attempts": 0,
+        "continuation_accepted": 0,
+        "no_effect_actions": 0,
+        "suppressed_dispatches": 0,
+        "deferred_followups": 0
+      }
+    },
+    {
+      "run": 2,
+      "case": "01-settings-apply",
+      "repeat": 1,
+      "valid": true,
+      "hit": true,
+      "error": null,
+      "wall_ms": 1060.828974,
+      "telemetry": {
+        "http_requests": 1,
+        "usage_reported": 1,
+        "untracked_inferences": 0,
+        "reported_prompt_tokens": 1769,
+        "reported_completion_tokens": 51,
+        "build_attempts": 1,
+        "prepared_requests": 1,
+        "preparation_ns": 30301438,
+        "frame_cache_hits": 0,
+        "grammar_cache_hits": 0,
+        "image_uri_bytes": 82558,
+        "prompt_text_bytes": 5556,
+        "grammar_bytes": 2121,
+        "transport_samples": 1,
+        "transport_ns": 1030301756,
+        "response_bytes": 874,
+        "server_timing_samples": 1,
+        "server_prompt_ns": 20965000,
+        "server_generation_ns": 988134000,
+        "server_cache_tokens": 1768,
+        "recovery_attempts": 0,
+        "recovery_successes": 0,
+        "stale_recoveries": 0,
+        "continuation_attempts": 0,
+        "continuation_accepted": 0,
+        "no_effect_actions": 0,
+        "suppressed_dispatches": 0,
+        "deferred_followups": 0
+      }
+    },
+    {
+      "run": 3,
+      "case": "01-settings-apply",
+      "repeat": 0,
+      "valid": true,
+      "hit": true,
+      "error": null,
+      "wall_ms": 1061.86826,
+      "telemetry": {
+        "http_requests": 1,
+        "usage_reported": 1,
+        "untracked_inferences": 0,
+        "reported_prompt_tokens": 1769,
+        "reported_completion_tokens": 51,
+        "build_attempts": 1,
+        "prepared_requests": 1,
+        "preparation_ns": 30072847,
+        "frame_cache_hits": 0,
+        "grammar_cache_hits": 0,
+        "image_uri_bytes": 82558,
+        "prompt_text_bytes": 5556,
+        "grammar_bytes": 2121,
+        "transport_samples": 1,
+        "transport_ns": 1031571122,
+        "response_bytes": 872,
+        "server_timing_samples": 1,
+        "server_prompt_ns": 21040000,
+        "server_generation_ns": 988066000,
+        "server_cache_tokens": 1768,
+        "recovery_attempts": 0,
+        "recovery_successes": 0,
+        "stale_recoveries": 0,
+        "continuation_attempts": 0,
+        "continuation_accepted": 0,
+        "no_effect_actions": 0,
+        "suppressed_dispatches": 0,
+        "deferred_followups": 0
+      }
+    },
+    {
+      "run": 3,
+      "case": "01-settings-apply",
+      "repeat": 1,
+      "valid": true,
+      "hit": true,
+      "error": null,
+      "wall_ms": 1055.305877,
+      "telemetry": {
+        "http_requests": 1,
+        "usage_reported": 1,
+        "untracked_inferences": 0,
+        "reported_prompt_tokens": 1769,
+        "reported_completion_tokens": 51,
+        "build_attempts": 1,
+        "prepared_requests": 1,
+        "preparation_ns": 24384141,
+        "frame_cache_hits": 0,
+        "grammar_cache_hits": 0,
+        "image_uri_bytes": 82558,
+        "prompt_text_bytes": 5556,
+        "grammar_bytes": 2121,
+        "transport_samples": 1,
+        "transport_ns": 1030654840,
+        "response_bytes": 870,
+        "server_timing_samples": 1,
+        "server_prompt_ns": 21019000,
+        "server_generation_ns": 990600000,
+        "server_cache_tokens": 1768,
+        "recovery_attempts": 0,
+        "recovery_successes": 0,
+        "stale_recoveries": 0,
+        "continuation_attempts": 0,
+        "continuation_accepted": 0,
+        "no_effect_actions": 0,
+        "suppressed_dispatches": 0,
+        "deferred_followups": 0
+      }
+    },
+    {
+      "run": 4,
+      "case": "01-settings-apply",
+      "repeat": 0,
+      "valid": true,
+      "hit": true,
+      "error": null,
+      "wall_ms": 1058.003801,
+      "telemetry": {
+        "http_requests": 1,
+        "usage_reported": 1,
+        "untracked_inferences": 0,
+        "reported_prompt_tokens": 1769,
+        "reported_completion_tokens": 51,
+        "build_attempts": 1,
+        "prepared_requests": 1,
+        "preparation_ns": 24561244,
+        "frame_cache_hits": 0,
+        "grammar_cache_hits": 0,
+        "image_uri_bytes": 82558,
+        "prompt_text_bytes": 5556,
+        "grammar_bytes": 2121,
+        "transport_samples": 1,
+        "transport_ns": 1033224513,
+        "response_bytes": 872,
+        "server_timing_samples": 1,
+        "server_prompt_ns": 21447000,
+        "server_generation_ns": 990970000,
+        "server_cache_tokens": 1768,
+        "recovery_attempts": 0,
+        "recovery_successes": 0,
+        "stale_recoveries": 0,
+        "continuation_attempts": 0,
+        "continuation_accepted": 0,
+        "no_effect_actions": 0,
+        "suppressed_dispatches": 0,
+        "deferred_followups": 0
+      }
+    },
+    {
+      "run": 4,
+      "case": "01-settings-apply",
+      "repeat": 1,
+      "valid": true,
+      "hit": true,
+      "error": null,
+      "wall_ms": 1055.843752,
+      "telemetry": {
+        "http_requests": 1,
+        "usage_reported": 1,
+        "untracked_inferences": 0,
+        "reported_prompt_tokens": 1769,
+        "reported_completion_tokens": 51,
+        "build_attempts": 1,
+        "prepared_requests": 1,
+        "preparation_ns": 24978555,
+        "frame_cache_hits": 0,
+        "grammar_cache_hits": 0,
+        "image_uri_bytes": 82558,
+        "prompt_text_bytes": 5556,
+        "grammar_bytes": 2121,
+        "transport_samples": 1,
+        "transport_ns": 1030666494,
+        "response_bytes": 873,
+        "server_timing_samples": 1,
+        "server_prompt_ns": 21039000,
+        "server_generation_ns": 990994000,
+        "server_cache_tokens": 1768,
+        "recovery_attempts": 0,
+        "recovery_successes": 0,
+        "stale_recoveries": 0,
+        "continuation_attempts": 0,
+        "continuation_accepted": 0,
+        "no_effect_actions": 0,
+        "suppressed_dispatches": 0,
+        "deferred_followups": 0
+      }
+    }
+  ],
+  "resources": [
+    {
+      "elapsed_s": 0.029,
+      "used_mib": 104,
+      "VmHWM_kib": 111896,
+      "VmRSS_kib": 111896
+    },
+    {
+      "elapsed_s": 0.263,
+      "used_mib": 120,
+      "VmHWM_kib": 381068,
+      "VmRSS_kib": 381068
+    },
+    {
+      "elapsed_s": 0.484,
+      "used_mib": 192,
+      "VmHWM_kib": 481156,
+      "VmRSS_kib": 480572
+    },
+    {
+      "elapsed_s": 0.708,
+      "used_mib": 2568,
+      "VmHWM_kib": 2919384,
+      "VmRSS_kib": 2919384
+    },
+    {
+      "elapsed_s": 0.932,
+      "used_mib": 4302,
+      "VmHWM_kib": 2918020,
+      "VmRSS_kib": 943908
+    },
+    {
+      "elapsed_s": 1.154,
+      "used_mib": 4418,
+      "VmHWM_kib": 2918020,
+      "VmRSS_kib": 985360
+    },
+    {
+      "elapsed_s": 1.374,
+      "used_mib": 4422,
+      "VmHWM_kib": 2918020,
+      "VmRSS_kib": 985408
+    },
+    {
+      "elapsed_s": 1.596,
+      "used_mib": 4422,
+      "VmHWM_kib": 2918020,
+      "VmRSS_kib": 1025632
+    },
+    {
+      "elapsed_s": 1.823,
+      "used_mib": 4450,
+      "VmHWM_kib": 2918020,
+      "VmRSS_kib": 1133184
+    },
+    {
+      "elapsed_s": 2.047,
+      "used_mib": 4504,
+      "VmHWM_kib": 2918020,
+      "VmRSS_kib": 1195436
+    },
+    {
+      "elapsed_s": 2.269,
+      "used_mib": 4504,
+      "VmHWM_kib": 2918020,
+      "VmRSS_kib": 1177532
+    },
+    {
+      "elapsed_s": 2.494,
+      "used_mib": 4504,
+      "VmHWM_kib": 2918020,
+      "VmRSS_kib": 1177532
+    },
+    {
+      "elapsed_s": 2.717,
+      "used_mib": 4504,
+      "VmHWM_kib": 2918020,
+      "VmRSS_kib": 1177532
+    },
+    {
+      "elapsed_s": 2.94,
+      "used_mib": 4504,
+      "VmHWM_kib": 2918020,
+      "VmRSS_kib": 1177532
+    },
+    {
+      "elapsed_s": 3.162,
+      "used_mib": 4504,
+      "VmHWM_kib": 2918020,
+      "VmRSS_kib": 1177532
+    },
+    {
+      "elapsed_s": 3.384,
+      "used_mib": 4504,
+      "VmHWM_kib": 2918020,
+      "VmRSS_kib": 1163036
+    },
+    {
+      "elapsed_s": 3.605,
+      "used_mib": 4504,
+      "VmHWM_kib": 2918020,
+      "VmRSS_kib": 1163036
+    },
+    {
+      "elapsed_s": 3.828,
+      "used_mib": 4504,
+      "VmHWM_kib": 2918020,
+      "VmRSS_kib": 1163036
+    },
+    {
+      "elapsed_s": 4.052,
+      "used_mib": 4504,
+      "VmHWM_kib": 2918020,
+      "VmRSS_kib": 1163036
+    },
+    {
+      "elapsed_s": 4.274,
+      "used_mib": 4504,
+      "VmHWM_kib": 2918020,
+      "VmRSS_kib": 1181584
+    },
+    {
+      "elapsed_s": 4.497,
+      "used_mib": 4504,
+      "VmHWM_kib": 2918020,
+      "VmRSS_kib": 1181584
+    },
+    {
+      "elapsed_s": 4.721,
+      "used_mib": 4504,
+      "VmHWM_kib": 2918020,
+      "VmRSS_kib": 1181584
+    },
+    {
+      "elapsed_s": 4.95,
+      "used_mib": 4504,
+      "VmHWM_kib": 2918020,
+      "VmRSS_kib": 1181584
+    },
+    {
+      "elapsed_s": 5.173,
+      "used_mib": 4504,
+      "VmHWM_kib": 2918020,
+      "VmRSS_kib": 1181588
+    },
+    {
+      "elapsed_s": 5.395,
+      "used_mib": 4504,
+      "VmHWM_kib": 2918020,
+      "VmRSS_kib": 1200132
+    },
+    {
+      "elapsed_s": 5.617,
+      "used_mib": 4504,
+      "VmHWM_kib": 2918020,
+      "VmRSS_kib": 1200132
+    },
+    {
+      "elapsed_s": 5.839,
+      "used_mib": 4504,
+      "VmHWM_kib": 2918020,
+      "VmRSS_kib": 1200132
+    },
+    {
+      "elapsed_s": 6.062,
+      "used_mib": 4504,
+      "VmHWM_kib": 2918020,
+      "VmRSS_kib": 1200132
+    },
+    {
+      "elapsed_s": 6.287,
+      "used_mib": 4504,
+      "VmHWM_kib": 2918020,
+      "VmRSS_kib": 1200132
+    },
+    {
+      "elapsed_s": 6.511,
+      "used_mib": 4504,
+      "VmHWM_kib": 2918020,
+      "VmRSS_kib": 1218676
+    },
+    {
+      "elapsed_s": 6.734,
+      "used_mib": 4504,
+      "VmHWM_kib": 2918020,
+      "VmRSS_kib": 1218680
+    },
+    {
+      "elapsed_s": 6.958,
+      "used_mib": 4504,
+      "VmHWM_kib": 2918020,
+      "VmRSS_kib": 1218680
+    },
+    {
+      "elapsed_s": 7.181,
+      "used_mib": 4504,
+      "VmHWM_kib": 2918020,
+      "VmRSS_kib": 1218680
+    },
+    {
+      "elapsed_s": 7.404,
+      "used_mib": 4504,
+      "VmHWM_kib": 2918020,
+      "VmRSS_kib": 1218680
+    },
+    {
+      "elapsed_s": 7.626,
+      "used_mib": 4504,
+      "VmHWM_kib": 2918020,
+      "VmRSS_kib": 1237232
+    },
+    {
+      "elapsed_s": 7.848,
+      "used_mib": 4504,
+      "VmHWM_kib": 2918020,
+      "VmRSS_kib": 1237232
+    },
+    {
+      "elapsed_s": 8.072,
+      "used_mib": 4504,
+      "VmHWM_kib": 2918020,
+      "VmRSS_kib": 1237232
+    },
+    {
+      "elapsed_s": 8.297,
+      "used_mib": 4504,
+      "VmHWM_kib": 2918020,
+      "VmRSS_kib": 1237236
+    },
+    {
+      "elapsed_s": 8.522,
+      "used_mib": 4504,
+      "VmHWM_kib": 2918020,
+      "VmRSS_kib": 1255756
+    },
+    {
+      "elapsed_s": 8.746,
+      "used_mib": 4504,
+      "VmHWM_kib": 2918020,
+      "VmRSS_kib": 1255756
+    },
+    {
+      "elapsed_s": 8.967,
+      "used_mib": 4504,
+      "VmHWM_kib": 2918020,
+      "VmRSS_kib": 1255756
+    },
+    {
+      "elapsed_s": 9.19,
+      "used_mib": 4504,
+      "VmHWM_kib": 2918020,
+      "VmRSS_kib": 1255756
+    },
+    {
+      "elapsed_s": 9.414,
+      "used_mib": 4504,
+      "VmHWM_kib": 2918020,
+      "VmRSS_kib": 1255756
+    },
+    {
+      "elapsed_s": 9.637,
+      "used_mib": 4504,
+      "VmHWM_kib": 2918020,
+      "VmRSS_kib": 1274276
+    },
+    {
+      "elapsed_s": 9.861,
+      "used_mib": 4504,
+      "VmHWM_kib": 2918020,
+      "VmRSS_kib": 1274280
+    },
+    {
+      "elapsed_s": 10.085,
+      "used_mib": 4504,
+      "VmHWM_kib": 2918020,
+      "VmRSS_kib": 1274280
+    },
+    {
+      "elapsed_s": 10.307,
+      "used_mib": 4504,
+      "VmHWM_kib": 2918020,
+      "VmRSS_kib": 1274280
+    },
+    {
+      "elapsed_s": 10.531,
+      "used_mib": 4504,
+      "VmHWM_kib": 2918020,
+      "VmRSS_kib": 1274280
+    },
+    {
+      "elapsed_s": 10.754,
+      "used_mib": 4504,
+      "VmHWM_kib": 2918020,
+      "VmRSS_kib": 1292812
+    },
+    {
+      "elapsed_s": 10.979,
+      "used_mib": 4504,
+      "VmHWM_kib": 2918020,
+      "VmRSS_kib": 1292812
+    },
+    {
+      "elapsed_s": 11.203,
+      "used_mib": 4504,
+      "VmHWM_kib": 2918020,
+      "VmRSS_kib": 1292812
+    },
+    {
+      "elapsed_s": 11.428,
+      "used_mib": 4504,
+      "VmHWM_kib": 2918020,
+      "VmRSS_kib": 1292816
+    },
+    {
+      "elapsed_s": 11.65,
+      "used_mib": 4504,
+      "VmHWM_kib": 2918020,
+      "VmRSS_kib": 1298284
+    },
+    {
+      "elapsed_s": 11.872,
+      "used_mib": 4504,
+      "VmHWM_kib": 2918020,
+      "VmRSS_kib": 1311348
+    },
+    {
+      "elapsed_s": 12.095,
+      "used_mib": 4504,
+      "VmHWM_kib": 2918020,
+      "VmRSS_kib": 1311348
+    },
+    {
+      "elapsed_s": 12.318,
+      "used_mib": 4504,
+      "VmHWM_kib": 2918020,
+      "VmRSS_kib": 1311348
+    },
+    {
+      "elapsed_s": 12.541,
+      "used_mib": 4504,
+      "VmHWM_kib": 2918020,
+      "VmRSS_kib": 1311348
+    }
+  ],
+  "resource_sampling_errors": 0,
+  "resource_poll_interval_s": 0.2,
+  "budget_exceeded": false,
+  "summary": {
+    "planned": 10,
+    "attempted": 10,
+    "failed": 0,
+    "not_attempted": 0,
+    "failure_rate": 0.0,
+    "grounding_hits": 10,
+    "grounding_accuracy": 1.0,
+    "wall_ms_including_failures": {
+      "p50": 1055.844,
+      "p95": 2074.453,
+      "p99": 2074.453
+    },
+    "first_request_ms": 2074.453243,
+    "warm_repeat_ms": {
+      "p50": 1055.306,
+      "p95": 1060.829,
+      "p99": 1060.829
+    },
+    "server_prompt_ms": {
+      "p50": 21.039,
+      "p95": 1038.237,
+      "p99": 1038.237
+    },
+    "server_generation_ms": {
+      "p50": 988.134,
+      "p95": 990.994,
+      "p99": 990.994
+    },
+    "server_prompt_ms_by_repeat": {
+      "0": {
+        "p50": 21.447,
+        "p95": 1038.237,
+        "p99": 1038.237
+      },
+      "1": {
+        "p50": 20.965,
+        "p95": 21.039,
+        "p99": 21.039
+      }
+    },
+    "server_cached_tokens_by_repeat": {
+      "0": {
+        "p50": 1768,
+        "p95": 1768,
+        "p99": 1768
+      },
+      "1": {
+        "p50": 1768,
+        "p95": 1768,
+        "p99": 1768
+      }
+    },
+    "decode_tokens_per_second": {
+      "p50": 51.581,
+      "p95": 52.009,
+      "p99": 52.009
+    },
+    "timing_coverage": 10,
+    "context_tokens_high_water": 1820,
+    "context_fraction_high_water": 0.22216796875,
+    "vision_encoder_ms": null,
+    "cpu_gpu_transfer_bytes": null
+  },
+  "vram_high_water_mib_sampled": 4504,
+  "server_rss_high_water_kib_sampled": 2919384,
+  "server_returncode": 0,
+  "post_shutdown_gpu": {
+    "uuid": "GPU-59a0a4df-3978-e7fe-f669-7d7f19bf31a9",
+    "name": "NVIDIA GeForce RTX 3050 6GB Laptop GPU",
+    "driver": "620.85.02",
+    "total_mib": 6144,
+    "used_mib": 104,
+    "temperature_c": "79.31",
+    "power_w": "72.17"
+  }
+}
