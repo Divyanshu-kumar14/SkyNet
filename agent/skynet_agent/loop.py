@@ -2080,6 +2080,10 @@ class VisualLoop:
                         commit_kwargs["action_line"] = ""
                     commit_state(**commit_kwargs)
                     action_line_committed = True
+                elif proposal.action in _SPATIAL_PLAN_ACTIONS:
+                    invalidate_pointer = getattr(self._model, "invalidate_jedi_pointer", None)
+                    if callable(invalidate_pointer):
+                        invalidate_pointer()
                 settle_started = time.monotonic()
                 if proposal.action in _MUTATING_PLAN_ACTIONS:
                     self._settle_after_mutation()

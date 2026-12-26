@@ -384,3 +384,27 @@ Hashing adds work on changing desktops.
 Run `python scripts/bench-frame-reuse` in the project environment to compare
 median CPU preparation times for synthetic 1080p frames across three budgets.
 This excludes model inference, transport and desktop capture.
+
+## Window-local grounding checks
+
+Local AT-SPI projection retains useful labels, but only emits coordinates for
+showing, visible bounds that intersect an unambiguous window and contain a
+representable interior grid point. Fully clipped, hidden, and too-small rows
+use question marks. Named visible controls are prioritized before the normal
+projection cap, with the selected rows kept in document order. Partially
+clipped sliders do not expose a full-track span. Ordered-result hints require
+all matching controls to have valid visible bounds. Window-local hints are
+omitted for monitor-target model requests.
+
+Jedi/GUI-Owl implicit pointer state is invalidated if the target, active window
+geometry, monitor geometry or raw frame dimensions change, or if a successful
+non-model spatial action moves the pointer. A nonspatial commit with an explicit
+executed target never records an unexecuted later action's pointer. Daemon
+geometry checks and policy remain authoritative.
+
+Run `python scripts/bench-grounding-projection` in the project environment to
+compare the old clipped-and-rounded geometry projection with the current
+strict interior projection over 9000 deterministic synthetic controls and
+three grids at three logical resolutions. It counts invalid coordinate hints
+and abstentions separately. This is a geometry regression check, not a
+measurement of model-generated action accuracy.

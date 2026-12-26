@@ -233,9 +233,9 @@ def _serialize_node(node: UiNode, *, redact_editable: bool) -> dict[str, Any]:
 
 
 def _window_size(nodes: Sequence[UiNode]) -> tuple[int, int] | None:
-    for node in nodes:
-        if node.role == "window" and node.bounds is not None:
-            return node.bounds.width, node.bounds.height
+    roots = [node for node in nodes if node.role in {"window", "frame", "dialog"}]
+    if len(roots) == 1 and roots[0].bounds is not None:
+        return roots[0].bounds.width, roots[0].bounds.height
     return None
 
 
@@ -251,8 +251,34 @@ def _projection_priority(node: UiNode) -> int:
     return 2
 
 
+def _visible_bounds(node: UiNode, size: tuple[int, int]) -> tuple[int, int, int, int] | None:
+    """Intersect showing/visible window-local bounds with the captured window."""
+    b = node.bounds
+    if b is None or not {"visible", "showing"}.issubset(node.state):
+        return None
+    w, h = size
+    left, top = max(0, b.x), max(0, b.y)
+    right, bottom = min(w, b.x + b.width), min(h, b.y + b.height)
+    return (left, top, right, bottom) if left < right and top < bottom else None
+
+
+def _interior_coordinate(lo: int, hi: int, extent: int, grid: int) -> int | None:
+    """Find the nearest representable integer strictly inside a visible interval."""
+    # Integer arithmetic avoids rounding a tiny target onto its right/bottom boundary.
+    first = lo * grid // extent + 1
+    last = (hi * grid - 1) // extent
+    if first > last:
+        return None
+    return min(last, max(first, round((lo + hi) * grid / (2 * extent))))
+
+
 def _task_hints(
-    instruction: str, nodes: list[UiNode], size: tuple[int, int], grid_width: int | None
+    instruction: str,
+    nodes: list[UiNode],
+    size: tuple[int, int],
+    grid_width: int | None,
+    grid_height: int | None,
+    all_nodes: Sequence[UiNode],
 ) -> dict[str, Any]:
     """Advisory, 1-based projected rows only. Never copy field contents into hints."""
     width, height = size
@@ -261,7 +287,13 @@ def _task_hints(
         b = node.bounds
         if node.sensitive:
             return {}
-        if b and 0 <= b.x <= width - b.width and 0 <= b.y <= height - b.height:
+        if (
+            b
+            and _visible_bounds(node, size) == (b.x, b.y, b.x + b.width, b.y + b.height)
+            and "enabled" in node.state
+            and _interior_coordinate(b.x, b.x + b.width, width, grid_width or 10000) is not None
+            and _interior_coordinate(b.y, b.y + b.height, height, grid_height or 10000) is not None
+        ):
             rows.append((i, node, b))
     goal = instruction.casefold()
     if "slider" in goal:
@@ -269,6 +301,7 @@ def _task_hints(
         values = re.findall(r"(?<![\w.+-])([0-9]{1,3})\s*%", goal)
         if (
             len(sliders) == 1
+            and sum(n.role == "slider" for n in all_nodes) == 1
             and len(values) == 1
             and int(values[0]) <= 100
             and re.search(r"\bto\s+(?:(?:about|approximately)\s+)?[0-9]{1,3}\s*%", goal)
@@ -297,8 +330,16 @@ def _task_hints(
                 if n.role in {"button", "push button", "link", "list item"}
                 and query in re.findall(r"[\w-]+", n.name.casefold())
             )
-            if len(hits) >= index and all(
-                a[1] <= b[0] for a, b in zip(hits, hits[1:], strict=False)
+            all_hits = [
+                n
+                for n in all_nodes
+                if n.role in {"button", "push button", "link", "list item"}
+                and query in re.findall(r"[\w-]+", n.name.casefold())
+            ]
+            if (
+                len(hits) == len(all_hits)
+                and len(hits) >= index
+                and all(a[1] <= b[0] for a, b in zip(hits, hits[1:], strict=False))
             ):
                 return {"candidate_result_row_top_to_bottom": hits[index - 1][2]}
     if re.search(r"\bfill\b", goal) and "form" in goal:
@@ -307,7 +348,11 @@ def _task_hints(
             for i, n, _ in rows
             if n.role in {"entry", "text", "text box"} and n.name and n.filled is not None
         ]
-        labels = [n.name.casefold() for _, n in fields]
+        labels = [
+            n.name.casefold()
+            for n in all_nodes
+            if n.role in {"entry", "text", "text box"} and n.name
+        ]
         if len(labels) != len(set(labels)):
             return {}
         for i, n in fields:
@@ -334,6 +379,8 @@ def project_atspi_for_model(
     ``[0, 1]``. Bound-less non-sensitive, unlabelled non-interactive, and
     structural nodes are dropped. Interactive/labelled nodes are prioritized
     and capped at ``MAX_PROJECTED_ATSPI_NODES`` while preserving screen order.
+    Only visible intersecting bounds with a representable interior center have
+    coordinates; other retained rows use question marks.
     """
 
     raw_nodes = untrusted_screen.get("nodes")
@@ -352,6 +399,15 @@ def project_atspi_for_model(
     else:
         win_size = _window_size(nodes)
 
+    roots = [n for n in nodes if n.role in {"window", "frame", "dialog"}]
+    if len(roots) > 1 or (
+        roots
+        and roots[0].bounds
+        and win_size is not None
+        and (roots[0].bounds.width, roots[0].bounds.height) != win_size
+    ):
+        win_size = None
+
     pixel_mode = (
         target_width is not None
         and target_height is not None
@@ -360,8 +416,9 @@ def project_atspi_for_model(
     )
 
     candidates: list[tuple[int, int, UiNode, bool]] = []
+    goal = instruction.casefold()
     for index, node in enumerate(nodes[:MAX_ATSPI_NODES]):
-        if node.role in {"application", "window", "scroll bar"}:
+        if node.role in {"application", "window", "frame", "dialog", "scroll bar"}:
             continue
         if node.role == "label" and not node.name:
             continue
@@ -372,6 +429,18 @@ def project_atspi_for_model(
         if priority == 2:
             # Unlabelled, non-interactive structural nodes add prompt noise.
             continue
+        visible = win_size is not None and _visible_bounds(node, win_size) is not None
+        label = node.name.strip().casefold()
+        if sensitive:
+            priority = -2
+        elif (
+            visible
+            and len(label) >= 2
+            and re.search(r"(?<!\w)" + re.escape(label) + r"(?!\w)", goal)
+        ):
+            priority = -1
+        elif not visible:
+            priority += 3
         candidates.append((priority, index, node, sensitive))
     candidates.sort(key=lambda item: (item[0], item[1]))
     selected = sorted(
@@ -384,27 +453,26 @@ def project_atspi_for_model(
         cx: int | float | None = None
         cy: int | float | None = None
         span_flag: str | None = None
-        if node.bounds is not None and win_size is not None:
+        visible_rect = _visible_bounds(node, win_size) if win_size is not None else None
+        if visible_rect is not None and win_size is not None:
             win_w, win_h = win_size
-            x1 = max(0.0, min(1.0, node.bounds.x / win_w))
-            y1 = max(0.0, min(1.0, node.bounds.y / win_h))
-            x2 = max(x1, min(1.0, (node.bounds.x + node.bounds.width) / win_w))
-            y2 = max(y1, min(1.0, (node.bounds.y + node.bounds.height) / win_h))
-            if pixel_mode:
-                assert target_width is not None and target_height is not None
-                px1 = round(x1 * target_width)
-                py1 = round(y1 * target_height)
-                px2 = round(x2 * target_width)
-                py2 = round(y2 * target_height)
-                cx = round((px1 + px2) / 2)
-                cy = round((py1 + py2) / 2)
-                if node.role == "slider":
-                    span_flag = f"x={px1}-{px2}"
-            else:
-                cx = round((x1 + x2) / 2, 4)
-                cy = round((y1 + y2) / 2, 4)
-                if node.role == "slider":
-                    span_flag = f"x={round(x1, 4)}-{round(x2, 4)}"
+            left, top, right, bottom = visible_rect
+            gx, gy = (target_width, target_height) if pixel_mode else (10000, 10000)
+            assert gx is not None and gy is not None
+            ix = _interior_coordinate(left, right, win_w, gx)
+            iy = _interior_coordinate(top, bottom, win_h, gy)
+            if ix is not None and iy is not None:
+                cx, cy = (ix, iy) if pixel_mode else (ix / gx, iy / gy)
+                b = node.bounds
+                if (
+                    node.role == "slider"
+                    and b
+                    and visible_rect == (b.x, b.y, b.x + b.width, b.y + b.height)
+                ):
+                    if pixel_mode:
+                        span_flag = f"x={round(left * gx / win_w)}-{round(right * gx / win_w)}"
+                    else:
+                        span_flag = f"x={round(left / win_w, 4)}-{round(right / win_w, 4)}"
         flags = "".join(
             letter
             for state, letter in (
@@ -457,6 +525,8 @@ def project_atspi_for_model(
             [n for _, _, n, _ in selected],
             win_size,
             target_width if pixel_mode else None,
+            target_height if pixel_mode else None,
+            nodes,
         )
         if hints:
             out["candidate_rows_1_based"] = hints

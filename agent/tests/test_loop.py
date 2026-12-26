@@ -3224,3 +3224,34 @@ def test_explicit_field_cannot_report_success_without_observed_fill():
     result = loop.run_instruction(_FIELD_GOAL, expects=FixtureState({"window_open": True}))
     assert not result.ok and result.model_calls == 0, result
     assert [a["action"] for a in daemon.requests] == ["type"]
+
+
+@pytest.mark.parametrize("denied", [False, True])
+def test_accessibility_spatial_action_invalidates_model_pointer_only_after_execution(denied):
+    class PointerModel(FakeModel):
+        invalidated = 0
+
+        def invalidate_jedi_pointer(self):
+            self.invalidated += 1
+
+    class PolicyDaemon(FakeDaemon):
+        def propose(self, action):
+            if denied:
+                return {"ok": False, "error": {"code": "policy_denied", "message": "blocked"}}
+            return super().propose(action)
+
+    goal = "Click Compose"
+    node = _node("button", "Compose", 10)
+    model = PointerModel([])
+    daemon = PolicyDaemon()
+    observer = FakeObserver([_control_packet(node), _control_packet(node, seq=5)])
+    loop = VisualLoop(
+        observer=observer,
+        model=model,
+        daemon=daemon,
+        fixture_state_provider=lambda: {"done": bool(daemon.requests)},
+    )
+    result = loop.run_instruction(goal, expects=FixtureState({"done": True}))
+    assert result.ok is not denied
+    assert result.model_calls == 0
+    assert model.invalidated == (0 if denied else 1)

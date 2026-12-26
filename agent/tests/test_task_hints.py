@@ -2,7 +2,13 @@ from skynet_agent.context import project_atspi_for_model
 
 
 def control(role, name, y, **kwargs):
-    return dict(role=role, name=name, bounds=dict(x=100, y=y, width=401, height=20), **kwargs)
+    return dict(
+        role=role,
+        name=name,
+        bounds=dict(x=100, y=y, width=401, height=20),
+        state=kwargs.pop("state", ["visible", "showing", "enabled"]),
+        **kwargs,
+    )
 
 
 def hints(goal, nodes, **kwargs):
@@ -49,3 +55,19 @@ def test_form_recomputes_without_exposing_values():
     assert not hints(goal, fields + [fields[1]])
     fields[1]["filled"] = True
     assert not hints(goal, fields)
+
+
+def test_hidden_result_never_shifts_ordinal_hint():
+    goal = "Search inventory for mug and open the second result."
+    items = [
+        control("button", "Green mug", 140),
+        control("button", "Red mug", 70),
+        control("button", "Blue mug", 900),
+    ]
+    assert not hints(goal, items)
+    items[2]["bounds"] = None
+    assert not hints(goal, items)
+    assert not hints(
+        "Drag the slider to 65%",
+        [control("slider", "Brightness", 60, state=["visible", "enabled"])],
+    )

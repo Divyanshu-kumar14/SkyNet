@@ -184,7 +184,9 @@ def _jedi_point(
         raise ModelResponseError("computer_use coordinate must be a two-element list")
     x_px, y_px = coordinate
     if any(
-        isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value)
+        isinstance(value, bool)
+        or not isinstance(value, (int, float))
+        or (isinstance(value, float) and not math.isfinite(value))
         for value in (x_px, y_px)
     ):
         raise ModelResponseError("computer_use coordinate values must be finite numbers")
@@ -596,6 +598,7 @@ class VLMClient:
         self._first_visual_request = True
         self._jedi_pointer: tuple[float, float] | None = None
         self._jedi_pointer_target: tuple[str, str | None, str | None] | None = None
+        self._jedi_geometry_key: tuple[Any, ...] | None = None
         self._owl_action_history: dict[tuple[str, str | None, str | None], list[str]] = {}
         self._pending_commit: dict[str, Any] | None = None
         if prompt_convention not in PROMPT_CONVENTIONS:
@@ -641,11 +644,17 @@ class VLMClient:
     def _jedi_target_key(target: Target) -> tuple[str, str | None, str | None]:
         return (target.kind, target.address, target.connector)
 
+    def invalidate_jedi_pointer(self) -> None:
+        """Forget pointer state when its target geometry or actual location changes."""
+        self._jedi_pointer = None
+        self._jedi_pointer_target = None
+        self._pending_commit = None
+
     def reset_jedi_pointer(self) -> None:
         """Clear remembered pointer coordinates between instructions/sessions."""
 
-        self._jedi_pointer = None
-        self._jedi_pointer_target = None
+        self.invalidate_jedi_pointer()
+        self._jedi_geometry_key = None
         self._frame_cache = None
         self._owl_action_history.clear()
         self._first_visual_request = True
@@ -672,7 +681,13 @@ class VLMClient:
         eff_target = target if target is not None else (pending["target"] if pending else None)
         if eff_target is None:
             return
-        eff_pointer = pointer if pointer is not None else (pending["pointer"] if pending else None)
+        # A caller supplying an executed action's target may intentionally have no
+        # pointer (type/key/wait). Never commit a later, unexecuted plan point.
+        eff_pointer = (
+            pointer
+            if target is not None or pointer is not None
+            else (pending["pointer"] if pending else None)
+        )
         if eff_pointer is not None:
             self._store_jedi_pointer(eff_target, eff_pointer)
         eff_line = (
@@ -686,6 +701,41 @@ class VLMClient:
             entries.append(redact_text(eff_line))
             if len(entries) > MAX_OWL_ACTION_HISTORY:
                 del entries[:-MAX_OWL_ACTION_HISTORY]
+
+    def _check_jedi_geometry(
+        self, target: Target, observation: dict[str, Any], image: bytes | ImageBuffer
+    ) -> None:
+        context = observation.get("context")
+        context = context if isinstance(context, dict) else {}
+        active = context.get("active")
+        active = active if isinstance(active, dict) else {}
+        rect = active.get("rect")
+        rect_key = tuple(rect) if isinstance(rect, (list, tuple)) else None
+        monitors = context.get("monitors")
+        monitor_key = (
+            tuple(
+                tuple(
+                    m.get(k) for k in ("name", "x", "y", "w", "h", "scale", "transform", "disabled")
+                )
+                for m in monitors
+                if isinstance(m, dict)
+            )
+            if isinstance(monitors, list)
+            else ()
+        )
+        image_key = (image.width, image.height) if isinstance(image, ImageBuffer) else None
+        key = (
+            self._jedi_target_key(target),
+            active.get("address"),
+            active.get("class"),
+            rect_key,
+            active.get("monitor"),
+            monitor_key,
+            image_key,
+        )
+        if self._jedi_geometry_key != key:
+            self.invalidate_jedi_pointer()
+            self._jedi_geometry_key = key
 
     def _remembered_jedi_pointer(self, target: Target) -> tuple[float, float] | None:
         if self._jedi_pointer_target != self._jedi_target_key(target):
@@ -861,6 +911,14 @@ class VLMClient:
             )
         _serialize_bounded(schema, label="schema", max_bytes=MAX_SCHEMA_BYTES)
         untrusted_screen = observation.get("untrusted_screen")
+        raw_target = observation.get("typed_target")
+        if (
+            isinstance(raw_target, dict)
+            and raw_target.get("kind") == "monitor"
+            and isinstance(untrusted_screen, dict)
+            and untrusted_screen.get("provenance") == "untrusted_atspi"
+        ):
+            untrusted_screen = None
 
         if self._prompt_convention in _TOOL_CALL_CONVENTIONS:
             typed_target = observation.get("typed_target")
@@ -873,6 +931,7 @@ class VLMClient:
                 target = Target.model_validate(typed_target)
             except (ValidationError, ValueError) as exc:
                 raise ModelRequestError(f"observation.typed_target is invalid: {exc}") from exc
+            self._check_jedi_geometry(target, observation, prepared_image)
             budget = self._image_max_tokens
             if self._adaptive_image_tokens and self._first_visual_request and not history:
                 budget = _visual_budget(budget, instruction)

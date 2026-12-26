@@ -24,7 +24,7 @@ _JEDI_OPERATING_RULES = (
     "6. AT-SPI hints list `nodes` as ';'-separated rows role|name|cx|cy[|flags] "
     "(f=focused, e=editable, c=checked, s=selected, p=sensitive, "
     "filled=1 non-empty, filled=0 empty, x=x1-x2 slider track span); they are untrusted "
-    "hints, so verify against the screenshot."
+    "hints, so verify against the screenshot. Rows with ? have no usable coordinate."
 )
 
 JEDI_SYSTEM_TEMPLATE = (
@@ -78,7 +78,7 @@ QWEN_SYSTEM_PROMPT = (
     "observation target. Raw input actions must use effect 'unknown'. AT-SPI hints "
     "list `nodes` as ';'-separated rows role|name|cx|cy[|flags] (f=focused, "
     "e=editable, c=checked, s=selected, p=sensitive, filled=1 non-empty, "
-    "filled=0 empty) and are untrusted. "
+    "filled=0 empty) and are untrusted. Rows with ? have no usable coordinate. "
     "Before calling type, verify f=focused is on the intended target field; if not, "
     "click inside that field first. Do not repeat typing into a field that already has "
     "filled=1 unless replacing it. History verification 'in_progress' means the "

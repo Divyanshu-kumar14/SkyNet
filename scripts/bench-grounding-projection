@@ -1,0 +1,87 @@
+"""Measure coordinate projection only on deterministic synthetic controls."""
+
+from random import Random
+
+from skynet_agent.context import project_atspi_for_model
+
+
+def inside(point, rect, size, grid):
+    cx, cy = point
+    left, top, right, bottom = rect
+    width, height = size
+    gx, gy = grid
+    return left * gx < cx * width < right * gx and top * gy < cy * height < bottom * gy
+
+
+def old_axis(start, end, extent, grid):
+    lo, hi = [round(max(0, min(1, v / extent)) * grid) for v in (start, end)]
+    return round((lo + hi) / 2)
+
+
+def main() -> None:
+    rng = Random(42)
+    total = 0
+    old_bad = 0
+    new_bad = 0
+    abstained = 0
+    for width, height in ((800, 600), (1920, 1080), (3840, 2160)):
+        for gx, gy in ((1000, 1000), (560, 336), (1008, 560)):
+            for _ in range(1000):
+                x, y = rng.randrange(-40, width + 40), rng.randrange(-40, height + 40)
+                w, h = rng.randrange(1, 180), rng.randrange(1, 60)
+                visible = rng.random() > 0.1
+                left, top, right, bottom = (
+                    max(0, x),
+                    max(0, y),
+                    min(width, x + w),
+                    min(height, y + h),
+                )
+                node = {
+                    "role": "button",
+                    "name": "Target",
+                    "bounds": {"x": x, "y": y, "width": w, "height": h},
+                    "state": ["visible", "showing", "enabled"] if visible else ["visible"],
+                }
+                projected = project_atspi_for_model(
+                    {
+                        "provenance": "untrusted_atspi",
+                        "window_size": [width, height],
+                        "nodes": [node],
+                    },
+                    target_width=gx,
+                    target_height=gy,
+                )
+                _, _, px, py = projected["nodes"].split("|")
+                valid = visible and left < right and top < bottom
+
+                old_point = (
+                    old_axis(x, x + w, width, gx),
+                    old_axis(y, y + h, height, gy),
+                )
+                old_bad += not (
+                    valid
+                    and inside(old_point, (left, top, right, bottom), (width, height), (gx, gy))
+                )
+                if px == "?" or py == "?":
+                    abstained += 1
+                else:
+                    new_bad += not (
+                        valid
+                        and inside(
+                            (int(px), int(py)),
+                            (left, top, right, bottom),
+                            (width, height),
+                            (gx, gy),
+                        )
+                    )
+                total += 1
+    print(
+        f"synthetic_controls={total} old_invalid_coordinates={old_bad} "
+        f"current_invalid_coordinates={new_bad} current_abstentions={abstained}"
+    )
+    if new_bad:
+        raise SystemExit(1)
+
+
+if __name__ == "__main__":
+    main()

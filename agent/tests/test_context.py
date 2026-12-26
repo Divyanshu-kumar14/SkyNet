@@ -489,7 +489,7 @@ def test_project_atspi_for_model_hidpi_scale_window_extents_to_screenshot(
             _raw_node(
                 role="text box",
                 name="Subject",
-                state=["editable", "focused"],
+                state=["editable", "focused", "visible", "showing", "enabled"],
                 bounds={"x": 160, "y": 120, "width": 320, "height": 120},
             ),
         ]
@@ -553,28 +553,28 @@ def test_project_atspi_for_model_emits_filled_only_for_non_sensitive_local_nodes
             _raw_node(
                 role="text box",
                 name="Subject",
-                state=["editable", "focused"],
+                state=["editable", "focused", "visible", "showing", "enabled"],
                 bounds={"x": 100, "y": 100, "width": 300, "height": 40},
                 filled=True,
             ),
             _raw_node(
                 role="text box",
                 name="Body",
-                state=["editable"],
+                state=["editable", "visible", "showing", "enabled"],
                 bounds={"x": 100, "y": 160, "width": 300, "height": 80},
                 filled=False,
             ),
             _raw_node(
                 role="password text",
                 name="SECRET_PW_CANARY",
-                state=["editable", "focused"],
+                state=["editable", "focused", "visible", "showing", "enabled"],
                 bounds={"x": 100, "y": 260, "width": 300, "height": 40},
                 filled=True,
             ),
             _raw_node(
                 role="text box",
                 name="InvalidFilled",
-                state=["editable"],
+                state=["editable", "visible", "showing", "enabled"],
                 bounds={"x": 100, "y": 320, "width": 300, "height": 40},
                 filled="not-a-bool",
             ),
@@ -647,3 +647,71 @@ def test_daemon_observer_skips_atspi_for_monitor_targets() -> None:
     pkt = DaemonObserver(MonitorDaemon()).capture("Click", [])
     assert "atspi" not in pkt.context
     assert pkt.untrusted_screen is None
+
+
+@pytest.mark.parametrize("grid", [None, (1000, 1000), (560, 336)])
+def test_projection_clips_only_visible_intersection_and_never_invents_edge(grid):
+    from skynet_agent.context import project_atspi_for_model
+
+    raw = [
+        _raw_node(name="Partial", bounds=dict(x=-25, y=10, width=50, height=50)),
+        _raw_node(name="Outside right", bounds=dict(x=1000, y=10, width=50, height=50)),
+        _raw_node(name="Outside left", bounds=dict(x=-50, y=10, width=50, height=50)),
+        _raw_node(name="Hidden", state=["visible"], bounds=dict(x=15, y=15, width=50, height=50)),
+        _raw_node(name="Bottom", bounds=dict(x=15, y=600, width=50, height=50)),
+        _raw_node(
+            role="slider", name="Clipped slider", bounds=dict(x=-20, y=50, width=400, height=20)
+        ),
+    ]
+    screen = dict(provenance="untrusted_atspi", window_size=[1000, 600], nodes=raw)
+    kwargs = {} if grid is None else dict(target_width=grid[0], target_height=grid[1])
+    rows = {
+        r[1]: r
+        for r in map(
+            lambda x: x.split("|"), project_atspi_for_model(screen, **kwargs)["nodes"].split(";")
+        )
+    }
+    for name in ("Outside right", "Outside left", "Hidden", "Bottom"):
+        assert rows[name][2:4] == ["?", "?"]
+    x = float(rows["Partial"][2]) / (grid[0] if grid else 1) * 1000
+    y = float(rows["Partial"][3]) / (grid[1] if grid else 1) * 600
+    assert 0 < x < 25 and 10 < y < 60
+    assert "x=" not in "|".join(rows["Clipped slider"])
+
+
+def test_projection_prioritizes_named_visible_control_and_rejects_unrepresentable_center():
+    from skynet_agent.context import project_atspi_for_model
+
+    raw = [_raw_node(name=f"Control {i}") for i in range(60)]
+    raw += [
+        _raw_node(name="Save document"),
+        _raw_node(name="Tiny", bounds=dict(x=999, y=599, width=1, height=1)),
+    ]
+    screen = dict(provenance="untrusted_atspi", window_size=[1000, 600], nodes=raw)
+    result = project_atspi_for_model(
+        screen, instruction='Click the "Save document" button', target_width=560, target_height=336
+    )
+    assert len(result["nodes"].split(";")) == 40
+    assert "Save document|" in result["nodes"]
+    tiny = project_atspi_for_model(
+        dict(screen, nodes=raw[-1:]), target_width=560, target_height=336
+    )
+    assert tiny["nodes"] == "btn|Tiny|?|?"
+
+
+def test_projection_handles_unique_frame_and_ambiguous_root():
+    from skynet_agent.context import project_atspi_for_model
+
+    root = _raw_node(role="frame", name="Fixture", bounds=dict(x=0, y=0, width=1000, height=600))
+    button = _raw_node(name="Save")
+    screen = for_local_model(sanitize_nodes([root, button]), window_class="app")
+    assert screen["window_size"] == [1000, 600]
+    assert (
+        "Save|?"
+        not in project_atspi_for_model(screen, target_width=1000, target_height=600)["nodes"]
+    )
+    ambiguous = for_local_model(sanitize_nodes([root, root, button]), window_class="app")
+    assert (
+        "Save|?|?"
+        in project_atspi_for_model(ambiguous, target_width=1000, target_height=600)["nodes"]
+    )
