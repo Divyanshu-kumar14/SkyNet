@@ -1071,8 +1071,8 @@ fn main() -> ExitCode {
     };
     let state_dir = match validate_guard() {
         Ok(path) => path,
-        Err(message) => {
-            eprintln!("fixture-gui: REFUSED: {message}");
+        Err(_message) => {
+            eprintln!("fixture-gui: REFUSED");
             return ExitCode::from(2);
         }
     };
