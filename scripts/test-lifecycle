@@ -912,6 +912,7 @@ def click_confirmation_button(
 
 def main() -> int:
     run_preflight()
+    confirmation_only = sys.argv[1:] == ["--confirmation-only"]
     base_state = check_session()
     runtime = Path(os.environ["XDG_RUNTIME_DIR"])
     skynet_runtime = runtime / "skynet"
@@ -1018,29 +1019,37 @@ def main() -> int:
         )
         summary["daemon_click_delivery"] = True
 
-        fd_report = run_json(
-            [
-                sys.executable,
-                str(ROOT / "scripts" / "check-fds"),
-                "--pid",
-                str(process.pid),
-                "--socket",
-                str(daemon_socket),
-                "--cycles",
-                "100",
-                "--max-growth",
-                "0",
-                "--runtime-dir",
-                str(skynet_runtime),
-                "--runtime-dir",
-                str(state_dir),
-            ],
-            label="check-fds",
-        )
-        if fd_report.get("ok") is not True:
-            fail(f"fd leak check failed: {fd_report}")
-        summary["fd_cycles"] = 100
-        summary["fd_growth"] = fd_report.get("growth")
+        if not confirmation_only:
+            try:
+                with os.scandir(f"/proc/{process.pid}/fd"):
+                    pass
+            except PermissionError:
+                summary["fd_check"] = "blocked: daemon descriptors are not readable"
+                summary["ok"] = False
+            else:
+                fd_report = run_json(
+                    [
+                        sys.executable,
+                        str(ROOT / "scripts" / "check-fds"),
+                        "--pid",
+                        str(process.pid),
+                        "--socket",
+                        str(daemon_socket),
+                        "--cycles",
+                        "100",
+                        "--max-growth",
+                        "0",
+                        "--runtime-dir",
+                        str(skynet_runtime),
+                        "--runtime-dir",
+                        str(state_dir),
+                    ],
+                    label="check-fds",
+                )
+                if fd_report.get("ok") is not True:
+                    fail(f"fd leak check failed: {fd_report}")
+                summary["fd_cycles"] = 100
+                summary["fd_growth"] = fd_report.get("growth")
         records = read_journal(journal_dir)
         kinds = {record.get("kind") for record in records}
         for required in (
@@ -1303,7 +1312,7 @@ def main() -> int:
             fail("real-surface daemon did not exit cleanly on SIGTERM")
         active_daemons.remove(process)
 
-        if sys.argv[1:] == ["--confirmation-only"]:
+        if confirmation_only:
             print("test-lifecycle: " + json.dumps(summary, sort_keys=True))
             return 0
 
@@ -1847,6 +1856,8 @@ def main() -> int:
         summary["systemd_analyze"] = True
 
         print("test-lifecycle: " + json.dumps(summary, sort_keys=True))
+        if not summary["ok"]:
+            return 1
         print(
             "test-lifecycle: daemon lifecycle, watchdog, forced-kill cleanup "
             f"{KILL_TRIALS}/{KILL_TRIALS}, journal in_doubt, state-home resolution, "

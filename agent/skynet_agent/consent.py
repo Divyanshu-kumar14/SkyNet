@@ -480,7 +480,10 @@ def _redact_history_value(value: Any, *, depth: int = 0) -> Any:
             key = str(raw_key)
             if len(key) > 128 or _CONTROL_RE.search(key):
                 raise ValueError("history key is invalid")
-            if any(marker in key.lower() for marker in _SENSITIVE_KEY_MARKERS):
+            safe_key = redact_text(key)
+            if safe_key != key:
+                cleaned[safe_key] = "<redacted-secret>"
+            elif any(marker in key.lower() for marker in _SENSITIVE_KEY_MARKERS):
                 cleaned[key] = "<redacted-secret>"
             else:
                 cleaned[key] = _redact_history_value(entry, depth=depth + 1)

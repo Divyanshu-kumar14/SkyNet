@@ -1183,7 +1183,9 @@ impl DaemonService {
         }
         if let Some(stop_socket) = self.inner.stop_socket.clone() {
             let inner = self.inner.clone();
-            let _ = thread::spawn(move || stop_subscription_loop(inner, stop_socket));
+            joined.push(thread::spawn(move || {
+                stop_subscription_loop(inner, stop_socket)
+            }));
         }
         let capture_backend = self
             .inner
@@ -1285,20 +1287,24 @@ fn watchdog_loop(inner: Arc<ServiceInner>) {
 
 fn stop_subscription_loop(inner: Arc<ServiceInner>, socket_path: PathBuf) {
     while !inner.cancel.is_cancelled() {
-        match StopSubscription::connect(&socket_path) {
-            Ok(mut subscription) => {
-                while let Ok(event) = subscription.next_event() {
-                    inner.handle_stop(event.source);
-                    if inner.cancel.is_cancelled() {
-                        return;
-                    }
+        if let Ok(mut subscription) = StopSubscription::connect(&socket_path) {
+            while !inner.cancel.is_cancelled() {
+                match subscription.poll_event(SERVICE_POLL_INTERVAL) {
+                    Ok(Some(event)) => inner.handle_stop(event.source),
+                    Ok(None) => {}
+                    Err(_) => break,
                 }
             }
-            Err(_) => {
-                if inner.cancel.wait_timeout(Duration::from_millis(200)) {
-                    return;
-                }
+            if !inner.cancel.is_cancelled() {
+                inner.trigger_pause(
+                    "stop_subscription_lost",
+                    StopSource::Watchdog,
+                    Some("stop subscription disconnected"),
+                );
             }
+        }
+        if inner.cancel.wait_timeout(Duration::from_millis(200)) {
+            return;
         }
     }
 }

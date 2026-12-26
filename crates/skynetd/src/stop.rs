@@ -154,6 +154,7 @@ pub fn default_socket_path() -> Result<PathBuf, StopError> {
 /// Send one control request and return the first response line.
 pub fn control_request(socket_path: &Path, command: &Value) -> Result<Value, StopError> {
     let mut stream = UnixStream::connect(socket_path)?;
+    check_peer_uid(&stream, effective_uid())?;
     stream.set_read_timeout(Some(std::time::Duration::from_secs(5)))?;
     stream.set_write_timeout(Some(std::time::Duration::from_secs(5)))?;
     let line = serde_json::to_string(command)?;
@@ -164,12 +165,9 @@ pub fn control_request(socket_path: &Path, command: &Value) -> Result<Value, Sto
     read_json_line(&mut reader)
 }
 
-fn read_json_line(reader: &mut BufReader<UnixStream>) -> Result<Value, StopError> {
-    let mut line = String::new();
-    let read = reader.read_line(&mut line)?;
-    if read == 0 {
-        return Err(StopError::Protocol("control connection closed".to_owned()));
-    }
+fn read_json_line(reader: &mut impl BufRead) -> Result<Value, StopError> {
+    let line = read_bounded_line(reader, MAX_CONTROL_LINE_BYTES)?
+        .ok_or_else(|| StopError::Protocol("control connection closed".to_owned()))?;
     let trimmed = line.trim();
     if trimmed.is_empty() {
         return Err(StopError::Protocol("empty control response".to_owned()));
@@ -179,19 +177,41 @@ fn read_json_line(reader: &mut BufReader<UnixStream>) -> Result<Value, StopError
 
 /// A persistent stop-event subscription over the local control socket.
 pub struct StopSubscription {
-    reader: BufReader<UnixStream>,
+    reader: BufReader<StopStream>,
+}
+
+struct StopStream {
+    socket: UnixStream,
+    deadline: Option<Instant>,
+}
+
+impl Read for StopStream {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        if let Some(deadline) = self.deadline {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Err(io::ErrorKind::TimedOut.into());
+            }
+            self.socket.set_read_timeout(Some(remaining))?;
+        }
+        self.socket.read(buffer)
+    }
 }
 
 impl StopSubscription {
     /// Connect and subscribe; succeeds only after the service acknowledges.
     pub fn connect(socket_path: &Path) -> Result<Self, StopError> {
         let mut stream = UnixStream::connect(socket_path)?;
+        check_peer_uid(&stream, effective_uid())?;
         stream.set_write_timeout(Some(std::time::Duration::from_secs(5)))?;
         let line = serde_json::to_string(&json!({"command": "subscribe"}))?;
         stream.write_all(line.as_bytes())?;
         stream.write_all(b"\n")?;
         stream.flush()?;
-        let mut reader = BufReader::new(stream);
+        let mut reader = BufReader::new(StopStream {
+            socket: stream,
+            deadline: Some(Instant::now() + CONTROL_READ_TIMEOUT),
+        });
         let ack = read_json_line(&mut reader)?;
         if ack.get("ok").and_then(Value::as_bool) != Some(true)
             || ack.get("subscribed").and_then(Value::as_bool) != Some(true)
@@ -200,44 +220,67 @@ impl StopSubscription {
                 "subscription was rejected: {ack}"
             )));
         }
+        reader.get_mut().deadline = None;
+        reader.get_ref().socket.set_read_timeout(None)?;
         Ok(Self { reader })
     }
 
     /// Block until the next stop event arrives.
     pub fn next_event(&mut self) -> Result<StopEvent, StopError> {
         loop {
-            let mut line = String::new();
-            let read = self.reader.read_line(&mut line)?;
-            if read == 0 {
-                return Err(StopError::Protocol("stop subscription closed".to_owned()));
+            if let Some(event) = self.read_event()? {
+                return Ok(event);
             }
-            let trimmed = line.trim();
-            if trimmed.is_empty() {
-                continue;
-            }
-            let value: Value = serde_json::from_str(trimmed)?;
-            if value.get("event").and_then(Value::as_str) != Some("stop") {
-                continue;
-            }
-            let seq = value
-                .get("seq")
-                .and_then(Value::as_u64)
-                .ok_or_else(|| StopError::Protocol("stop event lacks seq".to_owned()))?;
-            let unix_ns = value
-                .get("unix_ns")
-                .and_then(Value::as_u64)
-                .ok_or_else(|| StopError::Protocol("stop event lacks unix_ns".to_owned()))?;
-            let source_value = value
-                .get("source")
-                .cloned()
-                .ok_or_else(|| StopError::Protocol("stop event lacks source".to_owned()))?;
-            let source: StopSource = serde_json::from_value(source_value)?;
-            return Ok(StopEvent {
-                seq,
-                source,
-                unix_ns,
-            });
         }
+    }
+
+    fn read_event(&mut self) -> Result<Option<StopEvent>, StopError> {
+        let line = read_bounded_line(&mut self.reader, MAX_CONTROL_LINE_BYTES)?
+            .ok_or_else(|| StopError::Protocol("stop subscription closed".to_owned()))?;
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            return Ok(None);
+        }
+        let value: Value = serde_json::from_str(trimmed)?;
+        if value.get("event").and_then(Value::as_str) != Some("stop") {
+            return Ok(None);
+        }
+        let seq = value
+            .get("seq")
+            .and_then(Value::as_u64)
+            .ok_or_else(|| StopError::Protocol("stop event lacks seq".to_owned()))?;
+        let unix_ns = value
+            .get("unix_ns")
+            .and_then(Value::as_u64)
+            .ok_or_else(|| StopError::Protocol("stop event lacks unix_ns".to_owned()))?;
+        let source_value = value
+            .get("source")
+            .cloned()
+            .ok_or_else(|| StopError::Protocol("stop event lacks source".to_owned()))?;
+        let source: StopSource = serde_json::from_value(source_value)?;
+        Ok(Some(StopEvent {
+            seq,
+            source,
+            unix_ns,
+        }))
+    }
+
+    pub(crate) fn poll_event(&mut self, wait: Duration) -> Result<Option<StopEvent>, StopError> {
+        if self.reader.buffer().is_empty() {
+            let fd = self.reader.get_ref().socket.as_fd();
+            let mut fds = [PollFd::new(&fd, PollFlags::IN)];
+            let timeout = Timespec {
+                tv_sec: i64::try_from(wait.as_secs()).unwrap_or(i64::MAX),
+                tv_nsec: i64::from(wait.subsec_nanos()),
+            };
+            match poll(&mut fds, Some(&timeout)) {
+                Ok(0) | Err(rustix::io::Errno::INTR) => return Ok(None),
+                Ok(_) => {}
+                Err(error) => return Err(io::Error::from(error).into()),
+            }
+        }
+        self.reader.get_mut().deadline = Some(Instant::now() + CONTROL_READ_TIMEOUT);
+        self.read_event()
     }
 }
 
@@ -1064,6 +1107,23 @@ mod tests {
         assert!(read_bounded_line(&mut oversized, MAX_CONTROL_LINE_BYTES).is_err());
         let mut unterminated = Cursor::new(b"{\"partial\":true".to_vec());
         assert!(read_bounded_line(&mut unterminated, MAX_CONTROL_LINE_BYTES).is_err());
+    }
+
+    #[test]
+    fn stop_stream_does_not_extend_deadline_after_reading_a_fragment() {
+        let (socket, mut peer) = UnixStream::pair().expect("connection");
+        let mut stream = StopStream {
+            socket,
+            deadline: None,
+        };
+        peer.write_all(b"{").expect("write first fragment");
+        assert_eq!(stream.read(&mut [0]).expect("read first fragment"), 1);
+        stream.deadline = Some(Instant::now());
+        peer.write_all(b"}\n").expect("write second fragment");
+        assert_eq!(
+            stream.read(&mut [0; 2]).expect_err("deadline").kind(),
+            io::ErrorKind::TimedOut
+        );
     }
 
     #[test]

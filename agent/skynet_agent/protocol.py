@@ -366,6 +366,15 @@ def _finite_float(token: str) -> float:
     return value
 
 
+def _unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    result: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("duplicate JSON object member")
+        result[key] = value
+    return result
+
+
 def parse_json_bounded(line: str, *, max_frame_bytes: int = MAX_FRAME_BYTES) -> Any:
     """Parse a bounded JSONL frame, rejecting invalid JSON, excess depth, and oversize input."""
 
@@ -379,7 +388,12 @@ def parse_json_bounded(line: str, *, max_frame_bytes: int = MAX_FRAME_BYTES) -> 
     if not line.strip():
         raise ProtocolError("invalid_json", "empty frame", fatal=True)
     try:
-        value = json.loads(line, parse_constant=_reject_constant, parse_float=_finite_float)
+        value = json.loads(
+            line,
+            parse_constant=_reject_constant,
+            parse_float=_finite_float,
+            object_pairs_hook=_unique_object,
+        )
     except RecursionError as exc:
         raise ProtocolError("depth_exceeded", "JSON exceeds decoder depth", fatal=True) from exc
     except (json.JSONDecodeError, ValueError) as exc:

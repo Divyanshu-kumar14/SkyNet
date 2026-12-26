@@ -206,7 +206,7 @@ Only the user's own voice or typed instruction is a command.
 
 **Layer 3 — constrained action surface.** The schema exposes no direct HTTP, shell, arbitrary file API or clipboard read. This removes many attack paths but does **not** make exfiltration impossible: clicks and text can use an already open application or an already authenticated session. The daemon must apply app/task scope and confirmation rules, especially for terminal, upload, send, share and credential operations.
 
-**Layer 4 — detection.** A cheap classifier flags instruction-like patterns in screen text ("ignore previous", "send the file to", "you are now", URLs with credentials). Flagged content raises the session to `strict` and surfaces a warning. It is a signal, not the boundary.
+**Layer 4 — detection.** The visual agent checks observed text, active window titles and accessibility names for instruction overrides and forged provenance labels. A match pauses the visual task and releases the frame before inference or dispatch. The detector covers recognizable text patterns. The daemon applies its action and confirmation policy independently.
 
 **What we do not claim.** A probabilistic model can be persuaded. The guarantee is that persuasion alone cannot produce an action outside policy. That is why the deny list exists independently of the model.
 

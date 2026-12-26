@@ -464,6 +464,7 @@ def held_ctrl(win):
 
 
 if __name__ == "__main__":
+    failures = []
     with accessibility():
         for name in (
             "browser",
@@ -474,10 +475,16 @@ if __name__ == "__main__":
             "unknown",
             "ctrl",
         ):
-            with window(name) as win:
-                if name == "ctrl":
-                    held_ctrl(win)
-                else:
-                    scenario(win)
-                    matrix(win)
+            try:
+                with window(name) as win:
+                    if name == "ctrl":
+                        held_ctrl(win)
+                    else:
+                        scenario(win)
+                        matrix(win)
+            except (AssertionError, SystemExit) as error:
+                error.add_note(f"Live security fixture: {name}")
+                failures.append(error)
     life.run_preflight()
+    if failures:
+        raise BaseExceptionGroup("Live security fixtures failed", failures)

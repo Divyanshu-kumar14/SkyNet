@@ -8,13 +8,25 @@ if [[ -z "${SKYNET_SESSION_MARKER:-}" ]]; then
 fi
 /usr/bin/python3 scripts/session-preflight.py
 [[ "$#" == 5 ]] || { echo "missing security test binaries" >&2; exit 2; }
-/usr/bin/python3 -B tests/security/fixtures/sensitive_memory.py
-/usr/bin/python3 -B tests/security/fixtures/local_cloud.py
-/usr/bin/python3 -B tests/security/fixtures/live_input.py
-/usr/bin/python3 -B tests/security/fixtures/live_scenarios.py
-/usr/bin/python3 -B -m pytest -p no:cacheprovider tests/security agent/tests/test_audit.py agent/tests/test_cloud.py -q
+failed=0
+run_lane() {
+    local label=$1
+    shift
+    if "$@"; then
+        return 0
+    else
+        local rc=$?
+        printf 'test-security: %s exited %s\n' "$label" "$rc" >&2
+        failed=1
+    fi
+}
+run_lane sensitive-memory /usr/bin/python3 -B tests/security/fixtures/sensitive_memory.py
+run_lane local-cloud /usr/bin/python3 -B tests/security/fixtures/local_cloud.py
+run_lane live-input /usr/bin/python3 -B tests/security/fixtures/live_input.py
+run_lane live-scenarios /usr/bin/python3 -B tests/security/fixtures/live_scenarios.py
+run_lane pytest /usr/bin/python3 -B -m pytest -p no:cacheprovider tests/security agent/tests/test_audit.py agent/tests/test_cloud.py -q
 for binary in "$@"; do
-    "$binary"
+    run_lane "$(basename "$binary")" "$binary"
 done
 
 cat <<'EOF'
@@ -22,3 +34,4 @@ UNVERIFIED lanes include packet capture, syscall frame-file audit,
 deployed unit isolation, live logind, and deployed swap/core-dump protections.
 See docs/threat-test-matrix.md for coverage and limitations.
 EOF
+exit "$failed"

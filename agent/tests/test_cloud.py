@@ -364,6 +364,19 @@ def test_sensitive_atspi_pixel_and_text_canaries_fail_closed(tmp_path: Path) -> 
     assert record["call_index"] == 1
 
 
+def test_cloud_redacts_credential_shaped_history_keys() -> None:
+    canary = "sk-test-history-key-123456"
+    private_value = "fixture content attached to sensitive key"
+    request = _request(history=[{"details": [{canary: private_value, "kind": "closed"}]}])
+    received = CloudRequest.from_wire(request.to_wire())
+    encoded = json.dumps(received.history)
+    assert canary not in encoded
+    assert private_value not in encoded
+    assert received.history == (
+        {"details": [{"<redacted-secret>": "<redacted-secret>", "kind": "closed"}]},
+    )
+
+
 def test_roi_review_and_wire_rejections_fail_closed() -> None:
     with pytest.raises(CloudDeniedError) as not_reviewed:
         _request(roi_reviewed=False)

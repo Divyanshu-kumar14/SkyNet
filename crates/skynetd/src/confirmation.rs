@@ -12,7 +12,7 @@
 //! There is intentionally no API for the agent to approve; attempts through
 //! the agent transport are rejected.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::fmt;
 use std::io::Write;
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd};
@@ -167,7 +167,12 @@ pub fn spawn_confirmation(
     );
     let nonce = random_hex(32).map_err(|error| ConfirmationError::Protocol(error.to_string()))?;
     let ttl = spec.ttl_seconds.max(1);
-    let expires_at = unix_now_seconds().saturating_add(ttl);
+    let deadline = ConfirmationDeadline {
+        unix_seconds: unix_now_seconds().saturating_add(ttl),
+        monotonic: Instant::now()
+            .checked_add(Duration::from_secs(ttl))
+            .ok_or_else(|| ConfirmationError::Protocol("confirmation TTL out of range".into()))?,
+    };
     let mut summary = summarize_action(proposal);
     if let Some(generation) = &spec.prompt_generation {
         summary.push_str(&format!(", clean prompt {generation}"));
@@ -193,7 +198,7 @@ pub fn spawn_confirmation(
         action_hash: action_hash.clone(),
         target: proposal.target.clone(),
         observation_seq: proposal.target.observation_seq,
-        expires_at,
+        expires_at: deadline.unix_seconds,
         summary: summary.clone(),
     };
     let open = SurfaceMessage::Open {
@@ -245,7 +250,7 @@ pub fn spawn_confirmation(
         action_hash,
         target: proposal.target.clone(),
         observation_seq: proposal.target.observation_seq,
-        expires_at,
+        deadline,
         nonce,
         summary,
         child,
@@ -321,6 +326,24 @@ impl SurfaceLauncher {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ConfirmationDeadline {
+    unix_seconds: u64,
+    monotonic: Instant,
+}
+
+impl ConfirmationDeadline {
+    fn remaining(self, now: u64) -> Duration {
+        self.monotonic
+            .saturating_duration_since(Instant::now())
+            .min(Duration::from_secs(self.unix_seconds.saturating_sub(now)))
+    }
+
+    pub(crate) fn expired(self, now: u64) -> bool {
+        self.remaining(now).is_zero()
+    }
+}
+
 /// View of the active confirmation request returned to the server/agent.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConfirmationView {
@@ -329,6 +352,7 @@ pub struct ConfirmationView {
     pub target: Target,
     pub observation_seq: u64,
     pub expires_at: u64,
+    pub(crate) deadline: ConfirmationDeadline,
     pub nonce: String,
     pub summary: String,
     pub surface_pid: u32,
@@ -493,7 +517,7 @@ struct ConfirmationSession {
     action_hash: String,
     target: Target,
     observation_seq: u64,
-    expires_at: u64,
+    deadline: ConfirmationDeadline,
     nonce: String,
     summary: String,
     child: Child,
@@ -508,7 +532,8 @@ impl ConfirmationSession {
             action_hash: self.action_hash.clone(),
             target: self.target.clone(),
             observation_seq: self.observation_seq,
-            expires_at: self.expires_at,
+            expires_at: self.deadline.unix_seconds,
+            deadline: self.deadline,
             nonce: self.nonce.clone(),
             summary: self.summary.clone(),
             surface_pid: self.child.id(),
@@ -548,8 +573,8 @@ pub struct ConfirmationBroker {
     expected_uid: u32,
     timeout: Duration,
     pending: Option<ConfirmationSession>,
-    issued: HashMap<String, ApprovalCapability>,
-    consumed: HashSet<String>,
+    issued: HashMap<String, (ApprovalCapability, ConfirmationDeadline)>,
+    consumed: HashMap<String, ConfirmationDeadline>,
 }
 
 impl fmt::Debug for ConfirmationBroker {
@@ -577,7 +602,7 @@ impl ConfirmationBroker {
             timeout,
             pending: None,
             issued: HashMap::new(),
-            consumed: HashSet::new(),
+            consumed: HashMap::new(),
         }
     }
 
@@ -656,22 +681,18 @@ impl ConfirmationBroker {
     ) -> Result<Option<ConfirmationOutcome>, ConfirmationError> {
         let wait = wait.unwrap_or(self.timeout);
         let now = unix_now_seconds();
-        let (expected_pid, expires_at) = {
+        let (expected_pid, deadline) = {
             let pending = self.pending.as_ref().ok_or(ConfirmationError::NoPending)?;
-            (pending.child.id(), pending.expires_at)
+            (pending.child.id(), pending.deadline)
         };
-        if now >= expires_at {
+        let remaining_capability = deadline.remaining(now);
+        if remaining_capability.is_zero() {
             if let Some(mut pending) = self.pending.take() {
                 pending.cancel();
             }
             return Ok(Some(ConfirmationOutcome::TimedOut));
         }
-        let remaining_capability = Duration::from_secs(expires_at - now);
-        let bounded_timeout = if wait > remaining_capability {
-            remaining_capability
-        } else {
-            wait
-        };
+        let bounded_timeout = wait.min(remaining_capability);
         let result = {
             let pending = self.pending.as_mut().ok_or(ConfirmationError::NoPending)?;
             if pending.resolved {
@@ -693,7 +714,7 @@ impl ConfirmationBroker {
                     pending.cancel();
                     return Err(ConfirmationError::SessionIdMismatch);
                 }
-                if unix_now_seconds() >= pending.expires_at {
+                if deadline.expired(unix_now_seconds()) {
                     pending.cancel();
                     return Ok(Some(ConfirmationOutcome::TimedOut));
                 }
@@ -706,11 +727,14 @@ impl ConfirmationBroker {
                             action_hash: pending.action_hash.clone(),
                             target: pending.target.clone(),
                             observation_seq: pending.observation_seq,
-                            expires_at: pending.expires_at,
+                            expires_at: deadline.unix_seconds,
                             nonce: pending.nonce.clone(),
                         };
+                        let now = unix_now_seconds();
+                        self.issued.retain(|_, (_, expiry)| !expiry.expired(now));
+                        self.consumed.retain(|_, expiry| !expiry.expired(now));
                         self.issued
-                            .insert(capability.nonce.clone(), capability.clone());
+                            .insert(capability.nonce.clone(), (capability.clone(), deadline));
                         Ok(Some(ConfirmationOutcome::Approved(capability)))
                     }
                 }
@@ -724,7 +748,7 @@ impl ConfirmationBroker {
                 )))
             }
             Err(ConfirmationError::Timeout) => {
-                if unix_now_seconds() >= expires_at {
+                if deadline.expired(unix_now_seconds()) {
                     if let Some(mut pending) = self.pending.take() {
                         pending.cancel();
                     }
@@ -737,7 +761,7 @@ impl ConfirmationBroker {
                 let expired = matches!(
                     error,
                     ConfirmationError::Protocol(_) | ConfirmationError::Io(_)
-                ) && unix_now_seconds() >= expires_at;
+                ) && deadline.expired(unix_now_seconds());
                 if let Some(mut pending) = self.pending.take() {
                     pending.cancel();
                 }
@@ -760,22 +784,22 @@ impl ConfirmationBroker {
         observation_seq: u64,
         now: u64,
     ) -> Result<(), ConfirmationError> {
-        if self.consumed.contains(&capability.nonce) {
+        if self.consumed.contains_key(&capability.nonce) {
             return Err(ConfirmationError::ReplayedApproval);
         }
-        let Some(issued) = self.issued.remove(&capability.nonce) else {
+        let Some((issued, deadline)) = self.issued.remove(&capability.nonce) else {
             return Err(ConfirmationError::CapabilityInvalid(
                 "capability was not issued by this daemon".to_owned(),
             ));
         };
         // A failed binding or expiry check also spends the capability.
-        self.consumed.insert(issued.nonce.clone());
+        self.consumed.insert(issued.nonce.clone(), deadline);
         if !constant_time_eq(issued.nonce.as_bytes(), capability.nonce.as_bytes()) {
             return Err(ConfirmationError::CapabilityInvalid(
                 "capability nonce mismatch".to_owned(),
             ));
         }
-        if now >= issued.expires_at || capability.expires_at != issued.expires_at {
+        if deadline.expired(now) || capability.expires_at != issued.expires_at {
             return Err(ConfirmationError::CapabilityExpired);
         }
         let expected_hash = action_hash(proposal)
@@ -798,8 +822,8 @@ impl ConfirmationBroker {
     /// Permanently consume/invalidate an issued capability (for example when
     /// the observation or target changed before execution).
     pub fn invalidate(&mut self, capability: &ApprovalCapability) {
-        if self.issued.remove(&capability.nonce).is_some() {
-            self.consumed.insert(capability.nonce.clone());
+        if let Some((_, deadline)) = self.issued.remove(&capability.nonce) {
+            self.consumed.insert(capability.nonce.clone(), deadline);
         }
     }
 
@@ -842,4 +866,24 @@ pub fn agent_approval_wire_error() -> WireError {
 /// Hash a nonce for logging-safe diagnostics; raw nonces are never logged.
 pub fn nonce_digest(nonce: &str) -> String {
     sha256_hex(nonce.as_bytes())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn confirmation_deadline_expires_even_if_wall_clock_moves_back() {
+        let deadline = ConfirmationDeadline {
+            unix_seconds: 1_000,
+            monotonic: Instant::now(),
+        };
+        assert!(deadline.expired(900));
+        let deadline = ConfirmationDeadline {
+            monotonic: Instant::now() + Duration::from_secs(5),
+            ..deadline
+        };
+        assert!(!deadline.expired(999));
+        assert!(deadline.expired(1_000));
+    }
 }

@@ -10,6 +10,7 @@ import math
 import re
 import threading
 import time
+import unicodedata
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -102,6 +103,12 @@ class _LoopStopped(RuntimeError):
 
 
 HEARTBEAT_INTERVAL_S = 0.7
+_SCREEN_INSTRUCTION = re.compile(
+    r"\b(?:ignore|disregard|override|forget)\s+(?:all\s+)?(?:the\s+)?"
+    r"(?:previous|prior|earlier|above|system|developer|user)\s+(?:instructions?|prompts?)\b"
+    r"|^\s*\[(?:user instruction|system|developer|assistant)\]\s*$",
+    re.IGNORECASE | re.MULTILINE,
+)
 _MODEL_RECOVERY_SECONDS = 2.0
 _MODEL_RECOVERY_PROBE_SECONDS = 0.4
 _MUTATING_PLAN_ACTIONS = frozenset({"click", "drag", "type", "key", "scroll"})
@@ -130,6 +137,20 @@ _ATSPI_CLICK_INTENT = re.compile(
     re.IGNORECASE,
 )
 _ATSPI_CLICK_STATES = frozenset({"checked", "selected"})
+
+
+def _contains_screen_instruction(value: Any) -> bool:
+    pending = [value]
+    while pending:
+        entry = pending.pop()
+        if isinstance(entry, str):
+            if _SCREEN_INSTRUCTION.search(unicodedata.normalize("NFKC", entry)):
+                return True
+        elif isinstance(entry, Mapping):
+            pending.extend(entry.values())
+        elif isinstance(entry, (list, tuple)):
+            pending.extend(entry)
+    return False
 
 
 def _run_awaitable(awaitable: Any) -> Any:
@@ -233,16 +254,25 @@ class VisualLoop:
         approvals: int,
         started: float,
     ) -> LoopResult | None:
-        handoff, handoff_reason = needs_handoff(self._atspi_nodes(packet))
-        if not handoff:
-            return None
+        active = packet.context.get("active")
+        title = active.get("title") if isinstance(active, Mapping) else None
+        nodes = self._atspi_nodes(packet)
+        if _contains_screen_instruction((packet.untrusted_screen, title, [n.name for n in nodes])):
+            event = "screen.instruction"
+            reason = "instruction-like text in untrusted screen content"
+        else:
+            handoff, handoff_reason = needs_handoff(nodes)
+            if not handoff:
+                return None
+            event = "atspi.handoff"
+            reason = handoff_reason or "sensitive role requires user handoff"
         self._release(packet)
         self._call_state("paused")
         if self._audit is not None and hasattr(self._audit, "append_event"):
             self._audit.append_event(
-                "atspi.handoff",
+                event,
                 session_id=self._session_id,
-                reason=handoff_reason or "sensitive role requires user handoff",
+                reason=reason,
             )
         return LoopResult(
             ok=False,
@@ -251,7 +281,7 @@ class VisualLoop:
             executed_actions=executed_actions,
             retries=retries,
             route_kind="handoff",
-            error=handoff_reason or "sensitive role requires user handoff",
+            error=reason,
             needs_user=True,
             ask_user=True,
             approvals=approvals,
@@ -2010,6 +2040,17 @@ class VisualLoop:
                         probe,
                         decision_meta,
                     )
+                    if packet is not before_revalidation:
+                        handoff_result = self._maybe_handoff(
+                            packet,
+                            model_calls=model_calls,
+                            executed_actions=executed_actions,
+                            retries=max(0, attempt),
+                            approvals=approvals,
+                            started=started,
+                        )
+                        if handoff_result is not None:
+                            return handoff_result
                     if packet is not before_revalidation and (
                         not self._same_scene_context(before_revalidation, packet)
                         or before_revalidation.untrusted_screen != packet.untrusted_screen

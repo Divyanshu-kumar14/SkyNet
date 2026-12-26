@@ -3,9 +3,9 @@
 
 use std::collections::HashSet;
 use std::fs;
-use std::io;
+use std::io::{self, BufRead, BufReader, Write};
 use std::os::unix::fs::MetadataExt;
-use std::os::unix::net::UnixStream;
+use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -633,7 +633,8 @@ fn service_journals_boot_session_and_action_with_contiguous_sequences() {
             .iter()
             .filter(|kind| **kind == "action.proposed")
             .count(),
-        2
+        1,
+        "rejected cross-session and invalid requests must not create proposal records"
     );
     assert_eq!(kinds.iter().filter(|kind| **kind == "error").count(), 2);
     assert_eq!(
@@ -2970,6 +2971,20 @@ fn unauthorized_traffic_cannot_keep_an_idle_lease_alive() {
     let mut client = LifeClient::connect(&socket).unwrap();
     let id = start_session(&mut client, &service.handle());
     let mut other = LifeClient::connect(&socket).unwrap();
+    let unauthorized = other.request(
+        "action.propose",
+        Some(&id),
+        json!({"action":wait_action(0)}),
+    );
+    assert_eq!(unauthorized.error.unwrap().code, ErrorCode::SessionInvalid);
+    assert!(
+        service
+            .handle()
+            .journal_records()
+            .unwrap()
+            .iter()
+            .all(|record| record.kind != "action.proposed")
+    );
     for _ in 0..12 {
         assert!(!other.request("session.status", Some(&id), json!({})).ok);
         thread::sleep(Duration::from_millis(25));
@@ -2988,6 +3003,34 @@ fn unauthorized_traffic_cannot_keep_an_idle_lease_alive() {
             .ok
     );
     assert_eq!(executor.call_count(), 0);
+    stop_service(&service, worker);
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn losing_the_stop_subscription_pauses_the_daemon() {
+    let target = entity_target();
+    let (capture, _) = FakeCapture::new(target.clone());
+    let (executor, _) = FakeExecutor::new();
+    let (mut config, dir) = base_config("stop-subscription", executor, capture, target);
+    let stop_socket = dir.join("stop.sock");
+    let listener = UnixListener::bind(&stop_socket).expect("bind fake stop service");
+    config.stop_socket = Some(stop_socket);
+    let service = DaemonService::start(config).unwrap();
+    let serving = service.clone();
+    let worker = thread::spawn(move || serving.serve());
+    let (mut subscription, _) = listener.accept().expect("stop subscriber");
+    let mut line = String::new();
+    BufReader::new(&subscription).read_line(&mut line).unwrap();
+    assert_eq!(line.trim(), r#"{"command":"subscribe"}"#);
+    subscription
+        .write_all(b"{\"ok\":true,\"subscribed\":true}\n")
+        .unwrap();
+    drop(subscription);
+    drop(listener);
+    assert!(wait_until(500, || {
+        service.is_paused().as_deref() == Some("stop_subscription_lost")
+    }));
     stop_service(&service, worker);
     let _ = fs::remove_dir_all(dir);
 }

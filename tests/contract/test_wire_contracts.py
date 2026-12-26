@@ -433,6 +433,16 @@ def test_malformed_depth_size_and_non_finite_frames_are_rejected() -> None:
     assert non_finite.value.code == "invalid_json"
 
 
+@pytest.mark.parametrize(
+    "line", ['{"id":"first","id":"second"}', r'{"payload":[{"x":1,"\u0078":2}]}']
+)
+def test_wire_parser_rejects_duplicate_members(line: str) -> None:
+    with pytest.raises(ProtocolError) as duplicate:
+        parse_json_bounded(line)
+    assert duplicate.value.code == "invalid_json"
+    assert duplicate.value.fatal
+
+
 def test_unknown_ops_effects_and_out_of_range_values_are_classified() -> None:
     valid_request = load_json(FIXTURES / "valid-request.json")
     unknown_op = dict(valid_request, op="confirmation.approve")

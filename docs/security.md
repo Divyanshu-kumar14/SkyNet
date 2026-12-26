@@ -57,6 +57,42 @@ protection only where the manager can enforce it. Test actual namespaces,
 filesystem Wayland and bus sockets, sealed frame transfer and child processes
 under the deployed restrictions. A transient copy of unit settings is insufficient.
 
+## Batch 18 hardening
+
+The daemon authenticates Unix peers by effective UID and binds actions to the
+active connection lease. An unauthorized proposal can record a redacted error
+but cannot record a proposal against the current session. Wire readers reject
+duplicate JSON object members, including escaped aliases. The daemon holds
+descriptors to their line, limits concurrent connections to 32, and closes a
+connection when it exceeds 8,192 distinct request IDs. Each request has a
+30-second read deadline, and response writes have a 30-second socket timeout.
+
+Visual tasks pause for recognized instruction overrides and forged provenance
+markers in observation text, titles or accessibility names. Text in model
+prompts retains its provenance. Cloud history filters credential-shaped keys
+as well as values. The cloud path still requires explicit review of the exact
+crop and grant. Text filters have incomplete coverage of paraphrases and images.
+The review grants access to the selected pixels, including anything sensitive
+that the selected area contains.
+
+Confirmation expiry uses elapsed time and the wall-clock deadline. Clock
+rollback cannot extend an approval. Expired nonce records are pruned as new
+approvals are recorded. Loss of an established emergency-stop subscription
+pauses input. The daemon checks the stop peer's UID, bounds control frames,
+and shuts down the subscriber with the service.
+
+The 2026-12-26 OSV scan covered both lockfiles. It reported [one Pillow
+advisory](https://osv.dev/vulnerability/GHSA-rr9w-vmjp-9cg9) for the unused
+`ImageMath` path and three unmaintained Rust packages ([zbus_names](https://osv.dev/vulnerability/RUSTSEC-2026-0371),
+[zvariant](https://osv.dev/vulnerability/RUSTSEC-2026-0370), and
+[zvariant_derive](https://osv.dev/vulnerability/RUSTSEC-2026-0372)). The scan
+reported no fixed versions. The model verifier passed its synthetic manifest,
+checksum and invalid-artifact checks. Deployed weights and a real generation
+were outside this run.
+
+See the [Batch 18 test results](threat-test-matrix.md#batch-18-verification)
+for the fixture results and deployment gaps.
+
 ## Task 16 verification
 
 ### 2026-12-25 isolated verification

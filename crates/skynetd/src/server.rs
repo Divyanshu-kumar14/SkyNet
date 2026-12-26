@@ -25,14 +25,14 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::io::{IoSlice, IoSliceMut};
 use rustix::net::sockopt::socket_peercred;
 use rustix::net::{
-    RecvAncillaryBuffer, RecvAncillaryMessage, SendAncillaryBuffer, SendAncillaryMessage,
-    SendFlags, recvmsg, sendmsg,
+    RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, SendAncillaryBuffer,
+    SendAncillaryMessage, SendFlags, recv, recvmsg, sendmsg,
 };
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -48,9 +48,9 @@ use crate::accessibility::{
 };
 use crate::adapters::terminal::Prompt;
 use crate::confirmation::{
-    ConfirmationBroker, ConfirmationError, ConfirmationOutcome, ConfirmationSpawnSpec,
-    ConfirmationView, DEFAULT_CONFIRMATION_TTL_SECONDS, DEFAULT_SURFACE_TIMEOUT, SurfaceLauncher,
-    spawn_confirmation,
+    ConfirmationBroker, ConfirmationDeadline, ConfirmationError, ConfirmationOutcome,
+    ConfirmationSpawnSpec, ConfirmationView, DEFAULT_CONFIRMATION_TTL_SECONDS,
+    DEFAULT_SURFACE_TIMEOUT, SurfaceLauncher, spawn_confirmation,
 };
 use crate::context::{CompositorState, ContextProvider};
 use crate::frames::{
@@ -81,6 +81,9 @@ pub const DAEMON_DIR_NAME: &str = "skynet";
 pub const DAEMON_SOCKET_NAME: &str = "daemon.sock";
 /// Maximum simultaneous unreleased `frame.get` leases per connection.
 pub const MAX_OUTSTANDING_FRAME_LEASES: usize = 8;
+const MAX_CONNECTIONS: usize = 32;
+const MAX_REQUEST_IDS: usize = 8_192;
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Canonical target identity string stored in `SessionGuard`.
 pub fn target_identity(target: &skynet_protocol::Target) -> String {
@@ -377,6 +380,14 @@ impl FrameReader {
     /// Read one bounded JSONL frame. Any descriptor received on an error path
     /// is dropped (closed) before returning.
     pub fn read(&mut self, stream: &UnixStream) -> Result<Option<IncomingFrame>, FrameReadError> {
+        self.read_with_deadline(stream, None)
+    }
+
+    fn read_with_deadline(
+        &mut self,
+        stream: &UnixStream,
+        deadline: Option<Instant>,
+    ) -> Result<Option<IncomingFrame>, FrameReadError> {
         loop {
             if let Some(position) = self.buffer.iter().position(|byte| *byte == b'\n') {
                 let line_bytes: Vec<u8> = self.buffer.drain(..=position).collect();
@@ -415,8 +426,36 @@ impl FrameReader {
                 )));
             }
             let remaining = MAX_FRAME_BYTES + 1 - self.buffer.len();
-            let read_length = remaining.min(8192);
             let mut data = [0_u8; 8192];
+            if let Some(deadline) = deadline {
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    self.close_pending();
+                    return Err(FrameReadError::Io(io::ErrorKind::TimedOut.into()));
+                }
+                stream.set_read_timeout(Some(remaining)).map_err(|error| {
+                    self.close_pending();
+                    FrameReadError::Io(error)
+                })?;
+            }
+            // Limit recvmsg to this line. A regular read can include bytes from
+            // a later sendmsg and return that line's SCM_RIGHTS with them.
+            let peek = match recv(
+                stream.as_fd(),
+                &mut data[..remaining.min(8192)],
+                RecvFlags::PEEK,
+            ) {
+                Ok((count, _)) => &data[..count],
+                Err(rustix::io::Errno::INTR) => continue,
+                Err(error) => {
+                    self.close_pending();
+                    return Err(FrameReadError::Io(error.into()));
+                }
+            };
+            let read_length = peek
+                .iter()
+                .position(|byte| *byte == b'\n')
+                .map_or_else(|| peek.len().max(1), |newline| newline + 1);
             let mut control_space = [std::mem::MaybeUninit::<u8>::uninit();
                 rustix::cmsg_space!(ScmRights(MAX_FDS_PER_FRAME))];
             let mut control = RecvAncillaryBuffer::new(&mut control_space);
@@ -425,7 +464,7 @@ impl FrameReader {
                 stream.as_fd(),
                 &mut iov,
                 &mut control,
-                rustix::net::RecvFlags::CMSG_CLOEXEC,
+                RecvFlags::CMSG_CLOEXEC,
             ) {
                 Ok(received) => received,
                 Err(error) => {
@@ -721,7 +760,7 @@ impl ConnectionRecord {
 pub(crate) struct PendingActionExecution {
     request_id: String,
     prompt: Option<Prompt>,
-    expires_at: Option<u64>,
+    approval_deadline: Option<ConfirmationDeadline>,
     model: Option<ModelListener>,
     generation: u64,
     focus: Option<CheckedFocus>,
@@ -807,6 +846,7 @@ struct ServerState {
     delegated_apps: HashMap<String, CancellationToken>,
     connections: HashMap<u64, ConnectionRecord>,
     all_connections: HashMap<u64, UnixStream>,
+    shutting_down: bool,
     outstanding_leases: HashMap<u64, Vec<(u64, LeaseId)>>,
     pending_action: Option<PendingAction>,
     last_resolution: Option<ConfirmationResolution>,
@@ -968,6 +1008,7 @@ impl ServerState {
             delegated_apps: HashMap::new(),
             connections: HashMap::new(),
             all_connections: HashMap::new(),
+            shutting_down: false,
             outstanding_leases: HashMap::new(),
             pending_action: None,
             last_resolution: None,
@@ -1067,8 +1108,8 @@ impl ServerState {
             ));
         }
         if pending
-            .expires_at
-            .is_some_and(|expiry| unix_now_seconds() >= expiry)
+            .approval_deadline
+            .is_some_and(|expiry| expiry.expired(unix_now_seconds()))
         {
             return Err((
                 ErrorCode::PolicyDenied,
@@ -1556,7 +1597,7 @@ impl ServerState {
                                 let execution = PendingActionExecution {
                                     request_id: pending.request_id.clone(),
                                     prompt: pending.prompt,
-                                    expires_at: Some(pending.view.expires_at),
+                                    approval_deadline: Some(pending.view.deadline),
                                     generation: pending.generation,
                                     model: pending.model,
                                     focus: pending.focus,
@@ -2018,7 +2059,7 @@ impl ServerState {
                         self.deferred_execution = Some(PendingActionExecution {
                             request_id: request.id.clone(),
                             prompt: None,
-                            expires_at: None,
+                            approval_deadline: None,
                             generation: self.generation,
                             model,
                             focus,
@@ -2578,14 +2619,19 @@ impl DaemonHandle {
         );
     }
 
-    pub fn register_connection(&self, connection_id: u64, stream: UnixStream) {
-        let mut state = self.state.lock().expect("server state lock");
+    fn register_connection(&self, connection_id: u64, stream: UnixStream) -> bool {
+        let mut state = self.lock_state_recover();
+        if state.shutting_down || state.all_connections.len() >= MAX_CONNECTIONS {
+            return false;
+        }
         state.all_connections.insert(connection_id, stream);
+        true
     }
 
     pub fn shutdown_all_connections(&self) {
         let pending_journal = {
             let mut state = self.lock_state_recover();
+            state.shutting_down = true;
             state.clear_delegations();
             for token in state.context_cancels.values() {
                 token.cancel();
@@ -3296,7 +3342,7 @@ impl DaemonHandle {
         let session = pending.session_id.clone();
         let connection = pending.connection_id;
         let generation = pending.generation;
-        let expiry = pending.expires_at;
+        let expiry = pending.approval_deadline;
         let delegation = pending.delegation.clone();
         let model = pending.model;
         let first = AtomicBool::new(true);
@@ -3354,7 +3400,7 @@ impl DaemonHandle {
                 record(format!("paused:{paused}"));
                 return false;
             }
-            if !expiry.is_none_or(|deadline| unix_now_seconds() < deadline) {
+            if expiry.is_some_and(|deadline| deadline.expired(unix_now_seconds())) {
                 record("confirmation_expired".to_owned());
                 return false;
             }
@@ -3906,16 +3952,7 @@ impl DaemonHandle {
         }
         let (generation, checks) = match &validated {
             ValidatedPayload::ActionPropose { action } => {
-                let session_id = self.lock_state_recover().active_session_id();
-                if let Err(error) = self.append_service_journal(
-                    "action.proposed",
-                    session_id.as_deref(),
-                    redacted_action(action),
-                ) {
-                    self.pause("journal_error");
-                    return RequestOutcome::Reply(Err(error));
-                }
-                // Only the active lease may trigger desktop and adapter queries.
+                // Only the active lease may record proposals or query the desktop.
                 let Some(handle) = request.session_handle.as_deref() else {
                     return RequestOutcome::Reply(fail(
                         ErrorCode::SchemaInvalid,
@@ -3935,6 +3972,14 @@ impl DaemonHandle {
                     }
                     state.generation
                 };
+                if let Err(error) = self.append_service_journal(
+                    "action.proposed",
+                    Some(handle),
+                    redacted_action(action),
+                ) {
+                    self.pause("journal_error");
+                    return RequestOutcome::Reply(Err(error));
+                }
                 if !self.desktop_ready() {
                     return RequestOutcome::Reply(fail(
                         ErrorCode::InjectionSuspended,
@@ -4263,6 +4308,9 @@ impl DaemonServer {
         let (stream, _address) = self.listener.accept()?;
         let handle = self.handle.clone();
         let allowed_uid = self.allowed_uid;
+        if handle.active_connections() >= MAX_CONNECTIONS {
+            return Ok(None);
+        }
         Ok(Some(thread::spawn(move || {
             handle_connection(stream, handle, allowed_uid)
         })))
@@ -4288,6 +4336,7 @@ fn process_effective_uid() -> u32 {
 }
 
 fn handle_connection(stream: UnixStream, handle: DaemonHandle, allowed_uid: u32) -> io::Result<()> {
+    stream.set_write_timeout(Some(REQUEST_TIMEOUT))?;
     let credentials = socket_peercred(&stream).map_err(io::Error::from)?;
     let peer_uid = credentials.uid.as_raw();
     if peer_uid != allowed_uid {
@@ -4301,14 +4350,15 @@ fn handle_connection(stream: UnixStream, handle: DaemonHandle, allowed_uid: u32)
         return Ok(());
     }
     let connection_id = handle.next_connection_id();
-    let notify = stream.try_clone().ok();
-    if let Ok(registered) = stream.try_clone() {
-        handle.register_connection(connection_id, registered);
+    let notify = stream.try_clone()?;
+    if !handle.register_connection(connection_id, stream.try_clone()?) {
+        return Ok(());
     }
     let mut reader = FrameReader::new();
     let mut seen_ids: HashSet<String> = HashSet::new();
     loop {
-        let frame = match reader.read(&stream) {
+        let frame = match reader.read_with_deadline(&stream, Some(Instant::now() + REQUEST_TIMEOUT))
+        {
             Ok(Some(frame)) => frame,
             Ok(None) | Err(FrameReadError::Eof) => break,
             Err(FrameReadError::Io(_)) => break,
@@ -4344,7 +4394,7 @@ fn handle_connection(stream: UnixStream, handle: DaemonHandle, allowed_uid: u32)
                 continue;
             }
         };
-        if !seen_ids.insert(request.id.clone()) {
+        if seen_ids.contains(&request.id) {
             handle.record_request_error(Some(&request), ErrorCode::DuplicateId);
             let response = Response::error(
                 request.id.clone(),
@@ -4356,6 +4406,16 @@ fn handle_connection(stream: UnixStream, handle: DaemonHandle, allowed_uid: u32)
             }
             continue;
         }
+        if seen_ids.len() == MAX_REQUEST_IDS {
+            let response = Response::error(
+                request.id.clone(),
+                ErrorCode::BudgetExhausted,
+                "connection request limit reached",
+            );
+            let _ = write_frame(&stream, &response, None);
+            break;
+        }
+        seen_ids.insert(request.id.clone());
         let validated = match request.validate_payload() {
             Ok(validated) => validated,
             Err(error) => {
@@ -4367,12 +4427,8 @@ fn handle_connection(stream: UnixStream, handle: DaemonHandle, allowed_uid: u32)
                 continue;
             }
         };
-        let outcome = handle.process_request(
-            connection_id,
-            &request,
-            validated,
-            notify.as_ref().and_then(|stream| stream.try_clone().ok()),
-        );
+        let outcome =
+            handle.process_request(connection_id, &request, validated, notify.try_clone().ok());
         let result = match outcome {
             RequestOutcome::Reply(result) => {
                 if let Err((code, _)) = &result {
@@ -4669,6 +4725,29 @@ mod tests {
     }
 
     #[test]
+    fn frame_reader_keeps_descriptors_with_their_own_line() {
+        let (mut client, server) = UnixStream::pair().expect("pair");
+        let memfd = rustix::fs::memfd_create("reader-frame", rustix::fs::MemfdFlags::CLOEXEC)
+            .expect("memfd");
+        client.write_all(b"{\"first\":true}\n").expect("plain line");
+        write_frame(&client, &json!({"second": true}), Some(memfd.as_fd())).expect("fd line");
+
+        let mut reader = FrameReader::new();
+        let first = reader
+            .read(&server)
+            .expect("first read")
+            .expect("first frame");
+        let second = reader
+            .read(&server)
+            .expect("second read")
+            .expect("second frame");
+        assert_eq!(first.value, json!({"first": true}));
+        assert!(first.fds.is_empty());
+        assert_eq!(second.value, json!({"second": true}));
+        assert_eq!(second.fds.len(), 1);
+    }
+
+    #[test]
     fn duplicate_request_ids_are_rejected_by_the_server() {
         let temp = std::env::temp_dir().join(format!("skynet-server-dup-{}", std::process::id()));
         let _ = fs::remove_dir_all(&temp);
@@ -4718,7 +4797,7 @@ mod tests {
 
         assert_eq!(handle.active_connections(), 0);
         let (peer, _client) = UnixStream::pair().expect("pair");
-        handle.register_connection(1, peer);
+        assert!(handle.register_connection(1, peer));
         assert_eq!(handle.active_connections(), 1);
 
         let state_to_poison = Arc::clone(&handle.state);
@@ -4736,5 +4815,58 @@ mod tests {
         assert!(handle.resume());
         assert_eq!(handle.is_paused(), None);
         let _ = fs::remove_dir_all(&temp);
+    }
+
+    #[test]
+    fn connection_limit_reclaims_slots_and_shutdown_closes_admission() {
+        let state = ServerState::new(&ServerConfig::default(), process_effective_uid(), 1)
+            .expect("server state");
+        let handle = DaemonHandle::new(state, process_effective_uid(), None);
+        let mut peers = Vec::new();
+        for id in 0..MAX_CONNECTIONS as u64 {
+            let (stream, peer) = UnixStream::pair().expect("connection");
+            assert!(handle.register_connection(id, stream));
+            peers.push(peer);
+        }
+        let (stream, _peer) = UnixStream::pair().expect("over limit");
+        assert!(!handle.register_connection(MAX_CONNECTIONS as u64, stream));
+        handle.cleanup_connection(0);
+        let (stream, _peer) = UnixStream::pair().expect("replacement");
+        assert!(handle.register_connection(MAX_CONNECTIONS as u64, stream));
+        handle.cleanup_connection(1);
+        handle.shutdown_all_connections();
+        let (stream, _peer) = UnixStream::pair().expect("after shutdown");
+        assert!(!handle.register_connection(MAX_CONNECTIONS as u64 + 1, stream));
+    }
+
+    #[test]
+    fn connection_request_limit_closes_without_forgetting_replay_ids() {
+        let uid = process_effective_uid();
+        let state = ServerState::new(&ServerConfig::default(), uid, 1).expect("server state");
+        let handle = DaemonHandle::new(state, uid, None);
+        let (server, mut client) = UnixStream::pair().expect("connection");
+        let worker = thread::spawn(move || handle_connection(server, handle, uid));
+        let mut responses = BufReader::new(client.try_clone().expect("clone"));
+        let mut request = |id: usize| {
+            writeln!(
+                client,
+                "{}",
+                json!({
+                    "id": format!("r{id}"), "op": "session.status",
+                    "session_handle": null, "payload": {},
+                })
+            )
+            .expect("write request");
+            let mut line = String::new();
+            responses.read_line(&mut line).expect("read response");
+            serde_json::from_str::<Value>(&line).expect("response JSON")["error"]["code"].clone()
+        };
+        for id in 0..MAX_REQUEST_IDS {
+            assert_eq!(request(id), "session_not_active");
+        }
+        assert_eq!(request(0), "duplicate_id");
+        assert_eq!(request(MAX_REQUEST_IDS), "budget_exhausted");
+        assert_eq!(responses.read_line(&mut String::new()).expect("EOF"), 0);
+        worker.join().expect("worker").expect("connection handler");
     }
 }

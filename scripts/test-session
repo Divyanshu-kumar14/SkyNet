@@ -393,6 +393,8 @@ def _bwrap_args(
         "/usr",
         "--dir",
         "/etc",
+        "--dir",
+        "/run/systemd",
     ]
     for name in ("fonts", "ld.so.cache", "localtime"):
         path = Path("/etc") / name

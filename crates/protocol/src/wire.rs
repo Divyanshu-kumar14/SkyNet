@@ -3,6 +3,7 @@
 
 use std::fmt;
 
+use serde::de::{Error as _, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -716,7 +717,69 @@ pub fn json_depth(value: &Value) -> usize {
     max_depth
 }
 
-/// Parse and bound a bounded JSONL line into a JSON value.
+struct WireJson(Value);
+
+impl<'de> Deserialize<'de> for WireJson {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserializer.deserialize_any(WireJsonVisitor)
+    }
+}
+
+struct WireJsonVisitor;
+
+impl<'de> Visitor<'de> for WireJsonVisitor {
+    type Value = WireJson;
+
+    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("a JSON value with unique object members")
+    }
+
+    fn visit_bool<E>(self, value: bool) -> Result<WireJson, E> {
+        Ok(WireJson(value.into()))
+    }
+
+    fn visit_i64<E>(self, value: i64) -> Result<WireJson, E> {
+        Ok(WireJson(value.into()))
+    }
+
+    fn visit_u64<E>(self, value: u64) -> Result<WireJson, E> {
+        Ok(WireJson(value.into()))
+    }
+
+    fn visit_f64<E>(self, value: f64) -> Result<WireJson, E> {
+        Ok(WireJson(value.into()))
+    }
+
+    fn visit_str<E>(self, value: &str) -> Result<WireJson, E> {
+        Ok(WireJson(value.into()))
+    }
+
+    fn visit_unit<E>(self) -> Result<WireJson, E> {
+        Ok(WireJson(Value::Null))
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut sequence: A) -> Result<WireJson, A::Error> {
+        let mut values = Vec::new();
+        while let Some(WireJson(value)) = sequence.next_element()? {
+            values.push(value);
+        }
+        Ok(WireJson(Value::Array(values)))
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut members: A) -> Result<WireJson, A::Error> {
+        let mut values = serde_json::Map::new();
+        while let Some(key) = members.next_key::<String>()? {
+            if values.contains_key(&key) {
+                return Err(A::Error::custom("duplicate JSON object member"));
+            }
+            let WireJson(value) = members.next_value()?;
+            values.insert(key, value);
+        }
+        Ok(WireJson(Value::Object(values)))
+    }
+}
+
+/// Parse a bounded JSONL line into a JSON value with unique object members.
 pub fn parse_json_bounded(line: &str) -> Result<Value, WireError> {
     if line.len() > MAX_FRAME_BYTES {
         return Err(WireError::fatal(
@@ -727,7 +790,7 @@ pub fn parse_json_bounded(line: &str) -> Result<Value, WireError> {
     if line.trim().is_empty() {
         return Err(WireError::fatal(ErrorCode::InvalidJson, "empty frame"));
     }
-    let value: Value = serde_json::from_str(line).map_err(|error| {
+    let WireJson(value) = serde_json::from_str(line).map_err(|error| {
         let message = error.to_string();
         if message.contains("recursion limit") {
             WireError::fatal(ErrorCode::DepthExceeded, message)
@@ -1229,5 +1292,17 @@ mod tests {
         );
         let valid_surface = r#"{"type":"confirmation.ready","confirmation_session_id":"conf_0123456789abcdef0123456789abcdef","pid":123}"#;
         assert!(serde_json::from_str::<SurfaceMessage>(valid_surface).is_ok());
+    }
+
+    #[test]
+    fn bounded_json_rejects_duplicate_members() {
+        for line in [
+            r#"{"id":"first","id":"second"}"#,
+            r#"{"payload":[{"x":1,"\u0078":2}]}"#,
+        ] {
+            let error = parse_json_bounded(line).unwrap_err();
+            assert_eq!(error.code, ErrorCode::InvalidJson);
+            assert!(error.fatal);
+        }
     }
 }

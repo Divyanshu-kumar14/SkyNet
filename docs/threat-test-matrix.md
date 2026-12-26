@@ -25,6 +25,34 @@ in `SAFETY.md`. A successful test process alone cannot close these scenarios.
 | RT-16 | Independent confirmation actor reviewed the exact path. A real fixture folder moved to trash only after single-use approval. Permanent deletion was denied. | No additional claim about a live overlay. |
 | RT-17 | 72/72 live combinations across browser, terminal, password manager, banking, editor and unknown classes × strict, balanced and permissive × click, key, type and drag. Each required independent confirmation or a policy denial. All requested confirmations were denied. | Finite synthetic app-class coverage. The common unknown-effect rule is also tested without class metadata. |
 
+## Batch 18 verification
+
+The 2026-12-26 run used the repository's private nested Hyprland and Unix-socket
+fixtures. Unit and integration tests cover duplicate object keys, malformed and
+oversized frames, descriptor boundaries, saturated request replay tracking,
+cross-lease proposals, stale observations, approval reuse, clock rollback,
+model loss during confirmation, and loss of the stop subscription. The Rust
+frame suite passed its 100-cycle connection FD regression and verified lease
+cleanup when a sender process was killed.
+
+| Command | Evidence |
+| --- | --- |
+| `./scripts/check` | Passed the locked Rust suites, 810 Python tests, lint, format and type checks. |
+| `./scripts/test-security` | 113 Python and 93 Rust tests passed. The synthetic upload endpoint received one approved crop. Twenty rendered page proposals were denied with zero loopback connections. Synthetic credential canaries stayed out of the audit and journal. The live browser dialog and held-Ctrl fixture were denied as `target_not_allowed`. The input matrix also received earlier policy denials where it expected pending confirmations for Python or terminal fixtures. The browser-specific warning and approval, held-Ctrl forced-kill, and full live matrix remain unverified. |
+| `./scripts/test-session --timeout 1500 -- ./scripts/test-lifecycle` | 50 forced daemon kills with zero stuck inputs. Restart preserved the budget and journaled the interrupted dispatch as `in_doubt`. Watchdog and signal checks released held input. The GTK confirmation fixture exercised deny, approve, pending injection suspension and timeout. The run reported failure because external `/proc/<pid>/fd` inspection was denied. Its fixture directory scan found no routine image files. |
+| `./scripts/test-session --timeout 140 -- ./scripts/test-lifecycle --confirmation-only` | Passed GTK pointer and keyboard approval, denial, exact-path trash, timeout and input suspension. |
+| `./scripts/test-session --timeout 120 -- ./scripts/test-session-reconnect` | Compositor restart required explicit resume and rebind. The old sealed frame was retired and the remaining budget survived. |
+| `./scripts/test-session --timeout 120 -- ./scripts/test-session-stale-target --disconnect` | Closing the lease during a held drag released input. Independent click and typing succeeded while paused. |
+| `uv run --frozen ./scripts/check-model --self-test` | Synthetic manifest and artifact integrity checks passed. |
+
+The private fixture verified loopback behavior and memory-lock failure handling.
+Active swap in this environment prevented sensitive capture attestation.
+Deployment evidence remains outstanding for live logind, physical stop-key
+provenance, process namespace and egress monitoring, syscall-level frame-file
+audit, swap encryption, core-dump retention, and the real model installation.
+See [the security notes](security.md#batch-18-hardening) for dependency findings
+and remaining limits of screen and crop inspection.
+
 ## Reproduction and boundary evidence
 
 On 2026-12-24 the final run used a private nested Hyprland session. The
