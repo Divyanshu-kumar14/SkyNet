@@ -1,0 +1,67 @@
+"""Synthetic CPU-only benchmark for exact RGB comparison (no capture or GPU)."""
+
+from statistics import median
+from time import perf_counter_ns
+
+from PIL import ImageChops
+
+from skynet_agent.observe import ImageBuffer
+
+
+def reference(a: ImageBuffer, b: ImageBuffer) -> bool:
+    if (a.width, a.height) != (b.width, b.height):
+        return False
+    if a.format == b.format and a.stride == b.stride and a.data == b.data:
+        return True
+    return a.to_pil_rgb().tobytes() == b.to_pil_rgb().tobytes()
+
+
+def reference_diff(a: ImageBuffer, b: ImageBuffer):
+    diff = ImageChops.difference(a.to_pil_rgb(), b.to_pil_rgb())
+    red, green, blue = diff.split()
+    mask = ImageChops.lighter(ImageChops.lighter(red, green), blue)
+    return mask.width * mask.height - mask.histogram()[0], mask.getbbox()
+
+
+def current_diff(a: ImageBuffer, b: ImageBuffer):
+    summary = a.diff_summary(b)
+    assert summary is not None
+    return summary["changed_px"], summary["bbox"]
+
+
+def main() -> None:
+    for fmt, bpp in (("RGB", 3), ("BGRA", 4)):
+        data = bytes(1920 * 1080 * bpp)
+        a = ImageBuffer(data, 1920, 1080, 1920 * bpp, fmt)
+        for changed in (False, True):
+            # Change the final pixel's red/blue component, not its alpha.
+            bdata = (
+                data[:-bpp] + bytes([1, *([0] * (bpp - 1))]) if changed else bytes(bytearray(data))
+            )
+            b = ImageBuffer(bdata, 1920, 1080, 1920 * bpp, fmt)
+            results = []
+            for compare in (reference, ImageBuffer.identical):
+                assert compare(a, b) is not changed
+                samples = []
+                for _ in range(31):
+                    start = perf_counter_ns()
+                    compare(a, b)
+                    samples.append((perf_counter_ns() - start) / 1e6)
+                results.append(median(samples))
+            print(f"{fmt} {changed=} reference_ms={results[0]:.3f} current_ms={results[1]:.3f}")
+            if changed:
+                assert reference_diff(a, b) == current_diff(a, b)
+                times: list[list[float]] = [[], []]
+                for _ in range(31):
+                    for i, compare_diff in enumerate((reference_diff, current_diff)):
+                        start = perf_counter_ns()
+                        compare_diff(a, b)
+                        times[i].append((perf_counter_ns() - start) / 1e6)
+                print(
+                    f"{fmt} sparse diff reference_ms={median(times[0]):.3f} "
+                    f"current_ms={median(times[1]):.3f}"
+                )
+
+
+if __name__ == "__main__":
+    main()

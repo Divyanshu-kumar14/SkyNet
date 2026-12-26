@@ -37,3 +37,38 @@ def test_alpha_change_is_not_visual_progress():
     b = ImageBuffer.from_bgra(bytes([10, 20, 30, 255]), 1, 1)
     assert a.diff_summary(b)["changed_px"] == 0
     assert a.to_pil().getpixel((0, 0)) != b.to_pil().getpixel((0, 0))
+
+
+def test_packed_rgb_negative_avoids_pillow(monkeypatch):
+    first = ImageBuffer.from_rgb(b"\x00" * 12, 2, 2)
+    changed = ImageBuffer.from_rgb(b"\x00" * 11 + b"\x01", 2, 2)
+
+    def unexpected(*args):
+        pytest.fail("unnecessary Pillow conversion")
+
+    monkeypatch.setattr(ImageBuffer, "to_pil_rgb", unexpected)
+    assert not first.identical(changed)
+    assert first.identical(ImageBuffer.from_rgb(b"\x00" * 12, 2, 2))
+
+
+def test_rgb_comparison_ignores_padding_and_trailing_bytes():
+    a = ImageBuffer.from_rgb(b"\x11\x22\x33\x00\x44\x55\x66\x00", 1, 2, stride=4)
+    b = ImageBuffer.from_rgb(b"\x11\x22\x33\xff\x44\x55\x66\xff", 1, 2, stride=4)
+    assert a.identical(b)
+    a = ImageBuffer.from_rgb(b"\x11\x22\x33extra", 1, 1)
+    b = ImageBuffer.from_rgb(b"\x11\x22\x33other", 1, 1)
+    assert a.identical(b)
+
+
+@pytest.mark.parametrize("fmt", ["RGB", "RGBA", "BGRA"])
+def test_diff_summary_counts_sparse_multichannel_changes(fmt):
+    bpp = 3 if fmt == "RGB" else 4
+    reference = bytes(8 * 9 * bpp)
+    changed = bytearray(reference)
+    for x, y, channel in [(1, 2, 0), (1, 2, 1), (5, 7, 2)]:
+        changed[(y * 8 + x) * bpp + channel] = 255
+    if bpp == 4:
+        changed[3] = 255
+    a = ImageBuffer(reference, 8, 9, 8 * bpp, fmt)
+    b = ImageBuffer(bytes(changed), 8, 9, 8 * bpp, fmt)
+    assert a.diff_summary(b) == {"width": 8, "height": 9, "changed_px": 2, "bbox": (1, 2, 6, 8)}

@@ -15,6 +15,7 @@ from skynet_agent.observe import ImageBuffer
     [
         ("Scroll down", 384),
         ("Please scroll down.", 384),
+        ('Please click the "Sign in" button.', 512),
         ("Scroll up one page.", 384),
         ('Click the "Sign in" button', 512),
         ("Scroll down and read the table", 704),

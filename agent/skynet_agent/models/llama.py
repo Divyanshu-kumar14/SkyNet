@@ -93,7 +93,9 @@ def _visual_budget(limit: int, goal: str) -> int:
     goal = goal.strip().casefold()
     if re.fullmatch(r"(?:please )?scroll (?:up|down)(?: one page)?[.]?", goal):
         return min(limit, 384)
-    if re.fullmatch(r'click (?:on )?(?:the )?(?:"[^"\n]{1,48}"|[\w-]+) button[.]?', goal):
+    if re.fullmatch(
+        r'(?:please )?click (?:on )?(?:the )?(?:"[^"\n]{1,48}"|[\w-]+) button[.]?', goal
+    ):
         return min(limit, 512)
     return limit
 

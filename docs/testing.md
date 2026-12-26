@@ -999,3 +999,28 @@ runs. A stable baseline can still miss the release targets.
 
 CI runs synthetic regression cases and checks the archived baseline via
 `agent/tests/test_regression.py`. It does not collect live desktop measurements.
+
+### Explicit field and pixel comparison latency checks
+
+The verified-task accessibility controller also supports a bounded instruction
+such as `Please type "Rome" into the City field; do not submit it.` with an
+explicit end-state expectation. It uses a unique visible empty editable field,
+checks fresh focus after a click, and checks nonempty state after typing. This
+does not prove text equality; the supplied end-state verifier still has to
+check the actual requested value. Ambiguous, prefilled, sensitive or failed
+controls require user intervention. Every dispatch remains subject to daemon
+policy.
+
+The agent's existing verify spans now include proposal RPC duration (before any
+confirmation wait), pre-dispatch revalidation, initial settle wait, settle
+polling duration (including captures), progress checks and route. Stage values
+can overlap other spans and must not be summed as independent intervals.
+These attributes are available for actions that reach verification.
+
+Run `python scripts/bench-frame-compare` in the project Python environment
+for synthetic 1080p reference-versus-current exact RGB equality and sparse
+RGB-difference timings, including BGRA input. The optimization preserves pixel
+comparison semantics, including ignored alpha and row padding. It avoids
+unneeded RGB conversion for packed RGB and full-frame histogram work for
+sparse changes. It does not measure live capture, rendering, or VLM latency.
+Existing settle delays and daemon revalidation remain unchanged.

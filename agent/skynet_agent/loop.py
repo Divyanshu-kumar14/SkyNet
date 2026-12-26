@@ -18,7 +18,13 @@ from typing import Any
 from skynet_agent.action import ActionProposal, Target
 from skynet_agent.audit import load_daemon_records
 from skynet_agent.context import NodeBounds, UiNode, needs_handoff, sanitize_nodes
-from skynet_agent.controls import align_slider, control_step, is_draft_goal
+from skynet_agent.controls import (
+    align_slider,
+    control_step,
+    is_draft_goal,
+    is_single_field_goal,
+    single_field_filled,
+)
 from skynet_agent.decide import (
     InvalidModelProposal,
     ModelDecider,
@@ -105,7 +111,7 @@ _ATSPI_CLICK_ROLES = {
     "menu item": {"menu item", "check menu item", "radio menu item"},
 }
 _ATSPI_CLICK_INTENT = re.compile(
-    r"(?:click(?: on)?|focus(?: on)?) (?:the )?"
+    r"(?:please )?(?:click(?: on)?|focus(?: on)?) (?:the )?"
     r'(?:"(?P<quoted>[\w][\w \'-]*)"|(?P<plain>[\w][\w \'-]*?))'
     r"(?: (?P<role>" + "|".join(_ATSPI_CLICK_ROLES) + r"))?\.?",
     re.IGNORECASE,
@@ -418,6 +424,20 @@ class VisualLoop:
         if first is second:
             return isinstance(first, (ImageBuffer, bytes))
         if isinstance(first, ImageBuffer) and isinstance(second, ImageBuffer):
+            if (
+                before_packet is not None
+                and after_packet is not None
+                and first is before_packet.image
+                and second is after_packet.image
+            ):
+                # This check needs exact equality OR the restricted caret exception.
+                # Compute RGB differences once, including padding/alpha semantics.
+                diff = cls._image_diff_summary(first, second)
+                if diff is None:
+                    return False
+                if diff[1]["changed_px"] == 0:
+                    return True
+                return cls._caret_only_reject_reason(before_packet, after_packet, diff=diff) is None
             if first.identical(second):
                 return True
         elif isinstance(first, bytes) and isinstance(second, bytes) and first == second:
@@ -481,12 +501,15 @@ class VisualLoop:
         packet: ObservationPacket,
         fresh_observation: ObservationPacket,
         proposal: ActionProposal | None = None,
+        *,
+        diff: tuple[tuple[int, int], dict[str, Any]] | None = None,
     ) -> str | None:
         """Return None only for a tiny caret blink inside the focused editable node."""
 
         if not cls._same_target_identity(packet.target, fresh_observation.target):
             return "target_identity_changed"
-        diff = cls._image_diff_summary(packet.image, fresh_observation.image)
+        if diff is None:
+            diff = cls._image_diff_summary(packet.image, fresh_observation.image)
         if diff is None:
             return "diff_unavailable"
         (image_width, image_height), summary = diff
@@ -1199,8 +1222,10 @@ class VisualLoop:
         repeat_no_change_count = 0
         unverified_click = False
         draft_goal = is_draft_goal(instruction) and bool(expected_list)
-        draft_stage = 0
-        draft_identity = None
+        field_goal = is_single_field_goal(instruction) and bool(expected_list)
+        bounded_goal = draft_goal or field_goal
+        control_stage = 0
+        control_identity = None
         search_stage = 0
         control_window: str | None = None
         control_failed = False
@@ -1372,10 +1397,10 @@ class VisualLoop:
             if (
                 not plan
                 and expected_list
-                and (not control_failed or draft_goal)
+                and (not control_failed or bounded_goal)
                 and (
-                    draft_identity is None
-                    or self._active_identity(packet.context) == draft_identity
+                    control_identity is None
+                    or self._active_identity(packet.context) == control_identity
                 )
                 and (control_window is None or packet.target.address == control_window)
             ):
@@ -1384,13 +1409,14 @@ class VisualLoop:
                     instruction,
                     f"act-{self._action_seq + 1}",
                     search_stage,
-                    draft_stage=draft_stage,
+                    draft_stage=control_stage if draft_goal else 0,
+                    field_stage=control_stage if field_goal else 0,
                 )
-                if candidate is not None and (draft_goal or candidate.text not in typed_controls):
+                if candidate is not None and (bounded_goal or candidate.text not in typed_controls):
                     plan = [candidate]
                     route_kind = "atspi"
                     decision_meta = {"controller": "atspi_step", "effect": "unknown"}
-            if draft_goal and not plan:
+            if bounded_goal and not plan:
                 self._release(packet)
                 self._call_state("idle")
                 return LoopResult(
@@ -1400,7 +1426,9 @@ class VisualLoop:
                     executed_actions=executed_actions,
                     retries=error_retries,
                     route_kind="atspi",
-                    error="ask_user: draft_progress_unverified",
+                    error="ask_user: draft_progress_unverified"
+                    if draft_goal
+                    else "ask_user: field_progress_unverified",
                     needs_user=True,
                     ask_user=True,
                     approvals=approvals,
@@ -1606,7 +1634,12 @@ class VisualLoop:
                     if (
                         decision_meta.get("controller") == "atspi_step"
                         and control_step(
-                            packet, instruction, proposal.id, search_stage, draft_stage=draft_stage
+                            packet,
+                            instruction,
+                            proposal.id,
+                            search_stage,
+                            draft_stage=control_stage if draft_goal else 0,
+                            field_stage=control_stage if field_goal else 0,
                         )
                         != proposal
                     ):
@@ -1780,10 +1813,12 @@ class VisualLoop:
                         approvals=approvals,
                         latency_ms=self._elapsed_ms(started),
                     )
+                rpc_started = time.monotonic()
                 try:
                     response = self._daemon.propose(wire_action)
                 except Exception as exc:
                     return unknown_outcome(packet, f"daemon_error: {type(exc).__name__}")
+                proposal_rpc_ms = self._elapsed_ms(rpc_started)
                 request = response.get("id") if isinstance(response, Mapping) else None
                 request_id = request if isinstance(request, str) else None
                 self.metrics.bind_frame(str(packet.target.observation_seq), proposal.id, request_id)
@@ -2014,12 +2049,12 @@ class VisualLoop:
                 executed_actions += 1
                 if decision_meta.get("controller") == "atspi_step":
                     control_window = packet.target.address
-                    if draft_goal:
-                        draft_identity = self._active_identity(packet.context)
+                    if bounded_goal:
+                        control_identity = self._active_identity(packet.context)
                         if proposal.action == "type":
-                            draft_stage = 3 if draft_stage <= 2 else 5
+                            control_stage = (3 if control_stage <= 2 else 5) if draft_goal else 2
                         else:
-                            draft_stage += 1
+                            control_stage += 1
                     if proposal.text:
                         typed_controls.add(proposal.text)
                     if instruction.lower().startswith("search"):
@@ -2045,8 +2080,10 @@ class VisualLoop:
                         commit_kwargs["action_line"] = ""
                     commit_state(**commit_kwargs)
                     action_line_committed = True
+                settle_started = time.monotonic()
                 if proposal.action in _MUTATING_PLAN_ACTIONS:
                     self._settle_after_mutation()
+                initial_settle_ms = self._elapsed_ms(settle_started)
                 if self._stopped():
                     self._release(packet)
                     return LoopResult(
@@ -2075,9 +2112,13 @@ class VisualLoop:
                         approvals=approvals,
                         latency_ms=self._elapsed_ms(started),
                     )
+                settle_started = time.monotonic()
                 fresh_observation = self._settle_observation(fresh_observation, proposal.action)
+                settle_poll_ms = self._elapsed_ms(settle_started)
 
-                reobserve_after_step = self._requires_reobservation(
+                progress_start = time.monotonic()
+                last_in_plan = plan_index == len(plan) - 1
+                reobserve_after_step = not last_in_plan and self._requires_reobservation(
                     proposal, packet, fresh_observation
                 )
                 after_fixture_state = self._fixture_state()
@@ -2091,7 +2132,6 @@ class VisualLoop:
                 action_expects = (
                     expected_list if task_mode else expectations_from_wire(proposal.expect)
                 )
-                last_in_plan = plan_index == len(plan) - 1
                 raw_click = proposal.action == "click" and not action_expects
                 control_predicate = None
                 if raw_click and atspi_click is not None:
@@ -2108,7 +2148,8 @@ class VisualLoop:
                             before_node.state
                         ) != _ATSPI_CLICK_STATES.intersection(new_state)
                         if focus_gained or (
-                            selection_changed and instruction.lstrip().lower().startswith("click")
+                            selection_changed
+                            and re.match(r"(?:please )?click\b", instruction.strip(), re.I)
                         ):
                             control_predicate = "atspi_control_changed"
                 elif raw_click and self._click_focused_control(proposal, packet, fresh_observation):
@@ -2148,6 +2189,12 @@ class VisualLoop:
                     action_id=proposal.id,
                     request_id=request_id,
                     frame_id=str(fresh_observation.target.observation_seq),
+                    proposal_rpc_ms=proposal_rpc_ms,
+                    revalidation_ms=decision_meta.get("reval_ms"),
+                    initial_settle_ms=initial_settle_ms,
+                    settle_poll_ms=settle_poll_ms,
+                    progress_ms=self._elapsed_ms(progress_start),
+                    route=route_kind,
                 ) as verification_span:
                     verification: VerifierResult
                     if control_predicate and not unverified_click:
@@ -2162,6 +2209,15 @@ class VisualLoop:
                             fresh_observation,
                             after_fixture_state,
                         )
+                    if field_goal and control_stage == 2 and isinstance(verification, Verified):
+                        if (
+                            self._active_identity(fresh_observation.context) != control_identity
+                            or not self._same_target_identity(
+                                packet.target, fresh_observation.target
+                            )
+                            or not single_field_filled(fresh_observation, instruction)
+                        ):
+                            verification = Unknown("field fill state unverified")
                     verification_span.attributes["result"] = type(verification).__name__
                 newly_satisfied = set(verification.predicates) - prior_satisfied
                 prior_satisfied.update(verification.predicates)
@@ -2234,7 +2290,7 @@ class VisualLoop:
                             "repeat_no_change_count": repeat_no_change_count,
                         },
                     )
-                if isinstance(verification, Verified):
+                if isinstance(verification, Verified) and (not field_goal or control_stage == 2):
                     self._release(packet)
                     self._call_state("idle")
                     return LoopResult(
@@ -2257,7 +2313,7 @@ class VisualLoop:
                             "plan_size": len(plan),
                         },
                     )
-                plan_failure = verification
+                plan_failure = None if isinstance(verification, Verified) else verification
                 if not task_mode or plan_index + 1 >= len(plan):
                     break
                 if reobserve_after_step:

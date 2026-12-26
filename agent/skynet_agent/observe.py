@@ -229,6 +229,15 @@ class ImageBuffer:
             return False
         if self.format == other.format and self.stride == other.stride and self.data == other.data:
             return True
+        # Packed RGB already is the comparison representation. Ignore extra trailing
+        # bytes through the existing decoder when buffers are not exactly sized.
+        packed_size = self.width * self.height * 3
+        if (
+            self.format == other.format == "RGB"
+            and self.stride == other.stride == self.width * 3
+            and len(self.data) == len(other.data) == packed_size
+        ):
+            return False  # Exact raw comparison above already failed.
         return self.to_pil_rgb().tobytes() == other.to_pil_rgb().tobytes()
 
     def diff_summary(self, other: ImageBuffer) -> dict[str, Any] | None:
@@ -252,14 +261,22 @@ class ImageBuffer:
         first = self.to_pil_rgb()
         second = other.to_pil_rgb()
         difference = ImageChops.difference(first, second)
-        red, green, blue = difference.split()
-        mask = ImageChops.lighter(ImageChops.lighter(red, green), blue)
-        histogram = mask.histogram()
+        bbox = difference.getbbox()
+        if bbox is None:
+            changed_px = 0
+        else:
+            # Count only the changed bounding region; pixels outside it are zero.
+            region = (
+                difference if bbox == (0, 0, self.width, self.height) else difference.crop(bbox)
+            )
+            red, green, blue = region.split()
+            mask = ImageChops.lighter(ImageChops.lighter(red, green), blue)
+            changed_px = mask.width * mask.height - mask.histogram()[0]
         return {
             "width": self.width,
             "height": self.height,
-            "changed_px": self.width * self.height - histogram[0],
-            "bbox": mask.getbbox(),
+            "changed_px": changed_px,
+            "bbox": bbox,
         }
 
 

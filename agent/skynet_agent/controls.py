@@ -23,6 +23,17 @@ def is_draft_goal(goal: str) -> bool:
     return _DRAFT.fullmatch(goal.strip()) is not None
 
 
+_SINGLE_FIELD = re.compile(
+    r'(?:please )?(?:type|enter) "([^"\r\n]{1,120})" (?:into|in) (?:the )?'
+    r'(?:"([\w][\w -]{0,47})"|([\w-]+)) field[,;]? (?:and )?do not submit(?: it)?[.]?',
+    re.I,
+)
+
+
+def is_single_field_goal(goal: str) -> bool:
+    return _SINGLE_FIELD.fullmatch(goal.strip()) is not None
+
+
 _READY = {"enabled", "showing", "visible"}
 _FIELDS = {"entry", "text", "text box"}
 
@@ -61,6 +72,28 @@ def _window(packet: ObservationPacket) -> tuple[int, int, list[UiNode]] | None:
     return size[0], size[1], list(nodes)
 
 
+def single_field_filled(packet: ObservationPacket, goal: str) -> bool:
+    """Check the final focused field is now nonempty; content is not inferred."""
+    match = _SINGLE_FIELD.fullmatch(goal.strip())
+    window = _window(packet)
+    if match is None or window is None:
+        return False
+    w, h, nodes = window
+    label = (match[2] or match[3]).casefold()
+    fields = [n for n in nodes if n.role in _FIELDS and n.name.strip().casefold() == label]
+    if len(fields) != 1 or sum("focused" in n.state for n in nodes) != 1:
+        return False
+    n = fields[0]
+    b = n.bounds
+    return bool(
+        b
+        and n.filled is True
+        and (_READY | {"editable", "focused"}).issubset(n.state)
+        and 0 <= b.x <= w - b.width
+        and 0 <= b.y <= h - b.height
+    )
+
+
 def control_step(
     packet: ObservationPacket,
     goal: str,
@@ -68,6 +101,7 @@ def control_step(
     search_stage: int = 0,
     *,
     draft_stage: int = 0,
+    field_stage: int = 0,
 ) -> ActionProposal | None:
     """Resolve one explicit focus/type step. Never submit a form or press Enter."""
     window = _window(packet)
@@ -77,8 +111,13 @@ def control_step(
     fields = [n for n in nodes if n.role in _FIELDS]
     search = _SEARCH.fullmatch(goal.strip())
     draft = _DRAFT.fullmatch(goal.strip())
+    single_field = _SINGLE_FIELD.fullmatch(goal.strip())
     if draft:
         pairs = [("subject", draft[1]), ("body", draft[2])]
+    elif single_field:
+        pairs = [(single_field[2] or single_field[3], single_field[1])]
+        if field_stage not in (0, 1) or not single_field[1].isprintable():
+            return None
     elif search:
         pairs = [("search", search[1])]
     elif re.fullmatch(
@@ -170,7 +209,7 @@ def control_step(
         if search_stage:
             return None
         if "focused" not in field.state:
-            return click(field)
+            return None if single_field and field_stage else click(field)
         if sum("focused" in n.state for n in nodes) != 1 or not value.isprintable():
             return None
         return proposal("type", text=value)

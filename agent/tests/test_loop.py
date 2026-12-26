@@ -237,6 +237,7 @@ def make_loop(
     ("instruction", "scenario", "model_calls"),
     [
         ("Click the Compose button", "unique", 0),
+        ("Please click the Compose button.", "unique", 0),
         ("Focus Compose", "unique", 0),
         ("Click Compose", "ambiguous", 1),
         ("Click Compose", "empty", 1),
@@ -3113,3 +3114,113 @@ def test_draft_requires_explicit_no_send_and_unambiguous_controls():
         (subject, dict(body, state=subject["state"])),
     ]:
         assert control_step(_control_packet(*nodes), _DRAFT_GOAL, "a", draft_stage=1) is None
+
+
+_FIELD_GOAL = 'Please type "Rome" into the City field; do not submit it.'
+
+
+def _field_frame(seq, *, focused=False, filled=False, duplicate=False):
+    nodes = [
+        _node(
+            "entry",
+            "City",
+            10,
+            states=["editable", "focused"] if focused else ["editable"],
+            filled=filled,
+        )
+    ]
+    if duplicate:
+        nodes.append(_node("entry", "City", 50, states=["editable"], filled=False))
+    return packet(
+        seq=seq,
+        instruction=_FIELD_GOAL,
+        image=rgb_image(color=(seq * 17, 5, 10)),
+        screen=dict(provenance="untrusted_atspi", window_size=[500, 400], nodes=nodes),
+    )
+
+
+@pytest.mark.parametrize("initial_focus", [False, True])
+def test_explicit_field_runs_without_inference(initial_focus, monkeypatch):
+    frames = [_field_frame(4, focused=initial_focus)]
+    if not initial_focus:
+        frames.append(_field_frame(5, focused=True))
+    frames.append(_field_frame(5 if initial_focus else 6, focused=True, filled=True))
+    loop, observer, daemon = make_loop(observations=frames, model=FakeModel([]))
+
+    # A one-action plan cannot need a second comparison for a follow-up action.
+    def unnecessary(*args):
+        pytest.fail("compared frames for a nonexistent follow-up")
+
+    monkeypatch.setattr(loop, "_requires_reobservation", unnecessary)
+    loop._fixture_state_provider = lambda: {
+        "City": "Rome" if any(a["action"] == "type" for a in daemon.requests) else ""
+    }
+    result = loop.run_instruction(_FIELD_GOAL, expects=FixtureState({"City": "Rome"}))
+    assert result.ok and result.model_calls == 0, result
+    assert [a["action"] for a in daemon.requests] == (
+        ["type"] if initial_focus else ["click", "type"]
+    )
+    assert daemon.requests[-1]["text"] == "Rome"
+    assert all(a["effect"] == "unknown" for a in daemon.requests)
+    assert observer.captures == 1
+    assert observer.fresh_calls == len(daemon.requests)
+    for span in loop.metrics.spans:
+        if span.name == "verify":
+            assert span.attributes["route"] == "atspi"
+            for key in (
+                "proposal_rpc_ms",
+                "revalidation_ms",
+                "initial_settle_ms",
+                "settle_poll_ms",
+                "progress_ms",
+            ):
+                assert span.attributes[key] >= 0
+
+
+@pytest.mark.parametrize("case", ["prefilled", "ambiguous", "focus_failed", "typing_failed"])
+def test_explicit_field_asks_for_help_without_fallback(case):
+    frames = {
+        "prefilled": [_field_frame(4, filled=True)],
+        "ambiguous": [_field_frame(4, duplicate=True)],
+        "focus_failed": [_field_frame(4), _field_frame(5)],
+        "typing_failed": [_field_frame(4, focused=True), _field_frame(5, focused=True)],
+    }[case]
+    loop, _, daemon = make_loop(observations=frames, model=FakeModel([]))
+    result = loop.run_instruction(_FIELD_GOAL, expects=FixtureState({"City": "Rome"}))
+    assert result.ask_user and result.model_calls == 0, result
+    assert len(daemon.requests) == (1 if "failed" in case else 0)
+
+
+def test_explicit_field_focus_step_cannot_end_task_prematurely():
+    loop, _, daemon = make_loop(
+        observations=[
+            _field_frame(4),
+            _field_frame(5, focused=True),
+            _field_frame(6, focused=True, filled=True),
+        ],
+        model=FakeModel([]),
+    )
+    loop._fixture_state_provider = lambda: {"window_open": True}
+    result = loop.run_instruction(_FIELD_GOAL, expects=FixtureState({"window_open": True}))
+    assert result.ok, result
+    assert [a["action"] for a in daemon.requests] == ["click", "type"]
+
+
+def test_single_field_syntax_requires_no_submit():
+    from skynet_agent.controls import control_step
+
+    frame = _field_frame(4, focused=True)
+    assert control_step(frame, _FIELD_GOAL, "a").text == "Rome"
+    assert control_step(frame, _FIELD_GOAL.replace("; do not submit it.", ""), "a") is None
+    assert control_step(frame, _FIELD_GOAL.replace("do not submit", "submit"), "a") is None
+
+
+def test_explicit_field_cannot_report_success_without_observed_fill():
+    loop, _, daemon = make_loop(
+        observations=[_field_frame(4, focused=True), _field_frame(5, focused=True)],
+        model=FakeModel([]),
+    )
+    loop._fixture_state_provider = lambda: {"window_open": True}
+    result = loop.run_instruction(_FIELD_GOAL, expects=FixtureState({"window_open": True}))
+    assert not result.ok and result.model_calls == 0, result
+    assert [a["action"] for a in daemon.requests] == ["type"]
