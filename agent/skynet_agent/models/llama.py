@@ -531,52 +531,157 @@ async def _await_cancellable[T](
                 await cancel_task
 
 
+_HISTORY_ACTIONS = frozenset(
+    {
+        "move",
+        "click",
+        "scroll",
+        "type",
+        "key",
+        "drag",
+        "wait",
+        "focus_window",
+        "launch",
+        "terminal.command",
+        "run_program",
+        "adapter",
+        "overlay.point",
+        "overlay.circle",
+        "overlay.text",
+        "overlay.clear",
+        "stop",
+    }
+)
+_HISTORY_EFFECTS = frozenset(
+    {
+        "unknown",
+        "navigate",
+        "launch",
+        "focus",
+        "workspace",
+        "media",
+        "send",
+        "delete",
+        "purchase",
+        "upload",
+        "share",
+        "permission",
+        "package_install",
+    }
+)
+_MAX_COMPACT_HISTORY = 16
+
+
+def _history_enum(value: Any, allowed: set[str] | frozenset[str]) -> str | None:
+    return value if isinstance(value, str) and value in allowed else None
+
+
+def _history_number(value: Any, minimum: float, maximum: float) -> float | None:
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        if minimum <= value <= maximum:
+            return round(float(value), 4)
+    return None
+
+
 def _compact_history_for_model(
     history: Sequence[dict[str, Any]],
     *,
     coord_width: int | None = None,
     coord_height: int | None = None,
 ) -> list[dict[str, Any]]:
+    """Project history onto a bounded, payload-free outcome vocabulary."""
     out: list[dict[str, Any]] = []
     for entry in history:
-        action = entry.get("action")
-        if isinstance(action, dict):
-            compact_action: Any = {
-                key: value
-                for key, value in action.items()
-                if key not in {"parameters", "id", "target_seq"}
-            }
-            if (
-                coord_width is not None
-                and coord_height is not None
-                and isinstance(compact_action.get("x"), (int, float))
-                and not isinstance(compact_action.get("x"), bool)
-                and isinstance(compact_action.get("y"), (int, float))
-                and not isinstance(compact_action.get("y"), bool)
-            ):
-                compact_action["coordinate"] = [
-                    round(float(compact_action.pop("x")) * coord_width),
-                    round(float(compact_action.pop("y")) * coord_height),
-                ]
-        else:
-            compact_action = action
-        entry_out: dict[str, Any] = {
-            "action": compact_action,
-            "result": entry.get("result"),
-            "verification": entry.get("verification"),
-        }
-        status_hint = entry.get("status_hint")
-        if isinstance(status_hint, str) and status_hint in {"no_state_change", "focus_unchanged"}:
-            entry_out["status_hint"] = status_hint
-        reason = entry.get("replan_reason")
-        if isinstance(reason, str) and reason in {
-            "target_context_changed",
-            "focus_unverified",
-            "screen_changed",
-        }:
+        previous = entry.get("context_scope") == "previous_scene"
+        entry_out: dict[str, Any] = {}
+        event = _history_enum(entry.get("event"), {"model_proposal_rejected", "stale_observation"})
+        if event:
+            entry_out["event"] = event
+        raw_action = entry.get("action")
+        action = raw_action if isinstance(raw_action, dict) else {"action": raw_action}
+        name = action.get("action")
+        if isinstance(name, str) and name.startswith("adapter."):
+            name = "adapter"
+        name = _history_enum(name, _HISTORY_ACTIONS)
+        if name:
+            compact_action: dict[str, Any] = {"action": name}
+            effect = _history_enum(action.get("effect"), _HISTORY_EFFECTS)
+            if effect:
+                compact_action["effect"] = effect
+            if not previous and name in {"click", "move", "scroll", "drag"}:
+                for key in ("x", "y", "dx", "dy"):
+                    limit = 100 if key in {"dx", "dy"} else 1
+                    value = _history_number(action.get(key), -100 if limit == 100 else 0, limit)
+                    if value is not None:
+                        compact_action[key] = value
+                for key in ("from", "to"):
+                    point = action.get(key)
+                    if isinstance(point, dict):
+                        x = _history_number(point.get("x"), 0, 1)
+                        y = _history_number(point.get("y"), 0, 1)
+                        if x is not None and y is not None:
+                            compact_action[key] = {"x": x, "y": y}
+                if coord_width is not None and coord_height is not None:
+                    if "x" in compact_action and "y" in compact_action:
+                        compact_action["coordinate"] = [
+                            round(compact_action.pop("x") * coord_width),
+                            round(compact_action.pop("y") * coord_height),
+                        ]
+                button = _history_enum(action.get("button"), {"left", "right", "middle"})
+                if button:
+                    compact_action["button"] = button
+                for key, minimum, maximum in (("count", 1, 2), ("duration_ms", 1, 2**64 - 1)):
+                    value = _history_number(action.get(key), minimum, maximum)
+                    if value is not None:
+                        compact_action[key] = int(value)
+            entry_out["action"] = compact_action
+        raw_result = entry.get("result")
+        if isinstance(raw_result, dict):
+            result: dict[str, Any] = {}
+            decision = _history_enum(raw_result.get("decision"), {"allow", "deny", "confirm"})
+            if decision:
+                result["decision"] = decision
+            if type(raw_result.get("executed")) is bool:
+                result["executed"] = raw_result["executed"]
+            if raw_result.get("approval") is True:
+                result["approval"] = True
+            if result:
+                entry_out["result"] = result
+        verification = _history_enum(
+            entry.get("verification"),
+            {"verified", "mismatch", "unknown", "in_progress", "not_checked"},
+        )
+        if verification:
+            entry_out["verification"] = verification
+        if not previous:
+            status_hint = _history_enum(
+                entry.get("status_hint"), {"no_state_change", "focus_unchanged"}
+            )
+            if status_hint:
+                entry_out["status_hint"] = status_hint
+        reason = _history_enum(
+            entry.get("replan_reason"),
+            {"target_context_changed", "focus_unverified", "screen_changed"},
+        )
+        if reason:
             entry_out["replan_reason"] = reason
-        out.append({k: v for k, v in entry_out.items() if v is not None})
-    return out
+        if not entry_out:
+            continue
+        if previous:
+            entry_out["context_scope"] = "previous_scene"
+        # Collapse identical adjacent no-effect records only. Never merge progress
+        # or unrelated redacted type/key actions into a claimed repeated gesture.
+        if (
+            not previous
+            and name in {"click", "scroll", "drag"}
+            and entry_out.get("status_hint") == "no_state_change"
+            and out
+            and {k: v for k, v in out[-1].items() if k != "repeat_count"} == entry_out
+        ):
+            out[-1]["repeat_count"] = out[-1].get("repeat_count", 1) + 1
+        else:
+            out.append(entry_out)
+    return out[-_MAX_COMPACT_HISTORY:]
 
 
 class VLMClient:
@@ -661,6 +766,10 @@ class VLMClient:
         self._jedi_pointer = None
         self._jedi_pointer_target = None
         self._pending_commit = None
+
+    def forget_scene_history(self) -> None:
+        """Drop free-form GUI-Owl action lines when their scene is obsolete."""
+        self._owl_action_history.clear()
 
     def reset_jedi_pointer(self) -> None:
         """Clear remembered pointer coordinates between instructions/sessions."""
@@ -919,7 +1028,7 @@ class VLMClient:
         )
         if self._prompt_convention not in _TOOL_CALL_CONVENTIONS:
             history_json = _serialize_bounded(
-                list(history), label="history", max_bytes=MAX_METADATA_BYTES
+                _compact_history_for_model(history), label="history", max_bytes=MAX_METADATA_BYTES
             )
         _serialize_bounded(schema, label="schema", max_bytes=MAX_SCHEMA_BYTES)
         untrusted_screen = observation.get("untrusted_screen")

@@ -1051,3 +1051,45 @@ marker never substitutes for independent verification.
 
 Run `python -m pytest agent/tests/test_loop.py agent/tests/test_plan_contract.py
 agent/tests/test_decide.py -q` for simulated coverage of these contracts.
+
+### Task-local context and failure memory
+
+The visual loop retains at most 32 structured history entries within an
+instruction. Imported history is advisory and cannot seed automatic failure
+suppression. When the target, active window identity/title/geometry, monitors,
+accessibility content, or visible pixels change, previous entries are marked
+`previous_scene` and their coordinates and current-scene no-effect hints are
+discarded. Restricted caret-only changes retain the existing scene. Stale
+observation and rejected model proposal retries carry bounded event codes, not
+synthetic successful actions or raw error messages. GUI-Owl's separate action
+line history is cleared on scene changes; the existing pointer-geometry checks
+still apply.
+
+A comparable click, scroll, or drag that was executed but did not satisfy the
+verification check or show observable progress can be retried once. On the
+same observed scene, two identical failed gestures suppress a third dispatch;
+A/B/A rejects a fourth B. A second ineffective approved click still stops
+immediately. This guard runs after revalidation, before audit of a proposed
+side effect and before the daemon RPC. Click button/count, scroll direction,
+and drag endpoints/duration distinguish gestures. Unknown text, key, wait and
+adapter actions are never inferred to be identical from redacted history.
+Changing scenes or making progress clears the negative evidence. This is
+conservative assistance based on observations, not a proof of hidden app state
+or a replacement for the daemon's approval, execution, and verification rules.
+
+All three VLM prompt conventions project structured history onto an allowlist
+of action/result/verification fields, scope markers, and retry event codes.
+They retain at most 16 compact entries and combine adjacent identical
+current-scene no-effect gesture records. They omit raw verifier reasons,
+typed text, keystrokes, arbitrary parameters, IDs and observation sequences.
+The history is not a persistent learning database or a guarantee that model
+prompt tokens will always decline. In one synthetic ten-entry history
+(eight earlier-scene progress records and two identical failed clicks),
+compact JSON history decreased from 1,709 to 1,443 bytes for Qwen and from
+1,529 to 1,450 for GUI-Owl. This is a serialization measurement, not a live
+token count, latency, or task-completion benchmark.
+
+Run `python -m pytest agent/tests/test_memory.py agent/tests/test_loop.py
+agent/tests/test_plan_contract.py agent/tests/test_visual_budget.py -q` to
+exercise the memory, dispatch suppression, changed-scene and prompt contracts
+without a running visual model.

@@ -36,6 +36,7 @@ from skynet_agent.decide import (
     await_model_plan_cancellable,
 )
 from skynet_agent.eval.metrics import SpanRecorder
+from skynet_agent.memory import TaskMemory, gesture_signature
 from skynet_agent.models.base import (
     ModelCancelledError,
     ModelError,
@@ -44,7 +45,6 @@ from skynet_agent.models.base import (
     ModelUnavailableError,
 )
 from skynet_agent.observe import (
-    MAX_OBSERVATION_HISTORY_ITEMS,
     DaemonObserver,
     ImageBuffer,
     ObservationPacket,
@@ -625,18 +625,25 @@ class VisualLoop:
         return ActionProposal.model_validate(payload)
 
     @classmethod
-    def _same_plan_context(cls, before: ObservationPacket, after: ObservationPacket) -> bool:
-        if (
-            not cls._same_target_identity(before.target, after.target)
-            or cls._active_identity(before.context) != cls._active_identity(after.context)
-            or after.target.observation_seq <= before.target.observation_seq
-        ):
+    def _same_scene_context(cls, before: ObservationPacket, after: ObservationPacket) -> bool:
+        if not cls._same_target_identity(before.target, after.target) or cls._active_identity(
+            before.context
+        ) != cls._active_identity(after.context):
             return False
         old, new = before.context.get("active"), after.context.get("active")
+        if isinstance(old, Mapping) != isinstance(new, Mapping):
+            return False
         if isinstance(old, Mapping) and isinstance(new, Mapping):
-            if any(old.get(k) != new.get(k) for k in ("rect", "title", "monitor")):
+            if any(old.get(k) != new.get(k) for k in ("rect", "title", "monitor", "workspace")):
                 return False
         return before.context.get("monitors") == after.context.get("monitors")
+
+    @classmethod
+    def _same_plan_context(cls, before: ObservationPacket, after: ObservationPacket) -> bool:
+        return (
+            after.target.observation_seq > before.target.observation_seq
+            and cls._same_scene_context(before, after)
+        )
 
     @classmethod
     def _requires_reobservation(
@@ -912,14 +919,7 @@ class VisualLoop:
         finally:
             self._stop_heartbeat(heartbeat)
 
-    @staticmethod
-    def _repeat_signature(proposal: ActionProposal) -> tuple[str, tuple[float | None, ...]]:
-        # Keep text out of the signature. Distinguish corrective drags and scroll direction.
-        coords = [proposal.x, proposal.y, proposal.dx, proposal.dy]
-        for point in (proposal.from_, proposal.to):
-            if point is not None:
-                coords.extend((point.x, point.y))
-        return proposal.action, tuple(round(v, 3) if v is not None else None for v in coords)
+    _repeat_signature = staticmethod(gesture_signature)
 
     @staticmethod
     def _history_entry(
@@ -944,16 +944,20 @@ class VisualLoop:
         for key, point in (("from", proposal.from_), ("to", proposal.to)):
             if point is not None:
                 action_info[key] = {"x": round(point.x, 4), "y": round(point.y, 4)}
+        for key in ("button", "count", "duration_ms"):
+            value = getattr(proposal, key, None)
+            if value is not None:
+                action_info[key] = value
         entry: dict[str, Any] = {
             "action": action_info,
             "result": {
                 "decision": result_map.get("decision"),
                 "executed": result_map.get("executed"),
+                **({"approval": True} if result_map.get("approval") is True else {}),
             },
             "verification": verification_name,
         }
-        if reason:
-            entry["reason"] = reason
+        # Verifier reasons may contain screen or fixture values. Keep only the outcome.
         return entry
 
     @staticmethod
@@ -1251,9 +1255,25 @@ class VisualLoop:
         reset_pointer = getattr(self._model, "reset_jedi_pointer", None)
         if callable(reset_pointer):
             reset_pointer()
-        history: list[dict[str, Any]] = [dict(entry) for entry in (action_history or ())][
-            -MAX_OBSERVATION_HISTORY_ITEMS:
-        ]
+        memory = TaskMemory(action_history or ())
+        history = memory.history
+
+        def forget_scene() -> None:
+            memory.new_scene()
+            forget_model_history = getattr(self._model, "forget_scene_history", None)
+            if callable(forget_model_history):
+                forget_model_history()
+
+        def forget_changed_scene(before: ObservationPacket, after: ObservationPacket) -> None:
+            if (
+                not self._same_scene_context(before, after)
+                or before.untrusted_screen != after.untrusted_screen
+                or not self._images_safely_unchanged(
+                    before.image, after.image, before_packet=before, after_packet=after
+                )
+            ):
+                forget_scene()
+
         model_calls = 0
         executed_actions = 0
         error_retries = 0
@@ -1263,8 +1283,6 @@ class VisualLoop:
         route_kind = "visual"
         baseline_seeded = False
         prior_satisfied: set[str] = set()
-        last_no_change_sig: tuple[str, tuple[float | None, ...]] | None = None
-        repeat_no_change_count = 0
         unverified_click = False
         draft_goal = is_draft_goal(instruction) and bool(expected_list)
         field_goal = is_single_field_goal(instruction) and bool(expected_list)
@@ -1275,7 +1293,6 @@ class VisualLoop:
         control_window: str | None = None
         control_failed = False
         typed_controls: set[str] = set()
-        stalled: list[tuple[str, tuple[float | None, ...]]] = []
 
         def audit_failed(packet: ObservationPacket) -> LoopResult:
             self._release(packet)
@@ -1341,6 +1358,35 @@ class VisualLoop:
                 ask_user=True,
                 approvals=approvals,
                 latency_ms=self._elapsed_ms(started),
+            )
+
+        def repeat_result(
+            packet: ObservationPacket,
+            count: int,
+            decision_meta: dict[str, Any],
+            *,
+            suppressed: bool,
+        ) -> LoopResult:
+            self._release(packet)
+            self._call_state("idle")
+            return LoopResult(
+                ok=False,
+                state="idle",
+                model_calls=model_calls,
+                executed_actions=executed_actions,
+                retries=error_retries,
+                route_kind=route_kind,
+                error="ask_user: repeated_no_state_change",
+                verification="mismatch",
+                needs_user=True,
+                ask_user=True,
+                approvals=approvals,
+                latency_ms=self._elapsed_ms(started),
+                details={
+                    "model": decision_meta,
+                    "repeat_no_change_count": count,
+                    "dispatch_suppressed": suppressed,
+                },
             )
 
         deadline = started + self._max_seconds
@@ -1575,9 +1621,18 @@ class VisualLoop:
                         )
                     if error_retries < self._max_retries and step + 1 < self._max_steps:
                         error_retries += 1
+                        # Carry only evidence from an unchanged scene into the retry.
+                        memory.append(
+                            {
+                                "event": "stale_observation"
+                                if isinstance(exc, StaleObservationError)
+                                else "model_proposal_rejected"
+                            }
+                        )
                         self._release(packet)
                         try:
                             current_observation = self._capture(packet, fresh=True)
+                            forget_changed_scene(packet, current_observation)
                         except Exception as fresh_exc:
                             return LoopResult(
                                 ok=False,
@@ -1691,12 +1746,18 @@ class VisualLoop:
                 probe = self._pre_dispatch_probe or self._daemon.get_context
                 t_reval_start = time.monotonic()
                 try:
+                    before_revalidation = packet
                     packet, proposal = self._revalidate_before_dispatch(
                         packet,
                         proposal,
                         probe,
                         decision_meta,
                     )
+                    if packet is not before_revalidation and (
+                        not self._same_scene_context(before_revalidation, packet)
+                        or before_revalidation.untrusted_screen != packet.untrusted_screen
+                    ):
+                        forget_scene()
                     if (
                         decision_meta.get("controller") == "atspi_step"
                         and control_step(
@@ -1767,6 +1828,8 @@ class VisualLoop:
                                 current_observation.context
                             ) == self._active_identity(packet.context):
                                 stale_retries += 1
+                                forget_changed_scene(packet, current_observation)
+                                memory.append({"event": "stale_observation"})
                                 recovered_stale = True
                                 break
                             self._release(current_observation)
@@ -1834,6 +1897,9 @@ class VisualLoop:
 
                 if time.monotonic() >= deadline:
                     return budget_result(packet, "time budget exhausted")
+                repeated_failures = memory.repeated_failure(proposal)
+                if repeated_failures:
+                    return repeat_result(packet, repeated_failures, decision_meta, suppressed=True)
                 self._action_seq += 1
                 wire_action = proposal.model_dump(by_alias=True, exclude_none=True, mode="json")
                 if self._audit is not None and hasattr(self._audit, "before_propose"):
@@ -1972,6 +2038,8 @@ class VisualLoop:
                                 current_observation.context
                             ) == self._active_identity(packet.context):
                                 stale_retries += 1
+                                forget_changed_scene(packet, current_observation)
+                                memory.append({"event": "stale_observation"})
                                 recovered_stale = True
                                 break
                             self._release(current_observation)
@@ -2235,6 +2303,11 @@ class VisualLoop:
                     before_packet=None if proposal.action == "type" else packet,
                     after_packet=None if proposal.action == "type" else fresh_observation,
                 )
+                scene_changed = (
+                    step_visual_change
+                    or not self._same_scene_context(packet, fresh_observation)
+                    or packet.untrusted_screen != fresh_observation.untrusted_screen
+                )
                 made_progress = made_progress or step_visual_change
                 action_expects = (
                     expected_list if task_mode else expectations_from_wire(proposal.expect)
@@ -2265,7 +2338,7 @@ class VisualLoop:
                 if not action_expects and last_in_plan and not (raw_click or unverified_click):
                     action_expects = (FrameStable(),)
                 if not action_expects and not last_in_plan:
-                    history.append(
+                    memory.append(
                         self._history_entry(
                             proposal,
                             packet,
@@ -2273,6 +2346,9 @@ class VisualLoop:
                             "not_checked",
                         )
                     )
+                    memory.record_outcome(proposal, stalled=False, approved=approved_this_action)
+                    if scene_changed:
+                        forget_scene()
                     self._release(packet)
                     packet = fresh_observation
                     if replan_reason:
@@ -2341,7 +2417,7 @@ class VisualLoop:
                     if isinstance(verification, Unknown)
                     else "verified"
                 )
-                history.append(
+                memory.append(
                     self._history_entry(
                         proposal,
                         packet,
@@ -2350,55 +2426,24 @@ class VisualLoop:
                         verification.reason,
                     )
                 )
-                repeat_sig = self._repeat_signature(proposal)
-                if step_made_progress:
-                    stalled.clear()
-                    last_no_change_sig = None
-                    repeat_no_change_count = 0
-                else:
-                    stalled.append(repeat_sig)
-                    stalled = stalled[-4:]
+                no_progress = (
+                    not step_made_progress
+                    and not scene_changed
+                    and not isinstance(verification, Verified)
+                )
+                if no_progress:
                     if decision_meta.get("controller") == "atspi_step":
                         control_failed = True
                     history[-1]["status_hint"] = "no_state_change"
-                    if repeat_sig == last_no_change_sig:
-                        repeat_no_change_count += 1
-                    else:
-                        last_no_change_sig = repeat_sig
-                        repeat_no_change_count = 1
+                repeated_approval = memory.record_outcome(
+                    proposal, stalled=no_progress, approved=approved_this_action
+                )
+                if scene_changed:
+                    forget_scene()
                 self._release(packet)
                 packet = fresh_observation
-                oscillating = len(stalled) == 4 and stalled[:2] == stalled[2:]
-                # Stop asking for approval when repeated clicks produce no observable progress.
-                repeated_approval = (
-                    approved_this_action
-                    and proposal.action == "click"
-                    and repeat_no_change_count >= 2
-                )
-                if (
-                    repeat_no_change_count >= 3 or oscillating or repeated_approval
-                ) and not isinstance(verification, Verified):
-                    self._release(packet)
-                    self._call_state("idle")
-                    return LoopResult(
-                        ok=False,
-                        state="idle",
-                        model_calls=model_calls,
-                        executed_actions=executed_actions,
-                        retries=max(0, attempt),
-                        route_kind=route_kind,
-                        error="ask_user: repeated_no_state_change",
-                        verification="mismatch",
-                        needs_user=True,
-                        ask_user=True,
-                        approvals=approvals,
-                        latency_ms=self._elapsed_ms(started),
-                        details={
-                            "daemon": result_map,
-                            "model": decision_meta,
-                            "repeat_no_change_count": repeat_no_change_count,
-                        },
-                    )
+                if repeated_approval:
+                    return repeat_result(packet, repeated_approval, decision_meta, suppressed=False)
                 if isinstance(verification, Verified) and (not field_goal or control_stage == 2):
                     self._release(packet)
                     self._call_state("idle")

@@ -1054,6 +1054,7 @@ def test_stale_target_same_identity_reobserves_and_reproposes_before_dispatch() 
     assert result.retries == 0
     assert [request["id"] for request in daemon.requests] == ["fresh-click"]
     assert daemon.requests[0]["target"]["observation_seq"] == 5
+    assert model.calls[1]["history"][-1]["event"] == "stale_observation"
 
 
 def test_stale_target_recovery_is_bounded_by_max_retries() -> None:
@@ -2239,6 +2240,7 @@ def test_history_entry_includes_spatial_coords_and_redacts_typed_text() -> None:
     )
     assert click_entry["action"]["x"] == 0.1235
     assert click_entry["action"]["y"] == 0.6543
+    assert "still empty" not in str(click_entry)
 
     scroll_prop = ActionProposal.model_validate(
         {
@@ -2379,7 +2381,9 @@ def test_stalled_repeated_or_alternating_clicks(
     )
     assert result.ok is False
     assert "repeated_no_state_change" in (result.error or "")
-    assert result.executed_actions == (2 if confirm else 4 if alternating else 3)
+    assert result.executed_actions == (2 if confirm else 3 if alternating else 2)
+    assert result.details["dispatch_suppressed"] is (not confirm)
+    assert len(daemon.requests) == result.executed_actions
     assert result.approvals == (2 if confirm else 0)
     assert any(
         entry.get("status_hint") == "no_state_change" for entry in model_calls_seen[-1]["history"]
@@ -3419,3 +3423,61 @@ def test_verified_progress_expands_next_plan_horizon():
     assert result.ok and result.model_calls == 2, result
     assert [c["max_actions"] for c in model.calls] == [2, 3]
     assert [a["action"] for a in daemon.requests] == ["click", "type", "move"]
+
+
+def test_scene_change_invalidates_failed_gesture_even_when_pixels_match() -> None:
+    observer = FakeObserver(
+        [
+            packet(seq=4, screen="old"),
+            packet(seq=5, screen="old"),
+            packet(seq=6, screen="new"),
+            packet(seq=7, screen="new"),
+        ]
+    )
+    observer.state = {"compose_open": False}
+
+    class SceneDaemon(FakeDaemon):
+        def propose(self, action):
+            result = super().propose(action)
+            if len(self.requests) == 3:
+                observer.state = {"compose_open": True}
+            return result
+
+    daemon = SceneDaemon()
+    model = FakeModel([click(seq=4), click(seq=5), click(seq=6)])
+    loop = VisualLoop(
+        observer=observer,
+        model=model,
+        daemon=daemon,
+        max_retries=4,
+        fixture_state_provider=observer.fixture_state,
+    )
+    result = loop.run_instruction("Open compose", expects=FixtureState({"compose_open": True}))
+    assert result.ok
+    assert result.executed_actions == 3
+    assert model.calls[1]["history"][0]["action"]["x"] == 0.5
+    assert all(entry["context_scope"] == "previous_scene" for entry in model.calls[2]["history"])
+    assert all("x" not in entry["action"] for entry in model.calls[2]["history"])
+
+
+def test_invalid_model_proposal_retry_has_safe_event_not_synthetic_action() -> None:
+    from skynet_agent.models.base import ModelResponseError
+
+    observer = FakeObserver([packet(seq=4), packet(seq=5), packet(seq=6)])
+    observer.state = {"compose_open": True}
+    daemon = FakeDaemon()
+    daemon.seq = 5
+    model = FakeModel([ModelResponseError("PRIVATE_MODEL_RESPONSE"), click(seq=5)])
+    loop = VisualLoop(
+        observer=observer,
+        model=model,
+        daemon=daemon,
+        max_retries=1,
+        fixture_state_provider=observer.fixture_state,
+    )
+    result = loop.run_instruction("Open compose", expects=FixtureState({"compose_open": True}))
+    assert result.ok
+    assert result.executed_actions == 1
+    history = model.calls[1]["history"]
+    assert history == [{"event": "model_proposal_rejected"}]
+    assert "PRIVATE_MODEL_RESPONSE" not in str(history)

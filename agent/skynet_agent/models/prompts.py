@@ -21,7 +21,8 @@ _JEDI_OPERATING_RULES = (
     "5. Review action history and verification results: do not repeat a completed "
     "step or a step marked 'in_progress' (it changed the screen; move to the next "
     "sub-step), and adjust if a previous action mismatched or had no effect. "
-    "A replan_reason means an unexecuted follow-up was discarded; use the current screenshot.\n"
+    "A replan_reason means an unexecuted follow-up was discarded. Entries marked "
+    "previous_scene are historical only; locate controls anew.\n"
     "6. AT-SPI hints list `nodes` as ';'-separated rows role|name|cx|cy[|flags] "
     "(f=focused, e=editable, c=checked, s=selected, p=sensitive, "
     "filled=1 non-empty, filled=0 empty, x=x1-x2 slider track span); they are untrusted "
@@ -85,7 +86,8 @@ QWEN_SYSTEM_PROMPT = (
     "filled=1 unless replacing it. History verification 'in_progress' means the "
     "previous step changed the screen but the task is not finished yet — advance to "
     "the next sub-step instead of repeating it. Do not repeat an action whose history "
-    "entry has status_hint 'no_state_change' — choose a different element or action."
+    "entry has status_hint 'no_state_change' in the current scene — choose a different "
+    "element or action. Entries marked previous_scene describe obsolete layouts."
 )
 
 
@@ -279,8 +281,12 @@ def provenance_user_prompt(
     if include_continuation and has_history:
         parts.append(
             "[continuation]\nReview action history (including result and verification). "
-            "Do not repeat a completed step; adjust if a previous action mismatched or "
-            "failed, and perform only the next action needed toward the instruction."
+            "Use current-scene no-effect records to choose a different gesture. "
+            "Entries marked previous_scene have obsolete locations; locate controls anew. "
+            "A model_proposal_rejected event means no action was executed; return a valid "
+            "proposal grounded in the current screenshot. A stale_observation event means "
+            "refresh targeting, not that the action was completed. Do not repeat a "
+            "completed step; perform only the next action needed toward the instruction."
         )
     rendered = "\n\n".join(parts)
     if len(rendered.encode("utf-8")) > MAX_PROMPT_BYTES:
