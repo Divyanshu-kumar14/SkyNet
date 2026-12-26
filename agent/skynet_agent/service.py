@@ -374,6 +374,7 @@ class AgentService:
             model=model_display_name(manifest.model_id),
             prompt_convention=manifest.prompt_convention,
             image_max_tokens=manifest.image_max_tokens,
+            adaptive_image_tokens=os.environ.get("SKYNET_ADAPTIVE_IMAGE_TOKENS") == "1",
             max_output_tokens=manifest.max_output_tokens,
         )
 

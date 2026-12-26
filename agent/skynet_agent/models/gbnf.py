@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import re
+from functools import lru_cache
 from typing import Any
 
 _MAX_PLAN_ACTIONS = 8
@@ -161,6 +162,7 @@ def _jedi_rules(
     return rules
 
 
+@lru_cache(maxsize=64, typed=True)
 def jedi_tool_call_grammar(
     *,
     plan: bool = False,

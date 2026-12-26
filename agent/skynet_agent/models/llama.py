@@ -87,6 +87,16 @@ def _jedi_tool_descs(width: int, height: int) -> str:
     return jedi_tool_descriptions(width, height)
 
 
+def _visual_budget(limit: int, goal: str) -> int:
+    """Experimental first-pass budgets for narrowly matched single gestures."""
+    goal = goal.strip().casefold()
+    if re.fullmatch(r"scroll (?:up|down)(?: one page)?[.]?", goal):
+        return min(limit, 384)
+    if re.fullmatch(r'click (?:on )?(?:the )?(?:"[^"\n]{1,48}"|[\w-]+) button[.]?', goal):
+        return min(limit, 512)
+    return limit
+
+
 def _smart_resize(
     height: int,
     width: int,
@@ -566,6 +576,7 @@ class VLMClient:
         max_response_bytes: int = MAX_RESPONSE_BYTES,
         max_output_tokens: int = MAX_OUTPUT_TOKENS,
         image_max_tokens: int = MAX_IMAGE_TOKENS,
+        adaptive_image_tokens: bool = False,
     ) -> None:
         self._socket_path = Path(socket_path)
         self._model = model
@@ -575,6 +586,8 @@ class VLMClient:
         self._max_response_bytes = int(max_response_bytes)
         self._max_output_tokens = int(max_output_tokens)
         self._image_max_tokens = int(image_max_tokens)
+        self._adaptive_image_tokens = adaptive_image_tokens is True
+        self._first_visual_request = True
         self._jedi_pointer: tuple[float, float] | None = None
         self._jedi_pointer_target: tuple[str, str | None, str | None] | None = None
         self._owl_action_history: dict[tuple[str, str | None, str | None], list[str]] = {}
@@ -628,6 +641,7 @@ class VLMClient:
         self._jedi_pointer = None
         self._jedi_pointer_target = None
         self._owl_action_history.clear()
+        self._first_visual_request = True
         self._pending_commit = None
 
     def last_parsed_metadata(self) -> dict[str, Any] | None:
@@ -813,14 +827,10 @@ class VLMClient:
             label="observation metadata",
             max_bytes=MAX_METADATA_BYTES,
         )
-        model_history: list[dict[str, Any]] = []
         if self._prompt_convention not in _TOOL_CALL_CONVENTIONS:
-            model_history = list(history)
-        history_json = _serialize_bounded(
-            model_history,
-            label="history",
-            max_bytes=MAX_METADATA_BYTES,
-        )
+            history_json = _serialize_bounded(
+                list(history), label="history", max_bytes=MAX_METADATA_BYTES
+            )
         _serialize_bounded(schema, label="schema", max_bytes=MAX_SCHEMA_BYTES)
         untrusted_screen = observation.get("untrusted_screen")
 
@@ -835,9 +845,13 @@ class VLMClient:
                 target = Target.model_validate(typed_target)
             except (ValidationError, ValueError) as exc:
                 raise ModelRequestError(f"observation.typed_target is invalid: {exc}") from exc
+            budget = self._image_max_tokens
+            if self._adaptive_image_tokens and self._first_visual_request and not history:
+                budget = _visual_budget(budget, instruction)
+            self._first_visual_request = False
             resized_bytes, width, height = _prepare_jedi_image(
                 prepared_image,
-                image_max_tokens=self._image_max_tokens,
+                image_max_tokens=budget,
             )
             # GUI-Owl-1.5 is trained on a fixed 1000x1000 coordinate grid, while
             # Jedi-3B expects resized screenshot pixel coordinates.

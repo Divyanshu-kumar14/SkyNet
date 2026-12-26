@@ -334,3 +334,26 @@ pinned `mmproj-Qwen3VL-4B-Instruct-F16.gguf` (`836180256` bytes) and
   These Qwen grounding/task benchmarks were not rerun after the compact GBNF
   rework (which now passed live 6-prompt validation); retain the
   `jedi-3b-1080p` baseline pending a fresh paired run.
+
+## Experimental adaptive image budget
+
+The local agent keeps the manifest image cap by default. To experiment with
+GUI-Owl or Jedi, run `systemctl --user edit skynet-agent-local.service`
+and add this drop-in, then restart the service when no task is active:
+
+```ini
+[Service]
+Environment=SKYNET_ADAPTIVE_IMAGE_TOKENS=1
+```
+
+Only the first visual request with empty history qualifies. Simple vertical
+scrolls (e.g. "Scroll down") use at most 384 image tokens and explicitly
+named button clicks (e.g. 'Click the "Sign in" button') use at most 512.
+These are preprocessing budgets, not measured model token counts.
+The manifest cap still applies. Further requests in the same instruction
+use that cap, including retries. This does not add automatic retries.
+Structured routes and the Qwen fallback are unchanged.
+
+Compare task success and end-to-end time on the same screens before keeping
+this setting. Small targets may become harder to identify. To disable,
+remove just the environment line from the drop-in and restart the agent.
