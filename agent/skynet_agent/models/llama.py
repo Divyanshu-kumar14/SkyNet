@@ -23,6 +23,7 @@ from pydantic import ValidationError
 
 from skynet_agent.action import MAX_TEXT_CHARS, MAX_WAIT_MS, ActionProposal, Target
 from skynet_agent.context import project_atspi_for_model
+from skynet_agent.eval.telemetry import UsageSnapshot
 from skynet_agent.models.base import (
     MAX_IMAGE_BYTES,
     MAX_IMAGE_TOKENS,
@@ -721,6 +722,7 @@ class VLMClient:
         self._jedi_geometry_key: tuple[Any, ...] | None = None
         self._owl_action_history: dict[tuple[str, str | None, str | None], list[str]] = {}
         self._pending_commit: dict[str, Any] | None = None
+        self._usage = UsageSnapshot()
         if prompt_convention not in PROMPT_CONVENTIONS:
             allowed = ", ".join(sorted(PROMPT_CONVENTIONS))
             raise ValueError(f"prompt_convention must be one of: {allowed}")
@@ -1208,11 +1210,15 @@ class VLMClient:
             },
         )
 
+    def usage_snapshot(self) -> UsageSnapshot:
+        return self._usage
+
     async def _complete_content(
         self,
         built: _BuiltRequest,
         cancel: asyncio.Event | None,
     ) -> str:
+        self._usage = self._usage.attempted()
         try:
             status, body = await _await_cancellable(
                 self._request_bounded(built.payload),
@@ -1245,6 +1251,7 @@ class VLMClient:
             raise ModelResponseError("model response is not valid JSON") from exc
         if not isinstance(parsed, dict):
             raise ModelResponseError("model response must be an object")
+        self._usage = self._usage.response(parsed.get("usage"))
         choices = parsed.get("choices")
         if not isinstance(choices, list) or not choices:
             raise ModelResponseError("model response is missing choices")

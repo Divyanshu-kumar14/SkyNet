@@ -1,0 +1,43 @@
+{
+  "scenario": "workflow",
+  "workflow_id": "project-handoff",
+  "window_title": "Project handoff draft",
+  "stages": [
+    {
+      "field": "Project",
+      "options": [
+        "Orion",
+        "Atlas",
+        "Delta"
+      ]
+    },
+    {
+      "field": "Team",
+      "options": [
+        "Platform",
+        "Support",
+        "Design"
+      ]
+    },
+    {
+      "field": "Status",
+      "options": [
+        "Ready",
+        "Blocked",
+        "Review"
+      ]
+    },
+    {
+      "field": "Note",
+      "options": null
+    }
+  ],
+  "stage": 0,
+  "values": {},
+  "visited": [
+    0
+  ],
+  "saved": false,
+  "submitted": false,
+  "save_count": 0
+}

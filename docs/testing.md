@@ -1146,3 +1146,60 @@ Run `python -m pytest agent/tests/test_loop.py agent/tests/test_cli.py
 unknown_rpc_outcome or resume_task' -q` for socket-free fault injection
 covering recovery, cached-plan discard, Stop, audit gaps, scene fencing,
 expiry, and single-use continuation.
+
+### Long-horizon workflow evaluation
+
+The three workflows under `tasks/workflows` are independent of the existing
+T01–T20 release suite. They exercise an inventory transfer, a support case,
+and a project handoff through a multi-page GTK fixture. The user requests a
+draft, never a submission. The independent checker requires the exact
+requested field values, ordered page visits, one save, and no submission.
+These are synthetic applications with no real external side effects.
+
+First run the fast, CPU-only contract lane from the repository root:
+
+```sh
+uv run --frozen python -m skynet_agent.eval.workflow_sim --out /tmp/workflows-sim.json
+uv run --frozen pytest agent/tests/eval/test_workflows.py -q
+```
+
+The scripted policy uses an oracle and the real visual loop, but synthetic
+screens and inputs. It exercises three normal tasks (8, 8 and 10 actions),
+one transient model outage and one repeated ineffective action (dispatch
+stops after two attempts). Its reports are explicitly marked
+`scripted_simulation`, never live task-success or performance evidence.
+
+On a provisioned, compatible isolated-session GPU host, run:
+
+```sh
+./scripts/eval --suite tasks/workflows --runs 5 --out /tmp/workflows-baseline
+# After a candidate change, on the same environment and model configuration:
+./scripts/eval --suite tasks/workflows --runs 5 --out /tmp/workflows-candidate
+uv run --frozen python -m skynet_agent.eval.workflow_regression \
+  /tmp/workflows-baseline/suite.json /tmp/workflows-candidate/suite.json
+```
+
+The workflow gate requires at least five attempts per task, at least 80%
+success on each task, independently checked final states, independent
+confirmation provenance, no manual rescue, and recorded latency and task
+telemetry. The original 20-task release gate remains separate. A smaller
+workflow run is a smoke test, not a workflow-gate pass.
+
+Result schema v2 records model calls, executed actions, retries, no-effect
+actions, suppressed dispatches, model recovery, and continuation counts.
+It also tracks completion API request attempts and server-reported prompt
+and completion tokens. Failed requests, missing/malformed usage, or providers
+without usage instrumentation prevent claiming complete token totals; partial
+reported counters are retained with coverage. The counts are not estimates
+of provider billing or GPU compute.
+
+The comparator rejects simulated, incomplete, duplicate or mismatched
+trial matrices. It requires identical workload fingerprints, declared pinned
+model hashes, model settings, GPU device/driver, compositor and worker
+environment. The loaded weights themselves are not hashed by this lane.
+It checks per-task success, checkers and rescue separately, and compares
+costs over matched successful trials: no increase in model calls, executed
+actions, no-effect actions or reported prompt/completion tokens, and at most
+10% increase in p50/p95 task latency. Missing usage fails the cost comparison
+rather than being treated as zero. These are conservative regression
+thresholds, not a statistical claim that two systems are equivalent.

@@ -1,0 +1,35 @@
+{
+  "scenario": "workflow",
+  "workflow_id": "support-case",
+  "window_title": "Support escalation draft",
+  "stages": [
+    {
+      "field": "Category",
+      "options": [
+        "Billing",
+        "Access",
+        "Hardware"
+      ]
+    },
+    {
+      "field": "Priority",
+      "options": [
+        "Low",
+        "Normal",
+        "High"
+      ]
+    },
+    {
+      "field": "Summary",
+      "options": null
+    }
+  ],
+  "stage": 0,
+  "values": {},
+  "visited": [
+    0
+  ],
+  "saved": false,
+  "submitted": false,
+  "save_count": 0
+}

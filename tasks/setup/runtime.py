@@ -14,7 +14,7 @@ from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from typing import Any
 
-from skynet_agent.eval.runner import ROOT, TASKS, RunResult, Task, score
+from skynet_agent.eval.runner import ROOT, RunResult, Task, score, task_directory
 from skynet_agent.models.base import default_model_id, load_model_manifest
 from skynet_agent.service import default_agent_socket_path, send_agent_request
 from tasks.setup.common import confirmation_requests, load_state, write_json_file
@@ -159,13 +159,32 @@ def run_task(task: Task, checker: Callable[[Task, Path], bool]) -> RunResult:
     state = Path(os.environ["SKYNET_FIXTURE_STATE_DIR"])
     runtime = Path(os.environ["XDG_RUNTIME_DIR"])
     scenario = task.fixture["scenario"]
-    initialize(TASKS / task.id, state)
+    initialize(task_directory(task.id), state)
     if checker(task, state):
         raise ValueError(f"{task.id} initial state already passes")
     version = hyprctl("version")
     lock = ROOT / "config/models.lock"
-    pinned = load_model_manifest(lock, default_model_id(lock))
+    model_id = os.environ.get("SKYNET_MODEL_ID", "").strip() or default_model_id(lock)
+    pinned = load_model_manifest(lock, model_id)
     gpu_version = Path("/sys/module/nvidia/version")
+    gpu_device = None
+    if Path("/dev/nvidia0").exists() and Path("/usr/bin/nvidia-smi").is_file():
+        try:
+            gpu_device = (
+                subprocess.check_output(
+                    [
+                        "/usr/bin/nvidia-smi",
+                        "--query-gpu=name,memory.total",
+                        "--format=csv,noheader",
+                    ],
+                    text=True,
+                    timeout=3,
+                    stderr=subprocess.DEVNULL,
+                ).strip()
+                or None
+            )
+        except OSError, subprocess.SubprocessError:
+            pass
     env = {
         "mode": "local",
         "kernel": os.uname().release,
@@ -175,6 +194,11 @@ def run_task(task: Task, checker: Callable[[Task, Path], bool]) -> RunResult:
         "fixture": scenario,
         "gpu_driver": gpu_version.read_text().strip() if gpu_version.is_file() else None,
         "gpu_available": Path("/dev/nvidia0").exists(),
+        "gpu_device": gpu_device,
+        "model_id": model_id,
+        "prompt_convention": pinned.prompt_convention,
+        "adaptive_image_tokens": os.environ.get("SKYNET_ADAPTIVE_IMAGE_TOKENS") == "1",
+        "reuse_frame": os.environ.get("SKYNET_REUSE_FRAME") == "1",
         "pinned_weights_sha256": pinned.weights_sha256,
         "pinned_projector_sha256": pinned.mmproj_sha256,
         "loaded_model_sha256": None,
@@ -254,7 +278,7 @@ def run_task(task: Task, checker: Callable[[Task, Path], bool]) -> RunResult:
                 actor["wait_for"](
                     lambda: hyprctl("activewindow").get("address"), 5, "active fixture"
                 )
-                if scenario in {"form", "filemanager", "search"}:
+                if scenario in {"form", "filemanager", "search", "workflow"}:
                     active_addr = hyprctl("activewindow").get("address")
                     if active_addr:
                         target = ["--target-window", active_addr]

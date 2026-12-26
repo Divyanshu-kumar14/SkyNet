@@ -36,6 +36,7 @@ from skynet_agent.decide import (
     await_model_plan_cancellable,
 )
 from skynet_agent.eval.metrics import SpanRecorder
+from skynet_agent.eval.telemetry import TaskTelemetry, UsageSnapshot
 from skynet_agent.memory import TaskMemory, gesture_signature
 from skynet_agent.models.base import (
     ModelCancelledError,
@@ -195,6 +196,7 @@ class VisualLoop:
         self._action_seq = 0
         self._last_caret_reject: str | None = None
         self.checkpoint: VisualCheckpoint | None = None
+        self.telemetry = TaskTelemetry()
 
     @property
     def decider(self) -> ModelDecider:
@@ -382,6 +384,18 @@ class VisualLoop:
                 max_actions=max_actions,
             )
 
+        def usage() -> UsageSnapshot | None:
+            snapshot = getattr(self._model, "usage_snapshot", None)
+            if callable(snapshot):
+                try:
+                    value = snapshot()
+                except Exception:
+                    return None
+                if isinstance(value, UsageSnapshot):
+                    return value
+            return None
+
+        before_usage = usage()
         try:
             with self.metrics.span("model", frame_id=frame):
                 output = _run_awaitable(
@@ -394,6 +408,7 @@ class VisualLoop:
                 )
         finally:
             self._stop_heartbeat(heartbeat)
+            self.telemetry.add_usage(before_usage, usage())
         latency_ms = (time.monotonic() - started) * 1000.0
         with self.metrics.span("validate", frame_id=frame):
             decisions = self._decider.validate_plan(
@@ -1271,6 +1286,11 @@ class VisualLoop:
     ) -> LoopResult:
         self.metrics.clear()
         self.checkpoint = None
+        self.telemetry = (
+            continuation.telemetry.model_copy(deep=True) if continuation else TaskTelemetry()
+        )
+        if continuation:
+            self.telemetry.continuation_attempts += 1
         started = time.monotonic()
         step_budget = (
             min(self._max_steps, continuation.remaining_steps) if continuation else self._max_steps
@@ -1416,6 +1436,7 @@ class VisualLoop:
                     executed_actions=previous_actions + executed_actions,
                     approvals=previous_approvals + approvals,
                     history=tuple(history),
+                    telemetry=self.telemetry.model_copy(deep=True),
                 )
             self._release(packet)
             self._call_state("paused")
@@ -1449,6 +1470,9 @@ class VisualLoop:
             ):
                 return None
             recovery_used = True
+            if not inspect.iscoroutinefunction(getattr(self._model, "health", None)):
+                return None
+            self.telemetry.recovery_attempts += 1
             if not self._wait_for_model_recovery(deadline):
                 return None
             try:
@@ -1473,6 +1497,7 @@ class VisualLoop:
             reset = getattr(self._model, "reset_jedi_pointer", None)
             if callable(reset):
                 reset()
+            self.telemetry.recovery_successes += 1
             memory.append({"event": "model_recovered"})
             self._release(packet)
             return fresh
@@ -1591,6 +1616,7 @@ class VisualLoop:
                         ask_user=True,
                         latency_ms=self._elapsed_ms(started),
                     )
+                self.telemetry.continuation_accepted += 1
             self._call_state("proposing")
             handoff_result = self._maybe_handoff(
                 packet,
@@ -1986,6 +2012,7 @@ class VisualLoop:
                                 current_observation.context
                             ) == self._active_identity(packet.context):
                                 stale_retries += 1
+                                self.telemetry.stale_recoveries += 1
                                 forget_changed_scene(packet, current_observation)
                                 memory.append({"event": "stale_observation"})
                                 recovered_stale = True
@@ -2070,6 +2097,7 @@ class VisualLoop:
                     return budget_result(packet, "time budget exhausted")
                 repeated_failures = memory.repeated_failure(proposal)
                 if repeated_failures:
+                    self.telemetry.suppressed_dispatches += 1
                     return repeat_result(packet, repeated_failures, decision_meta, suppressed=True)
                 self._action_seq += 1
                 wire_action = proposal.model_dump(by_alias=True, exclude_none=True, mode="json")
@@ -2209,6 +2237,7 @@ class VisualLoop:
                                 current_observation.context
                             ) == self._active_identity(packet.context):
                                 stale_retries += 1
+                                self.telemetry.stale_recoveries += 1
                                 forget_changed_scene(packet, current_observation)
                                 memory.append({"event": "stale_observation"})
                                 recovered_stale = True
@@ -2523,6 +2552,7 @@ class VisualLoop:
                     self._release(packet)
                     packet = fresh_observation
                     if replan_reason:
+                        self.telemetry.deferred_followups += 1
                         history[-1]["replan_reason"] = replan_reason
                         deferred_followup = True
                         break
@@ -2603,6 +2633,7 @@ class VisualLoop:
                     and not isinstance(verification, Verified)
                 )
                 if no_progress:
+                    self.telemetry.no_effect_actions += 1
                     if decision_meta.get("controller") == "atspi_step":
                         control_failed = True
                     history[-1]["status_hint"] = "no_state_change"
@@ -2642,6 +2673,7 @@ class VisualLoop:
                 if not task_mode or plan_index + 1 >= len(plan):
                     break
                 if replan_reason:
+                    self.telemetry.deferred_followups += 1
                     history[-1]["replan_reason"] = replan_reason
                     deferred_followup = True
                     break

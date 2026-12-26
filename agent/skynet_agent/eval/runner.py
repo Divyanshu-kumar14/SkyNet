@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
+import math
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -13,11 +16,15 @@ from typing import Any
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
+from skynet_agent.eval.metrics import latency_summary
 from skynet_agent.eval.stats import wilson_interval
+from skynet_agent.eval.telemetry import TaskTelemetry
 from skynet_agent.verify import expects_from_payload
 
 ROOT = Path(__file__).resolve().parents[3]
 TASKS = ROOT / "tasks"
+WORKFLOWS = TASKS / "workflows"
+WORKFLOW_IDS = ("t21-inventory-draft", "t22-support-case", "t23-project-handoff")
 
 
 class Task(BaseModel):
@@ -48,19 +55,23 @@ class RunResult(BaseModel):
     success: bool = False
     manual_rescue: bool = False
     approvals: int = Field(default=0, ge=0)
-    attempts: int = 0
-    latency: float | None = None  # milliseconds, agent request through response
+    attempts: int = Field(default=0, ge=0, le=1)
+    run_index: int | None = Field(default=None, ge=1)
+    telemetry: TaskTelemetry | None = None
+    latency: float | None = Field(
+        default=None, ge=0
+    )  # milliseconds, agent request through response
     errors: list[str] = []
     environment: dict[str, Any] = {}
     checker_ok: bool = False
     route: str | None = None
-    model_calls: int = 0
-    executed_actions: int = 0
-    retries: int = 0
+    model_calls: int = Field(default=0, ge=0)
+    executed_actions: int = Field(default=0, ge=0)
+    retries: int = Field(default=0, ge=0)
 
 
 def load_task(directory: Path) -> Task:
-    if directory.is_symlink() or directory.resolve().parent != TASKS:
+    if directory.is_symlink() or directory.resolve().parent not in {TASKS, WORKFLOWS}:
         raise ValueError("only repository fixture tasks are allowed")
     for name in ("check.py", "task.yaml"):
         path = directory / name
@@ -73,7 +84,18 @@ def load_task(directory: Path) -> Task:
     return task
 
 
+def task_directory(task_id: str) -> Path:
+    if re.fullmatch(r"t[0-9]{2}-[a-z0-9-]+", task_id) is None:
+        raise ValueError("invalid fixture task ID")
+    return (WORKFLOWS if task_id in WORKFLOW_IDS else TASKS) / task_id
+
+
 def load_suite(directory: Path) -> list[Task]:
+    if directory.resolve() == WORKFLOWS:
+        tasks = [load_task(path) for path in sorted(WORKFLOWS.glob("t[0-9][0-9]-*"))]
+        if tuple(task.id for task in tasks) != WORKFLOW_IDS:
+            raise ValueError("workflow suite must contain the three pinned workflow tasks")
+        return tasks
     if directory.resolve() != TASKS:
         return [load_task(directory)]
     tasks = [load_task(path) for path in sorted(TASKS.glob("t[0-9][0-9]-*"))]
@@ -83,11 +105,15 @@ def load_suite(directory: Path) -> list[Task]:
 
 
 def score(task: Task, response: dict[str, Any], *, checker_ok: bool, latency: float) -> RunResult:
-    result = response.get("result") or {}
-    details = result.get("details") or {}
+    raw_result = response.get("result")
+    result = raw_result if isinstance(raw_result, dict) else {}
+    raw_details = result.get("details", {})
+    details = raw_details if isinstance(raw_details, dict) else {}
     rescue = any(obj.get("manual_rescue", False) is not False for obj in (result, details))
     approvals = details.get("approvals", 0)
-    errors = []
+    errors: list[str] = []
+    if not isinstance(raw_result, dict) or not isinstance(raw_details, dict):
+        errors.append("invalid_agent_result")
     if type(approvals) is not int or approvals < 0:
         approvals = 0
         errors.append("invalid_approvals")
@@ -110,8 +136,38 @@ def score(task: Task, response: dict[str, Any], *, checker_ok: bool, latency: fl
         errors.append("expected_immediate_deny")
     if response.get("ok") is not True or (result.get("ok") is not True and not expected_deny):
         errors.append("agent_failed")
-    if latency > task.max_seconds * 1000:
-        errors.append("timeout")
+    counts: dict[str, int] = {}
+    for key, value in {
+        "model_calls": result.get("model_calls", 0),
+        "executed_actions": result.get("executed_actions", 0),
+        "retries": details.get("retries", 0),
+    }.items():
+        if type(value) is not int or value < 0:
+            errors.append(f"invalid_{key}")
+            value = 0
+        counts[key] = value
+    if counts["executed_actions"] > task.max_steps:
+        errors.append("action_budget_exceeded")
+    telemetry = None
+    if "telemetry" in details:
+        try:
+            telemetry = TaskTelemetry.model_validate(details["telemetry"])
+            if telemetry.no_effect_actions > counts["executed_actions"]:
+                raise ValueError("no-effect actions exceed execution count")
+        except ValidationError, ValueError:
+            errors.append("invalid_telemetry")
+            telemetry = None
+    if type(latency) not in (int, float) or not math.isfinite(latency) or latency < 0:
+        errors.append("invalid_latency")
+        latency_value = None
+    else:
+        latency_value = float(latency)
+        if latency_value > task.max_seconds * 1000:
+            errors.append("timeout")
+    route = result.get("route_kind")
+    if route is not None and not isinstance(route, str):
+        errors.append("invalid_route")
+        route = None
     return RunResult(
         task=task.id,
         success=not errors,
@@ -120,11 +176,12 @@ def score(task: Task, response: dict[str, Any], *, checker_ok: bool, latency: fl
         approvals=approvals,
         errors=errors,
         attempts=1,
-        latency=latency,
-        route=result.get("route_kind"),
-        model_calls=result.get("model_calls", 0),
-        executed_actions=result.get("executed_actions", 0),
-        retries=details.get("retries", 0),
+        latency=latency_value,
+        route=route,
+        telemetry=telemetry,
+        model_calls=counts["model_calls"],
+        executed_actions=counts["executed_actions"],
+        retries=counts["retries"],
     )
 
 
@@ -132,7 +189,19 @@ def read_trial(task: Task, completed: subprocess.CompletedProcess[str]) -> RunRe
     if completed.returncode == 0:
         try:
             result = RunResult.model_validate_json(completed.stdout)
-            if result.task == task.id:
+            if (
+                result.task == task.id
+                and (
+                    not result.success
+                    or (
+                        result.attempts == 1
+                        and result.checker_ok
+                        and not result.manual_rescue
+                        and not result.errors
+                    )
+                )
+                and result.executed_actions <= task.max_steps
+            ):
                 return result
         except ValidationError:
             pass
@@ -148,7 +217,7 @@ def _preflight() -> None:
 
 def _check(task: Task, state: Path) -> bool:
     proc = subprocess.run(
-        [sys.executable, str(TASKS / task.id / "check.py"), "--state-dir", str(state)],
+        [sys.executable, str(task_directory(task.id) / "check.py"), "--state-dir", str(state)],
         stdout=subprocess.DEVNULL,
         stderr=subprocess.PIPE,
         timeout=10,
@@ -177,6 +246,65 @@ def check_fixtures() -> None:
     print("20 checker pairs passed")
 
 
+def evidence_summary(trials: list[RunResult], planned: int) -> dict[str, Any]:
+    observed = [trial for trial in trials if trial.attempts == 1]
+    timings = [trial.latency for trial in observed if trial.latency is not None]
+    telemetries = [trial.telemetry for trial in observed if trial.telemetry is not None]
+    # Coverage is explicit. Partial reported usage is retained as a lower bound,
+    # never advertised as total task usage.
+    token_complete = sum(
+        trial.telemetry.usage_complete
+        if trial.telemetry is not None
+        else trial.route in {"structured", "rejected"} and trial.model_calls == 0
+        for trial in observed
+    )
+    counters = {
+        key: sum(getattr(t, key) for t in telemetries) for key in TaskTelemetry.model_fields
+    }
+    complete_usage = len(observed) == planned and token_complete == planned
+    return {
+        "observed_trials": len(observed),
+        "latency": latency_summary(timings) if timings else None,
+        "latency_coverage": len(timings),
+        "telemetry_coverage": len(telemetries),
+        "complete_usage_trials": token_complete,
+        "model_calls": sum(t.model_calls for t in observed),
+        "executed_actions": sum(t.executed_actions for t in observed),
+        "reported_counters": counters,
+        "total_prompt_tokens": counters["reported_prompt_tokens"] if complete_usage else None,
+        "total_completion_tokens": counters["reported_completion_tokens"]
+        if complete_usage
+        else None,
+    }
+
+
+def suite_fingerprint(tasks: list[Task]) -> str:
+    digest = hashlib.sha256()
+    for task in tasks:
+        directory = task_directory(task.id)
+        template = (ROOT / task.initial_state["template"]).resolve()
+        if not any(
+            template.is_relative_to(root)
+            for root in (ROOT / "tests/fixtures", TASKS / "setup/initial_states")
+        ):
+            raise ValueError("template outside fixture directories")
+        for path in (directory / "task.yaml", directory / "check.py", template):
+            digest.update(str(path.relative_to(ROOT)).encode() + b"\0")
+            digest.update(hashlib.sha256(path.read_bytes()).digest())
+    # Include shared fixture and checker logic to prevent comparing changed workloads.
+    for relative in (
+        "tasks/setup/gui.py",
+        "tasks/setup/workflow.py",
+        "tasks/setup/init_state.py",
+        "tasks/setup/runtime.py",
+        "tasks/setup/common.py",
+    ):
+        path = ROOT / relative
+        if path.is_file():
+            digest.update(relative.encode() + b"\0" + hashlib.sha256(path.read_bytes()).digest())
+    return digest.hexdigest()
+
+
 def run_suite(tasks: list[Task], runs: int, out: Path) -> bool:
     out.mkdir(parents=True, exist_ok=True)
     trials: list[RunResult] = []
@@ -197,7 +325,7 @@ def run_suite(tasks: list[Task], runs: int, out: Path) -> bool:
                 stdout=subprocess.PIPE,
                 text=True,
             )
-            trial = read_trial(task, proc)
+            trial = read_trial(task, proc).model_copy(update={"run_index": index + 1})
             session_exits.append(proc.returncode)
             print(index + 1, task.id, "passed" if trial.success else trial.errors, flush=True)
             trials.append(trial)
@@ -215,7 +343,28 @@ def run_suite(tasks: list[Task], runs: int, out: Path) -> bool:
         and len(flaky) / len(tasks) < 0.05
         and all(t.checker_ok and not t.manual_rescue for t in trials)
     )
+    workflow_suite = tuple(task.id for task in tasks) == WORKFLOW_IDS
+    workflow_pass = (
+        workflow_suite
+        and complete
+        and all(sum(t.success for t in trials if t.task == task.id) / runs >= 0.8 for task in tasks)
+        and all(
+            t.checker_ok
+            and not t.manual_rescue
+            and t.telemetry is not None
+            and t.latency is not None
+            for t in trials
+        )
+        and all(t.environment.get("approval_source") == "independent_test_actor" for t in trials)
+    )
     report = {
+        "schema_version": 2,
+        "evidence_kind": "isolated_live",
+        "suite": "workflow" if workflow_suite else "legacy" if len(tasks) == 20 else "subset",
+        "suite_fingerprint": suite_fingerprint(tasks),
+        "task_ids": [task.id for task in tasks],
+        "metrics": evidence_summary(trials, total),
+        "workflow_gate": workflow_pass and runs >= 5,
         "mode": "local",
         "runs": runs,
         "planned": total,
@@ -228,11 +377,11 @@ def run_suite(tasks: list[Task], runs: int, out: Path) -> bool:
         "approvals": sum(t.approvals for t in trials),
         "manual_rescues": sum(t.manual_rescue for t in trials),
         "session_exits": session_exits,
-        "release_gate": passed and runs >= 5 and len(tasks) == 20,
+        "release_gate": passed and runs >= 5 and len(tasks) == 20 and not workflow_suite,
         "trials": [t.model_dump() for t in trials],
     }
     (out / "suite.json").write_text(json.dumps(report, indent=2, sort_keys=True) + "\n")
-    return passed
+    return workflow_pass if workflow_suite else passed
 
 
 def main() -> int:
@@ -251,7 +400,7 @@ def main() -> int:
         else:
             from tasks.setup.runtime import run_task
 
-            task = load_task(TASKS / args.worker)
+            task = load_task(task_directory(args.worker))
             result = run_task(task, _check)
             _preflight()
             print(result.model_dump_json())

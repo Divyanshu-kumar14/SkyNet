@@ -202,7 +202,7 @@ uv run --frozen python -m skynet_agent.eval.report --results results --out RESUL
 | `proto/` | Wire protocol schemas and fixtures |
 | `config/` | Pinned model and voice locks, example config, user units |
 | `scripts/` | Checks, benchmarks, model fetch/verify, test session, evaluation |
-| `tasks/` | 20-task evaluation suite and intent manifests |
+| `tasks/` | 20-task evaluation suite, three long-horizon workflows, and intent manifests |
 | `tests/` | Contract, security, compatibility, and isolation tests |
 | `docs/` | Install, model, testing, security, compatibility, troubleshooting docs and ADRs |
 | `packaging/` | Arch PKGBUILD, launcher, and user service packaging |

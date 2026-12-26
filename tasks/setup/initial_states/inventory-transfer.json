@@ -1,0 +1,35 @@
+{
+  "scenario": "workflow",
+  "workflow_id": "inventory-transfer",
+  "window_title": "Inventory transfer draft",
+  "stages": [
+    {
+      "field": "Item",
+      "options": [
+        "Adapter",
+        "Monitor",
+        "Keyboard"
+      ]
+    },
+    {
+      "field": "Destination",
+      "options": [
+        "Lab",
+        "Workshop",
+        "Storage"
+      ]
+    },
+    {
+      "field": "Reference",
+      "options": null
+    }
+  ],
+  "stage": 0,
+  "values": {},
+  "visited": [
+    0
+  ],
+  "saved": false,
+  "submitted": false,
+  "save_count": 0
+}

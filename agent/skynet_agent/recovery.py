@@ -7,6 +7,7 @@ import json
 from dataclasses import dataclass, field
 from typing import Any
 
+from skynet_agent.eval.telemetry import TaskTelemetry
 from skynet_agent.observe import ImageBuffer, ObservationPacket
 
 
@@ -46,3 +47,4 @@ class VisualCheckpoint:
     executed_actions: int
     approvals: int
     history: tuple[dict[str, Any], ...] = field(repr=False)
+    telemetry: TaskTelemetry = field(default_factory=TaskTelemetry, repr=False)

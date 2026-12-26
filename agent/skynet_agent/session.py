@@ -921,6 +921,7 @@ class AgentSession:
             except RuntimeError:
                 pass
         details = dict(loop_result.details)
+        details["telemetry"] = visual_loop.telemetry.model_dump()
         checkpoint = visual_loop.checkpoint
         with self._state_lock:
             if checkpoint is not None and not self._stop_event.is_set() and self._state == "paused":

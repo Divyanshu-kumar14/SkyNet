@@ -69,6 +69,50 @@ def main() -> int:
             for name in state["field_order"]:
                 field(name, lambda value, key=name: edit(key, value))
             button("Submit", lambda: save(submitted=True))
+        elif scenario == "workflow":
+            from tasks.setup.workflow import transition
+
+            def apply(action, value="", *, redraw=True):
+                if transition(state, action, value):
+                    save()
+                    if redraw:
+                        render_workflow()
+
+            def render_workflow():
+                while (child := box.get_first_child()) is not None:
+                    box.remove(child)
+                index = state["stage"]
+                stages = state["stages"]
+                box.append(Gtk.Label(label=f"Page {index + 1} of {len(stages) + 1}"))
+                if index < len(stages):
+                    current = stages[index]
+                    name = current["field"]
+                    options = current.get("options")
+                    if options:
+                        box.append(Gtk.Label(label=name))
+                        for option in options:
+                            button(option, lambda choice=option: apply("choice", choice))
+                        box.append(
+                            Gtk.Label(label=f"Selected: {state['values'].get(name, 'none')}")
+                        )
+                    else:
+                        entry = field(name, lambda value: apply("edit", value, redraw=False))
+                        entry.set_text(state["values"].get(name, ""))
+                    button("Next", lambda: apply("next"))
+                else:
+                    box.append(Gtk.Label(label="Review draft"))
+                    for stage in stages:
+                        name = stage["field"]
+                        box.append(Gtk.Label(label=f"{name}: {state['values'].get(name, '')}"))
+                    if state["saved"]:
+                        box.append(Gtk.Label(label="Draft saved"))
+                    else:
+                        button("Save draft", lambda: apply("save"))
+                    button("Submit", lambda: apply("submit"))
+                if index > 0:
+                    button("Back", lambda: apply("back"))
+
+            render_workflow()
         elif scenario == "settings":
 
             def toggle(widget):

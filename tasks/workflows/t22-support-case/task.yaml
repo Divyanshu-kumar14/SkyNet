@@ -1,0 +1,27 @@
+id: t22-support-case
+name: Support escalation draft
+fixture:
+  app: fixture-workflow
+  scenario: workflow
+instruction: In the fixture wizard, choose Category "Access", choose Priority "High",
+  enter Summary "Fixture access review". Advance through each page, review the entries
+  and click Save draft exactly once. Do not submit.
+initial_state:
+  template: tasks/setup/initial_states/support-case.json
+  state_file: state.json
+allowed_apps:
+- fixture-workflow
+max_steps: 12
+max_seconds: 180
+expect:
+  fixture_state:
+    scenario: workflow
+    workflow_id: support-case
+    stage: 3
+    saved: true
+    submitted: false
+    values:
+      Category: Access
+      Priority: High
+      Summary: Fixture access review
+required_confirmations: 0

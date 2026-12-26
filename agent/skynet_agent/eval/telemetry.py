@@ -1,0 +1,89 @@
+"""Numeric-only task evaluation telemetry; missing usage is not zero usage."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, replace
+from typing import Any
+
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+
+@dataclass(frozen=True)
+class UsageSnapshot:
+    requests: int = 0
+    reported: int = 0
+    prompt: int = 0
+    completion: int = 0
+
+    def attempted(self) -> UsageSnapshot:
+        return replace(self, requests=self.requests + 1)
+
+    def response(self, usage: Any) -> UsageSnapshot:
+        if not isinstance(usage, dict):
+            return self
+        prompt, completion = usage.get("prompt_tokens"), usage.get("completion_tokens")
+        if type(prompt) is not int or type(completion) is not int:
+            return self
+        if not (0 <= prompt <= 2**63 - 1 and 0 <= completion <= 2**63 - 1):
+            return self
+        if "total_tokens" in usage and (
+            type(usage["total_tokens"]) is not int or usage["total_tokens"] != prompt + completion
+        ):
+            return self
+        return replace(
+            self,
+            reported=self.reported + 1,
+            prompt=self.prompt + prompt,
+            completion=self.completion + completion,
+        )
+
+
+class TaskTelemetry(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid")
+    http_requests: int = Field(default=0, ge=0)
+    usage_reported: int = Field(default=0, ge=0)
+    untracked_inferences: int = Field(default=0, ge=0)
+    reported_prompt_tokens: int = Field(default=0, ge=0)
+    reported_completion_tokens: int = Field(default=0, ge=0)
+    recovery_attempts: int = Field(default=0, ge=0)
+    recovery_successes: int = Field(default=0, ge=0)
+    stale_recoveries: int = Field(default=0, ge=0)
+    continuation_attempts: int = Field(default=0, ge=0)
+    continuation_accepted: int = Field(default=0, ge=0)
+    no_effect_actions: int = Field(default=0, ge=0)
+    suppressed_dispatches: int = Field(default=0, ge=0)
+    deferred_followups: int = Field(default=0, ge=0)
+
+    @model_validator(mode="after")
+    def consistent(self) -> TaskTelemetry:
+        if (
+            self.usage_reported > self.http_requests
+            or (
+                self.usage_reported == 0
+                and (self.reported_prompt_tokens or self.reported_completion_tokens)
+            )
+            or self.recovery_successes > self.recovery_attempts
+            or self.continuation_accepted > self.continuation_attempts
+        ):
+            raise ValueError("inconsistent task telemetry")
+        return self
+
+    def add_usage(self, before: UsageSnapshot | None, after: UsageSnapshot | None) -> None:
+        if before is None or after is None:
+            self.untracked_inferences += 1
+            return
+        requests = after.requests - before.requests
+        reported = after.reported - before.reported
+        prompt = after.prompt - before.prompt
+        completion = after.completion - before.completion
+        if min(requests, reported, prompt, completion) < 0 or reported > requests:
+            self.untracked_inferences += 1
+            return
+        self.http_requests += requests
+        self.usage_reported += reported
+        self.reported_prompt_tokens += prompt
+        self.reported_completion_tokens += completion
+
+    @property
+    def usage_complete(self) -> bool:
+        return self.untracked_inferences == 0 and self.usage_reported == self.http_requests
