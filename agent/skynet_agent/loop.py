@@ -18,7 +18,7 @@ from typing import Any
 from skynet_agent.action import ActionProposal, Target
 from skynet_agent.audit import load_daemon_records
 from skynet_agent.context import NodeBounds, UiNode, needs_handoff, sanitize_nodes
-from skynet_agent.controls import align_slider, control_step
+from skynet_agent.controls import align_slider, control_step, is_draft_goal
 from skynet_agent.decide import (
     InvalidModelProposal,
     ModelDecider,
@@ -1198,6 +1198,9 @@ class VisualLoop:
         last_no_change_sig: tuple[str, tuple[float | None, ...]] | None = None
         repeat_no_change_count = 0
         unverified_click = False
+        draft_goal = is_draft_goal(instruction) and bool(expected_list)
+        draft_stage = 0
+        draft_identity = None
         search_stage = 0
         control_window: str | None = None
         control_failed = False
@@ -1369,16 +1372,40 @@ class VisualLoop:
             if (
                 not plan
                 and expected_list
-                and not control_failed
+                and (not control_failed or draft_goal)
+                and (
+                    draft_identity is None
+                    or self._active_identity(packet.context) == draft_identity
+                )
                 and (control_window is None or packet.target.address == control_window)
             ):
                 candidate = control_step(
-                    packet, instruction, f"act-{self._action_seq + 1}", search_stage
+                    packet,
+                    instruction,
+                    f"act-{self._action_seq + 1}",
+                    search_stage,
+                    draft_stage=draft_stage,
                 )
-                if candidate is not None and candidate.text not in typed_controls:
+                if candidate is not None and (draft_goal or candidate.text not in typed_controls):
                     plan = [candidate]
                     route_kind = "atspi"
                     decision_meta = {"controller": "atspi_step", "effect": "unknown"}
+            if draft_goal and not plan:
+                self._release(packet)
+                self._call_state("idle")
+                return LoopResult(
+                    ok=False,
+                    state="idle",
+                    model_calls=model_calls,
+                    executed_actions=executed_actions,
+                    retries=error_retries,
+                    route_kind="atspi",
+                    error="ask_user: draft_progress_unverified",
+                    needs_user=True,
+                    ask_user=True,
+                    approvals=approvals,
+                    latency_ms=self._elapsed_ms(started),
+                )
             atspi_click = None
             if not plan and not executed_actions:
                 # The observation already contains the daemon's 150 ms AT-SPI lookup.
@@ -1578,7 +1605,10 @@ class VisualLoop:
                     )
                     if (
                         decision_meta.get("controller") == "atspi_step"
-                        and control_step(packet, instruction, proposal.id, search_stage) != proposal
+                        and control_step(
+                            packet, instruction, proposal.id, search_stage, draft_stage=draft_stage
+                        )
+                        != proposal
                     ):
                         raise StaleObservationError("accessible control changed")
                     decision_meta["reval_ms"] = round(
@@ -1984,6 +2014,12 @@ class VisualLoop:
                 executed_actions += 1
                 if decision_meta.get("controller") == "atspi_step":
                     control_window = packet.target.address
+                    if draft_goal:
+                        draft_identity = self._active_identity(packet.context)
+                        if proposal.action == "type":
+                            draft_stage = 3 if draft_stage <= 2 else 5
+                        else:
+                            draft_stage += 1
                     if proposal.text:
                         typed_controls.add(proposal.text)
                     if instruction.lower().startswith("search"):

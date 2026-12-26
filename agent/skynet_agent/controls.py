@@ -12,6 +12,17 @@ _SEARCH = re.compile(
     r"(?:open|select|click) (?:the )?(first|second|third|fourth|fifth) result[.]?",
     re.I,
 )
+_DRAFT = re.compile(
+    r'(?:in (?:the )?[\w -]{1,48}, )?open compose, type (?:the )?subject "([^"\r\n]{1,120})" '
+    r'and (?:the )?body "([^"\r\n]{1,120})",? (?:and )?do not send(?: the draft| it)?[.]?',
+    re.I,
+)
+
+
+def is_draft_goal(goal: str) -> bool:
+    return _DRAFT.fullmatch(goal.strip()) is not None
+
+
 _READY = {"enabled", "showing", "visible"}
 _FIELDS = {"entry", "text", "text box"}
 
@@ -51,7 +62,12 @@ def _window(packet: ObservationPacket) -> tuple[int, int, list[UiNode]] | None:
 
 
 def control_step(
-    packet: ObservationPacket, goal: str, action_id: str, search_stage: int = 0
+    packet: ObservationPacket,
+    goal: str,
+    action_id: str,
+    search_stage: int = 0,
+    *,
+    draft_stage: int = 0,
 ) -> ActionProposal | None:
     """Resolve one explicit focus/type step. Never submit a form or press Enter."""
     window = _window(packet)
@@ -60,7 +76,10 @@ def control_step(
     w, h, nodes = window
     fields = [n for n in nodes if n.role in _FIELDS]
     search = _SEARCH.fullmatch(goal.strip())
-    if search:
+    draft = _DRAFT.fullmatch(goal.strip())
+    if draft:
+        pairs = [("subject", draft[1]), ("body", draft[2])]
+    elif search:
         pairs = [("search", search[1])]
     elif re.fullmatch(
         r"fill [\w -]{0,48}form with .+?[;,.]? do not submit(?: it)?[.]?", goal, re.I
@@ -104,6 +123,40 @@ def control_step(
         return proposal(
             "click", x=(b.x + b.width / 2) / w, y=(b.y + b.height / 2) / h, button="left", count=1
         )
+
+    if draft:
+        if not draft_stage:
+            if any(not value.isprintable() for _, value in pairs):
+                return None
+            for label, _ in pairs:
+                existing = [n for n in fields if n.name.strip().casefold() == label]
+                if len(existing) > 1 or (existing and existing[0].filled is not False):
+                    return None
+            buttons = [
+                n
+                for n in nodes
+                if n.role in {"button", "push button"} and n.name.casefold() == "compose"
+            ]
+            return click(buttons[0]) if len(buttons) == 1 and ready(buttons[0]) else None
+        # Stages 1/3 allow focus or typing, 2/4 require focus after a click.
+        if draft_stage not in (1, 2, 3, 4):
+            return None
+        for index, (label, _) in enumerate(pairs):
+            matches = [n for n in fields if n.name.strip().casefold() == label]
+            expected_filled = index == 0 and draft_stage >= 3
+            if (
+                len(matches) != 1
+                or not ready(matches[0])
+                or "editable" not in matches[0].state
+                or matches[0].filled is not expected_filled
+            ):
+                return None
+            if (
+                index == (draft_stage - 1) // 2
+                and draft_stage in (2, 4)
+                and "focused" not in matches[0].state
+            ):
+                return None
 
     for label, value in pairs:
         matches = [n for n in fields if n.name.strip().casefold() == label.casefold()]

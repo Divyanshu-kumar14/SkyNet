@@ -3018,3 +3018,98 @@ def test_search_executes_three_verified_steps_without_inference():
     assert result.ok and result.model_calls == 0
     assert [r["action"] for r in daemon.requests] == ["type", "click", "click"]
     assert daemon.requests[-1]["y"] == pytest.approx(245 / 400)
+
+
+_DRAFT_GOAL = (
+    'In the fixture browser, open Compose, type the subject "Quarterly update" '
+    'and the body "All systems nominal.", and do not send the draft.'
+)
+
+
+def _draft_frame(seq, stage):
+    nodes = [_node("button", "Compose", 10), _node("button", "Send", 310)]
+    for name, y, focused_at in [("Subject", 90, 2), ("Body", 170, 4)]:
+        states = ["editable", "focused"] if stage == focused_at else ["editable"]
+        nodes.append(_node("entry", name, y, states=states, filled=stage > focused_at))
+    return packet(
+        seq=seq,
+        instruction=_DRAFT_GOAL,
+        image=rgb_image(color=(seq * 17, 5, 10)),
+        screen=dict(provenance="untrusted_atspi", window_size=[500, 400], nodes=nodes),
+    )
+
+
+@pytest.mark.parametrize("stale", [False, True])
+def test_draft_rechecks_focus_and_never_sends(stale):
+    stages = [0, 1, 2] + ([2] if stale else []) + [3, 4, 5]
+    observer = FakeObserver([_draft_frame(i, stage) for i, stage in enumerate(stages, 4)])
+
+    class DraftDaemon(FakeDaemon):
+        rejected = False
+
+        def get_context(self):
+            seq = 4 + len(self.requests) + int(self.rejected)
+            return dict(_draft_frame(seq, 0).context)
+
+        def propose(self, action):
+            if stale and not self.rejected and action["action"] == "type":
+                self.rejected = True
+                return {"ok": False, "error": {"code": "stale_target", "message": "stale"}}
+            return super().propose(action)
+
+    daemon = DraftDaemon()
+    loop = VisualLoop(
+        observer=observer,
+        model=FakeModel([]),
+        daemon=daemon,
+        max_steps=12,
+        fixture_state_provider=lambda: {"done": len(daemon.requests) == 5},
+    )
+    result = loop.run_instruction(_DRAFT_GOAL, expects=FixtureState({"done": True}))
+    assert result.ok and result.model_calls == 0, result
+    assert daemon.rejected == stale
+    assert [a["action"] for a in daemon.requests] == ["click", "click", "type", "click", "type"]
+    assert [a["y"] for a in daemon.requests if a["action"] == "click"] == pytest.approx(
+        [25 / 400, 105 / 400, 185 / 400]
+    )
+    assert [a["text"] for a in daemon.requests if a["action"] == "type"] == [
+        "Quarterly update",
+        "All systems nominal.",
+    ]
+    assert all(a["effect"] == "unknown" for a in daemon.requests)
+
+
+@pytest.mark.parametrize("stages", [[0, 1, 1], [0, 3], [0, 1, 2, 2]])
+def test_draft_stops_on_missing_focus_or_unexpected_fill(stages):
+    loop, _, daemon = make_loop(
+        observations=[_draft_frame(i, s) for i, s in enumerate(stages, 4)], model=FakeModel([])
+    )
+    result = loop.run_instruction(_DRAFT_GOAL, expects=FixtureState({"done": True}))
+    assert result.ask_user and result.model_calls == 0, result
+    assert len(daemon.requests) == len(stages) - 1
+
+
+def test_draft_requires_explicit_no_send_and_unambiguous_controls():
+    from skynet_agent.controls import control_step
+
+    button = _node("button", "Compose", 10)
+    subject = _node("entry", "Subject", 90, states=["editable", "focused"], filled=False)
+    body = _node("entry", "Body", 170, states=["editable"], filled=False)
+    assert (
+        control_step(_control_packet(button), _DRAFT_GOAL.replace("do not send", "send"), "a")
+        is None
+    )
+    assert control_step(_control_packet(button, button), _DRAFT_GOAL, "a") is None
+    assert (
+        control_step(_control_packet(button, dict(subject, filled=True)), _DRAFT_GOAL, "a") is None
+    )
+    assert (
+        control_step(_control_packet(subject, body), _DRAFT_GOAL, "a", draft_stage=1).text
+        == "Quarterly update"
+    )
+    for nodes in [
+        (subject, subject, body),
+        (subject,),
+        (subject, dict(body, state=subject["state"])),
+    ]:
+        assert control_step(_control_packet(*nodes), _DRAFT_GOAL, "a", draft_stage=1) is None

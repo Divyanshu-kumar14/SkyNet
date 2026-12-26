@@ -953,3 +953,18 @@ Use the isolated `scripts/test-stop` harness for interrupt-to-last-event latency
 
 Repeated identical clicks with no observed progress return control to the user
 when the second click required approval. This never grants future approvals.
+
+### Draft controller regression checks
+
+Run `python -m pytest agent/tests/test_loop.py -k draft` in the project
+environment. With an explicit verification target and a matching instruction
+to open Compose, type quoted subject and body values and leave the draft
+unsent, the accessibility controller requests one action per observation.
+It checks the window, unique editable fields, focus and nonempty flags.
+A nonempty flag cannot verify text equality. The normal end-state verifier
+must still confirm success. If progress is ambiguous, the controller asks
+for help instead of reopening Compose or submitting. Daemon policy still
+applies to every action.
+
+These simulated tests include a same-window stale rejection. They do not
+replace the five live T07 runs or update the recorded benchmark scores.
