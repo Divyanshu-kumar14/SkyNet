@@ -325,6 +325,11 @@ Outcomes · `pass` (15)
 | `results/phase2-qwen3-vl-runs.json` | 32629 | 88d95b0b0ca6ff3a88516376256cc475e9bf42db45ce9e605f6f6a1fb3364cfe |
 | `results/phase2-task11-runs.json` | 37933 | 45182b64ffa93dacd635986c5a6dbd24ac79c5fad5db4004248a6def5bbae650 |
 | `results/phase2-task11.json` | 27935 | 132c66d646caaf1dfc84d39e32431840d91451da62b6326b483267069ecc3f9c |
+| `results/phase2.1.1/live-agent-service.json` | 1118 | 9528a1a42805244a9381417f651d8ddf38560bc82b3db657cee351aab8d74007 |
+| `results/phase2.1.1/live-model-cancel.json` | 578 | 83aeeca1153546a1379ca7f01331bb833361b302d7f3545daebf8eafc77c033a |
+| `results/phase2.1.1/runtime-after.json` | 4655 | dcb5dbfa23edec3c19cf073d757186fd8f5e7c92b2e76e65637927fe2d48d2c6 |
+| `results/phase2.1.1/runtime-before.json` | 2257 | 1ccec2a6c5118119f2b798c06b0a6ec1bac0e04daf98ce0b458899e965a1a539 |
+| `results/phase2.1.1/runtime-soak-15m.json` | 4625 | a66c5d247993686fd86f5bbf763222ad1193116b4fc724cdc032dccdbc1304fd |
 | `results/vram-soak-30min.json` | 803 | 10aabe1acd593be208f06fbead838e2299514d2c5cd12c93475b1fbfd609b53e |
 | `results/vram-soak-gui-owl-1.5-4b-30m.json` | 16252 | 4ffd6744e610716fb99e7bc8d31078dba6faa8c17b2092888023ac706b70574e |
 

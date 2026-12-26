@@ -19,6 +19,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from pathlib import Path
 
@@ -185,8 +186,86 @@ def start_pair(
         "control_sock": control_sock,
         "stop_sock": stop_sock,
         "agent_sock": agent_sock,
+        "journal_dir": journal_dir,
     }
     return paths, daemon_proc, agent_proc
+
+
+def exercise_async_concurrency(paths, env, entered, release):
+    """Real CLI/daemon/desktop; a controlled inference response keeps task one active."""
+    from skynet_agent.eval.metrics import percentile_summary
+    from skynet_agent.service import send_agent_request
+
+    def dispatch_count():
+        total = 0
+        for name in ("journal.jsonl.1", "journal.jsonl"):
+            path = paths["journal_dir"] / name
+            if path.exists():
+                total += sum(json.loads(line).get("kind") == "action.dispatch"
+                             for line in path.read_text().splitlines() if line)
+        return total
+
+    def cli(*args):
+        started = time.monotonic()
+        res = run_skynet([*args, "--agent-socket", str(paths["agent_sock"]), "--json"], env=env)
+        assert res.returncode == 0, f"{args[0]} failed: {res.stdout} {res.stderr}"
+        return json.loads(res.stdout)["result"], (time.monotonic() - started) * 1000
+
+    before_dispatch = dispatch_count()
+    first, _ = cli("do", "--async", "click the filter button")
+    assert entered.wait(10), "controlled inference was not reached"
+    active, task_status_ms = cli("task-status", first["task_id"])
+    assert active["state"] == "running", active
+    status, status_ms = cli("status")
+    assert status["runtime"]["active_task_id"] == first["task_id"]
+    started = time.monotonic()
+    daemon_status = run_cmd([str(SKYNETD), "status", "--control-socket", str(paths["control_sock"])], env=env)
+    assert daemon_status.returncode == 0, daemon_status.stderr
+    daemon_status_ms = (time.monotonic() - started) * 1000
+    ipc_ms, daemon_ms = [], []
+    for _ in range(25):
+        started = time.monotonic()
+        reply = send_agent_request(paths["agent_sock"], "agent.runtime_status", timeout=2)
+        ipc_ms.append((time.monotonic() - started) * 1000)
+        assert reply["result"]["active_task_id"] == first["task_id"]
+        started = time.monotonic()
+        reply = run_cmd([str(SKYNETD), "status", "--control-socket", str(paths["control_sock"])], env=env)
+        daemon_ms.append((time.monotonic() - started) * 1000)
+        assert reply.returncode == 0, reply.stderr
+    queued, _ = cli("do", "--async", "switch to workspace 3")
+    cancelled, queued_cancel_ms = cli("cancel", queued["task_id"])
+    assert cancelled["state"] == "cancelled", cancelled
+    replacement, _ = cli("do", "--async", "switch to workspace 1")
+    cancelled, running_cancel_ms = cli("cancel", first["task_id"])
+    assert cancelled["action_fence_confirmed"] is True, cancelled
+    release.set()
+    wait_until(lambda: cli("task-status", first["task_id"])[0]["state"] == "cancelled",
+               timeout=8, label="running task quiescence")
+    wait_until(lambda: cli("task-status", replacement["task_id"])[0]["state"] == "completed",
+               timeout=8, label="replacement desktop task")
+    first_result, _ = cli("task-status", first["task_id"])
+    queued_result, _ = cli("task-status", queued["task_id"])
+    replacement_result, _ = cli("task-status", replacement["task_id"])
+    assert first_result["executed_actions"] == queued_result["executed_actions"] == 0
+    assert replacement_result["executed_actions"] == 1
+    assert dispatch_count() == before_dispatch + 1, "unexpected daemon action dispatch"
+    assert hyprctl_json(["activeworkspace"])["id"] == 1
+    return {
+        "evidence_kind": "live_nested_desktop_controlled_model",
+        "task_status_cli_ms": round(task_status_ms, 3),
+        "runtime_status_cli_ms": round(status_ms, 3),
+        "daemon_status_cli_ms": round(daemon_status_ms, 3),
+        "runtime_status_ipc_ms": percentile_summary(ipc_ms),
+        "daemon_status_cli_samples_ms": percentile_summary(daemon_ms),
+        "queued_cancel_cli_ms": round(queued_cancel_ms, 3),
+        "running_cancel_cli_ms": round(running_cancel_ms, 3),
+        "running_cancel_ack_ms": first_result["cancel_ack_ms"],
+        "running_cancel_complete_ms": first_result["cancel_complete_ms"],
+        "action_fence_confirmed": True,
+        "cancelled_executed_actions": 0,
+        "replacement_executed_actions": 1,
+        "daemon_dispatches_during_scenario": 1,
+    }
 
 
 def main() -> int:
@@ -239,7 +318,27 @@ def main() -> int:
 
         # 2. Balanced mode: structured 'open firefox on workspace 2' -> model_calls == 0.
         p1_dir = temp_root / "phase1"
-        paths1, d1, a1 = start_pair(p1_dir, mode="balanced", monitor=monitor_name, env=env)
+        model_fixture = runpy.run_path(str(ROOT / "agent/tests/test_llama_client.py"))
+        entered, release = threading.Event(), threading.Event()
+
+        def model_handler(method, path, _headers, _body):
+            if method == "GET" and path == "/health":
+                return 200, {"status": "ok"}
+            if method == "POST" and path == "/v1/chat/completions":
+                entered.set()
+                assert release.wait(30), "controlled model response was not released"
+                return 200, model_fixture["_chat_completion"](model_fixture["_jedi_tool_call"]())
+            return 404, {"error": "unexpected request"}
+
+        mock = model_fixture["SyncUnixHTTPServer"](model_handler)
+        mock.__enter__()
+        p1_env = {**env, "SKYNET_LLAMA_SOCKET": str(mock.path)}
+        try:
+            paths1, d1, a1 = start_pair(p1_dir, mode="balanced", monitor=monitor_name, env=p1_env)
+        except BaseException:
+            release.set()
+            mock.__exit__()
+            raise
         try:
             res_ff = run_skynet(
                 ["do", "open firefox on workspace 2", "--agent-socket", str(paths1["agent_sock"]), "--json"],
@@ -283,6 +382,13 @@ def main() -> int:
             assert res_focus.returncode == 0, f"focus failed: {res_focus.stdout}"
             assert json.loads(res_focus.stdout)["result"]["model_calls"] == 0
 
+            concurrency = exercise_async_concurrency(paths1, env, entered, release)
+            restored = run_skynet(
+                ["do", "focus firefox", "--agent-socket", str(paths1["agent_sock"]), "--json"],
+                env=env,
+            )
+            assert restored.returncode == 0, f"restore focus failed: {restored.stdout}"
+
             # Safety boundaries: terminal command rejected, consequential draft requires confirmation.
             res_term = run_skynet(
                 ["do", "in terminal run id", "--agent-socket", str(paths1["agent_sock"]), "--json"],
@@ -310,10 +416,13 @@ def main() -> int:
                 f"unexpected send result: {res_send.stdout}"
             )
         finally:
+            release.set()
             run_skynet(["stop", "--agent-socket", str(paths1["agent_sock"]), "--json"], env=env)
             terminate_proc(a1)
             terminate_proc(d1)
+            mock.__exit__()
             run_cmd(["pkill", "-x", "firefox"], timeout=3.0)
+        assert a1.returncode == 0, f"agent did not exit cleanly: {a1.returncode}"
 
         # 3. Direct egress & proxy bypass fail-closed checks.
         # The agent unit must keep its own network namespace.
@@ -423,6 +532,7 @@ def main() -> int:
             terminate_proc(a2)
             terminate_proc(d2)
             run_cmd(["pkill", "-x", "skynet-overlay"], timeout=2.0)
+        assert a2.returncode == 0, f"agent did not exit cleanly: {a2.returncode}"
 
         sentinel_after = sha256_or_none(sentinel_path)
         assert sentinel_before == sentinel_after, "external sentinel was modified!"
@@ -434,6 +544,8 @@ def main() -> int:
                     "doctor_ok": True,
                     "firefox_launch_latency_ms": ff_result["latency_ms"],
                     "firefox_model_calls": ff_result["model_calls"],
+                    "async_concurrency": concurrency,
+                    "agent_clean_exit": True,
                     "stop_clears_overlay_and_blocks_followup": True,
                     "egress_control_reachable": True,
                     "egress_isolated_namespace_blocked": True,

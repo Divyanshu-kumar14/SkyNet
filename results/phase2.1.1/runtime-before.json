@@ -1,0 +1,102 @@
+{
+  "baseline_direct_task_ms": {
+    "max": 2.005474998441059,
+    "mean": 1.0638618599477923,
+    "min": 0.6414799972844776,
+    "n": 50,
+    "p50": 1.0442090024298523,
+    "p95": 1.4365569986694027,
+    "p99": 2.005474998441059
+  },
+  "cancel_during_execution": {
+    "ack_ms": 0.05,
+    "quiescence_ms": 0.855
+  },
+  "control_during_slow_task": {
+    "queued_cancel_ack_ms": 0.094,
+    "status_ack_ms": {
+      "max": 0.21228100013104267,
+      "mean": 0.168051200453192,
+      "min": 0.15884200183791108,
+      "n": 25,
+      "p50": 0.1632210005482193,
+      "p95": 0.18913399981101975,
+      "p99": 0.21228100013104267
+    }
+  },
+  "environment": {
+    "cpu_count": 16,
+    "platform": "Linux-7.4.0-1-cachyos-bore-x86_64-with-glibc2.44",
+    "python": "3.14.7"
+  },
+  "event_burst": {
+    "count": 100,
+    "dispatch_ms": {
+      "n": 301,
+      "p50": 0.222294,
+      "p95": 0.942999,
+      "p99": 1.173513
+    },
+    "enqueue_ms": {
+      "n": 301,
+      "p50": 0.00174,
+      "p95": 0.003886,
+      "p99": 0.00547
+    },
+    "peak_p2_depth": 86
+  },
+  "evidence_kind": "synthetic_in_process",
+  "idle": {
+    "cpu_pct_of_one_core": 0.127,
+    "loop_lag_ms": {
+      "n": 9,
+      "p50": 0.2438140036247205,
+      "p95": 0.34870799936470576,
+      "p99": 0.34870799936470576
+    },
+    "rss_delta_mib": 0.195
+  },
+  "leaked_supervisor_threads": [],
+  "overload_and_stop": {
+    "dropped_p4": 332,
+    "emergency_stop_ack_ms": 0.058,
+    "sat_bus_dropped_p4": 16
+  },
+  "parameters": {
+    "burst_events": 100,
+    "soak_seconds": 2.0,
+    "tasks": 50
+  },
+  "shutdown": {
+    "clean": true,
+    "shutdown_ms": 1.663,
+    "unresolved_tasks": []
+  },
+  "soak": {
+    "duration_s": 2.0,
+    "loop_lag_ms": {
+      "n": 31,
+      "p50": 0.1421269989805296,
+      "p95": 1.3306990003911778,
+      "p99": 4.381986000225879
+    },
+    "rss_end_mib": 50.773,
+    "task_counts": {
+      "active": 0,
+      "evicted": 3254,
+      "max_retained": 256,
+      "queued": 0,
+      "retained": 256
+    },
+    "tasks_completed": 3457
+  },
+  "supervised_task_ms": {
+    "max": 3.770654999243561,
+    "mean": 2.2291244399093557,
+    "min": 1.2289559999771882,
+    "n": 50,
+    "p50": 2.026294998358935,
+    "p95": 3.2260719999612775,
+    "p99": 3.770654999243561
+  }
+}

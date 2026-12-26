@@ -836,6 +836,9 @@ struct ServerState {
     latest_frame: Option<Arc<FreshFrame>>,
     presented_frames: VecDeque<(u64, Arc<FreshFrame>)>,
     generation: u64,
+    task_fencing: bool,
+    cancelled_task_generation: u64,
+    latest_task_generation: u64,
     observation: Option<skynet_protocol::ObservationState>,
     confirmation: ConfirmationBroker,
     confirmation_starting: Option<ConfirmationLaunch>,
@@ -994,6 +997,9 @@ impl ServerState {
             latest_frame: None,
             presented_frames: VecDeque::new(),
             generation: 0,
+            task_fencing: false,
+            cancelled_task_generation: 0,
+            latest_task_generation: 0,
             observation: None,
             confirmation: ConfirmationBroker::new(
                 config.surface_launcher.clone(),
@@ -1722,7 +1728,7 @@ impl ServerState {
             return fail(ErrorCode::PolicyDenied, "op_not_allowed");
         }
         match (request.op, validated) {
-            (Op::SessionStart, ValidatedPayload::Empty) => {
+            (Op::SessionStart, ValidatedPayload::SessionStart { task_fencing }) => {
                 if let Some(reason) = self.paused.clone() {
                     return fail(
                         ErrorCode::InjectionSuspended,
@@ -1749,6 +1755,9 @@ impl ServerState {
                         },
                     );
                 }
+                self.task_fencing = task_fencing;
+                self.cancelled_task_generation = 0;
+                self.latest_task_generation = 0;
                 self.rebuild_guard(Some(started.handle.id.clone()));
                 self.clear_delegations();
                 self.queue_journal(
@@ -1766,6 +1775,7 @@ impl ServerState {
                         "handle": started.handle,
                         "recovery_token": started.recovery_token,
                         "connection_lease": started.connection_lease.id,
+                        "task_fencing": task_fencing,
                         "mode": started.mode.as_str(),
                     }),
                     None,
@@ -1815,6 +1825,9 @@ impl ServerState {
                     );
                 }
                 self.clear_stale_target_and_frames();
+                self.task_fencing = false;
+                self.cancelled_task_generation = 0;
+                self.latest_task_generation = 0;
                 self.rebuild_guard(Some(handle_id));
                 self.clear_delegations();
                 self.queue_journal(
@@ -1930,7 +1943,13 @@ impl ServerState {
                 );
                 Ok((payload, None))
             }
-            (Op::ActionPropose, ValidatedPayload::ActionPropose { action }) => {
+            (
+                Op::ActionPropose,
+                ValidatedPayload::ActionPropose {
+                    action,
+                    task_generation,
+                },
+            ) => {
                 let action = *action;
                 let Some(handle) = request.session_handle.as_deref() else {
                     return fail(
@@ -1942,6 +1961,17 @@ impl ServerState {
                     Ok(session) => session.handle().id.clone(),
                     Err((code, message)) => return fail(code, message),
                 };
+                if self.task_fencing
+                    && !task_generation.is_some_and(|generation| {
+                        generation > self.cancelled_task_generation
+                            && generation >= self.latest_task_generation
+                    })
+                {
+                    return fail(
+                        ErrorCode::InjectionSuspended,
+                        "stale or missing task generation",
+                    );
+                }
                 if let Some(reason) = self.paused.clone() {
                     return fail(
                         ErrorCode::InjectionSuspended,
@@ -1956,6 +1986,10 @@ impl ServerState {
                         ErrorCode::InjectionSuspended,
                         "pending confirmation suspends all agent-requested injection",
                     );
+                }
+                if self.task_fencing {
+                    self.latest_task_generation =
+                        task_generation.expect("validated task generation");
                 }
                 let snapshot = self
                     .sessions
@@ -2566,6 +2600,63 @@ impl DaemonHandle {
     /// Open daemon socket clients, including peers awaiting session authorization.
     pub fn active_connections(&self) -> usize {
         self.lock_state_recover().all_connections.len()
+    }
+
+    /// Authenticate the independent status/fence path against the live owner lease.
+    pub fn task_session_health(&self, session_id: &str, lease: &str) -> Result<Value, String> {
+        let state = self.lock_state_recover();
+        let session = state.sessions.active().ok_or("no active session")?;
+        if session.handle().id != session_id
+            || session.connection_lease() != lease
+            || !state
+                .connections
+                .get(&session.connection_id())
+                .is_some_and(ConnectionRecord::connected)
+        {
+            return Err("invalid session lease".into());
+        }
+        Ok(json!({"active": !session.expired(), "paused": state.paused,
+            "watchdog_expired": state.watchdog.as_ref().is_some_and(|clock| clock.expired())
+                && !state.confirmation.injection_suspended() && state.confirmation_starting.is_none()}))
+    }
+
+    /// Narrow an active lease's authority without waiting for its execution socket.
+    pub fn fence_task(&self, session_id: &str, lease: &str, generation: u64) -> Result<(), String> {
+        let pending_journal = {
+            let mut state = self.lock_state_recover();
+            let session = state.sessions.active().ok_or("no active session")?;
+            if session.handle().id != session_id
+                || session.connection_lease() != lease
+                || !state.task_fencing
+                || generation == 0
+            {
+                return Err("invalid task fence lease or generation".into());
+            }
+            let connection_id = session.connection_id();
+            if generation <= state.cancelled_task_generation {
+                return Ok(());
+            }
+            state.cancelled_task_generation = generation;
+            if generation >= state.latest_task_generation {
+                // Existing observation generation fences deferred confirmations and
+                // execution tokens that have already passed proposal authorization.
+                state.clear_stale_target_and_frames();
+                state.cancel_pending_confirmation("task_cancelled");
+                if let Some(token) = state.context_cancels.get(&connection_id) {
+                    token.cancel();
+                }
+                if let Some(executor) = &state.executor {
+                    executor.cancel_connection(connection_id);
+                }
+            }
+            state.take_pending_journal()
+        };
+        if self.flush_journal_records_strict(pending_journal).is_err() {
+            self.pause("journal_error");
+            return Err("task fence journal failed".into());
+        }
+        self.wake_capture();
+        Ok(())
     }
 
     pub fn active_session_id(&self) -> Option<String> {
@@ -3851,18 +3942,33 @@ impl DaemonHandle {
             if state
                 .verify_connection(connection_id, request.session_handle.as_deref())
                 .is_ok()
-                && let Some(clock) = &self.watchdog
             {
-                if clock.expired()
-                    && state.paused.is_none()
-                    && !state.confirmation.injection_suspended()
-                    && state.confirmation_starting.is_none()
+                if let ValidatedPayload::ActionPropose {
+                    task_generation, ..
+                } = &validated
+                    && state.task_fencing
+                    && !task_generation.is_some_and(|generation| {
+                        generation > state.cancelled_task_generation
+                            && generation >= state.latest_task_generation
+                    })
                 {
-                    drop(state);
-                    self.pause("watchdog_heartbeat_timeout");
-                    self.record_stop(StopSource::Watchdog);
-                } else {
-                    clock.heartbeat();
+                    return RequestOutcome::Reply(fail(
+                        ErrorCode::InjectionSuspended,
+                        "stale or missing task generation",
+                    ));
+                }
+                if let Some(clock) = &self.watchdog {
+                    if clock.expired()
+                        && state.paused.is_none()
+                        && !state.confirmation.injection_suspended()
+                        && state.confirmation_starting.is_none()
+                    {
+                        drop(state);
+                        self.pause("watchdog_heartbeat_timeout");
+                        self.record_stop(StopSource::Watchdog);
+                    } else {
+                        clock.heartbeat();
+                    }
                 }
             }
         }
@@ -3951,7 +4057,10 @@ impl DaemonHandle {
             return RequestOutcome::Reply(Ok((payload, None)));
         }
         let (generation, checks) = match &validated {
-            ValidatedPayload::ActionPropose { action } => {
+            ValidatedPayload::ActionPropose {
+                action,
+                task_generation,
+            } => {
                 // Only the active lease may record proposals or query the desktop.
                 let Some(handle) = request.session_handle.as_deref() else {
                     return RequestOutcome::Reply(fail(
@@ -3963,6 +4072,17 @@ impl DaemonHandle {
                     let state = self.lock_state_recover();
                     if let Err(error) = state.verify_connection(connection_id, Some(handle)) {
                         return RequestOutcome::Reply(Err(error));
+                    }
+                    if state.task_fencing
+                        && !task_generation.is_some_and(|generation| {
+                            generation > state.cancelled_task_generation
+                                && generation >= state.latest_task_generation
+                        })
+                    {
+                        return RequestOutcome::Reply(fail(
+                            ErrorCode::InjectionSuspended,
+                            "stale or missing task generation",
+                        ));
                     }
                     if state.paused.is_some() || state.guard.assert_session().is_err() {
                         return RequestOutcome::Reply(fail(

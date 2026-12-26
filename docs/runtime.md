@@ -1,6 +1,6 @@
-# SkyNet Phase 2.1 Asynchronous Runtime
+# SkyNet asynchronous runtime (Phase 2.1.1)
 
-This document describes the **implemented** Phase 2.1 runtime under
+This document describes the implemented Phase 2.1.1 runtime under
 `agent/skynet_agent/runtime/` and its integration into `AgentService`,
 `AgentSession`, and `VisualLoop`. Design rationale and rejected alternatives are
 recorded in [docs/adr/0007-async-runtime.md](adr/0007-async-runtime.md).
@@ -12,7 +12,8 @@ flowchart LR
     CLI["skynet CLI / IPC clients"] -->|"Unix socket (SO_PEERCRED)"| SVC["AgentService (bounded client threads)"]
     SVC -->|"agent.stop (P0 bypass)"| P0["Emergency Stop Fence + daemon control/stop sockets"]
     SVC -->|"agent.do / submit / continue / cancel / status"| SUP["AgentSupervisor (asyncio.TaskGroup thread)"]
-    SUP --> BUS["EventBus (P0 bypass + P1-P4 bounded deques)"]
+    SUP --> BUS["EventBus (owned dispatcher thread, bounded lanes)"]
+    SUP -->|"lease-authenticated health/fence"| DAEMON
     SUP --> REG["TaskRegistry (authoritative state machine)"]
     SUP --> OWN["DesktopOwnership (monotonic lease)"]
     SUP -->|"ThreadPoolExecutor(max_workers=1)"| EXEC["AgentSession + VisualLoop"]
@@ -25,14 +26,15 @@ flowchart LR
 | `agent/skynet_agent/runtime/events.py` | Immutable typed `RuntimeEvent`, `EventPriority` (`P0`–`P4`), `EventBus`, bounded priority queues, lossy `P4` coalescing/drop-oldest, independent `P0` bypass |
 | `agent/skynet_agent/runtime/tasks.py` | Authoritative `TaskRegistry` state machine (`created`–`failed`), `CancellationToken` (thread event + zero-poll `asyncio.Event` hooks), `DesktopOwnership` monotonic lease |
 | `agent/skynet_agent/runtime/observability.py` | Thread-safe bounded `RuntimeMetrics` reusing `skynet_agent.eval.metrics.percentile_summary` |
-| `agent/skynet_agent/runtime/supervisor.py` | `AgentSupervisor`: `asyncio.TaskGroup` owning event dispatcher, task scheduler, lag monitor, optional idle heartbeat, single execution worker, bounded startup/shutdown |
+| `agent/skynet_agent/runtime/supervisor.py` | `AgentSupervisor`: `asyncio.TaskGroup` owning task scheduler, lag monitor, heartbeat; independent dispatcher thread, single execution worker, bounded startup/shutdown |
 | `agent/skynet_agent/service.py` | Keeps `JsonlConnection` + `SO_PEERCRED` + `SCM_RIGHTS` and existing ops; wires `AgentSupervisor` for `start()`/`stop_serving()` with inline fallback when `start()` is not called |
 | `agent/skynet_agent/session.py` / `loop.py` / `decide.py` | Optional `cancel_event`, `execution_guard`, and `register_model_cancel` hooks for task-level cancel without pausing the whole session |
 
-No Rust daemon code (`crates/skynetd`) was replaced or weakened. `skynetd`
-remains the sole authoritative execution-policy gate, confirmation broker,
+`skynetd` remains the authoritative execution-policy gate, confirmation broker,
 compositor serializer (`ServerState.executing`), and independent stop receiver
-(`control.sock`, `skynet-stop.sock`).
+(`control.sock`, `skynet-stop.sock`). Supervised sessions opt into task generation
+validation using `session.start {"task_fencing": true}`; legacy direct sessions
+retain their existing protocol contract.
 
 ## 2. Event system and delivery semantics
 
@@ -52,11 +54,27 @@ unrestricted dicts are prohibited in event payloads.
 | `P4_TELEMETRY` | `RESOURCE_PRESSURE_DETECTED` | `256` | Explicitly lossy: keyed entries coalesce to latest state; overflow drops oldest |
 
 **Delivery contract:**
-- Single-process in-memory broadcast to registered subscribers (`Subscription.unsubscribe()` is idempotent).
-- FIFO ordering within each priority lane; no global cross-lane ordering or exactly-once delivery claim.
-- Anti-starvation slice quotas drain up to `8` `P1`, `4` `P2`, `4` `P3`, and `2` `P4` events per slice before yielding (`asyncio.sleep(0)`). When idle, the dispatcher sleeps on an `asyncio.Event` (zero busy polling).
-- Non-critical subscriber exceptions are isolated and counted (`subscriber_errors`). Critical subscriber failures invoke `emergency_stop`.
-- Observational events are **never** authoritative task state.
+
+| Category | Events or acknowledgement | Delivery |
+|---|---|---|
+| Authoritative control | `EMERGENCY_STOP_REQUESTED`, `SHUTDOWN_REQUESTED` | Direct state transition and P0 synchronous safety handlers; daemon stop is independent. |
+| Recoverable notifications | `USER_*`, `TASK_*` except progress, `ACTION_*`, `VERIFICATION_COMPLETED`, `SERVICE_*` | Publish after the authoritative operation; bounded lanes reject on saturation. Supervisor counts rejection and consumers reconcile against registry, status or daemon/journal results. |
+| Required execution acknowledgement | Task submission/cancel reply, task handle outcome, action/confirmation reply | Direct IPC or handle resolution, never dependent on an event subscriber. |
+| Latest state | `TASK_PROGRESS_UPDATED`, runtime/task snapshots | Registry snapshot is authoritative; notification may be missed. |
+| Lossy telemetry | `RESOURCE_PRESSURE_DETECTED` and explicit P4 observations | Coalesce or drop oldest; counters expose loss. |
+
+FIFO within each lane applies to enqueued events. Cross-lane and concurrent
+publishers have no total ordering. Subscribers must reconcile against the
+registry after a gap or any increase in saturation counters. Safety handlers
+are trusted internal callbacks; P0 events are never delivered via the ordinary
+subscriber queue. Non-critical subscriber errors are counted; critical failures
+close admission and trigger fail-closed stop. Slow synchronous and asynchronous
+subscribers delay fellow observers on the owned dispatcher thread, while the
+scheduler, control IPC and heartbeat continue. Subscription removal affects
+subsequent deliveries; a callback already snapshotted may still run. Saturation
+hooks and subscriber callbacks execute outside the bus lock and may reenter it.
+The bounded dispatcher drains fair slices (8/4/4/2), sleeps when idle, and is
+reported unresolved if a callback fails to return within shutdown's deadline.
 
 ## 3. Task lifecycle and desktop ownership
 
@@ -72,38 +90,68 @@ Duplicate `cancel_task()` calls are idempotent. Bounded retention
 (`max_retained_tasks=256`, `max_non_terminal_tasks=max_queued_tasks + 1`)
 evicts the oldest terminal records first and never drops active or queued tasks.
 
-`DesktopOwnership` issues a monotonic, non-reusable `(task_id, generation)`
-lease acquired by the single-worker executor (`ThreadPoolExecutor(max_workers=1)`)
-and checked immediately before every `daemon.propose()` call. Ownership is
-released in `finally:` and revoked generations can never re-acquire. This
-prevents conflicting agent tasks from mutating the desktop; it does **not**
-claim exclusive control over the physical user's input.
+`DesktopOwnership` issues a monotonic `(task_id, generation)` lease acquired
+by the single-worker executor and released in `finally`. Cancelled queued items
+are removed immediately, preserving the order of survivors and reclaiming
+admission capacity. Queue admission, dequeue, start transition, emergency stop
+and shutdown serialize under the supervisor state lock. This is the admission
+linearization point. Cancelled and terminal records cannot be restarted.
+
+### Lock ownership
+
+- Supervisor lifecycle lock serializes start/shutdown. Supervisor state lock
+  owns admission, pending deque and active identity; it may acquire registry,
+  then cancellation-token lock. A cancellation acknowledgement observes a
+  tripped token. No handle resolution, notification, or socket RPC runs under
+  the supervisor state lock. Worker submission under the lock establishes
+  ownership of the dequeued item before shutdown can observe it.
+- Desktop ownership has its own condition; acquisition validates the token
+  inside the condition. No token operation takes ownership or supervisor locks.
+  Worker code checks token plus lease before proposing. Registry and ownership
+  snapshots are independently consistent.
+- Event bus locks cover lanes, counters, and subscriber snapshots only. Hooks,
+  notifications and subscriber invocation occur outside that lock.
+- Service `_do_lock` serializes ordinary execution/idle owner heartbeat;
+  `_control_lock` protects references and session flags. Do not wait for a
+  worker or owner socket under `_control_lock`. Owner socket lock serializes
+  JSONL/SCM_RIGHTS exchanges; the task control exchange uses its own socket.
+- Rust state lock owns session, generation, confirmation and executing state.
+  Fence raises the generation floor and cancels existing guarded execution
+  under this lock; journal flushing and capture wake occur afterward. Executor
+  and capture operations run outside the state lock. Existing executor token
+  cancellation can be called under state lock and does not call back into it.
 
 ## 4. Cancellation and emergency stop
 
-```mermaid
-sequenceDiagram
-    participant C as Client
-    participant S as AgentService / Supervisor
-    participant R as TaskRegistry / Token
-    participant W as Worker (Session/VisualLoop)
-    participant D as skynetd
+1. Cancel request transitions registry state and trips the token under the
+   admission lock. Queued cancellation resolves its handle and reclaims capacity.
+2. Active cancellation sends `task-fence <session> <lease> <generation>` over
+   the independent, same-UID daemon control socket with a 500 ms deadline.
+   `action_fence_confirmed=true` means Rust raised its cancellation floor and
+   invalidated relevant existing execution/confirmation authority. `null` means
+   no daemon acknowledgement was obtained (including synthetic backends), and
+   `false` means failure; the service aborts the owner transport and fails closed.
+3. The opt-in Rust session rejects missing, cancelled and older generations
+   before proposal work and at final authorization. An older duplicate fence
+   cannot invalidate a newer task. The daemon's existing execution token,
+   observation generation, policy and confirmation checks still apply.
+4. The worker unwinds, releases ownership, and resolves its handle from the
+   terminal registry outcome. `cancel_complete_ms` measures request to worker
+   quiescence; terminal state is immutable. `in_flight_at_cancel` denotes a
+   running task and may include inference or verification. An already committed
+   action or already completed task can retain a successful outcome.
 
-    C->>S: agent.cancel(task_id)
-    S->>R: request_cancel(task_id)
-    R-->>S: CancelAck(state=cancelling, ack_ms, in_flight_at_cancel)
-    R->>W: token.cancel() -> call_soon_threadsafe(cancel.set)
-    S-->>C: immediate acknowledgement
-    W->>W: abort waits / block next daemon.propose via execution_guard
-    W-->>S: unwind & release DesktopOwnership
-    S->>R: finish(cancelled | already_completed)
-    Note over C,D: agent.stop bypasses P1-P4 queues, sets _stopped_flag, calls preempt(), emergency_stop(), and signals control.sock + skynet-stop.sock
-```
-
-- **Stages distinguished:** request (`cancel_requested_ns`), acknowledgement (`cancel_acknowledged_ns`), quiescence (`quiesced_ns`), and completion (`completed_ns`).
-- **Task-level cancel (`agent.cancel`)** aborts one task and leaves `AgentSession` in `idle` (no suspended checkpoint retained) so subsequent tasks can proceed.
-- **Session emergency stop (`agent.stop`)** bypasses ordinary queues, trips `_stopped_flag` and `session.preempt()`, cancels all queued/active tasks, wakes registered model `asyncio.Event`s immediately, and notifies both daemon `control.sock` and `skynet-stop.sock`.
-- **In-flight honesty:** If `daemon.propose` was already dispatched before cancellation arrived, `in_flight_at_cancel` is `true` and committed external side effects are never falsely claimed as rolled back. If native `llama.cpp` inference cannot stop instantaneously, its late result cannot pass `execution_guard` to trigger new desktop actions.
+A Python execution guard narrows local dispatch but has a check-to-dispatch
+race; only the daemon generation fence is authoritative across IPC. Fence
+acknowledgement prevents fresh authorization for the cancelled generation.
+An already authorized adapter/native action may be unwinding; the fence cannot
+reverse any committed external side effects. Explicit user-confirmed operations
+that have already left a terminal task retain the existing confirmation contract;
+`skynet stop` independently revokes outstanding confirmations. Native inference
+may continue briefly after the HTTP client cancels; late results cannot acquire
+execution authority. Emergency stop latches admission and cancels queued/active
+work before invoking daemon stop sockets, including on audit failure. A resume
+requires explicit authorization and no unresolved active task.
 
 ## 5. IPC operations (`agent.sock`)
 
@@ -114,7 +162,7 @@ a sanitized `runtime` field. New Phase 2.1 thin IPC operations:
 | Op | Payload | Behavior |
 |---|---|---|
 | `agent.submit` | Same as `agent.do` | Non-blocking enqueue; returns `{task_id, correlation_id, generation, state: "queued"}` or `service_busy` when full |
-| `agent.cancel` | `{"task_id": str, "reason"?: str}` | Immediate idempotent cancel acknowledgement |
+| `agent.cancel` | `{"task_id": str, "reason"?: str}` | Idempotent cancellation token acknowledgement plus separate daemon fence result (`action_fence_confirmed`) |
 | `agent.task_status` | `{"task_id": str}` | Sanitized task snapshot (no instruction/screen/secrets) |
 | `agent.tasks` | `{"limit"?: 1..256}` | Bounded recent task list + registry counts |
 | `agent.runtime_status` | `{}` | Queue depths, saturation, loop lag, ownership, metrics, shutdown state |
@@ -128,13 +176,33 @@ Thin CLI wrappers expose these operations directly:
 
 ## 6. Startup, shutdown, and failure handling
 
-- **Startup:** `AgentService.start()` applies process hardening, starts `AgentSupervisor` (waiting until `asyncio.TaskGroup` tasks — `event-dispatcher`, `task-scheduler`, `lag-monitor`, and `idle-heartbeat` — are ready), then binds `agent.sock` and emits `READY=1`.
-- **Failure isolation:** Unexpected task exceptions resolve as `FAILED`, release `DesktopOwnership`, and leave the supervisor healthy for subsequent queued tasks. Idle heartbeat errors emit `SERVICE_FAILED` without killing unrelated tasks (while preserving fail-closed lease stop behavior in `_idle_heartbeat`).
-- **Shutdown:** `AgentSupervisor.shutdown(timeout=...)` is idempotent and bounded: stops accepting new ordinary work, emits `SHUTDOWN_REQUESTED` (`P0`), cancels all queued/active tasks, joins the loop thread within deadline, cancels lingering asyncio tasks if overdue, shuts down the executor (`wait=clean`), and returns `{clean, unresolved_tasks, shutdown_ms}`.
+- Startup waits for scheduler readiness, owns the dispatcher, and binds the
+  agent socket before advertising readiness. A prior unresolved worker prevents
+  restart. Failed startup unwinds the supervisor.
+- Ordinary task exceptions yield failed outcomes. Unexpected scheduler/dispatcher
+  exit or critical subscriber failure closes admission, cancels queued work,
+  triggers independent fail-closed stop, and marks runtime failed.
+- Active heartbeat checks run every 700 ms on an independent worker. Existing
+  owner heartbeats renew the watchdog only after session authorization; the idle
+  owner heartbeat has a 1 s socket bound. Lease-authenticated `task-health`
+  checks connectivity, expiration and paused state within a 500 ms socket
+  deadline and never renew the lease or capture the desktop. A healthy daemon
+  query does not imply healthy inference. `agent.status.daemon_health`, runtime
+  `running`/`failed`, active task phase and backend health checks expose these
+  signals independently. A stalled owner/daemon is detected on the next
+  heartbeat plus the request deadline (approximately 1.2 s active, subject to
+  OS scheduling); failures close admission and stop the session.
+- Shutdown closes admission and cancels all work, resolves queued handles
+  outside the state lock, fences active authority, then joins owned threads
+  against one supervisor deadline. The report contains `clean`, unresolved
+  tasks/services, `action_fence_confirmed` and elapsed time. A stuck native
+  worker or subscriber is retained and prevents restart; retry cleanup after
+  it actually returns. Agent service also bounds its client-thread joins and
+  attempts owner session close within a socket timeout.
 
-## 7. Benchmark evidence (synthetic in-process)
+## 7. Historical Phase 2.1 benchmark evidence (synthetic in-process)
 
-Captured with `PYTHONPATH=agent uv run --frozen python scripts/bench-runtime --tasks 50 --burst-events 200 --soak-seconds 2.0`
+Historical results captured before Phase 2.1.1 with `PYTHONPATH=agent uv run --frozen python scripts/bench-runtime --tasks 50 --burst-events 200 --soak-seconds 2.0`
 on Python `3.14.7`, Linux `7.4.0-1-cachyos-bore`, 16 logical CPUs (no GPU or
 live compositor involved):
 
@@ -150,11 +218,29 @@ live compositor involved):
 | 2 s soak (`4,996` tasks) | `retained 256 / 256` (`4,793` evicted), `p95 0.453 ms` lag, `0` leaked threads | Bounded / clean | Met |
 | Single synthetic task latency (`n=50`, zero I/O) | Direct `p50 1.000 ms` / `p95 1.441 ms` vs supervised `p50 1.884 ms` / `p95 2.467 ms` | `< 5%` | **Missed on zero-I/O micro-tasks (`+0.88 ms`, `+88%`); `< 0.06%` on ~1.5 s real tasks** |
 
-**Live `llama-server` cancellation check** (`PYTHONPATH=agent uv run --frozen python scripts/test-live-model-cancel --socket "$XDG_RUNTIME_DIR/skynet/llama.sock" --cancel-after 0.15`, pinned `GUI-Owl-1.5-4B-Instruct` on RTX 3050): `cancel_ack_ms: 0.21`, `abort_return_ms: 2.546`, `model_decision_cancelled: true`, `guard_blocked_after_cancel: true`, `healthy_after_cancel: true` (`health_recovery_ms: 6.436`), `followup_ok: true` (`followup_ms: 1994.296`), `shutdown_clean: true`.
+**Historical live `llama-server` cancellation check** (`PYTHONPATH=agent uv run --frozen python scripts/test-live-model-cancel --socket "$XDG_RUNTIME_DIR/skynet/llama.sock" --cancel-after 0.15`, pinned `GUI-Owl-1.5-4B-Instruct` on RTX 3050): `cancel_ack_ms: 0.21`, `abort_return_ms: 2.546`, `model_decision_cancelled: true`, `guard_blocked_after_cancel: true`, `healthy_after_cancel: true` (`health_recovery_ms: 6.436`), `followup_ok: true` (`followup_ms: 1994.296`), `shutdown_clean: true`.
 
-## 8. Limitations and extension points
+## 8. IPC concurrency and limitations
 
-- Desktop mutation execution remains intentionally single-worker (`max_workers=1`).
-- `SocketDaemonPeer` still uses one blocking socket lock because `skynetd`'s `handle_connection` (`crates/skynetd/src/server.rs:4359-4425`) processes one frame sequentially per `UnixStream`. Client-side multiplexing alone would still head-of-line block inside `skynetd`; true concurrent `context.get`/`session.status` requires a Rust-side `skynetd` dispatch change. Heartbeat only runs while idle.
-- Native C++ `llama.cpp` inference may continue using GPU cycles until HTTP disconnect/return, though late results are blocked by `execution_guard`.
-- Continuous audio/STT/TTS, streaming VLM, multi-agent collaboration, persistent workflows, GPU scheduling, and UI redesign are out of scope for Phase 2.1. Future sources plug into `EventBus.publish()` and `AgentSupervisor.submit()` without changing `skynetd`'s authority.
+The daemon still processes JSONL and SCM_RIGHTS sequentially on each owner
+stream; the bounded control path uses separate authenticated connections. This
+hybrid preserves descriptor/frame association and session authority with no
+request multiplexing or new broker.
+
+| Operation | Path and consistency |
+|---|---|
+| Agent status, tasks, queued cancellation | Agent control IPC and registry snapshots independent of desktop work. |
+| Daemon status, lease health | Independent control socket; short state snapshot, no desktop I/O or watchdog renewal. |
+| Task fence, emergency stop | Independent control/stop sockets; generation/lease checks and existing stop authority. |
+| Desktop context, screen capture | Owner stream, existing capture generation/freshness checks; serialized with that stream's operations. No concurrent screenshot/context consistency guarantee. |
+| Mutation, confirmation, session lifecycle | Owner stream and existing daemon serializer/policy; independent authorized confirmation actor and stop remain intact. |
+| Long execution/verification/inference | Single desktop worker; read-only state and stop independent. Native or adapter operations may take time to unwind. |
+
+The control listener retains its existing per-connection thread handling and
+agent IPC has bounded client slots. Arbitrary same-UID clients can still exhaust
+those slots; the independent stop socket remains available. No new GPU model is
+loaded. Continuous audio, STT/TTS, streaming VLM, multi-agent collaboration,
+workflow persistence, and UI redesign remain outside Phase 2.1.1.
+
+See [Phase 2.1.1 engineering report](phase-2.1.1-report.md) for current measured
+results and reproducible commands.

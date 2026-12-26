@@ -474,8 +474,10 @@ def _validate_request_contract(
     if op == "session.start":
         if session_handle is not None:
             raise fail("schema_invalid", "session.start must not carry a session_handle")
-        if payload:
-            raise fail("schema_invalid", "session.start payload must be empty")
+        if set(payload) - {"task_fencing"} or (
+            "task_fencing" in payload and type(payload["task_fencing"]) is not bool
+        ):
+            raise fail("schema_invalid", "invalid session.start payload")
         return
     if op in ("session.end", "session.status", "context.get"):
         if payload:
@@ -495,7 +497,12 @@ def _validate_request_contract(
     if op == "action.propose":
         if session_handle is None:
             raise fail("schema_invalid", "action.propose requires a session_handle")
-        _require_keys(payload, {"action"}, fail)
+        if set(payload) - {"action", "task_generation"} or "action" not in payload:
+            raise fail("schema_invalid", "invalid action.propose payload")
+        if "task_generation" in payload and not _is_int_in_range(
+            payload["task_generation"], 1, JSON_U64_MAX
+        ):
+            raise fail("schema_invalid", "task_generation must be a positive integer")
         action = payload["action"]
         if not isinstance(action, dict):
             raise fail("schema_invalid", "payload.action must be an object")

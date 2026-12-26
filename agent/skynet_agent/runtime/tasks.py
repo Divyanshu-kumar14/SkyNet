@@ -148,6 +148,7 @@ class CancelAck:
     newly_requested: bool
     already_terminal: bool
     in_flight_at_cancel: bool
+    action_fence_confirmed: bool | None = None
 
 
 @dataclass(slots=True)
@@ -173,6 +174,7 @@ class TaskRecord:
     cancel_reason: str | None = None
     cancel_outcome: str | None = None
     in_flight_at_cancel: bool = False
+    action_fence_confirmed: bool | None = None
     executed_actions: int = 0
     model_calls: int = 0
     route_kind: str | None = None
@@ -212,6 +214,7 @@ class TaskRecord:
             "cancel_reason": self.cancel_reason,
             "cancel_outcome": self.cancel_outcome,
             "in_flight_at_cancel": self.in_flight_at_cancel,
+            "action_fence_confirmed": self.action_fence_confirmed,
             "executed_actions": self.executed_actions,
             "model_calls": self.model_calls,
             "route_kind": self.route_kind,
@@ -317,8 +320,12 @@ class TaskRegistry:
 
         now_ns = time.monotonic_ns()
         with self._lock:
-            record = self._records[task_id]
-            if record.state in TERMINAL_TASK_STATES or record.state is TaskState.CANCELLING:
+            record = self._records.get(task_id)
+            if (
+                record is None
+                or record.state in TERMINAL_TASK_STATES
+                or record.state is TaskState.CANCELLING
+            ):
                 return None
             prev = self._transition_locked(record, TaskState.RUNNING)
             record.started_ns = now_ns
@@ -374,6 +381,8 @@ class TaskRegistry:
                 record.phase = "cancelling"
                 record.cancel_acknowledged_ns = time.monotonic_ns()
                 token_to_cancel = record.token
+            if token_to_cancel is not None:
+                token_to_cancel.cancel(reason)
             ack = CancelAck(
                 task_id=record.task_id,
                 state=record.state,
@@ -381,11 +390,16 @@ class TaskRegistry:
                 newly_requested=newly_requested,
                 already_terminal=already_terminal,
                 in_flight_at_cancel=record.in_flight_at_cancel,
+                action_fence_confirmed=record.action_fence_confirmed,
             )
             snap = {"previous": prev.value, **record.snapshot()}
-        if token_to_cancel is not None:
-            token_to_cancel.cancel(reason)
         return ack, snap
+
+    def record_action_fence(self, task_id: str, confirmed: bool) -> None:
+        with self._lock:
+            record = self._records.get(task_id)
+            if record is not None and record.action_fence_confirmed is not True:
+                record.action_fence_confirmed = confirmed
 
     def cancel_all(
         self, *, reason: str = "emergency_stop"
@@ -512,9 +526,9 @@ class DesktopOwnership:
     def try_acquire(
         self, task_id: str, generation: int, *, token: CancellationToken | None = None
     ) -> DesktopLease | None:
-        if token is not None and token.is_cancelled:
-            return None
         with self._cond:
+            if token is not None and token.is_cancelled:
+                return None
             if self._holder is not None:
                 self._contentions += 1
                 return None

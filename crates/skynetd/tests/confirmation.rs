@@ -878,6 +878,53 @@ fn delegated_pointer_input_requires_live_daemon_evidence_and_scope() {
 }
 
 #[test]
+fn task_fence_revokes_pending_confirmation_and_preserves_policy() {
+    let dir = fresh_dir("confirmation-task-fence");
+    let config = ServerConfig {
+        surface_launcher: actor_launcher(&dir.join("decision.txt"), "none"),
+        confirmation_ttl_seconds: 5,
+        mode: SessionMode::Balanced,
+        ..ServerConfig::default()
+    };
+    let server = TestServer::start("confirmation-task-fence", config, 1);
+    let mut client = server.connect();
+    server.handle.authorize_session_start();
+    let response = client.request("session.start", None, json!({"task_fencing":true}));
+    assert!(response.ok);
+    let result = response.result.unwrap();
+    let session = result["session_handle"]["id"].as_str().unwrap();
+    let lease = result["connection_lease"].as_str().unwrap();
+    server
+        .handle
+        .publish_test_frame(target(), 32, 16, 0x40)
+        .expect("publish");
+    let old = json!({"action":click_action_value(), "task_generation":1});
+    let pending = client.request("action.propose", Some(session), old.clone());
+    assert_eq!(pending.result.unwrap()["decision"], "confirm");
+    assert!(server.handle.pending_confirmation_view().is_some());
+    server.handle.fence_task(session, lease, 1).expect("fence");
+    assert!(server.handle.pending_confirmation_view().is_none());
+    assert_error_code(
+        &client.request("action.propose", Some(session), old),
+        ErrorCode::InjectionSuspended,
+    );
+    server
+        .handle
+        .publish_test_frame(target(), 32, 16, 0x40)
+        .expect("publish next");
+    let next = client.request(
+        "action.propose",
+        Some(session),
+        json!({"action":click_action_value(), "task_generation":2}),
+    );
+    assert_eq!(next.result.unwrap()["decision"], "confirm");
+    server
+        .handle
+        .fence_task(session, lease, 2)
+        .expect("cleanup");
+}
+
+#[test]
 fn raw_unknown_input_requires_confirmation_and_only_independent_actor_approves() {
     let dir = fresh_dir("confirmation-actor");
     let decision_file = dir.join("decision.txt");

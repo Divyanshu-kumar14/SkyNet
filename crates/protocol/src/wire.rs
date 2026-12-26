@@ -174,11 +174,15 @@ pub struct Request {
 #[derive(Debug, Clone, PartialEq)]
 pub enum ValidatedPayload {
     Empty,
+    SessionStart {
+        task_fencing: bool,
+    },
     SessionRebind {
         recovery_token: String,
     },
     ActionPropose {
         action: Box<ActionProposal>,
+        task_generation: Option<u64>,
     },
     FrameGet {
         fresh_after_seq: Option<u64>,
@@ -992,14 +996,24 @@ impl Request {
     /// Validate operation-specific payloads and return the typed payload.
     pub fn validate_payload(&self) -> Result<ValidatedPayload, WireError> {
         match self.op {
-            Op::SessionStart | Op::SessionEnd | Op::SessionStatus | Op::ContextGet => {
-                let _ = ensure_object_fields(&self.payload, &[])?;
-                if self.op == Op::SessionStart && self.session_handle.is_some() {
+            Op::SessionStart => {
+                let map = ensure_object_fields(&self.payload, &["task_fencing"])?;
+                if self.session_handle.is_some() {
                     return Err(WireError::new(
                         ErrorCode::SchemaInvalid,
                         "session.start must not carry a session_handle",
                     ));
                 }
+                let task_fencing = match map.get("task_fencing") {
+                    None => false,
+                    Some(value) => value.as_bool().ok_or_else(|| {
+                        WireError::new(ErrorCode::SchemaInvalid, "task_fencing must be a boolean")
+                    })?,
+                };
+                Ok(ValidatedPayload::SessionStart { task_fencing })
+            }
+            Op::SessionEnd | Op::SessionStatus | Op::ContextGet => {
+                let _ = ensure_object_fields(&self.payload, &[])?;
                 Ok(ValidatedPayload::Empty)
             }
             Op::SessionRebind => {
@@ -1036,13 +1050,28 @@ impl Request {
                         "action.propose requires a session_handle",
                     ));
                 }
-                let map = ensure_object_fields(&self.payload, &["action"])?;
+                let map = ensure_object_fields(&self.payload, &["action", "task_generation"])?;
                 let action_value = map.get("action").cloned().ok_or_else(|| {
                     WireError::new(ErrorCode::SchemaInvalid, "payload.action is required")
                 })?;
                 let action = validate_action_value(&action_value)?;
+                let task_generation = map
+                    .get("task_generation")
+                    .map(|value| {
+                        value
+                            .as_u64()
+                            .filter(|generation| *generation > 0)
+                            .ok_or_else(|| {
+                                WireError::new(
+                                    ErrorCode::SchemaInvalid,
+                                    "task_generation must be a positive integer",
+                                )
+                            })
+                    })
+                    .transpose()?;
                 Ok(ValidatedPayload::ActionPropose {
                     action: Box::new(action),
+                    task_generation,
                 })
             }
             Op::FrameGet => {

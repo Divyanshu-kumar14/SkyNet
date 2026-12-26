@@ -249,6 +249,23 @@ fn handle_control_client(mut stream: UnixStream, service: DaemonService) -> bool
             let resumed = service.resume_after_user_review();
             json!({"ok": true, "command": "resume", "resumed": resumed})
         }
+        "task-health" => match parts.as_slice() {
+            [_, session, lease] => match service.handle().task_session_health(session, lease) {
+                Ok(status) => json!({"ok":true,"command":command,"status":status}),
+                Err(error) => json!({"ok":false,"error":error}),
+            },
+            _ => json!({"ok":false,"error":"invalid task health request"}),
+        },
+        "task-fence" => match parts.as_slice() {
+            [_, session, lease, generation] => match generation.parse::<u64>() {
+                Ok(generation) => match service.handle().fence_task(session, lease, generation) {
+                    Ok(()) => json!({"ok":true,"command":command,"fenced":true}),
+                    Err(error) => json!({"ok":false,"error":error}),
+                },
+                Err(_) => json!({"ok":false,"error":"invalid task generation"}),
+            },
+            _ => json!({"ok":false,"error":"invalid task fence request"}),
+        },
         "status" => {
             let desktop_ready = service.handle().desktop_actionable();
             let paused = service.is_paused();

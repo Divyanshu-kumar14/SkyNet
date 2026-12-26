@@ -1,0 +1,23 @@
+{
+  "abort_return_ms": 1.927,
+  "cancel_ack_ms": 0.194,
+  "cancel_after_s": 0.15,
+  "evidence_kind": "live_model_socket",
+  "followup_error": null,
+  "followup_ms": 2002.258,
+  "followup_ok": true,
+  "guard_blocked_after_cancel": true,
+  "health_recovery_ms": 6.944,
+  "healthy_after_cancel": true,
+  "host_gpu_memory_mib": {
+    "initial": 4350,
+    "interval_s": 0.2,
+    "last": 4350,
+    "n": 12,
+    "peak": 4350,
+    "scope": "total device memory including other host processes"
+  },
+  "model_decision_cancelled": true,
+  "outcome_error": null,
+  "shutdown_clean": true
+}

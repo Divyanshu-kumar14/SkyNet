@@ -810,3 +810,346 @@ def test_agent_service_queue_flood_and_emergency_stop_under_load(tmp_path: Path)
             assert len(daemon.calls) == 1
     finally:
         service.stop_serving()
+
+
+def test_shutdown_with_pending_handles_resolves_without_nested_lock() -> None:
+    sup = AgentSupervisor()
+    sup.start()
+    entered = threading.Event()
+    release = threading.Event()
+
+    def active(ctx: TaskExecutionContext) -> TaskOutcome:
+        entered.set()
+        release.wait(2)
+        return TaskOutcome(None, False, cancelled=ctx.token.is_cancelled)
+
+    running = sup.submit(active)
+    assert entered.wait(2)
+    queued = sup.submit(lambda _: pytest.fail("cancelled queue item ran"))
+    reports = []
+    shutdown = threading.Thread(target=lambda: reports.append(sup.shutdown(timeout=2)), daemon=True)
+    shutdown.start()
+    try:
+        assert queued.wait(1) is not None
+    finally:
+        release.set()
+    shutdown.join(3)
+    assert not shutdown.is_alive()
+    assert reports[0]["clean"]
+    assert running.done
+
+
+def test_cancelled_pending_items_reclaim_capacity() -> None:
+    sup = AgentSupervisor(max_queued_tasks=2)
+    sup.start()
+    entered = threading.Event()
+    release = threading.Event()
+
+    def active(_: TaskExecutionContext) -> TaskOutcome:
+        entered.set()
+        release.wait(2)
+        return TaskOutcome(None, True)
+
+    running = sup.submit(active)
+    assert entered.wait(2)
+    queued = sup.submit(lambda _: pytest.fail("cancelled queue item ran"))
+    retained = sup.submit(lambda _: TaskOutcome("first", True))
+    try:
+        assert sup.cancel_task(queued.task_id).newly_requested
+        assert not sup.cancel_task(queued.task_id).newly_requested
+        replacement = sup.submit(lambda _: TaskOutcome("second", True))
+        assert queued.wait(1).cancelled
+    finally:
+        release.set()
+        running.wait(2)
+        retained.wait(2)
+        if "replacement" in locals():
+            assert replacement.wait(2).ok
+        sup.shutdown(timeout=2)
+
+
+def test_submission_linearizes_with_shutdown(monkeypatch: pytest.MonkeyPatch) -> None:
+    sup = AgentSupervisor()
+    sup.start()
+    active = threading.Event()
+    release = threading.Event()
+    creating = threading.Event()
+    create_release = threading.Event()
+    original_create = sup.registry.create
+
+    def block_create(**kwargs: Any) -> Any:
+        creating.set()
+        assert create_release.wait(2)
+        return original_create(**kwargs)
+
+    def runner(ctx: TaskExecutionContext) -> TaskOutcome:
+        active.set()
+        release.wait(2)
+        return TaskOutcome(None, False, cancelled=ctx.token.is_cancelled)
+
+    h = sup.submit(runner)
+    assert active.wait(2)
+    monkeypatch.setattr(sup.registry, "create", block_create)
+    try:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            submission = pool.submit(sup.submit, lambda _: pytest.fail("queued task ran"))
+            assert creating.wait(2)
+            stopping = pool.submit(sup.shutdown, timeout=2)
+            create_release.set()
+            queued = submission.result(2)
+            assert queued.wait(1).cancelled
+            release.set()
+            assert stopping.result(3)["clean"]
+        assert h.done
+        with pytest.raises(RuntimeError, match="not accepting"):
+            sup.submit(runner)
+    finally:
+        create_release.set()
+        release.set()
+        sup.shutdown(timeout=2)
+
+
+def test_emergency_fence_precedes_safety_callback() -> None:
+    entered = threading.Event()
+    release = threading.Event()
+    sup = AgentSupervisor(on_emergency_stop=lambda _: (entered.set(), release.wait(2)))
+    sup.start()
+    stop = threading.Thread(target=sup.emergency_stop, daemon=True)
+    stop.start()
+    try:
+        assert entered.wait(2)
+        with pytest.raises(RuntimeError, match="not accepting"):
+            sup.submit(lambda _: pytest.fail("post-stop submission accepted"))
+        with pytest.raises(RuntimeError):
+            sup.resume_after_stop()
+    finally:
+        release.set()
+        stop.join(2)
+    sup.resume_after_stop()
+    assert sup.submit(lambda _: TaskOutcome(None, True)).wait(2).ok
+    assert sup.shutdown()["clean"]
+
+
+def test_cancel_before_ownership_acquisition(monkeypatch: pytest.MonkeyPatch) -> None:
+    sup = AgentSupervisor()
+    entered = threading.Event()
+    release = threading.Event()
+    acquire = sup.ownership.try_acquire
+
+    def gated_acquire(*args: Any, **kwargs: Any) -> Any:
+        entered.set()
+        assert release.wait(2)
+        return acquire(*args, **kwargs)
+
+    monkeypatch.setattr(sup.ownership, "try_acquire", gated_acquire)
+    sup.start()
+    try:
+        handle = sup.submit(lambda _: pytest.fail("cancelled worker executed"))
+        assert entered.wait(2)
+        assert sup.cancel_task(handle.task_id).state is TaskState.CANCELLING
+        release.set()
+        assert handle.wait(2).cancelled
+        assert not sup.ownership.snapshot()["held"]
+    finally:
+        release.set()
+        assert sup.shutdown()["clean"]
+
+
+def test_blocking_subscriber_does_not_block_scheduler_and_restart_fences_worker() -> None:
+    sup = AgentSupervisor()
+    entered = threading.Event()
+    release = threading.Event()
+
+    def subscriber(_: RuntimeEvent) -> None:
+        entered.set()
+        assert release.wait(5)
+
+    sub = sup.bus.subscribe(subscriber, event_types=frozenset({EventType.SERVICE_STARTED}))
+    sup.start()
+    try:
+        assert entered.wait(2)
+        assert sup.submit(lambda _: TaskOutcome(None, True)).wait(2).ok
+        report = sup.shutdown(timeout=0.1)
+        assert not report["clean"]
+        assert "skynet-events" in report["unresolved_services"]
+        with pytest.raises(RuntimeError, match="previous supervisor"):
+            sup.start()
+    finally:
+        release.set()
+        sub.unsubscribe()
+        assert sup.shutdown(timeout=2)["clean"]
+    sup.start()
+    assert sup.shutdown()["clean"]
+
+
+def test_stalled_execution_is_reported_and_cannot_restart() -> None:
+    sup = AgentSupervisor()
+    entered = threading.Event()
+    release = threading.Event()
+
+    def runner(ctx: TaskExecutionContext) -> TaskOutcome:
+        entered.set()
+        assert release.wait(5)
+        assert not ctx.is_execution_allowed()
+        return TaskOutcome(None, False, cancelled=True)
+
+    sup.start()
+    handle = sup.submit(runner)
+    try:
+        assert entered.wait(2)
+        report = sup.shutdown(timeout=0.1)
+        assert not report["clean"]
+        assert handle.task_id in report["unresolved_tasks"]
+        with pytest.raises(RuntimeError, match="previous supervisor"):
+            sup.start()
+    finally:
+        release.set()
+        assert handle.wait(2).cancelled
+        assert sup.shutdown(timeout=2)["clean"]
+
+
+def test_event_saturation_hook_can_reenter_bus() -> None:
+    snapshots = []
+    bus = EventBus(
+        capacities={EventPriority.P2_USER: 1},
+        on_saturation=lambda _: snapshots.append(bus.snapshot()),
+    )
+    event = make_event(
+        EventType.USER_MESSAGE_RECEIVED, source="test", correlation_id="1", payload=EmptyPayload()
+    )
+    bus.publish(event)
+    done = threading.Event()
+
+    def publish() -> None:
+        with pytest.raises(EventQueueFullError):
+            bus.publish(event)
+        done.set()
+
+    producer = threading.Thread(target=publish, daemon=True)
+    producer.start()
+    assert done.wait(2)
+    assert len(snapshots) == 1
+
+
+def test_critical_subscriber_failure_fences_pending_work() -> None:
+    sup = AgentSupervisor()
+    entered = threading.Event()
+    fail = threading.Event()
+    active = threading.Event()
+
+    def subscriber(_: RuntimeEvent) -> None:
+        entered.set()
+        assert fail.wait(2)
+        raise ValueError("critical service failed")
+
+    def runner(ctx: TaskExecutionContext) -> TaskOutcome:
+        active.set()
+        assert ctx.cancel_event.wait(2)
+        return TaskOutcome(None, False, cancelled=True)
+
+    sub = sup.bus.subscribe(
+        subscriber, event_types=frozenset({EventType.SERVICE_STARTED}), critical=True
+    )
+    sup.start()
+    try:
+        assert entered.wait(2)
+        handle = sup.submit(runner)
+        assert active.wait(2)
+        queued = sup.submit(lambda _: pytest.fail("queued work survived failure"))
+        fail.set()
+        assert queued.wait(2).cancelled
+        assert handle.wait(2).cancelled
+        assert sup.status_snapshot()["failed"]
+        assert not sup.is_running
+        with pytest.raises(RuntimeError):
+            sup.submit(runner)
+    finally:
+        fail.set()
+        sub.unsubscribe()
+        assert sup.shutdown()["clean"]
+
+
+def test_scheduler_submission_failure_resolves_handle_and_fails_closed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sup = AgentSupervisor()
+    sup.start()
+    try:
+        assert sup._executor is not None
+
+        def reject_worker(*_args: Any) -> Any:
+            raise RuntimeError("executor unavailable")
+
+        monkeypatch.setattr(sup._executor, "submit", reject_worker)
+        handle = sup.submit(lambda _: pytest.fail("failed executor ran a task"))
+        outcome = handle.wait(2)
+        assert outcome is not None and outcome.error_code == "scheduler_failed"
+        assert sup._thread is not None
+        sup._thread.join(2)
+        assert sup.status_snapshot()["failed"]
+        assert not sup.is_running
+        with pytest.raises(RuntimeError):
+            sup.submit(lambda _: TaskOutcome(None, True))
+    finally:
+        assert sup.shutdown()["clean"]
+
+
+def test_partial_startup_failure_joins_dispatcher_before_restart(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sup = AgentSupervisor()
+    original_start = threading.Thread.start
+
+    def fail_scheduler(thread: threading.Thread) -> None:
+        if thread.name == "skynet-supervisor":
+            raise RuntimeError("controlled thread startup failure")
+        original_start(thread)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(threading.Thread, "start", fail_scheduler)
+        with pytest.raises(RuntimeError, match="startup failed"):
+            sup.start()
+    assert not sup.is_running
+    assert sup.status_snapshot()["failed"]
+    sup.start()
+    try:
+        result = sup.submit(lambda _: TaskOutcome(None, True)).wait(2)
+        assert result is not None and result.ok
+    finally:
+        assert sup.shutdown()["clean"]
+
+
+def test_duplicate_cancel_cannot_acknowledge_before_token_is_set(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    registry = TaskRegistry()
+    record, token = registry.create(correlation_id="duplicate", source="test")
+    registry.mark_running(record.task_id)
+    entered = threading.Event()
+    release = threading.Event()
+    duplicate_entered = threading.Event()
+    original = type(token).cancel
+
+    def hold_cancel(self: Any, reason: str) -> bool:
+        entered.set()
+        assert release.wait(2)
+        return original(self, reason)
+
+    def duplicate() -> bool:
+        duplicate_entered.set()
+        assert registry.request_cancel(record.task_id) is not None
+        return token.is_cancelled
+
+    monkeypatch.setattr(type(token), "cancel", hold_cancel)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first = pool.submit(registry.request_cancel, record.task_id)
+        try:
+            assert entered.wait(2)
+            second = pool.submit(duplicate)
+            assert duplicate_entered.wait(2)
+            with pytest.raises(TimeoutError):
+                second.result(0.05)
+        finally:
+            release.set()
+        assert first.result(2) is not None
+        assert second.result(2)

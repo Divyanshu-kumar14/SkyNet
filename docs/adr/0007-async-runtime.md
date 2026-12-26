@@ -1,6 +1,6 @@
 # ADR-0007: In-Process Asyncio Runtime and Agent Supervisor (Phase 2.1)
 
-- **Status:** Accepted (Phase 2.1 implementation)
+- **Status:** Accepted, amended by Phase 2.1.1
 - **Date:** 2026-12-27
 - **Base commit:** `7356acf` (`main`, Python `3.14.7`, Rust `1.100.1`, Hyprland `0.57.2`)
 
@@ -144,6 +144,31 @@ rewriting `skynetd` or replacing `VisualLoop`:
 - **Security invariant preserved:** `skynetd` remains the sole authoritative
   policy gate and action serializer; `AgentSupervisor` can only narrow/cancel
   execution, never bypass policy or confirmation.
+
+## Phase 2.1.1 amendment
+
+Queue admission, dequeue, cancellation and shutdown serialize under one
+supervisor state lock. Registry transitions and token cancellation follow the
+state → registry → token lock order. Handle resolution and event callbacks run
+outside these locks. Queued cancellation removes pending items immediately;
+unresolved workers prevent runtime restart. The event dispatcher has its own
+owned thread so observer stalls cannot block scheduler or heartbeat progress.
+P1–P3 publication failure is visible through saturation counters and consumers
+reconcile against authoritative state; IPC and handles carry required replies.
+
+For daemon concurrency, we chose the hybrid of a serialized owner connection
+and independent authenticated control connections. The supervised service opts
+into daemon task-generation validation, with a lease-authenticated cancellation
+floor and existing guarded execution/confirmation revocation. Health is a cheap
+lease-authenticated snapshot that runs during execution without renewing the
+watchdog. Context and capture retain owner-stream consistency and descriptor
+association. Full request multiplexing would require response/descriptor
+correlation, new ordering rules and more execution-policy concurrency, without a
+demonstrated need for this phase. Existing emergency stop remains independent.
+
+This amendment supersedes the earlier same-loop dispatcher and idle-only
+heartbeat design. See [runtime contracts](../runtime.md) and the
+[engineering report](../phase-2.1.1-report.md) for measured evidence and limits.
 
 ## Related Decisions
 

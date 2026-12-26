@@ -1,0 +1,210 @@
+{
+  "baseline_direct_task_ms": {
+    "max": 1.4751479975529946,
+    "mean": 1.0228679998544976,
+    "min": 0.6193640001583844,
+    "n": 50,
+    "p50": 0.9921829987433739,
+    "p95": 1.4352680009324104,
+    "p99": 1.4751479975529946
+  },
+  "cancel_during_execution": {
+    "ack_ms": 0.06,
+    "quiescence_ms": 0.218
+  },
+  "control_during_slow_task": {
+    "queued_cancel_ack_ms": 0.093,
+    "status_ack_ms": {
+      "max": 0.2516659988032188,
+      "mean": 0.1651738399232272,
+      "min": 0.15321500177378766,
+      "n": 25,
+      "p50": 0.156332000187831,
+      "p95": 0.20213700190652162,
+      "p99": 0.2516659988032188
+    }
+  },
+  "environment": {
+    "cpu_count": 16,
+    "platform": "Linux-7.4.0-1-cachyos-bore-x86_64-with-glibc2.44",
+    "python": "3.14.7"
+  },
+  "event_burst": {
+    "count": 100,
+    "dispatch_ms": {
+      "n": 301,
+      "p50": 0.433925,
+      "p95": 1.412893,
+      "p99": 2.341748
+    },
+    "enqueue_ms": {
+      "n": 301,
+      "p50": 0.001328,
+      "p95": 0.003778,
+      "p99": 0.00865
+    },
+    "peak_p2_depth": 100,
+    "saturation_retries": 0
+  },
+  "evidence_kind": "synthetic_in_process",
+  "idle": {
+    "cpu_pct_of_one_core": 0.163,
+    "loop_lag_ms": {
+      "n": 9,
+      "p50": 0.25324700254714116,
+      "p95": 0.40945500222733244,
+      "p99": 0.40945500222733244
+    },
+    "rss_delta_mib": 0.227
+  },
+  "leaked_supervisor_threads": [],
+  "overload_and_stop": {
+    "dropped_p4": 0,
+    "emergency_stop_ack_ms": 0.066,
+    "sat_bus_dropped_p4": 16
+  },
+  "parameters": {
+    "burst_events": 100,
+    "soak_seconds": 2.0,
+    "tasks": 50
+  },
+  "shutdown": {
+    "action_fence_confirmed": null,
+    "clean": true,
+    "shutdown_ms": 1.303,
+    "unresolved_services": [],
+    "unresolved_tasks": []
+  },
+  "soak": {
+    "active_cpu_percent_one_core": 86.142,
+    "completed_per_second": 975.932,
+    "cycles": 61,
+    "duration_s": 2.0,
+    "events": {
+      "capacities": {
+        "P1_CONTROL": 64,
+        "P2_USER": 128,
+        "P3_LIFECYCLE": 512,
+        "P4_TELEMETRY": 256
+      },
+      "coalesced_p4": 0,
+      "depths": {
+        "P1_CONTROL": 0,
+        "P2_USER": 0,
+        "P3_LIFECYCLE": 0,
+        "P4_TELEMETRY": 0
+      },
+      "dropped_p4": 0,
+      "p0_history_count": 1,
+      "peak_depths": {
+        "P1_CONTROL": 17,
+        "P2_USER": 100,
+        "P3_LIFECYCLE": 64,
+        "P4_TELEMETRY": 162
+      },
+      "safety_handler_count": 1,
+      "saturated": {
+        "P1_CONTROL": 0,
+        "P2_USER": 0,
+        "P3_LIFECYCLE": 0,
+        "P4_TELEMETRY": 0
+      },
+      "subscriber_count": 0,
+      "subscriber_errors": 0
+    },
+    "metrics": {
+      "cancel_ack_ms": {
+        "n": 512,
+        "p50": 0.004,
+        "p95": 0.013,
+        "p99": 0.017
+      },
+      "cancel_complete_ms": {
+        "n": 32,
+        "p50": 0.128,
+        "p95": 0.418,
+        "p99": 0.486
+      },
+      "control_ack_ms": {
+        "n": 512,
+        "p50": 0.020842,
+        "p95": 0.050914,
+        "p99": 0.068193
+      },
+      "dispatch_ms": {
+        "n": 512,
+        "p50": 0.457778,
+        "p95": 2.052295,
+        "p99": 2.872761
+      },
+      "enqueue_ms": {
+        "n": 512,
+        "p50": 0.001208,
+        "p95": 0.002943,
+        "p99": 0.004161
+      },
+      "loop_lag_ms": {
+        "n": 31,
+        "p50": 0.2683610000531189,
+        "p95": 2.2780860017519444,
+        "p99": 5.316745002346579
+      },
+      "queue_wait_ms": {
+        "n": 512,
+        "p50": 9.946,
+        "p95": 14.417,
+        "p99": 16.868
+      },
+      "service_failures": 0,
+      "shutdown_ms": null,
+      "task_exec_ms": {
+        "n": 512,
+        "p50": 0.114,
+        "p95": 0.391,
+        "p99": 10.377
+      }
+    },
+    "queue_reclamation_16_ms": {
+      "max": 6.755141002940945,
+      "mean": 3.763881049485835,
+      "min": 2.005251000809949,
+      "n": 61,
+      "p50": 3.568726999219507,
+      "p95": 5.510726001375588,
+      "p99": 6.755141002940945
+    },
+    "queued_cancelled": 976,
+    "resources_end": {
+      "fds": 10,
+      "rss_mib": 46.16015625,
+      "threads": 4
+    },
+    "resources_peak": {
+      "fds": 10,
+      "rss_mib": 46.14453125,
+      "threads": 4
+    },
+    "resources_start": {
+      "fds": 10,
+      "rss_mib": 45.84765625,
+      "threads": 4
+    },
+    "task_counts": {
+      "active": 0,
+      "evicted": 2786,
+      "max_retained": 256,
+      "queued": 0,
+      "retained": 256
+    },
+    "tasks_completed": 1952
+  },
+  "supervised_task_ms": {
+    "max": 3.444453999691177,
+    "mean": 2.1955167198029812,
+    "min": 1.7464709999330807,
+    "n": 50,
+    "p50": 2.121736000844976,
+    "p95": 2.8605180013983045,
+    "p99": 3.444453999691177
+  }
+}

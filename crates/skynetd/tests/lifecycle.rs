@@ -3181,3 +3181,90 @@ fn desktop_control_end_session_retires_orphan_and_requires_fresh_start() {
     stop_service(&service, server);
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn task_fence_and_health_are_independent_of_blocked_execution() {
+    let target = entity_target();
+    let (capture, _) = FakeCapture::new(target.clone());
+    let (executor, started) = FakeExecutor::new();
+    executor.set_blocking();
+    let (mut config, dir) = base_config("task-fence", executor.clone(), capture, target);
+    config.watchdog_timeout = Duration::from_secs(10);
+    let service = DaemonService::start(config).expect("start");
+    let serving = service.clone();
+    let serve_handle = thread::spawn(move || serving.serve());
+    let socket = service.server().socket_path().to_path_buf();
+    wait_socket(&socket);
+    let mut client = LifeClient::connect(&socket).expect("connect");
+    let handle = service.handle();
+    handle.authorize_session_start();
+    let response = client.request("session.start", None, json!({"task_fencing":true}));
+    assert!(response.ok);
+    let result = response.result.unwrap();
+    let session = result["session_handle"]["id"].as_str().unwrap().to_owned();
+    let lease = result["connection_lease"].as_str().unwrap().to_owned();
+    let _ = wait_for_observation(&service);
+    let request = json!({"id":"blocked", "op":"action.propose", "session_handle":session,
+        "payload":{"action":wait_action(0),"task_generation":1}});
+    let worker = thread::spawn(move || (client.request_value(&request), client));
+    started
+        .recv_timeout(Duration::from_secs(2))
+        .expect("execution entered");
+    let mut observer = LifeClient::connect(&socket).expect("second authenticated connection");
+    let status = observer.request("session.status", Some(&session), json!({}));
+    assert!(
+        !status.ok,
+        "ordinary connection must not inherit session authority"
+    );
+    assert!(handle.task_session_health(&session, "invalid").is_err());
+    assert!(handle.fence_task(&session, "invalid", 1).is_err());
+    assert_eq!(
+        handle.task_session_health(&session, &lease).unwrap()["active"],
+        true
+    );
+    assert!(
+        !worker.is_finished(),
+        "status must finish while execution is blocked"
+    );
+    handle.fence_task(&session, &lease, 1).expect("fence");
+    let (response, mut client) = worker.join().expect("worker");
+    assert!(!response.ok);
+    for payload in [
+        json!({"action":wait_action(0),"task_generation":1}),
+        json!({"action":wait_action(0)}),
+    ] {
+        let stale = client.request("action.propose", Some(&session), payload);
+        assert_eq!(stale.error.unwrap().code, ErrorCode::InjectionSuspended);
+    }
+    assert_eq!(executor.call_count(), 1);
+    executor.cancelled_connections.lock().unwrap().clear();
+    for invalid in [json!(0), json!(true), json!("2"), Value::Null] {
+        let malformed = client.request(
+            "action.propose",
+            Some(&session),
+            json!({"action":wait_action(0),"task_generation":invalid}),
+        );
+        assert_eq!(malformed.error.unwrap().code, ErrorCode::SchemaInvalid);
+    }
+    executor.release();
+    let next = client.request(
+        "action.propose",
+        Some(&session),
+        json!({"action":wait_action(0),"task_generation":2}),
+    );
+    assert!(next.ok, "new task generation: {:?}", next.error);
+    handle
+        .fence_task(&session, &lease, 1)
+        .expect("duplicate stale fence");
+    let next = client.request(
+        "action.propose",
+        Some(&session),
+        json!({"action":wait_action(0),"task_generation":2}),
+    );
+    assert!(next.ok);
+    assert_eq!(executor.call_count(), 3);
+    drop(client);
+    drop(observer);
+    stop_service(&service, serve_handle);
+    let _ = fs::remove_dir_all(&dir);
+}

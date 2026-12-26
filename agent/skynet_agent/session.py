@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import fcntl
+import json
 import os
 import re
 import select
@@ -11,7 +12,8 @@ import stat
 import threading
 import time
 import uuid
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Literal, Protocol
@@ -65,7 +67,14 @@ class DaemonPeer(Protocol):
 class SocketDaemonPeer:
     """Live Unix-socket `skynetd` client over `$XDG_RUNTIME_DIR/skynet/daemon.sock`."""
 
-    def __init__(self, socket_path: Path, *, timeout: float = 10.0) -> None:
+    def __init__(
+        self,
+        socket_path: Path,
+        *,
+        timeout: float = 10.0,
+        task_fencing: bool = False,
+        control_socket: Path | None = None,
+    ) -> None:
         self._socket_path = socket_path
         self._timeout = timeout
         self._lock = threading.Lock()
@@ -73,11 +82,19 @@ class SocketDaemonPeer:
         self._conn: JsonlConnection | None = None
         self._session_id: str | None = None
         self._seq = 0
+        self._task_fencing = task_fencing
+        self._control_socket = control_socket
+        self._lease: tuple[str, str] | None = None
+        self._task = threading.local()
         self.sealed_frames_received = 0
 
     @property
     def session_id(self) -> str | None:
         return self._session_id
+
+    @property
+    def supports_task_fencing(self) -> bool:
+        return self._task_fencing
 
     def is_disconnected(self) -> bool:
         with self._lock:
@@ -98,15 +115,25 @@ class SocketDaemonPeer:
             conn = JsonlConnection(sock)
             self._sock = sock
             self._conn = conn
-            result = self._request_locked("session.start", None, {})
+            result = self._request_locked(
+                "session.start", None, {"task_fencing": True} if self._task_fencing else {}
+            )
             handle = result["session_handle"]
             self._session_id = str(handle["id"])
+            if self._task_fencing:
+                if result.get("task_fencing") is not True or not isinstance(
+                    result.get("connection_lease"), str
+                ):
+                    raise RuntimeError("daemon did not establish task fencing")
+                self._lease = (self._session_id, result["connection_lease"])
             return self._session_id
 
     def close(self, *, end_session: bool = False) -> None:
         with self._lock:
             if end_session and self._conn is not None and self._session_id is not None:
                 try:
+                    if self._sock is not None:
+                        self._sock.settimeout(min(1.0, self._timeout))
                     self._request_locked("session.end", self._session_id, {})
                 except Exception:
                     pass
@@ -120,6 +147,7 @@ class SocketDaemonPeer:
             self._conn = None
             self._sock = None
             self._session_id = None
+            self._lease = None
 
     def _request_locked(
         self,
@@ -162,6 +190,69 @@ class SocketDaemonPeer:
                 raise RuntimeError("daemon session is not started")
             return self._request_locked("context.get", session_id, {})
 
+    @contextmanager
+    def execution_scope(self, generation: int, guard: Callable[[], bool]) -> Iterator[None]:
+        self._task.context = (generation, guard)
+        try:
+            yield
+        finally:
+            self._task.context = None
+
+    def abort_transport(self) -> None:
+        """Interrupt an owner RPC without taking its lock; daemon observes EOF."""
+        sock = self._sock
+        if sock is not None:
+            try:
+                sock.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+
+    def _task_control(
+        self, command: str, generation: int | None = None, *, timeout: float = 0.5
+    ) -> dict[str, Any]:
+        # The immutable lease snapshot is published only after session.start.
+        lease = self._lease
+        if lease is None or self._control_socket is None:
+            raise RuntimeError("independent task control unavailable")
+        fields = [command, *lease]
+        if generation is not None:
+            fields.append(str(generation))
+        deadline = time.monotonic() + timeout
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+            sock.settimeout(timeout)
+            sock.connect(str(self._control_socket))
+            verify_same_uid(sock)
+            sock.sendall((" ".join(fields) + "\n").encode())
+            data = bytearray()
+            while len(data) < 4096:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                sock.settimeout(remaining)
+                chunk = sock.recv(4096 - len(data))
+                if not chunk:
+                    break
+                data.extend(chunk)
+                if b"\n" in data:
+                    response = json.loads(data.partition(b"\n")[0])
+                    if (
+                        isinstance(response, dict)
+                        and response.get("ok") is True
+                        and response.get("command") == command
+                    ):
+                        return response
+                    break
+        raise RuntimeError("independent task control rejected or incomplete")
+
+    def fence_task(self, generation: int, *, timeout: float = 0.5) -> bool:
+        return self._task_control("task-fence", generation, timeout=timeout).get("fenced") is True
+
+    def session_health(self) -> dict[str, Any]:
+        status = self._task_control("task-health").get("status")
+        if not isinstance(status, dict):
+            raise RuntimeError("invalid independent health response")
+        return status
+
     def propose(self, action: dict[str, Any]) -> dict[str, Any]:
         with self._lock:
             if self._conn is None or self._session_id is None:
@@ -169,6 +260,15 @@ class SocketDaemonPeer:
                     "ok": False,
                     "error": {"code": "session_not_active", "message": "session not started"},
                 }
+            payload: dict[str, Any] = {"action": action}
+            if self._task_fencing:
+                context = getattr(self._task, "context", None)
+                if context is None or not context[1]():
+                    return {
+                        "ok": False,
+                        "error": {"code": "task_cancelled", "message": "execution fenced"},
+                    }
+                payload["task_generation"] = context[0]
             self._seq += 1
             req_id = f"agent-{self._seq}"
             self._conn.send_frame(
@@ -176,7 +276,7 @@ class SocketDaemonPeer:
                     "id": req_id,
                     "op": "action.propose",
                     "session_handle": self._session_id,
-                    "payload": {"action": action},
+                    "payload": payload,
                 }
             )
             while True:

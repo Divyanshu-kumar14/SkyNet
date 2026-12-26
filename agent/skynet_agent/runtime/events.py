@@ -522,6 +522,7 @@ class EventBus:
         dropped = False
         coalesced = False
         saturated = False
+        raise_exc = None
         loop: asyncio.AbstractEventLoop | None = None
         wake: asyncio.Event | None = None
         with self._lock:
@@ -567,10 +568,6 @@ class EventBus:
                     raise_exc = None
                     queue.append((event, started_ns))
                 depth = len(queue)
-                if raise_exc is not None:
-                    if self._on_saturation is not None:
-                        self._on_saturation(event.priority)
-                    raise raise_exc
 
             if depth > self._peak_depth[event.priority]:
                 self._peak_depth[event.priority] = depth
@@ -583,14 +580,20 @@ class EventBus:
             self._on_drop(event.priority)
         if saturated and self._on_saturation is not None:
             self._on_saturation(event.priority)
+        if raise_exc is not None:
+            raise raise_exc
         if self._on_enqueue is not None:
             self._on_enqueue(event.priority, (time.monotonic_ns() - started_ns) / 1_000_000.0)
         self._signal_wake(loop, wake)
 
-    def _pop_slice(self) -> tuple[list[tuple[RuntimeEvent, int]], bool]:
+    def _pop_slice(
+        self, max_events: int | None = None
+    ) -> tuple[list[tuple[RuntimeEvent, int]], bool]:
         items: list[tuple[RuntimeEvent, int]] = []
         with self._lock:
             for prio, quota in _SLICE_QUOTAS:
+                if max_events is not None:
+                    quota = min(quota, max_events - len(items))
                 queue = self._queues[prio]
                 taken = 0
                 while taken < quota and queue:
@@ -633,7 +636,7 @@ class EventBus:
 
         delivered = 0
         while delivered < max_events:
-            batch, more = self._pop_slice()
+            batch, more = self._pop_slice(max_events - delivered)
             if not batch:
                 break
             for event, enqueued_ns in batch:

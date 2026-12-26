@@ -20,6 +20,7 @@ from skynet_agent.runtime import (
     EmptyPayload,
     EventBus,
     EventPriority,
+    EventQueueFullError,
     EventType,
     ResourcePressurePayload,
     TaskExecutionContext,
@@ -152,22 +153,32 @@ def run_benchmark(
                     done_ev.set()
 
             sub = sup.bus.subscribe(on_ev, event_types=frozenset({EventType.USER_MESSAGE_RECEIVED}))
+            retries = 0
             try:
                 for i in range(burst_events):
-                    sup.bus.publish(
-                        make_event(
-                            EventType.USER_MESSAGE_RECEIVED,
-                            source="bench",
-                            correlation_id=f"b-{i}",
-                            payload=EmptyPayload(),
-                        )
+                    event = make_event(
+                        EventType.USER_MESSAGE_RECEIVED,
+                        source="bench",
+                        correlation_id=f"b-{i}",
+                        payload=EmptyPayload(),
                     )
+                    deadline = time.monotonic() + 5
+                    while True:
+                        try:
+                            sup.bus.publish(event)
+                            break
+                        except EventQueueFullError:
+                            retries += 1
+                            if time.monotonic() >= deadline:
+                                raise
+                            time.sleep(0.001)
                 assert done_ev.wait(timeout=5.0)
             finally:
                 sub.unsubscribe()
             snap = sup.status_snapshot()
             results["event_burst"] = {
                 "count": burst_events,
+                "saturation_retries": retries,
                 "dispatch_ms": snap["metrics"]["dispatch_ms"],
                 "enqueue_ms": snap["metrics"]["enqueue_ms"],
                 "peak_p2_depth": snap["events"]["peak_depths"]["P2_USER"],
@@ -258,25 +269,109 @@ def run_benchmark(
                 "sat_bus_dropped_p4": sat_bus.snapshot()["dropped_p4"],
             }
 
-            # 8. Short soak stability & bounded retention.
-            soak_end = time.monotonic() + max(0.2, soak_seconds)
-            soak_tasks = 0
+            # 8. Mixed synthetic soak. Keep resource samples bounded regardless of duration.
+            sup.resume_after_stop()
+            initial = {
+                "rss_mib": _rss_mib(),
+                "fds": len(os.listdir("/proc/self/fd")),
+                "threads": len(os.listdir("/proc/self/task")),
+            }
+            peaks = dict(initial)
+            soak_start = time.monotonic()
+            cpu_start = time.process_time()
+            soak_end = soak_start + max(0.2, soak_seconds)
+            soak_tasks = cancelled_tasks = cycles = 0
+            reclaim_samples: list[float] = []
+            next_sample = soak_start
             while time.monotonic() < soak_end:
-                sh = sup.submit(lambda _ctx: TaskOutcome(value="ok", ok=True), source="soak")
-                soak_out = sh.wait(timeout=2.0)
-                assert soak_out is not None and soak_out.ok
-                soak_tasks += 1
+                entered = threading.Event()
+                release = threading.Event()
+
+                def slow_soak(
+                    ctx: TaskExecutionContext,
+                    entered: threading.Event = entered,
+                    release: threading.Event = release,
+                ) -> TaskOutcome:
+                    entered.set()
+                    release.wait(5)
+                    return TaskOutcome(
+                        None, not ctx.token.is_cancelled, cancelled=ctx.token.is_cancelled
+                    )
+
+                running = sup.submit(slow_soak, source="soak")
+                assert entered.wait(2)
+                queued = [
+                    sup.submit(lambda _: TaskOutcome(None, True), source="soak") for _ in range(32)
+                ]
+                t0 = time.monotonic()
+                for task in queued[::2]:
+                    assert sup.cancel_task(task.task_id).newly_requested
+                    assert task.wait(1).cancelled
+                    cancelled_tasks += 1
+                replacements = [
+                    sup.submit(lambda _: TaskOutcome(None, True), source="soak") for _ in range(16)
+                ]
+                reclaim_samples.append((time.monotonic() - t0) * 1000)
+                if len(reclaim_samples) > 512:
+                    del reclaim_samples[:256]
+                for i in range(16):
+                    sup.bus.publish(
+                        make_event(
+                            EventType.RESOURCE_PRESSURE_DETECTED,
+                            source="soak",
+                            correlation_id=f"soak-{i}",
+                            payload=ResourcePressurePayload(resource="cpu", utilization=0.5),
+                        )
+                    )
+                if cycles % 2 == 0:
+                    sup.cancel_task(running.task_id)
+                release.set()
+                assert running.wait(2) is not None
+                for task in queued[1::2] + replacements:
+                    assert task.wait(2).ok
+                    soak_tasks += 1
+                cycles += 1
+                now = time.monotonic()
+                if now >= next_sample:
+                    current = {
+                        "rss_mib": _rss_mib(),
+                        "fds": len(os.listdir("/proc/self/fd")),
+                        "threads": len(os.listdir("/proc/self/task")),
+                    }
+                    peaks = {key: max(peaks[key], current[key]) for key in peaks}
+                    next_sample = now + 1
+                # Yield between sustained bursts to approximate mixed interactive traffic.
+                time.sleep(0.01)
+            elapsed = time.monotonic() - soak_start
             results["soak"] = {
-                "duration_s": round(soak_seconds, 3),
+                "duration_s": round(elapsed, 3),
+                "cycles": cycles,
                 "tasks_completed": soak_tasks,
+                "queued_cancelled": cancelled_tasks,
+                "completed_per_second": round(soak_tasks / elapsed, 3),
                 "task_counts": sup.registry.counts(),
-                "rss_end_mib": round(_rss_mib(), 3),
-                "loop_lag_ms": sup.status_snapshot()["metrics"]["loop_lag_ms"],
+                "resources_start": initial,
+                "resources_peak": peaks,
+                "resources_end": {
+                    "rss_mib": _rss_mib(),
+                    "fds": len(os.listdir("/proc/self/fd")),
+                    "threads": len(os.listdir("/proc/self/task")),
+                },
+                "active_cpu_percent_one_core": round(
+                    100 * (time.process_time() - cpu_start) / elapsed, 3
+                ),
+                "queue_reclamation_16_ms": latency_summary(reclaim_samples),
+                "metrics": sup.status_snapshot()["metrics"],
+                "events": sup.bus.snapshot(),
             }
         finally:
             shutdown_report = sup.shutdown(timeout=2.0)
         results["shutdown"] = shutdown_report
-        leaked = [t.name for t in threading.enumerate() if t.name == "skynet-supervisor"]
+        leaked = [
+            t.name
+            for t in threading.enumerate()
+            if t.name.startswith(("skynet-supervisor", "skynet-events", "skynet-exec"))
+        ]
         results["leaked_supervisor_threads"] = leaked
 
     # Touch unused import cleanly if future extensions add P1 burst.

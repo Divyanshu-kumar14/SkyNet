@@ -20,6 +20,7 @@ import threading
 import time
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any
@@ -354,6 +355,8 @@ class AgentService:
         self._client_slots = threading.BoundedSemaphore(MAX_CONCURRENT_CLIENTS)
         self._stopped_flag = threading.Event()
         self._shutdown_event = threading.Event()
+        self._started = False
+        self._daemon_health: dict[str, Any] | None = None
 
         self._daemon: DaemonPeer | None = None
         self._session: AgentSession | None = None
@@ -365,6 +368,7 @@ class AgentService:
         self._supervisor = AgentSupervisor(
             heartbeat_interval_s=HEARTBEAT_INTERVAL_S,
             on_emergency_stop=self._on_supervisor_emergency_stop,
+            on_active_cancel=self._fence_active_task,
             idle_heartbeat=self._supervised_idle_heartbeat,
             can_run_heartbeat=self._can_run_idle_heartbeat,
         )
@@ -382,7 +386,12 @@ class AgentService:
     def _connect_daemon(self) -> tuple[DaemonPeer, str]:
         if self._daemon_factory is not None:
             return self._daemon_factory()
-        peer = SocketDaemonPeer(self._daemon_socket, timeout=self._request_timeout)
+        peer = SocketDaemonPeer(
+            self._daemon_socket,
+            timeout=self._request_timeout,
+            task_fencing=self._started,
+            control_socket=self._control_socket,
+        )
         session_id = peer.connect_and_start()
         return peer, session_id
 
@@ -452,6 +461,7 @@ class AgentService:
             return self._agent_socket
         _apply_process_hardening()
         self._shutdown_event.clear()
+        self._started = True
         self._supervisor.start()
         try:
             listener = _bind_agent_socket(self._agent_socket)
@@ -482,12 +492,15 @@ class AgentService:
     def stop_serving(self) -> None:
         """Close the listener socket, remove `agent.sock`, and release daemon resources."""
 
-        if self._shutdown_event.is_set() and self._listener is None:
-            return
         self._shutdown_event.set()
         _notify_systemd("STOPPING=1\n")
         self._cancel_active_models()
-        self._supervisor.shutdown()
+        shutdown = self._supervisor.shutdown()
+        if not shutdown["clean"]:
+            with self._control_lock:
+                daemon = self._daemon
+            if isinstance(daemon, SocketDaemonPeer):
+                daemon.abort_transport()
         if self._listener is not None:
             try:
                 self._listener.close()
@@ -500,22 +513,56 @@ class AgentService:
         self._wait_idle_heartbeat()
         with self._control_lock:
             workers = [worker for worker in self._workers if worker.is_alive()]
+        deadline = time.monotonic() + 1.0
         for worker in workers:
-            worker.join(timeout=1.0)
-        self._close_daemon_locked(end_session=not self._stopped_flag.is_set())
+            worker.join(timeout=max(0.0, deadline - time.monotonic()))
+        if shutdown["clean"]:
+            self._close_daemon_locked(end_session=not self._stopped_flag.is_set())
         try:
             if self._agent_socket.exists() and not self._agent_socket.is_symlink():
                 self._agent_socket.unlink(missing_ok=True)
         except OSError:
             pass
 
-    def _on_supervisor_emergency_stop(self, _source: str) -> None:
+    def _on_supervisor_emergency_stop(self, source: str) -> None:
         with self._control_lock:
             self._stopped_flag.set()
             session = self._session
             if session is not None:
                 session.preempt()
         self._cancel_active_models()
+        # Internal failures have no CLI stop handler to signal the daemon.
+        if source in {
+            "supervisor_failed",
+            "event_dispatcher_failed",
+            "critical_subscriber_failure",
+            "heartbeat_failed",
+            "task_fence_failed",
+            "execution_worker_failed",
+        }:
+            with self._control_lock:
+                daemon = self._daemon
+            if isinstance(daemon, SocketDaemonPeer):
+                daemon.abort_transport()
+            signal_daemon_stop(
+                control_socket=self._control_socket, stop_socket=self._stop_socket, source=source
+            )
+
+    def _fence_active_task(self, generation: int, timeout: float) -> bool | None:
+        with self._control_lock:
+            daemon = self._daemon
+        if not isinstance(daemon, SocketDaemonPeer):
+            # No real daemon authority has been acquired by this task, or this
+            # is a controlled fake backend. Do not claim a Rust fence for either.
+            return None
+        try:
+            if daemon.fence_task(generation, timeout=timeout):
+                return True
+            raise RuntimeError("daemon did not confirm task fence")
+        except Exception:
+            daemon.abort_transport()
+            self._stopped_flag.set()
+            return False
 
     def _can_run_idle_heartbeat(self) -> bool:
         with self._control_lock:
@@ -523,8 +570,6 @@ class AgentService:
             return (
                 isinstance(daemon, SocketDaemonPeer)
                 and session is not None
-                and session.state == "idle"
-                and not self._do_lock.locked()
                 and not self._stopped_flag.is_set()
                 and not self._shutdown_event.is_set()
                 and not self._audit.is_blocked
@@ -535,7 +580,36 @@ class AgentService:
             daemon, session = self._daemon, self._session
         if not isinstance(daemon, SocketDaemonPeer) or session is None:
             return
-        self._idle_heartbeat(daemon, session)
+        try:
+            # Only idle owner traffic renews the watchdog. Active work has its
+            # existing owner heartbeats; independent status cannot renew leases.
+            if self._do_lock.acquire(blocking=False):
+                try:
+                    if session.state == "idle":
+                        daemon.heartbeat()
+                finally:
+                    self._do_lock.release()
+            if not daemon.supports_task_fencing:
+                return
+            health = daemon.session_health()
+            with self._control_lock:
+                self._daemon_health = health
+            if (
+                health.get("active") is not True
+                or health.get("paused") is not None
+                or health.get("watchdog_expired") is True
+            ):
+                raise RuntimeError("daemon session unhealthy")
+        except Exception:
+            with self._control_lock:
+                self._daemon_health = {"active": False, "connectivity": "failed"}
+            self._stopped_flag.set()
+            # Session authorization failures are recoverable only after explicit
+            # user review. Fence admission, but keep the supervisor responsive.
+            if daemon.supports_task_fencing:
+                daemon.abort_transport()
+            self._supervisor.emergency_stop(source="daemon_health_unavailable")
+            session.request_stop("heartbeat")
 
     def _schedule_idle_heartbeat(self) -> None:
         with self._control_lock:
@@ -577,7 +651,7 @@ class AgentService:
         next_beat = time.monotonic()
         while listener is not None and not self._shutdown_event.is_set():
             # Supervisor owns the idle heartbeat when running; keep fallback for direct loop use.
-            if not self._supervisor.is_running and time.monotonic() >= next_beat:
+            if not self._started and time.monotonic() >= next_beat:
                 self._schedule_idle_heartbeat()
                 next_beat = time.monotonic() + HEARTBEAT_INTERVAL_S
             try:
@@ -727,22 +801,23 @@ class AgentService:
                 if session is not None:
                     session.preempt()
             self._cancel_active_models()
-            if session is not None:
-                session.request_stop(source=source)
-                state = session.state
-            else:
-                state = "paused"
-                self._audit.append_event(
-                    "session.stop",
-                    session_id=self._session_id or "pending",
-                    source=source,
-                )
         finally:
             # A failed audit write must never suppress the daemon interrupt.
             started = time.monotonic()
             daemon_stop = signal_daemon_stop(
                 control_socket=self._control_socket,
                 stop_socket=self._stop_socket,
+                source=source,
+            )
+        stop_ipc_ms = round((time.monotonic() - started) * 1000, 3)
+        if session is not None:
+            session.request_stop(source=source)
+            state = session.state
+        else:
+            state = "paused"
+            self._audit.append_event(
+                "session.stop",
+                session_id=self._session_id or "pending",
                 source=source,
             )
         acknowledged = any(daemon_stop.values())
@@ -756,7 +831,7 @@ class AgentService:
                 "agent_paused": True,
                 "state": state,
                 "daemon_acknowledged": acknowledged,
-                "stop_ipc_ms": round((time.monotonic() - started) * 1000, 3),
+                "stop_ipc_ms": stop_ipc_ms,
                 **daemon_stop,
             },
         }
@@ -779,6 +854,7 @@ class AgentService:
                 "state": "paused" if blocked and state != "stopped" else state,
                 "running": running,
                 "healthy": running
+                and (not self._started or self._supervisor.is_running)
                 and not blocked
                 and not stopped
                 and state not in {"paused", "stopped"},
@@ -798,6 +874,7 @@ class AgentService:
                     else None
                 ),
                 "runtime": self._supervisor.status_snapshot(),
+                "daemon_health": self._daemon_health,
             },
         }
 
@@ -824,6 +901,7 @@ class AgentService:
                 "newly_requested": ack.newly_requested,
                 "already_terminal": ack.already_terminal,
                 "in_flight_at_cancel": ack.in_flight_at_cancel,
+                "action_fence_confirmed": ack.action_fence_confirmed,
             },
         }
 
@@ -890,6 +968,11 @@ class AgentService:
                     self._daemon = None
                     self._session = None
                     self._session_id = None
+                if self._started:
+                    try:
+                        self._supervisor.resume_after_stop()
+                    except RuntimeError as exc:
+                        return self._model_error(req_id, "runtime_unavailable", str(exc))
                 self._stopped_flag.clear()
                 session = self._session
                 if session is not None:
@@ -961,10 +1044,16 @@ class AgentService:
                 phase_cb = (
                     ctx.report_phase if (ctx is not None and on_phase is not None) else on_phase
                 )
-                result = session.run_claimed_continuation(
-                    on_phase=phase_cb,
-                    **self._runtime_kwargs(session.run_claimed_continuation, ctx),
+                scope = (
+                    daemon.execution_scope(ctx.generation, ctx.is_execution_allowed)
+                    if isinstance(daemon, SocketDaemonPeer) and ctx is not None
+                    else nullcontext()
                 )
+                with scope:
+                    result = session.run_claimed_continuation(
+                        on_phase=phase_cb,
+                        **self._runtime_kwargs(session.run_claimed_continuation, ctx),
+                    )
             except Exception as exc:
                 session.preempt()
                 self._stopped_flag.set()
@@ -1017,6 +1106,8 @@ class AgentService:
             return self._model_error(
                 req_id, outcome.error_code or "execution_failed", outcome.error_code or "failed"
             )
+        if self._started:
+            return self._model_error(req_id, "runtime_unavailable", "supervisor unavailable")
         outcome = self._run_continue_task(req_id, task_id, on_phase=on_phase, ctx=None)
         if isinstance(outcome.value, dict):
             return outcome.value
@@ -1284,15 +1375,23 @@ class AgentService:
                 phase_cb = (
                     ctx.report_phase if (ctx is not None and on_phase is not None) else on_phase
                 )
-                result = session.run_instruction(
-                    instruction,
-                    expects=expects,
-                    max_steps=max_steps,
-                    max_seconds=max_seconds,
-                    wait_for_confirmation=wait_for_confirmation,
-                    on_phase=phase_cb,
-                    **self._runtime_kwargs(session.run_instruction, ctx),
+                with self._control_lock:
+                    daemon = self._daemon
+                scope = (
+                    daemon.execution_scope(ctx.generation, ctx.is_execution_allowed)
+                    if isinstance(daemon, SocketDaemonPeer) and ctx is not None
+                    else nullcontext()
                 )
+                with scope:
+                    result = session.run_instruction(
+                        instruction,
+                        expects=expects,
+                        max_steps=max_steps,
+                        max_seconds=max_seconds,
+                        wait_for_confirmation=wait_for_confirmation,
+                        on_phase=phase_cb,
+                        **self._runtime_kwargs(session.run_instruction, ctx),
+                    )
             except Exception as exc:
                 self._close_daemon_locked(end_session=False)
                 err = self._model_error(req_id, "execution_failed", str(exc))
@@ -1426,6 +1525,8 @@ class AgentService:
                 outcome.error_code or "task cancelled before completion",
             )
 
+        if self._started:
+            return self._model_error(req_id, "runtime_unavailable", "supervisor unavailable")
         # Inline fallback for direct dispatch() callers that never invoked start().
         record, token = self._supervisor.registry.create(correlation_id=req_id, source="inline")
         self._supervisor.registry.mark_running(record.task_id)

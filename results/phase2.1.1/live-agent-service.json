@@ -1,0 +1,37 @@
+{
+  "agent_clean_exit": true,
+  "async_concurrency": {
+    "action_fence_confirmed": true,
+    "cancelled_executed_actions": 0,
+    "daemon_dispatches_during_scenario": 1,
+    "daemon_status_cli_ms": 2.537,
+    "daemon_status_cli_samples_ms": {
+      "n": 25,
+      "p50": 2.8073270004824735,
+      "p95": 3.792350998992333,
+      "p99": 4.539944999123691
+    },
+    "evidence_kind": "live_nested_desktop_controlled_model",
+    "queued_cancel_cli_ms": 444.117,
+    "replacement_executed_actions": 1,
+    "running_cancel_ack_ms": 0.016,
+    "running_cancel_cli_ms": 423.701,
+    "running_cancel_complete_ms": 2.356,
+    "runtime_status_cli_ms": 439.111,
+    "runtime_status_ipc_ms": {
+      "n": 25,
+      "p50": 1.0997909994330257,
+      "p95": 1.7274989986617584,
+      "p99": 1.9073140028922353
+    },
+    "task_status_cli_ms": 446.084
+  },
+  "doctor_ok": true,
+  "egress_control_reachable": true,
+  "egress_isolated_namespace_blocked": true,
+  "firefox_launch_latency_ms": 1484.13,
+  "firefox_model_calls": 0,
+  "ok": true,
+  "proxy_env_flagged_by_doctor": true,
+  "stop_clears_overlay_and_blocks_followup": true
+}
