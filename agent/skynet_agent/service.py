@@ -225,7 +225,7 @@ def signal_daemon_stop(
 
 
 _ACTION_PHASES = frozenset(
-    {"observing", "proposing", "pointing", "confirming", "acting", "verifying"}
+    {"observing", "proposing", "pointing", "confirming", "acting", "verifying", "recovering"}
 )
 
 
@@ -601,7 +601,7 @@ class AgentService:
 
                 on_phase = (
                     send_phase
-                    if op == "agent.do" and payload.get("stream_phases") is True
+                    if op in {"agent.do", "agent.continue"} and payload.get("stream_phases") is True
                     else None
                 )
                 response = self.dispatch(req_id, op, payload, on_phase=on_phase)
@@ -639,6 +639,8 @@ class AgentService:
             return self._handle_status(req_id)
         if op == "agent.resume":
             return self._handle_resume(req_id)
+        if op == "agent.continue":
+            return self._handle_continue(req_id, payload, on_phase=on_phase)
         if op == "agent.do":
             return self._handle_do(req_id, payload, on_phase=on_phase)
         if op == "agent.propose":
@@ -652,10 +654,12 @@ class AgentService:
     def _handle_stop(self, req_id: str, payload: dict[str, Any]) -> dict[str, Any]:
         raw_source = payload.get("source", "cli")
         source = str(raw_source) if isinstance(raw_source, str) and raw_source.strip() else "cli"
-        with self._control_lock:
-            self._stopped_flag.set()
-            session = self._session
         try:
+            with self._control_lock:
+                self._stopped_flag.set()
+                session = self._session
+                if session is not None:
+                    session.preempt()
             self._cancel_active_models()
             if session is not None:
                 session.request_stop(source=source)
@@ -722,6 +726,11 @@ class AgentService:
                 "stopped": stopped,
                 "session_id": session_id,
                 "model_calls": session.model_calls if session is not None else 0,
+                "continuation": (
+                    session.continuation_status()
+                    if session is not None and daemon is not None and not blocked
+                    else None
+                ),
             },
         }
 
@@ -774,6 +783,49 @@ class AgentService:
                 else:
                     state = "idle"
             return {"id": req_id, "ok": True, "result": {"resumed": True, "state": state}}
+
+    def _handle_continue(
+        self,
+        req_id: str,
+        payload: dict[str, Any],
+        *,
+        on_phase: Callable[[str], None] | None = None,
+    ) -> dict[str, Any]:
+        task_id = payload.get("task_id")
+        if not isinstance(task_id, str) or len(task_id) != 32:
+            return self._model_error(req_id, "invalid_request", "explicit task ID required")
+        with self._do_lock:
+            self._wait_idle_heartbeat()
+            if error := self._audit_gate(req_id):
+                with self._control_lock:
+                    if self._session is not None:
+                        self._session.preempt()
+                return error
+            with self._control_lock:
+                session, daemon = self._session, self._daemon
+                if self._shutdown_event.is_set() or session is None or daemon is None:
+                    return self._model_error(req_id, "no_continuation", "no live task session")
+                if isinstance(daemon, SocketDaemonPeer) and daemon.is_disconnected():
+                    session.preempt()
+                    return self._model_error(req_id, "no_continuation", "daemon session ended")
+                # The explicit token is consumed under the same lock as stop.
+                if not session.claim_continuation(task_id):
+                    return self._model_error(
+                        req_id,
+                        "no_continuation",
+                        "task is unavailable, expired, or already consumed",
+                    )
+                self._stopped_flag.clear()
+            try:
+                result = session.run_claimed_continuation(on_phase=on_phase)
+            except Exception as exc:
+                session.preempt()
+                self._stopped_flag.set()
+                self._close_daemon_locked(end_session=False)
+                return self._model_error(req_id, "execution_failed", type(exc).__name__)
+            if result.state in {"paused", "stopped"}:
+                self._stopped_flag.set()
+            return {"id": req_id, "ok": True, "result": asdict(result)}
 
     def _cancel_active_models(self) -> None:
         with self._model_lock:

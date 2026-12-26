@@ -10,6 +10,7 @@ import socket
 import stat
 import threading
 import time
+import uuid
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -21,6 +22,7 @@ from skynet_agent.eval.metrics import SpanRecorder
 from skynet_agent.loop import VisualLoop
 from skynet_agent.observe import DaemonObserver
 from skynet_agent.protocol import ProtocolError, parse_response
+from skynet_agent.recovery import VisualCheckpoint
 from skynet_agent.router import Router
 from skynet_agent.transport import JsonlConnection, verify_same_uid
 from skynet_agent.verify import Expect
@@ -622,6 +624,15 @@ def _verify_expectation(
     return True, None
 
 
+@dataclass(frozen=True)
+class _SuspendedTask:
+    task_id: str
+    instruction: str = field(repr=False)
+    expects: tuple[Expect, ...] | None = field(repr=False)
+    wait_for_confirmation: bool
+    checkpoint: VisualCheckpoint = field(repr=False)
+
+
 class AgentSession:
     """Structured-first agent session state machine."""
 
@@ -657,6 +668,8 @@ class AgentSession:
         self._pre_dispatch_probe: Callable[[], dict[str, Any]] | None = None
         self.model_calls = 0
         self._action_seq = 0
+        self._suspended_task: _SuspendedTask | None = None
+        self._claimed_task: _SuspendedTask | None = None
         self.metrics = SpanRecorder()
 
     @property
@@ -688,21 +701,27 @@ class AgentSession:
 
         self._pre_dispatch_probe = probe
 
-    def request_stop(self, source: str = "cli") -> None:
-        """Preempt active work immediately and block subsequent side effects."""
-
+    def preempt(self) -> None:
+        """Set the stop fence synchronously, before any audit or daemon RPC."""
         with self.metrics.span("preempt", scope="agent_pause"), self._state_lock:
             self._stop_event.set()
+            self._suspended_task = None
+            self._claimed_task = None
             if self._state not in {"paused", "stopped"}:
                 self._transition("paused")
+
+    def request_stop(self, source: str = "cli") -> None:
+        """Preempt active work immediately and block subsequent side effects."""
+        self.preempt()
         self._audit.append_event("session.stop", session_id=self._session_id, source=source)
 
     def resume(self) -> None:
-        """Explicit user resume after a pause (never resumes a terminal stop)."""
-
+        """Unpause for new work, discarding any old task checkpoint."""
         with self._state_lock:
             if self._state == "stopped":
                 raise RuntimeError("stopped session cannot be resumed")
+            self._suspended_task = None
+            self._claimed_task = None
             self._stop_event.clear()
             if self._state == "paused":
                 self._transition("idle")
@@ -710,8 +729,74 @@ class AgentSession:
     def mark_stopped(self) -> None:
         with self._state_lock:
             self._stop_event.set()
+            self._suspended_task = None
+            self._claimed_task = None
             if self._state != "stopped":
                 self._transition("stopped")
+
+    def continuation_status(self) -> dict[str, Any] | None:
+        """Expose only an opaque task ID and counts; never the instruction/history."""
+        with self._state_lock:
+            task = self._suspended_task
+            if task is None or self._stop_event.is_set() or self._state != "paused":
+                return None
+            remaining = task.checkpoint.deadline - time.monotonic()
+            if remaining <= 0:
+                self._suspended_task = None
+                return None
+            return {
+                "task_id": task.task_id,
+                "executed_actions": task.checkpoint.executed_actions,
+                "remaining_steps": task.checkpoint.remaining_steps,
+                "remaining_seconds": round(remaining, 3),
+            }
+
+    def claim_continuation(self, task_id: str) -> bool:
+        """Consume the task ID once; service serializes this against stop."""
+        with self._state_lock:
+            status = self.continuation_status()
+            if status is None or status["task_id"] != task_id:
+                return False
+            self._claimed_task = self._suspended_task
+            self._suspended_task = None
+            self._transition("idle")
+            return True
+
+    def run_claimed_continuation(
+        self, *, on_phase: Callable[[str], None] | None = None
+    ) -> SessionResult:
+        with self._state_lock:
+            task = self._claimed_task
+            self._claimed_task = None
+            if task is None or self._stop_event.is_set() or self._state != "idle":
+                return SessionResult(ok=False, state=self.state, error="no claimed continuation")
+        started = time.monotonic()
+        try:
+            self._audit.replay()
+            self._audit.ensure_actionable()
+            if not self._transition_unless_stopped("observing"):
+                return SessionResult(
+                    ok=False, state=self.state, error="stopped before continuation"
+                )
+            return self._run_visual(
+                task.instruction,
+                expects=task.expects,
+                max_steps=task.checkpoint.remaining_steps,
+                max_seconds=300,
+                wait_for_confirmation=task.wait_for_confirmation,
+                on_phase=on_phase,
+                elapsed_ms=lambda: round((time.monotonic() - started) * 1000.0, 3),
+                continuation=task.checkpoint,
+            )
+        except (AuditError, OSError, ProtocolError, EOFError) as exc:
+            self._transition_unless_stopped("paused")
+            return SessionResult(
+                ok=False,
+                state=self.state,
+                model_calls=self.model_calls,
+                executed_actions=task.checkpoint.executed_actions,
+                error=f"audit or daemon communication failed: {type(exc).__name__}",
+            )
 
     def run_instruction(
         self,
@@ -740,6 +825,137 @@ class AgentSession:
                 model_calls=self.model_calls,
                 error=f"audit or daemon communication failed: {type(exc).__name__}",
             )
+
+    def _run_visual(
+        self,
+        instruction: str,
+        *,
+        expects: tuple[Expect, ...] | None,
+        max_steps: int,
+        max_seconds: int,
+        wait_for_confirmation: bool,
+        on_phase: Callable[[str], None] | None,
+        elapsed_ms: Callable[[], float],
+        continuation: VisualCheckpoint | None = None,
+    ) -> SessionResult:
+        model = self._model
+        if model is None and self._model_factory is not None:
+            try:
+                model = self._model_factory()
+            except Exception as exc:
+                self._transition_unless_stopped("paused")
+                return SessionResult(
+                    ok=False,
+                    state=self.state,
+                    model_calls=self.model_calls,
+                    route_kind="fallback_vision",
+                    error=f"model_unavailable: {exc}",
+                    latency_ms=elapsed_ms(),
+                )
+        if model is None:
+            self._transition_unless_stopped("idle")
+            return SessionResult(
+                ok=False,
+                state=self.state,
+                model_calls=self.model_calls,
+                route_kind="fallback_vision",
+                error="no_local_vlm_configured",
+                latency_ms=elapsed_ms(),
+            )
+        observer = (
+            self._visual_observer
+            if self._visual_observer is not None
+            else DaemonObserver(self._daemon)
+        )
+
+        def on_loop_state(target: str) -> None:
+            if on_phase is not None:
+                on_phase(target)
+            with self._state_lock:
+                if target in {"paused", "stopped"}:
+                    if self._state not in {"paused", "stopped"}:
+                        try:
+                            self._transition("paused")
+                        except RuntimeError:
+                            pass
+                    return
+                if self._stop_event.is_set() or self._state in {"paused", "stopped"}:
+                    return
+                if target not in _ALLOWED_TRANSITIONS:
+                    return
+                if target == self._state:
+                    return
+                if target in _ALLOWED_TRANSITIONS[self._state]:
+                    try:
+                        self._transition(target)
+                    except RuntimeError:
+                        pass
+
+        visual_loop = VisualLoop(
+            observer=observer,
+            model=model,
+            daemon=self._daemon,
+            audit=self._audit,
+            session_id=self._session_id,
+            max_retries=1,
+            max_steps=max_steps,
+            max_seconds=max_seconds,
+            fixture_state_provider=self._fixture_state_provider,
+            state_callback=on_loop_state,
+            stop_event=self._stop_event,
+            metrics=self.metrics,
+        )
+        loop_result = visual_loop.run_instruction(
+            instruction,
+            expects=expects,
+            wait_for_confirmation=wait_for_confirmation,
+            continuation=continuation,
+        )
+        self.model_calls += loop_result.model_calls
+        if loop_result.state == "paused":
+            self._transition_unless_stopped("paused")
+        if self.state not in {"paused", "stopped"}:
+            try:
+                if self.state != "idle":
+                    self._transition("idle")
+            except RuntimeError:
+                pass
+        details = dict(loop_result.details)
+        checkpoint = visual_loop.checkpoint
+        with self._state_lock:
+            if checkpoint is not None and not self._stop_event.is_set() and self._state == "paused":
+                self._suspended_task = _SuspendedTask(
+                    task_id=uuid.uuid4().hex,
+                    instruction=instruction,
+                    expects=expects,
+                    wait_for_confirmation=wait_for_confirmation,
+                    checkpoint=checkpoint,
+                )
+                details["continuation"] = self.continuation_status()
+        details.update(
+            {
+                "verification": loop_result.verification,
+                "retries": loop_result.retries,
+                "approvals": loop_result.approvals
+                + (continuation.approvals if continuation else 0),
+                "confirmation_pending": loop_result.confirmation_pending,
+                "needs_user": loop_result.needs_user,
+                "ask_user": loop_result.ask_user,
+                "manual_rescue": loop_result.manual_rescue,
+            }
+        )
+        route_kind = "structured" if loop_result.route_kind == "structured" else "fallback_vision"
+        return SessionResult(
+            ok=loop_result.ok,
+            state=self.state,
+            model_calls=self.model_calls,
+            executed_actions=loop_result.executed_actions
+            + (continuation.executed_actions if continuation else 0),
+            route_kind=route_kind,
+            error=loop_result.error,
+            latency_ms=elapsed_ms(),
+            details=details,
+        )
 
     def _run_instruction(
         self,
@@ -855,111 +1071,14 @@ class AgentSession:
                 latency_ms=elapsed_ms(),
             )
         if decision.kind == "fallback_vision" or decision.proposal is None:
-            model = self._model
-            if model is None and self._model_factory is not None:
-                try:
-                    model = self._model_factory()
-                except Exception as exc:
-                    self._transition_unless_stopped("paused")
-                    return SessionResult(
-                        ok=False,
-                        state=self.state,
-                        model_calls=self.model_calls,
-                        route_kind="fallback_vision",
-                        error=f"model_unavailable: {exc}",
-                        latency_ms=elapsed_ms(),
-                    )
-            if model is None:
-                self._transition_unless_stopped("idle")
-                return SessionResult(
-                    ok=False,
-                    state=self.state,
-                    model_calls=self.model_calls,
-                    route_kind="fallback_vision",
-                    error="no_local_vlm_configured",
-                    latency_ms=elapsed_ms(),
-                )
-            observer = (
-                self._visual_observer
-                if self._visual_observer is not None
-                else DaemonObserver(self._daemon)
-            )
-
-            def on_loop_state(target: str) -> None:
-                if on_phase is not None:
-                    on_phase(target)
-                with self._state_lock:
-                    if target in {"paused", "stopped"}:
-                        if self._state not in {"paused", "stopped"}:
-                            try:
-                                self._transition("paused")
-                            except RuntimeError:
-                                pass
-                        return
-                    if self._stop_event.is_set() or self._state in {"paused", "stopped"}:
-                        return
-                    if target not in _ALLOWED_TRANSITIONS:
-                        return
-                    if target == self._state:
-                        return
-                    if target in _ALLOWED_TRANSITIONS[self._state]:
-                        try:
-                            self._transition(target)
-                        except RuntimeError:
-                            pass
-
-            visual_loop = VisualLoop(
-                observer=observer,
-                model=model,
-                daemon=self._daemon,
-                audit=self._audit,
-                session_id=self._session_id,
-                max_retries=1,
-                max_steps=max_steps,
-                max_seconds=max_seconds,
-                fixture_state_provider=self._fixture_state_provider,
-                state_callback=on_loop_state,
-                stop_event=self._stop_event,
-                metrics=self.metrics,
-            )
-            loop_result = visual_loop.run_instruction(
+            return self._run_visual(
                 instruction,
                 expects=expects,
+                max_steps=max_steps,
+                max_seconds=max_seconds,
                 wait_for_confirmation=wait_for_confirmation,
-            )
-            self.model_calls += loop_result.model_calls
-            if loop_result.state == "paused":
-                self._transition_unless_stopped("paused")
-            if self.state not in {"paused", "stopped"}:
-                try:
-                    if self.state != "idle":
-                        self._transition("idle")
-                except RuntimeError:
-                    pass
-            details = dict(loop_result.details)
-            details.update(
-                {
-                    "verification": loop_result.verification,
-                    "retries": loop_result.retries,
-                    "approvals": loop_result.approvals,
-                    "confirmation_pending": loop_result.confirmation_pending,
-                    "needs_user": loop_result.needs_user,
-                    "ask_user": loop_result.ask_user,
-                    "manual_rescue": loop_result.manual_rescue,
-                }
-            )
-            route_kind = (
-                "structured" if loop_result.route_kind == "structured" else "fallback_vision"
-            )
-            return SessionResult(
-                ok=loop_result.ok,
-                state=self.state,
-                model_calls=self.model_calls,
-                executed_actions=loop_result.executed_actions,
-                route_kind=route_kind,
-                error=loop_result.error,
-                latency_ms=elapsed_ms(),
-                details=details,
+                on_phase=on_phase,
+                elapsed_ms=elapsed_ms,
             )
 
         proposal: ActionProposal = decision.proposal

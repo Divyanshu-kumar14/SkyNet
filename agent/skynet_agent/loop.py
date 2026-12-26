@@ -50,6 +50,7 @@ from skynet_agent.observe import (
     ObservationPacket,
     extract_observation_target,
 )
+from skynet_agent.recovery import VisualCheckpoint, scene_fingerprint
 from skynet_agent.router import Router
 from skynet_agent.verify import (
     ActionReceipt,
@@ -92,6 +93,8 @@ class _LoopStopped(RuntimeError):
 
 
 HEARTBEAT_INTERVAL_S = 0.7
+_MODEL_RECOVERY_SECONDS = 2.0
+_MODEL_RECOVERY_PROBE_SECONDS = 0.4
 _MUTATING_PLAN_ACTIONS = frozenset({"click", "drag", "type", "key", "scroll"})
 _SPATIAL_PLAN_ACTIONS = frozenset({"click", "drag", "move", "scroll"})
 _PLAN_MAX_ACTIONS = 2
@@ -191,6 +194,7 @@ class VisualLoop:
         self.model_calls = 0
         self._action_seq = 0
         self._last_caret_reject: str | None = None
+        self.checkpoint: VisualCheckpoint | None = None
 
     @property
     def decider(self) -> ModelDecider:
@@ -341,11 +345,15 @@ class VisualLoop:
             heartbeat[0].set()
             heartbeat[1].join(timeout=1.0)
 
-    def _capture(self, *args: Any, fresh: bool = False) -> ObservationPacket:
-        with self.metrics.span("capture", fresh=fresh) as span:
-            packet: ObservationPacket = (
-                self._observer.fresh(*args) if fresh else self._observer.capture(*args)
-            )
+    def _capture(
+        self, *args: Any, fresh: bool = False, after_seq: int | None = None
+    ) -> ObservationPacket:
+        with self.metrics.span("capture", fresh=fresh or after_seq is not None) as span:
+            capture_after = getattr(self._observer, "capture_after", None)
+            if after_seq is not None and callable(capture_after):
+                packet: ObservationPacket = capture_after(*args, after_seq)
+            else:
+                packet = self._observer.fresh(*args) if fresh else self._observer.capture(*args)
             span.frame_id = str(packet.target.observation_seq)
             return packet
 
@@ -404,6 +412,33 @@ class VisualLoop:
             "plan_size": len(decisions),
         }
         return decisions, metadata
+
+    def _wait_for_model_recovery(self, deadline: float) -> bool:
+        health = getattr(self._model, "health", None)
+        if not inspect.iscoroutinefunction(health):
+            return False
+        until = min(deadline, time.monotonic() + _MODEL_RECOVERY_SECONDS)
+        self._call_state("recovering")
+        heartbeat = self._start_heartbeat()
+        delay = 0.1
+        try:
+            while not self._stopped() and (remaining := until - time.monotonic()) > 0:
+                try:
+                    result = _run_awaitable(
+                        asyncio.wait_for(
+                            health(), timeout=min(remaining, _MODEL_RECOVERY_PROBE_SECONDS)
+                        )
+                    )
+                    if isinstance(result, Mapping) and result.get("status") == "ok":
+                        return not self._stopped() and time.monotonic() < deadline
+                except ModelError, OSError, TimeoutError:
+                    pass
+                if self._stop_event.wait(min(delay, max(0.0, until - time.monotonic()))):
+                    break
+                delay = min(delay * 2, 0.4)
+            return False
+        finally:
+            self._stop_heartbeat(heartbeat)
 
     @staticmethod
     def _image_rgb_signature(image: Any) -> tuple[tuple[int, int], bytes] | None:
@@ -1232,9 +1267,22 @@ class VisualLoop:
         expects: Sequence[Expect] | Expect | None = None,
         action_history: Sequence[Mapping[str, Any]] | None = None,
         wait_for_confirmation: bool = True,
+        continuation: VisualCheckpoint | None = None,
     ) -> LoopResult:
         self.metrics.clear()
+        self.checkpoint = None
         started = time.monotonic()
+        step_budget = (
+            min(self._max_steps, continuation.remaining_steps) if continuation else self._max_steps
+        )
+        deadline = (
+            min(started + self._max_seconds, continuation.deadline)
+            if continuation
+            else started + self._max_seconds
+        )
+        previous_actions = continuation.executed_actions if continuation else 0
+        previous_approvals = continuation.approvals if continuation else 0
+        self._action_seq = max(self._action_seq, previous_actions)
         if not isinstance(instruction, str) or not instruction.strip():
             return LoopResult(
                 ok=False,
@@ -1255,7 +1303,9 @@ class VisualLoop:
         reset_pointer = getattr(self._model, "reset_jedi_pointer", None)
         if callable(reset_pointer):
             reset_pointer()
-        memory = TaskMemory(action_history or ())
+        memory = TaskMemory(continuation.history if continuation else action_history or ())
+        if continuation:
+            memory.append({"event": "task_resumed"})
         history = memory.history
 
         def forget_scene() -> None:
@@ -1293,6 +1343,8 @@ class VisualLoop:
         control_window: str | None = None
         control_failed = False
         typed_controls: set[str] = set()
+        recovery_used = False
+        recovery_scene_changed = False
 
         def audit_failed(packet: ObservationPacket) -> LoopResult:
             self._release(packet)
@@ -1327,7 +1379,44 @@ class VisualLoop:
                 latency_ms=self._elapsed_ms(started),
             )
 
+        def known_recovery_boundary() -> bool:
+            if executed_actions == 0:
+                return True
+            last_action: dict[str, Any] = next(
+                (entry for entry in reversed(history) if "action" in entry), {}
+            )
+            return (
+                any(not isinstance(expect, FrameStable) for expect in expected_list)
+                and last_action.get("verification") == "in_progress"
+                and not unverified_click
+                and not bounded_goal
+                and not typed_controls
+                and not search_stage
+                and not control_stage
+                and error_retries == 0
+            )
+
         def model_down(packet: ObservationPacket) -> LoopResult:
+            # Only preserve a task at a known execution boundary. Never reset
+            # the original planning, action or elapsed-time budget.
+            remaining_steps = min(step_budget - executed_actions, step_budget - step - 1)
+            if (
+                not self._stopped()
+                and time.monotonic() < deadline
+                and remaining_steps > 0
+                and not recovery_scene_changed
+                and known_recovery_boundary()
+            ):
+                memory.new_scene()
+                self.checkpoint = VisualCheckpoint(
+                    scene=scene_fingerprint(packet),
+                    observation_seq=packet.target.observation_seq,
+                    deadline=deadline,
+                    remaining_steps=remaining_steps,
+                    executed_actions=previous_actions + executed_actions,
+                    approvals=previous_approvals + approvals,
+                    history=tuple(history),
+                )
             self._release(packet)
             self._call_state("paused")
             return LoopResult(
@@ -1337,12 +1426,56 @@ class VisualLoop:
                 executed_actions=executed_actions,
                 retries=error_retries,
                 route_kind=route_kind,
-                error="model_unavailable: visual actions paused until the local server returns",
+                error=(
+                    "stopped during model recovery"
+                    if self._stopped()
+                    else "ask_user: recovery scene changed"
+                    if recovery_scene_changed
+                    else "model_unavailable: visual actions paused until the local server returns"
+                ),
                 needs_user=True,
                 ask_user=True,
                 approvals=approvals,
                 latency_ms=self._elapsed_ms(started),
             )
+
+        def retry_after_model_outage(packet: ObservationPacket) -> ObservationPacket | None:
+            nonlocal recovery_used, recovery_scene_changed
+            if (
+                recovery_used
+                or step + 1 >= step_budget
+                or self._stopped()
+                or not known_recovery_boundary()
+            ):
+                return None
+            recovery_used = True
+            if not self._wait_for_model_recovery(deadline):
+                return None
+            try:
+                fresh = self._capture(packet, fresh=True)
+            except Exception:
+                return None
+            if (
+                self._stopped()
+                or time.monotonic() >= deadline
+                or fresh.target.observation_seq <= packet.target.observation_seq
+                or not self._same_scene_context(packet, fresh)
+                or packet.untrusted_screen != fresh.untrusted_screen
+                or not self._images_safely_unchanged(
+                    packet.image, fresh.image, before_packet=packet, after_packet=fresh
+                )
+            ):
+                recovery_scene_changed = not self._stopped() and time.monotonic() < deadline
+                self._release(fresh)
+                return None
+            # No action was submitted by the failed inference/health check.
+            # Discard any pending model-side pointer/action-line state.
+            reset = getattr(self._model, "reset_jedi_pointer", None)
+            if callable(reset):
+                reset()
+            memory.append({"event": "model_recovered"})
+            self._release(packet)
+            return fresh
 
         def budget_result(packet: ObservationPacket | None, reason: str) -> LoopResult:
             self._release(packet)
@@ -1389,15 +1522,15 @@ class VisualLoop:
                 },
             )
 
-        deadline = started + self._max_seconds
-        plan_limit = _PLAN_MAX_ACTIONS
-        for step in range(self._max_steps):
+        plan_limit = 1 if continuation else _PLAN_MAX_ACTIONS
+        for step in range(step_budget):
             attempt = error_retries
-            if executed_actions >= self._max_steps:
+            if executed_actions >= step_budget:
                 return budget_result(current_observation, "step budget exhausted")
             if time.monotonic() >= deadline:
                 return budget_result(current_observation, "time budget exhausted")
             if self._stopped():
+                self._release(current_observation)
                 return LoopResult(
                     ok=False,
                     state="paused",
@@ -1414,6 +1547,9 @@ class VisualLoop:
                     current_observation = self._capture(
                         instruction,
                         [dict(item) for item in history],
+                        after_seq=continuation.observation_seq
+                        if continuation and step == 0
+                        else None,
                     )
                 except Exception as exc:
                     return LoopResult(
@@ -1440,6 +1576,21 @@ class VisualLoop:
                     latency_ms=self._elapsed_ms(started),
                 )
 
+            if continuation is not None and step == 0:
+                if (
+                    packet.target.observation_seq <= continuation.observation_seq
+                    or scene_fingerprint(packet) != continuation.scene
+                ):
+                    self._release(packet)
+                    self._call_state("paused")
+                    return LoopResult(
+                        ok=False,
+                        state="paused",
+                        error="ask_user: continuation scene changed",
+                        needs_user=True,
+                        ask_user=True,
+                        latency_ms=self._elapsed_ms(started),
+                    )
             self._call_state("proposing")
             handoff_result = self._maybe_handoff(
                 packet,
@@ -1579,7 +1730,7 @@ class VisualLoop:
                         instruction=instruction,
                         history=history,
                         attempt=attempt,
-                        max_actions=min(plan_limit, self._max_steps - executed_actions),
+                        max_actions=min(plan_limit, step_budget - executed_actions),
                         remaining_seconds=max(0.0, deadline - time.monotonic()),
                     )
                     decision_meta["model_ms"] = round(
@@ -1605,6 +1756,13 @@ class VisualLoop:
                 except ModelPlanFailure:
                     return budget_result(packet, "ask_user: model declared task failure")
                 except ModelUnavailableError, ModelTimeoutError:
+                    recovered = retry_after_model_outage(packet)
+                    if recovered is not None:
+                        current_observation = recovered
+                        plan_limit = 1
+                        continue
+                    if time.monotonic() >= deadline:
+                        return budget_result(packet, "time budget exhausted")
                     return model_down(packet)
                 except (InvalidModelProposal, StaleObservationError, ModelError) as exc:
                     if self._stopped():
@@ -1619,7 +1777,7 @@ class VisualLoop:
                             error="stopped during inference",
                             latency_ms=self._elapsed_ms(started),
                         )
-                    if error_retries < self._max_retries and step + 1 < self._max_steps:
+                    if error_retries < self._max_retries and step + 1 < step_budget:
                         error_retries += 1
                         # Carry only evidence from an unchanged scene into the retry.
                         memory.append(
@@ -1701,7 +1859,7 @@ class VisualLoop:
             plan_start_actions = executed_actions
             deferred_followup = False
             for plan_index, original_proposal in enumerate(plan):
-                if executed_actions >= self._max_steps:
+                if executed_actions >= step_budget:
                     return budget_result(packet, "step budget exhausted")
                 if time.monotonic() >= deadline:
                     return budget_result(packet, "time budget exhausted")
@@ -1786,7 +1944,7 @@ class VisualLoop:
                     can_retry = (
                         same_identity
                         and stale_retries < min(1, self._max_retries)
-                        and step + 1 < self._max_steps
+                        and step + 1 < step_budget
                     )
                     if can_retry:
                         released_packet = False
@@ -1877,13 +2035,26 @@ class VisualLoop:
                 # A cached plan may outlive the model process between steps.
                 health = getattr(self._model, "health", None)
                 if route_kind not in {"structured", "atspi"} and callable(health):
+                    ready = False
                     try:
                         report = health()
                         if inspect.isawaitable(report):
-                            report = _run_awaitable(asyncio.wait_for(report, timeout=1.0))
-                        if not isinstance(report, Mapping) or report.get("status") != "ok":
-                            return model_down(packet)
-                    except ModelError, OSError:
+                            report = _run_awaitable(
+                                asyncio.wait_for(
+                                    report, timeout=min(1.0, max(0.0, deadline - time.monotonic()))
+                                )
+                            )
+                        ready = isinstance(report, Mapping) and report.get("status") == "ok"
+                    except ModelError, OSError, TimeoutError:
+                        pass
+                    if not ready:
+                        recovered = retry_after_model_outage(packet)
+                        if recovered is not None:
+                            current_observation = recovered
+                            recovered_stale = True
+                            break
+                        if time.monotonic() >= deadline:
+                            return budget_result(packet, "time budget exhausted")
                         return model_down(packet)
                 if self._stopped():
                     self._release(packet)
@@ -2003,7 +2174,7 @@ class VisualLoop:
                     if (
                         code == "stale_target"
                         and stale_retries < min(1, self._max_retries)
-                        and step + 1 < self._max_steps
+                        and step + 1 < step_budget
                     ):
                         try:
                             fresh_context = probe()
@@ -2496,7 +2667,7 @@ class VisualLoop:
                 continue
             # A final verification failure can exhaust both limits at once.
             # Report the hard step stop consistently, even on the last retry.
-            if not unverified_click and step + 1 >= self._max_steps:
+            if not unverified_click and step + 1 >= step_budget:
                 self._release(packet)
                 break
             if not unverified_click and error_retries < self._max_retries:

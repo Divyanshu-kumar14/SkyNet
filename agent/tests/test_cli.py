@@ -77,3 +77,20 @@ def test_do_reports_phases_and_confirmation(
         assert captured.err.splitlines() == phases + [
             "confirmation pending — approve or cancel on the overlay",
         ]
+
+
+@pytest.mark.parametrize("ok", [True, False])
+def test_resume_task_is_explicit_thin_ipc(tmp_path, monkeypatch, capsys, ok):
+    requests = []
+
+    def send(path, op, payload, **kwargs):
+        requests.append((op, payload, kwargs))
+        return {"ok": True, "result": {"ok": ok, "executed_actions": 2}}
+
+    monkeypatch.setattr("skynet_agent.cli.send_agent_request", send)
+    task_id = "a" * 32
+    assert main(
+        ["resume", "--task", task_id, "--agent-socket", str(tmp_path / "unused"), "--json"]
+    ) == (0 if ok else 1)
+    assert requests[0][0:2] == ("agent.continue", {"task_id": task_id})
+    assert json.loads(capsys.readouterr().out)["result"]["ok"] is ok

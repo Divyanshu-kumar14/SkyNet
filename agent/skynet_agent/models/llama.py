@@ -594,7 +594,10 @@ def _compact_history_for_model(
     for entry in history:
         previous = entry.get("context_scope") == "previous_scene"
         entry_out: dict[str, Any] = {}
-        event = _history_enum(entry.get("event"), {"model_proposal_rejected", "stale_observation"})
+        event = _history_enum(
+            entry.get("event"),
+            {"model_proposal_rejected", "stale_observation", "model_recovered", "task_resumed"},
+        )
         if event:
             entry_out["event"] = event
         raw_action = entry.get("action")

@@ -285,7 +285,8 @@ def provenance_user_prompt(
             "Entries marked previous_scene have obsolete locations; locate controls anew. "
             "A model_proposal_rejected event means no action was executed; return a valid "
             "proposal grounded in the current screenshot. A stale_observation event means "
-            "refresh targeting, not that the action was completed. Do not repeat a "
+            "refresh targeting, not that the action was completed. Recovery events mean "
+            "replan from the observed state, without replaying earlier actions. Do not repeat a "
             "completed step; perform only the next action needed toward the instruction."
         )
     rendered = "\n\n".join(parts)

@@ -98,6 +98,7 @@ def _cmd_do(args: argparse.Namespace) -> int:
             sys.stdout.write(f"ok ({route_kind}, model_calls={model_calls})\n")
         else:
             _report_failure(result_map.get("error", "unknown error"))
+            _show_continuation(result_map.get("details"))
     return 0 if ok else 1
 
 
@@ -155,6 +156,47 @@ def _cmd_stop(args: argparse.Namespace) -> int:
         return 0 if ok else 1
 
 
+def _show_continuation(container: object) -> None:
+    if isinstance(container, dict):
+        task = container.get("continuation")
+        if isinstance(task, dict) and isinstance(task.get("task_id"), str):
+            print(
+                f"After reviewing the current screen, run: skynet resume --task {task['task_id']}",
+                file=sys.stderr,
+            )
+
+
+def _cmd_resume(args: argparse.Namespace) -> int:
+    if args.task is None:
+        args.timeout = args.timeout if args.timeout is not None else 5.0
+        return _cmd_status(args)
+    agent_socket, _ = _resolve_agent_socket(args.agent_socket)
+    try:
+        response = send_agent_request(
+            agent_socket,
+            "agent.continue",
+            {"task_id": args.task},
+            timeout=args.timeout if args.timeout is not None else DEFAULT_REQUEST_TIMEOUT_S,
+            on_phase=None if args.json else lambda phase: print(phase, file=sys.stderr, flush=True),
+        )
+    except Exception as exc:
+        if args.json:
+            _print_json({"ok": False, "error": {"code": "ipc_error", "message": str(exc)}})
+        else:
+            print(f"error: {exc}", file=sys.stderr)
+        return 1
+    result = response.get("result") or {}
+    ok = response.get("ok") is True and result.get("ok") is True
+    if args.json:
+        _print_json(response)
+    elif ok:
+        print(f"ok (resumed, executed_actions={result.get('executed_actions', 0)})")
+    else:
+        _report_failure(result.get("error") or (response.get("error") or {}).get("message"))
+        _show_continuation(result.get("details"))
+    return 0 if ok else 1
+
+
 def _cmd_status(args: argparse.Namespace) -> int:
     agent_socket, _ = _resolve_agent_socket(args.agent_socket)
     try:
@@ -173,6 +215,7 @@ def _cmd_status(args: argparse.Namespace) -> int:
         res = response.get("result") or {}
         field = "resumed" if args.command == "resume" else "stopped"
         sys.stdout.write(f"state={res.get('state')} {field}={res.get(field)}\n")
+        _show_continuation(res)
     return 0 if response.get("ok") else 1
 
 
@@ -294,9 +337,12 @@ def build_parser() -> argparse.ArgumentParser:
 
     resume_parser = subparsers.add_parser("resume", help="Resume the agent after explicit review")
     resume_parser.add_argument("--agent-socket", help="Override agent.sock path")
-    resume_parser.add_argument("--timeout", type=float, default=5.0)
+    resume_parser.add_argument("--timeout", type=float)
     resume_parser.add_argument("--json", action="store_true")
-    resume_parser.set_defaults(func=_cmd_status)
+    resume_parser.add_argument(
+        "--task", help="Continue the explicitly reviewed suspended visual task ID"
+    )
+    resume_parser.set_defaults(func=_cmd_resume)
 
     doctor_parser = subparsers.add_parser(
         "doctor",

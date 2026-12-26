@@ -3481,3 +3481,322 @@ def test_invalid_model_proposal_retry_has_safe_event_not_synthetic_action() -> N
     history = model.calls[1]["history"]
     assert history == [{"event": "model_proposal_rejected"}]
     assert "PRIVATE_MODEL_RESPONSE" not in str(history)
+
+
+def test_transient_model_outage_recovers_with_fresh_observation_and_no_replay():
+    class RecoveringModel(FakeModel):
+        async def health(self):
+            return {"status": "ok"}
+
+    observer = FakeObserver([packet(seq=4), packet(seq=5), packet(seq=6)])
+    observer.state = {"compose_open": True}
+    daemon = FakeDaemon()
+    daemon.seq = 5
+    model = RecoveringModel([ModelUnavailableError("offline"), click(seq=5, action_id="fresh")])
+    loop = VisualLoop(
+        observer=observer,
+        model=model,
+        daemon=daemon,
+        fixture_state_provider=observer.fixture_state,
+    )
+    result = loop.run_instruction("Open compose", expects=FixtureState({"compose_open": True}))
+    assert result.ok and result.executed_actions == 1 and result.model_calls == 2
+    assert [item["id"] for item in daemon.requests] == ["fresh"]
+    assert model.calls[1]["history"][-1]["event"] == "model_recovered"
+    assert loop.checkpoint is None
+
+
+def test_stop_during_bounded_health_recovery_never_checkpoints_or_dispatches():
+    class SlowRecovery(FakeModel):
+        probing = threading.Event()
+
+        async def health(self):
+            self.probing.set()
+            await asyncio.sleep(10)
+
+    model = SlowRecovery([ModelUnavailableError("offline")])
+    daemon = FakeDaemon()
+    loop = VisualLoop(observer=FakeObserver([packet(seq=4)]), model=model, daemon=daemon)
+    results = []
+    thread = threading.Thread(target=lambda: results.append(loop.run_instruction("Open compose")))
+    thread.start()
+    assert model.probing.wait(2)
+    loop.request_stop()
+    thread.join(2)
+    assert not thread.is_alive()
+    assert results[0].state == "paused"
+    assert loop.checkpoint is None
+    assert not daemon.requests
+
+
+def test_unknown_rpc_outcome_never_checkpoints():
+    class UnknownDaemon(FakeDaemon):
+        def propose(self, action):
+            self.requests.append(action)
+            raise OSError("lost response")
+
+    daemon = UnknownDaemon()
+    loop = VisualLoop(
+        observer=FakeObserver([packet(seq=4)]),
+        model=FakeModel([click(seq=4)]),
+        daemon=daemon,
+    )
+    result = loop.run_instruction("Open compose")
+    assert not result.ok and result.state == "paused"
+    assert len(daemon.requests) == 1
+    assert loop.checkpoint is None
+
+
+def _suspended_service(tmp_path, *, changed_scene=False):
+    from skynet_agent.service import AgentService
+
+    class ProgressDaemon(FakeDaemon):
+        def propose(self, action):
+            response = super().propose(action)
+            if len(self.requests) == 2:
+                observer.state = {"compose_open": True}
+            return response
+
+    daemon = ProgressDaemon()
+    changed = rgb_image(color=(220, 30, 40))
+
+    class SyncObserver(FakeObserver):
+        def capture(self, instruction, history):
+            obs = super().capture(instruction, history)
+            daemon.seq = obs.target.observation_seq
+            return obs
+
+    observer = SyncObserver(
+        [
+            packet(seq=4),
+            packet(seq=5, image=changed),
+            packet(seq=6, image=rgb_image(color=(30, 220, 40)) if changed_scene else changed),
+            packet(seq=7, image=changed),
+        ]
+    )
+    observer.state = {"compose_open": False}
+    model = FakeModel(
+        [
+            click(seq=4, action_id="first"),
+            ModelUnavailableError("offline"),
+            click(seq=6, action_id="continued"),
+        ]
+    )
+    audit = _make_audit(tmp_path)
+    session = AgentSession(
+        daemon=daemon,
+        model=model,
+        visual_observer=observer,
+        audit=audit,
+        fixture_state_provider=observer.fixture_state,
+    )
+    service = AgentService(
+        agent_socket=tmp_path / "agent.sock",
+        daemon_factory=lambda: (daemon, "sess_local"),
+        audit=audit,
+    )
+    service._session = session
+    service._daemon = daemon
+    service._session_id = "sess_local"
+    first = service.dispatch(
+        "start",
+        "agent.do",
+        {
+            "instruction": "Open compose and select its content",
+            "expect": {"fixture_state": {"compose_open": True}},
+            "max_steps": 5,
+        },
+    )
+    assert first["ok"] and first["result"]["state"] == "paused", first
+    assert first["result"]["executed_actions"] == 1
+    checkpoint = first["result"]["details"]["continuation"]
+    assert checkpoint["remaining_steps"] == 3
+    assert len(daemon.requests) == 1
+    return service, session, daemon, model, audit, checkpoint["task_id"]
+
+
+def test_service_continuation_is_single_use_after_progress(tmp_path):
+    service, session, daemon, model, _, task_id = _suspended_service(tmp_path)
+    status = service.dispatch("status", "agent.status", {})["result"]
+    assert status["continuation"]["task_id"] == task_id
+    assert "instruction" not in status["continuation"]
+    assert not service.dispatch("wrong", "agent.continue", {"task_id": "x" * 32})["ok"]
+    result = service.dispatch("resume", "agent.continue", {"task_id": task_id})
+    assert result["ok"] and result["result"]["ok"], result
+    assert result["result"]["executed_actions"] == 2
+    assert [item["id"] for item in daemon.requests] == ["first", "continued"]
+    assert model.calls[-1]["history"][0]["verification"] == "in_progress"
+    assert model.calls[-1]["history"][-1]["event"] == "task_resumed"
+    assert session.continuation_status() is None
+    assert not service.dispatch("duplicate", "agent.continue", {"task_id": task_id})["ok"]
+    assert len(daemon.requests) == 2
+
+
+def test_continuation_rejects_changed_scene_before_inference(tmp_path):
+    service, _, daemon, model, _, task_id = _suspended_service(tmp_path, changed_scene=True)
+    result = service.dispatch("resume", "agent.continue", {"task_id": task_id})
+    assert result["ok"] and not result["result"]["ok"]
+    assert "continuation scene changed" in result["result"]["error"]
+    assert result["result"]["executed_actions"] == 1
+    assert len(model.calls) == 2 and len(daemon.requests) == 1
+    assert not service.dispatch("duplicate", "agent.continue", {"task_id": task_id})["ok"]
+
+
+def test_audit_gap_blocks_and_discards_continuation(tmp_path):
+    service, session, daemon, _, audit, task_id = _suspended_service(tmp_path)
+    audit.before_propose(session_id="sess_local", action_id="lost", action={}, target={})
+    result = service.dispatch("resume", "agent.continue", {"task_id": task_id})
+    assert not result["ok"] and result["error"]["code"] == "in_doubt"
+    assert len(daemon.requests) == 1 and session.continuation_status() is None
+    audit.resolve_in_doubt("reviewed")
+    assert not service.dispatch("retry", "agent.continue", {"task_id": task_id})["ok"]
+
+
+def test_plain_resume_discards_continuation_without_dispatch(tmp_path):
+    service, session, daemon, _, _, task_id = _suspended_service(tmp_path)
+    assert service.dispatch("resume", "agent.resume", {})["result"]["resumed"]
+    assert session.continuation_status() is None
+    assert not service.dispatch("old", "agent.continue", {"task_id": task_id})["ok"]
+    assert len(daemon.requests) == 1
+
+
+def test_explicit_stop_discards_continuation(tmp_path, monkeypatch):
+    service, session, daemon, _, _, task_id = _suspended_service(tmp_path)
+    monkeypatch.setattr(
+        "skynet_agent.service.signal_daemon_stop",
+        lambda **_: {
+            "control_notified": True,
+            "stop_notified": True,
+        },
+    )
+    assert service.dispatch("stop", "agent.stop", {})["result"]["stopped"]
+    assert session.continuation_status() is None
+    assert not service.dispatch("old", "agent.continue", {"task_id": task_id})["ok"]
+    assert len(daemon.requests) == 1
+
+
+def test_expired_checkpoint_never_captures_or_calls_model():
+    from dataclasses import replace
+
+    observer = FakeObserver([packet(seq=4)])
+    model = FakeModel([ModelUnavailableError("offline")])
+    daemon = FakeDaemon()
+    loop = VisualLoop(observer=observer, model=model, daemon=daemon)
+    loop.run_instruction("Open compose")
+    assert loop.checkpoint is not None
+    expired = replace(loop.checkpoint, deadline=time.monotonic() - 1)
+    result = loop.run_instruction("Open compose", continuation=expired)
+    assert result.error == "time budget exhausted"
+    assert len(model.calls) == 1 and observer.captures == 1 and not daemon.requests
+
+
+def test_model_recovery_discards_cached_followup_after_partial_plan():
+    class HealthPlan(PlanModel):
+        probes = 0
+
+        async def health(self):
+            self.probes += 1
+            if self.probes == 2:
+                raise ModelUnavailableError("server restarted")
+            return {"status": "ok"}
+
+    class ProgressDaemon(FakeDaemon):
+        def propose(self, action):
+            reply = super().propose(action)
+            if len(self.requests) == 2:
+                observer.state = {"compose_open": True}
+            return reply
+
+    daemon = ProgressDaemon()
+
+    class SequenceObserver(FakeObserver):
+        def fresh(self, previous):
+            obs = super().fresh(previous)
+            daemon.seq = obs.target.observation_seq
+            return obs
+
+    changed = rgb_image(color=(220, 30, 40))
+    observer = SequenceObserver(
+        [
+            packet(seq=4),
+            packet(seq=5, image=changed),
+            packet(seq=6, image=changed),
+            packet(seq=7, image=changed),
+        ]
+    )
+    observer.state = {"compose_open": False}
+    wait = ActionProposal.model_validate(
+        {
+            "v": 1,
+            "id": "obsolete-wait",
+            "action": "wait",
+            "target": target(4).model_dump(),
+            "ms": 30,
+            "effect": "unknown",
+            "timeout_ms": 1500,
+        }
+    )
+    model = HealthPlan(
+        [
+            [move_action(4, action_id="first"), wait],
+            [click(seq=6, action_id="replanned")],
+        ]
+    )
+    loop = VisualLoop(
+        observer=observer,
+        model=model,
+        daemon=daemon,
+        fixture_state_provider=observer.fixture_state,
+    )
+    result = loop.run_instruction("Open compose", expects=FixtureState({"compose_open": True}))
+    assert result.ok and result.executed_actions == 2, result
+    assert [item["id"] for item in daemon.requests] == ["first", "replanned"]
+    assert model.calls[1]["max_actions"] == 1
+    assert model.calls[1]["history"][-1]["event"] == "model_recovered"
+
+
+def test_inline_recovery_rejects_changed_scene_without_checkpoint():
+    class RecoveringModel(FakeModel):
+        async def health(self):
+            return {"status": "ok"}
+
+    model = RecoveringModel([ModelUnavailableError("offline"), click(seq=5)])
+    daemon = FakeDaemon()
+    observer = FakeObserver([packet(seq=4), packet(seq=5, screen="different")])
+    loop = VisualLoop(observer=observer, model=model, daemon=daemon)
+    result = loop.run_instruction("Open compose")
+    assert result.state == "paused" and "recovery scene changed" in result.error
+    assert loop.checkpoint is None
+    assert len(model.calls) == 1 and not daemon.requests
+
+
+def test_after_unverified_action_model_outage_does_not_checkpoint():
+    class UnavailablePlan(PlanModel):
+        probes = 0
+
+        async def health(self):
+            self.probes += 1
+            if self.probes > 1:
+                raise ModelUnavailableError("offline")
+            return {"status": "ok"}
+
+    wait = ActionProposal.model_validate(
+        {
+            "v": 1,
+            "id": "next",
+            "action": "wait",
+            "target": target(4).model_dump(),
+            "ms": 20,
+            "effect": "unknown",
+            "timeout_ms": 1500,
+        }
+    )
+    daemon = FakeDaemon()
+    model = UnavailablePlan([[move_action(4), wait]])
+    loop = VisualLoop(
+        observer=FakeObserver([packet(seq=4), packet(seq=5)]), model=model, daemon=daemon
+    )
+    result = loop.run_instruction("Move then wait")
+    assert result.state == "paused" and result.executed_actions == 1
+    assert loop.checkpoint is None
+    assert len(daemon.requests) == 1 and model.probes == 2

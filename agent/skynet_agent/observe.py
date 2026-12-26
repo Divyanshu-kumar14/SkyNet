@@ -556,6 +556,10 @@ class DaemonObserver:
             fresh_after_seq=None,
         )
 
+    def capture_after(self, instruction: str, history: Any, seq: int) -> ObservationPacket:
+        """Capture a newer frame for continuation without retaining an old frame."""
+        return self._capture(instruction=instruction, history=history, fresh_after_seq=seq)
+
     def fresh(self, previous: ObservationPacket) -> ObservationPacket:
         return self._capture(
             instruction=previous.user_instruction,

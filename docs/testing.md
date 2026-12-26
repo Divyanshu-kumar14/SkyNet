@@ -1093,3 +1093,56 @@ Run `python -m pytest agent/tests/test_memory.py agent/tests/test_loop.py
 agent/tests/test_plan_contract.py agent/tests/test_visual_budget.py -q` to
 exercise the memory, dispatch suppression, changed-scene and prompt contracts
 without a running visual model.
+
+### Adaptive local model recovery and explicit task continuation
+
+A visual inference or pre-dispatch model-health outage at a known execution
+boundary gets at most one automatic recovery cycle per active run. Async local
+health checks use a two-second window (also capped by the original task
+deadline), at most 400 ms per probe, increasing interruptible delays, and an
+active daemon heartbeat. A healthy reply is not an execution receipt. The
+agent must acquire a newer observation with unchanged target/context,
+accessibility content and pixels (or the existing restricted caret exception),
+reset pending model pointer state, discard the old plan, and replan at horizon
+one. A changed scene pauses for user review. Stop, deadlines and independent
+daemon dispatch checks take precedence. Providers without an asynchronous
+health check pause without the automatic polling cycle.
+
+When the outage persists, an eligible visual task can retain a memory-only
+checkpoint. Before any execution this requires a known observation; after
+execution it additionally requires an observed in-progress step, an explicit
+non-frame-only task expectation, no unverified click, no active bounded
+text/search controller state, and no exhausted retry budget. No checkpoint is
+created on uncertain daemon replies, pending confirmations, audit failures,
+sensitive handoffs, unverified cached-plan steps, or explicit Stop. The
+checkpoint retains redacted structured history, action/approval counts,
+remaining planning/action budget, original monotonic deadline, and a digest
+of the exact scene, not screenshots or replayable proposals. The original
+instruction and expectations remain only in the live agent process. Expired
+checkpoints are unavailable, and a service/daemon session restart loses them.
+
+Use `skynet status` (or `skynet status --json`) to find the opaque continuation
+ID and remaining budget. Review the actual screen, then explicitly run
+`skynet resume --task <id>`. The ID is consumed once under the same service
+lock as Stop; it must match the existing live session, pass audit replay,
+and acquire a strictly newer frame whose exact scene digest matches the
+checkpoint. A changed or unavailable scene cannot dispatch an action. The
+model receives historical outcomes and a resume marker, never a cached plan
+or transferred approval. Plain `skynet resume` only unpauses new work and
+discards the checkpoint. A new audit gap invalidates a continuation even
+after the gap is reviewed. Resumed results count previously executed actions
+and approvals; they cannot increase the original budget.
+
+These checks do not establish exactly-once application semantics: a model
+could still choose a semantically redundant *new* action, which remains
+subject to existing approval and verification. Exact scene fencing is
+intentionally conservative and may reject benign animation or caret changes
+during explicit continuation. No durable task resumption after an agent
+process crash is claimed. Use the daemon journal's explicit unknown-outcome
+review flow for ambiguous side effects.
+
+Run `python -m pytest agent/tests/test_loop.py agent/tests/test_cli.py
+-k 'continuation or recovery or checkpoint or transient_model_outage or
+unknown_rpc_outcome or resume_task' -q` for socket-free fault injection
+covering recovery, cached-plan discard, Stop, audit gaps, scene fencing,
+expiry, and single-use continuation.

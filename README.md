@@ -137,7 +137,8 @@ skynet stop
 | `skynet do "<instruction>"` | Run an instruction through the agent service |
 | `skynet status` | Query agent service state |
 | `skynet stop` | Stop the agent and daemon actions, with fallback stop sockets |
-| `skynet resume` | Resume after explicit review |
+| `skynet resume` | Unpause for new work after explicit review (discards suspended task) |
+| `skynet resume --task <id>` | Continue an eligible, reviewed visual task after a model outage |
 | `skynet resolve-in-doubt --note "<reason>"` | Record audit review of an unknown outcome |
 | `skynet doctor [--report] [--services]` | Check compositor, native input, isolation, and models; `--report` prints redacted diagnostics |
 | `skynet serve` | Run the constrained local agent service directly |
