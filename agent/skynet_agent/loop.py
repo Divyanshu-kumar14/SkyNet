@@ -197,6 +197,8 @@ class VisualLoop:
         stop_event: threading.Event | None = None,
         confirmation_timeout_s: float = 20.0,
         metrics: SpanRecorder | None = None,
+        execution_guard: Callable[[], bool] | None = None,
+        register_model_cancel: Callable[[Any, Any], Callable[[], None]] | None = None,
     ) -> None:
         if type(max_retries) is not int or max_retries < 0:
             raise ValueError("max_retries must be a non-negative integer")
@@ -218,6 +220,8 @@ class VisualLoop:
         self._fixture_state_provider = fixture_state_provider
         self._state_callback = state_callback
         self._stop_event = stop_event if stop_event is not None else threading.Event()
+        self._execution_guard = execution_guard
+        self._register_model_cancel = register_model_cancel
         self._confirmation_timeout_s = max(0.1, float(confirmation_timeout_s))
         self._pre_dispatch_probe: Callable[[], dict[str, Any]] | None = None
         self._decider = ModelDecider(model)
@@ -420,6 +424,7 @@ class VisualLoop:
                 prepared,
                 stop_event=self._stop_event,
                 max_actions=max_actions,
+                register_cancel=self._register_model_cancel,
             )
 
         def usage() -> UsageSnapshot | None:
@@ -2240,8 +2245,9 @@ class VisualLoop:
                 if proposal.action in _SPATIAL_PLAN_ACTIONS or proposal.action == "type":
                     self._call_state("pointing")
                 self._call_state("acting")
-                # Audit I/O and state callbacks can race a user stop.
-                if self._stopped():
+                # Audit I/O, inference, and ownership revocation can race dispatch.
+                guard_blocked = self._execution_guard is not None and not self._execution_guard()
+                if self._stopped() or guard_blocked:
                     self._release(packet)
                     if self._audit is not None and hasattr(self._audit, "after_result"):
                         self._audit.after_result(

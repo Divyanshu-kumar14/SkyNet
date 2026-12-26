@@ -1,0 +1,307 @@
+#!/usr/bin/env python3
+"""Reproducible synthetic benchmark for SkyNet Phase 2.1 async runtime."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import platform
+import threading
+import time
+from pathlib import Path
+from typing import Any
+
+from skynet_agent.audit import AgentAudit
+from skynet_agent.eval.metrics import latency_summary
+from skynet_agent.runtime import (
+    AgentSupervisor,
+    ControlRequestPayload,
+    EmptyPayload,
+    EventBus,
+    EventPriority,
+    EventType,
+    ResourcePressurePayload,
+    TaskExecutionContext,
+    TaskOutcome,
+    make_event,
+)
+from skynet_agent.session import AgentSession
+
+
+def _rss_mib() -> float:
+    with open("/proc/self/statm", encoding="utf-8") as fh:
+        resident_pages = int(fh.read().split()[1])
+    return resident_pages * os.sysconf("SC_PAGE_SIZE") / (1024.0 * 1024.0)
+
+
+def _sample_context() -> dict[str, Any]:
+    return {
+        "active": {"address": "0x1", "title": "Docs", "class": "firefox", "workspace": {"id": 1}},
+        "clients": [
+            {
+                "address": "0x1",
+                "title": "Docs",
+                "class": "firefox",
+                "workspace": {"id": 1},
+                "pid": 1234,
+                "hidden": False,
+            }
+        ],
+        "monitors": [{"name": "HEADLESS-1", "focused": True, "width": 1920, "height": 1080}],
+        "observation": {
+            "seq": 1,
+            "target": {"kind": "window", "address": "0x1", "observation_seq": 1},
+        },
+    }
+
+
+class _BenchDaemon:
+    def get_context(self) -> dict[str, Any]:
+        return _sample_context()
+
+    def propose(self, _action: dict[str, Any]) -> dict[str, Any]:
+        return {"id": "b-1", "ok": True, "result": {"decision": "allow", "executed": True}}
+
+
+def run_benchmark(
+    *, burst_events: int = 200, tasks: int = 50, soak_seconds: float = 2.0
+) -> dict[str, Any]:
+    results: dict[str, Any] = {
+        "evidence_kind": "synthetic_in_process",
+        "environment": {
+            "python": platform.python_version(),
+            "platform": platform.platform(),
+            "cpu_count": os.cpu_count(),
+        },
+        "parameters": {
+            "burst_events": burst_events,
+            "tasks": tasks,
+            "soak_seconds": soak_seconds,
+        },
+    }
+
+    # 1. Baseline direct AgentSession.run_instruction latency (no supervisor).
+    import tempfile
+
+    with tempfile.TemporaryDirectory(prefix="skynet-bench-rt-") as tmp:
+        tmp_path = Path(tmp)
+        direct_audit = AgentAudit(path=tmp_path / "d.jsonl", journal_dir=tmp_path / "dj")
+        direct_session = AgentSession(
+            daemon=_BenchDaemon(), audit=direct_audit, session_id="bench-direct"
+        )
+        direct_samples: list[float] = []
+        for _ in range(tasks):
+            t0 = time.monotonic()
+            res = direct_session.run_instruction("focus firefox")
+            assert res.ok
+            direct_samples.append((time.monotonic() - t0) * 1000.0)
+        results["baseline_direct_task_ms"] = latency_summary(direct_samples)
+
+        # 2. Idle supervisor CPU & memory overhead.
+        rss_before = _rss_mib()
+        sup = AgentSupervisor(max_queued_tasks=32, lag_probe_interval_s=0.1)
+        sup.start()
+        try:
+            cpu0 = time.process_time()
+            wall0 = time.monotonic()
+            time.sleep(1.0)
+            cpu_used = time.process_time() - cpu0
+            wall_used = time.monotonic() - wall0
+            rss_after = _rss_mib()
+            results["idle"] = {
+                "cpu_pct_of_one_core": round(100.0 * cpu_used / max(wall_used, 1e-6), 3),
+                "rss_delta_mib": round(rss_after - rss_before, 3),
+                "loop_lag_ms": sup.status_snapshot()["metrics"]["loop_lag_ms"],
+            }
+
+            # 3. Single active task through supervisor (overhead vs direct).
+            sup_audit = AgentAudit(path=tmp_path / "s.jsonl", journal_dir=tmp_path / "sj")
+            sup_session = AgentSession(
+                daemon=_BenchDaemon(), audit=sup_audit, session_id="bench-sup"
+            )
+            sup_samples: list[float] = []
+            for _ in range(tasks):
+                t0 = time.monotonic()
+                handle = sup.submit(
+                    lambda ctx: (
+                        lambda r: TaskOutcome(value=r, ok=r.ok, executed_actions=r.executed_actions)
+                    )(
+                        sup_session.run_instruction(
+                            "focus firefox",
+                            cancel_event=ctx.cancel_event,
+                            execution_guard=ctx.is_execution_allowed,
+                            register_model_cancel=ctx.register_model_cancel,
+                        )
+                    ),
+                    source="bench",
+                )
+                out = handle.wait(timeout=5.0)
+                assert out is not None and out.ok
+                sup_samples.append((time.monotonic() - t0) * 1000.0)
+            results["supervised_task_ms"] = latency_summary(sup_samples)
+
+            # 4. Event burst dispatch latency (async dispatcher).
+            done_ev = threading.Event()
+            seen = 0
+
+            def on_ev(_ev: Any) -> None:
+                nonlocal seen
+                seen += 1
+                if seen >= burst_events:
+                    done_ev.set()
+
+            sub = sup.bus.subscribe(on_ev, event_types=frozenset({EventType.USER_MESSAGE_RECEIVED}))
+            try:
+                for i in range(burst_events):
+                    sup.bus.publish(
+                        make_event(
+                            EventType.USER_MESSAGE_RECEIVED,
+                            source="bench",
+                            correlation_id=f"b-{i}",
+                            payload=EmptyPayload(),
+                        )
+                    )
+                assert done_ev.wait(timeout=5.0)
+            finally:
+                sub.unsubscribe()
+            snap = sup.status_snapshot()
+            results["event_burst"] = {
+                "count": burst_events,
+                "dispatch_ms": snap["metrics"]["dispatch_ms"],
+                "enqueue_ms": snap["metrics"]["enqueue_ms"],
+                "peak_p2_depth": snap["events"]["peak_depths"]["P2_USER"],
+            }
+
+            # 5. Control-event ack while slow task blocks in inference.
+            entered = threading.Event()
+            release = threading.Event()
+
+            def slow(_ctx: TaskExecutionContext) -> TaskOutcome:
+                entered.set()
+                release.wait(timeout=5.0)
+                return TaskOutcome(value="done", ok=True)
+
+            slow_h = sup.submit(slow, source="slow")
+            assert entered.wait(timeout=2.0)
+            status_samples: list[float] = []
+            for _ in range(25):
+                t0 = time.monotonic()
+                _ = sup.status_snapshot()
+                status_samples.append((time.monotonic() - t0) * 1000.0)
+            # Concurrent queued submission while slow task runs.
+            q_h = sup.submit(lambda _ctx: TaskOutcome(value="q", ok=True), source="queued")
+            c_t0 = time.monotonic()
+            q_ack = sup.cancel_task(q_h.task_id)
+            q_cancel_ms = (time.monotonic() - c_t0) * 1000.0
+            assert q_ack is not None
+            release.set()
+            assert slow_h.wait(timeout=2.0) is not None
+            results["control_during_slow_task"] = {
+                "status_ack_ms": latency_summary(status_samples),
+                "queued_cancel_ack_ms": round(q_cancel_ms, 3),
+            }
+
+            # 6. Cancellation ack vs quiescence latency during running task.
+            c_entered = threading.Event()
+
+            def cancellable(ctx: TaskExecutionContext) -> TaskOutcome:
+                c_entered.set()
+                ctx.cancel_event.wait(timeout=5.0)
+                return TaskOutcome(value=None, ok=False, error_code="cancelled", cancelled=True)
+
+            c_h = sup.submit(cancellable, source="cancel-bench")
+            assert c_entered.wait(timeout=2.0)
+            t0 = time.monotonic()
+            ack = sup.cancel_task(c_h.task_id, reason="bench_cancel")
+            ack_ms = (time.monotonic() - t0) * 1000.0
+            out = c_h.wait(timeout=2.0)
+            complete_ms = (time.monotonic() - t0) * 1000.0
+            assert ack is not None and out is not None and out.cancelled
+            results["cancel_during_execution"] = {
+                "ack_ms": round(ack_ms, 3),
+                "quiescence_ms": round(complete_ms, 3),
+            }
+
+            # 7. Emergency stop under saturated P4 observational queue.
+            sat_bus = EventBus(capacities={EventPriority.P4_TELEMETRY: 4})
+            sat_sub = sup.bus.subscribe(
+                lambda _e: None, event_types=frozenset({EventType.RESOURCE_PRESSURE_DETECTED})
+            )
+            try:
+                for i in range(600):
+                    sup.bus.publish(
+                        make_event(
+                            EventType.RESOURCE_PRESSURE_DETECTED,
+                            source="flood",
+                            correlation_id=f"f-{i}",
+                            payload=ResourcePressurePayload(resource="cpu", utilization=0.95),
+                        )
+                    )
+                    if i < 20:
+                        sat_bus.publish(
+                            make_event(
+                                EventType.RESOURCE_PRESSURE_DETECTED,
+                                source="flood",
+                                correlation_id=f"sf-{i}",
+                                payload=ResourcePressurePayload(resource="cpu", utilization=0.95),
+                            )
+                        )
+                t0 = time.monotonic()
+                sup.emergency_stop(source="bench_overload")
+                stop_ms = (time.monotonic() - t0) * 1000.0
+            finally:
+                sat_sub.unsubscribe()
+            results["overload_and_stop"] = {
+                "emergency_stop_ack_ms": round(stop_ms, 3),
+                "dropped_p4": sup.status_snapshot()["events"]["dropped_p4"],
+                "sat_bus_dropped_p4": sat_bus.snapshot()["dropped_p4"],
+            }
+
+            # 8. Short soak stability & bounded retention.
+            soak_end = time.monotonic() + max(0.2, soak_seconds)
+            soak_tasks = 0
+            while time.monotonic() < soak_end:
+                sh = sup.submit(lambda _ctx: TaskOutcome(value="ok", ok=True), source="soak")
+                soak_out = sh.wait(timeout=2.0)
+                assert soak_out is not None and soak_out.ok
+                soak_tasks += 1
+            results["soak"] = {
+                "duration_s": round(soak_seconds, 3),
+                "tasks_completed": soak_tasks,
+                "task_counts": sup.registry.counts(),
+                "rss_end_mib": round(_rss_mib(), 3),
+                "loop_lag_ms": sup.status_snapshot()["metrics"]["loop_lag_ms"],
+            }
+        finally:
+            shutdown_report = sup.shutdown(timeout=2.0)
+        results["shutdown"] = shutdown_report
+        leaked = [t.name for t in threading.enumerate() if t.name == "skynet-supervisor"]
+        results["leaked_supervisor_threads"] = leaked
+
+    # Touch unused import cleanly if future extensions add P1 burst.
+    _ = ControlRequestPayload
+    return results
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Benchmark SkyNet Phase 2.1 async runtime")
+    parser.add_argument("--burst-events", type=int, default=200)
+    parser.add_argument("--tasks", type=int, default=50)
+    parser.add_argument("--soak-seconds", type=float, default=2.0)
+    parser.add_argument("--out", type=Path)
+    args = parser.parse_args()
+    data = run_benchmark(
+        burst_events=args.burst_events, tasks=args.tasks, soak_seconds=args.soak_seconds
+    )
+    rendered = json.dumps(data, indent=2, sort_keys=True) + "\n"
+    if args.out is not None:
+        args.out.parent.mkdir(parents=True, exist_ok=True)
+        args.out.write_text(rendered, encoding="utf-8")
+    else:
+        print(rendered, end="")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

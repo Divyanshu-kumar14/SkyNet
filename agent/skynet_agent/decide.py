@@ -8,7 +8,7 @@ import inspect
 import json
 import threading
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -421,14 +421,22 @@ async def await_model_plan_cancellable(
     *,
     stop_event: threading.Event,
     max_actions: int | None = None,
+    register_cancel: Callable[[asyncio.AbstractEventLoop, asyncio.Event], Callable[[], None]]
+    | None = None,
 ) -> Any:
     """Call the model plan method (or single propose fallback) with cancellation."""
 
     if stop_event.is_set():
         raise ModelDecisionCancelled("stopped during inference")
     cancel = asyncio.Event()
+    unregister: Callable[[], None] | None = None
+    if register_cancel is not None:
+        unregister = register_cancel(asyncio.get_running_loop(), cancel)
 
     async def watch_stop() -> None:
+        if register_cancel is not None:
+            await cancel.wait()
+            return
         while not stop_event.is_set():
             await asyncio.sleep(0.01)
         cancel.set()
@@ -454,7 +462,7 @@ async def await_model_plan_cancellable(
     try:
         result = caller(**call_kwargs)
         if not inspect.isawaitable(result):
-            if stop_event.is_set():
+            if stop_event.is_set() or cancel.is_set():
                 raise ModelDecisionCancelled("stopped during inference")
             return result
         task = asyncio.ensure_future(result)
@@ -462,10 +470,10 @@ async def await_model_plan_cancellable(
             {task, watcher},
             return_when=asyncio.FIRST_COMPLETED,
         )
-        if task in done and not stop_event.is_set():
+        if task in done and not stop_event.is_set() and not cancel.is_set():
             return task.result()
         cancel.set()
-        if task in done and stop_event.is_set():
+        if task in done and (stop_event.is_set() or cancel.is_set()):
             if not task.cancelled():
                 with contextlib.suppress(BaseException):
                     task.exception()
@@ -482,6 +490,8 @@ async def await_model_plan_cancellable(
                 await task
         raise
     finally:
+        if unregister is not None:
+            unregister()
         watcher.cancel()
         with contextlib.suppress(BaseException):
             await watcher

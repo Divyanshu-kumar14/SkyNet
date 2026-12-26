@@ -714,6 +714,7 @@ class AgentSession:
         self._state_lock = threading.RLock()
         self._state: SessionState = "idle"
         self._stop_event = threading.Event()
+        self._active_task_stop: threading.Event | None = None
         self._pre_dispatch_probe: Callable[[], dict[str, Any]] | None = None
         self.model_calls = 0
         self._action_seq = 0
@@ -754,6 +755,8 @@ class AgentSession:
         """Set the stop fence synchronously, before any audit or daemon RPC."""
         with self.metrics.span("preempt", scope="agent_pause"), self._state_lock:
             self._stop_event.set()
+            if self._active_task_stop is not None:
+                self._active_task_stop.set()
             self._suspended_task = None
             self._claimed_task = None
             if self._state not in {"paused", "stopped"}:
@@ -778,6 +781,8 @@ class AgentSession:
     def mark_stopped(self) -> None:
         with self._state_lock:
             self._stop_event.set()
+            if self._active_task_stop is not None:
+                self._active_task_stop.set()
             self._suspended_task = None
             self._claimed_task = None
             if self._state != "stopped":
@@ -812,13 +817,27 @@ class AgentSession:
             return True
 
     def run_claimed_continuation(
-        self, *, on_phase: Callable[[str], None] | None = None
+        self,
+        *,
+        on_phase: Callable[[str], None] | None = None,
+        cancel_event: threading.Event | None = None,
+        execution_guard: Callable[[], bool] | None = None,
+        register_model_cancel: Callable[[Any, Any], Callable[[], None]] | None = None,
     ) -> SessionResult:
         with self._state_lock:
             task = self._claimed_task
             self._claimed_task = None
             if task is None or self._stop_event.is_set() or self._state != "idle":
                 return SessionResult(ok=False, state=self.state, error="no claimed continuation")
+            if cancel_event is not None:
+                self._active_task_stop = cancel_event
+                if cancel_event.is_set():
+                    return SessionResult(
+                        ok=False,
+                        state=self.state,
+                        error="task_cancelled",
+                        details={"cancelled": True},
+                    )
         started = time.monotonic()
         try:
             self._audit.replay()
@@ -836,6 +855,9 @@ class AgentSession:
                 on_phase=on_phase,
                 elapsed_ms=lambda: round((time.monotonic() - started) * 1000.0, 3),
                 continuation=task.checkpoint,
+                cancel_event=cancel_event,
+                execution_guard=execution_guard,
+                register_model_cancel=register_model_cancel,
             )
         except (AuditError, OSError, ProtocolError, EOFError) as exc:
             self._transition_unless_stopped("paused")
@@ -846,6 +868,11 @@ class AgentSession:
                 executed_actions=task.checkpoint.executed_actions,
                 error=f"audit or daemon communication failed: {type(exc).__name__}",
             )
+        finally:
+            if cancel_event is not None:
+                with self._state_lock:
+                    if self._active_task_stop is cancel_event:
+                        self._active_task_stop = None
 
     def run_instruction(
         self,
@@ -856,7 +883,15 @@ class AgentSession:
         max_seconds: int = 300,
         wait_for_confirmation: bool = True,
         on_phase: Callable[[str], None] | None = None,
+        cancel_event: threading.Event | None = None,
+        execution_guard: Callable[[], bool] | None = None,
+        register_model_cancel: Callable[[Any, Any], Callable[[], None]] | None = None,
     ) -> SessionResult:
+        if cancel_event is not None:
+            with self._state_lock:
+                self._active_task_stop = cancel_event
+                if self._stop_event.is_set() or self._state in {"paused", "stopped"}:
+                    cancel_event.set()
         try:
             return self._run_instruction(
                 instruction,
@@ -865,6 +900,9 @@ class AgentSession:
                 max_seconds=max_seconds,
                 wait_for_confirmation=wait_for_confirmation,
                 on_phase=on_phase,
+                cancel_event=cancel_event,
+                execution_guard=execution_guard,
+                register_model_cancel=register_model_cancel,
             )
         except (AuditError, OSError, ProtocolError, EOFError) as exc:
             self._transition_unless_stopped("paused")
@@ -874,6 +912,11 @@ class AgentSession:
                 model_calls=self.model_calls,
                 error=f"audit or daemon communication failed: {type(exc).__name__}",
             )
+        finally:
+            if cancel_event is not None:
+                with self._state_lock:
+                    if self._active_task_stop is cancel_event:
+                        self._active_task_stop = None
 
     def _run_visual(
         self,
@@ -886,6 +929,9 @@ class AgentSession:
         on_phase: Callable[[str], None] | None,
         elapsed_ms: Callable[[], float],
         continuation: VisualCheckpoint | None = None,
+        cancel_event: threading.Event | None = None,
+        execution_guard: Callable[[], bool] | None = None,
+        register_model_cancel: Callable[[Any, Any], Callable[[], None]] | None = None,
     ) -> SessionResult:
         model = self._model
         if model is None and self._model_factory is not None:
@@ -917,11 +963,20 @@ class AgentSession:
             else DaemonObserver(self._daemon)
         )
 
+        effective_stop = cancel_event if cancel_event is not None else self._stop_event
+
         def on_loop_state(target: str) -> None:
             if on_phase is not None:
                 on_phase(target)
             with self._state_lock:
                 if target in {"paused", "stopped"}:
+                    if (
+                        cancel_event is not None
+                        and cancel_event.is_set()
+                        and not self._stop_event.is_set()
+                        and self._state not in {"paused", "stopped"}
+                    ):
+                        return
                     if self._state not in {"paused", "stopped"}:
                         try:
                             self._transition("paused")
@@ -929,6 +984,8 @@ class AgentSession:
                             pass
                     return
                 if self._stop_event.is_set() or self._state in {"paused", "stopped"}:
+                    return
+                if cancel_event is not None and cancel_event.is_set():
                     return
                 if target not in _ALLOWED_TRANSITIONS:
                     return
@@ -951,8 +1008,10 @@ class AgentSession:
             max_seconds=max_seconds,
             fixture_state_provider=self._fixture_state_provider,
             state_callback=on_loop_state,
-            stop_event=self._stop_event,
+            stop_event=effective_stop,
             metrics=self.metrics,
+            execution_guard=execution_guard,
+            register_model_cancel=register_model_cancel,
         )
         loop_result = visual_loop.run_instruction(
             instruction,
@@ -961,7 +1020,12 @@ class AgentSession:
             continuation=continuation,
         )
         self.model_calls += loop_result.model_calls
-        if loop_result.state == "paused":
+        task_cancelled = (
+            cancel_event is not None and cancel_event.is_set() and not self._stop_event.is_set()
+        )
+        if task_cancelled:
+            self._transition_unless_stopped("idle")
+        elif loop_result.state == "paused":
             self._transition_unless_stopped("paused")
         if self.state not in {"paused", "stopped"}:
             try:
@@ -971,7 +1035,7 @@ class AgentSession:
                 pass
         details = dict(loop_result.details)
         details["telemetry"] = visual_loop.telemetry.model_dump()
-        checkpoint = visual_loop.checkpoint
+        checkpoint = None if task_cancelled else visual_loop.checkpoint
         with self._state_lock:
             if checkpoint is not None and not self._stop_event.is_set() and self._state == "paused":
                 self._suspended_task = _SuspendedTask(
@@ -994,19 +1058,23 @@ class AgentSession:
                 "manual_rescue": loop_result.manual_rescue,
             }
         )
+        if task_cancelled:
+            details["cancelled"] = True
         route_kind = "fallback_vision"
         if loop_result.route_kind == "structured":
             route_kind = "structured"
         elif loop_result.route_kind == "atspi" and self.model_calls == 0:
             route_kind = "atspi"
         return SessionResult(
-            ok=loop_result.ok,
+            ok=False if task_cancelled and not loop_result.ok else loop_result.ok,
             state=self.state,
             model_calls=self.model_calls,
             executed_actions=loop_result.executed_actions
             + (continuation.executed_actions if continuation else 0),
             route_kind=route_kind,
-            error=loop_result.error,
+            error=(
+                "task_cancelled" if task_cancelled and not loop_result.ok else loop_result.error
+            ),
             latency_ms=elapsed_ms(),
             details=details,
         )
@@ -1020,15 +1088,34 @@ class AgentSession:
         max_seconds: int,
         wait_for_confirmation: bool,
         on_phase: Callable[[str], None] | None,
+        cancel_event: threading.Event | None = None,
+        execution_guard: Callable[[], bool] | None = None,
+        register_model_cancel: Callable[[Any, Any], Callable[[], None]] | None = None,
     ) -> SessionResult:
         if type(max_steps) is not int or not 1 <= max_steps <= 12:
             raise ValueError("max_steps must be between 1 and 12")
         if type(max_seconds) is not int or not 1 <= max_seconds <= 300:
             raise ValueError("max_seconds must be between 1 and 300")
         started = time.monotonic()
+        effective_stop = cancel_event if cancel_event is not None else self._stop_event
+
+        def task_cancelled_only() -> bool:
+            return (
+                cancel_event is not None and cancel_event.is_set() and not self._stop_event.is_set()
+            )
 
         def elapsed_ms() -> float:
             return round((time.monotonic() - started) * 1000.0, 3)
+
+        if task_cancelled_only():
+            return SessionResult(
+                ok=False,
+                state=self.state,
+                model_calls=self.model_calls,
+                error="task_cancelled",
+                latency_ms=elapsed_ms(),
+                details={"cancelled": True},
+            )
 
         with self._state_lock:
             if self._stop_event.is_set() or self._state in {"paused", "stopped"}:
@@ -1067,7 +1154,17 @@ class AgentSession:
         if isinstance(self._daemon, SocketDaemonPeer) and context.get("observation") is None:
             obs_deadline = time.monotonic() + 2.0
             while context.get("observation") is None and time.monotonic() < obs_deadline:
-                if self._stop_event.wait(0.05):
+                if effective_stop.wait(0.05):
+                    if task_cancelled_only():
+                        self._transition_unless_stopped("idle")
+                        return SessionResult(
+                            ok=False,
+                            state=self.state,
+                            model_calls=self.model_calls,
+                            error="task_cancelled",
+                            latency_ms=elapsed_ms(),
+                            details={"cancelled": True},
+                        )
                     with self._state_lock:
                         if self._state not in {"paused", "stopped"}:
                             self._transition("paused")
@@ -1133,11 +1230,21 @@ class AgentSession:
                 wait_for_confirmation=wait_for_confirmation,
                 on_phase=on_phase,
                 elapsed_ms=elapsed_ms,
+                cancel_event=cancel_event,
+                execution_guard=execution_guard,
+                register_model_cancel=register_model_cancel,
             )
 
         proposal: ActionProposal = decision.proposal
 
-        outcome = self._dispatch_structured(proposal, target, elapsed_ms, on_phase=on_phase)
+        outcome = self._dispatch_structured(
+            proposal,
+            target,
+            elapsed_ms,
+            on_phase=on_phase,
+            cancel_event=cancel_event,
+            execution_guard=execution_guard,
+        )
         if isinstance(outcome, SessionResult):
             return outcome
         result_map, handoff = outcome
@@ -1200,7 +1307,13 @@ class AgentSession:
                 if not self._transition_unless_stopped("proposing"):
                     break
                 outcome = self._dispatch_structured(
-                    move, target, elapsed_ms, client, on_phase=on_phase
+                    move,
+                    target,
+                    elapsed_ms,
+                    client,
+                    on_phase=on_phase,
+                    cancel_event=cancel_event,
+                    execution_guard=execution_guard,
                 )
                 if on_phase is not None:
                     on_phase("verifying")
@@ -1208,7 +1321,19 @@ class AgentSession:
                     return replace(outcome, executed_actions=executed + outcome.executed_actions)
                 executed += 1
                 continue
-            if self._stop_event.wait(self._verify_poll_interval_s):
+            if effective_stop.wait(self._verify_poll_interval_s):
+                if task_cancelled_only():
+                    self._transition_unless_stopped("idle")
+                    return SessionResult(
+                        ok=False,
+                        state=self.state,
+                        model_calls=self.model_calls,
+                        executed_actions=executed,
+                        route_kind="structured",
+                        error="task_cancelled",
+                        latency_ms=elapsed_ms(),
+                        details={"cancelled": True, "in_flight_at_cancel": True},
+                    )
                 with self._state_lock:
                     if self._state not in {"paused", "stopped"}:
                         self._transition("paused")
@@ -1253,10 +1378,32 @@ class AgentSession:
         mapped_client: dict[str, Any] | None = None,
         *,
         on_phase: Callable[[str], None] | None = None,
+        cancel_event: threading.Event | None = None,
+        execution_guard: Callable[[], bool] | None = None,
     ) -> tuple[dict[str, Any], _LaunchHandoff | None] | SessionResult:
         observed_seq = proposal.target.observation_seq
+
+        def task_cancelled_only() -> bool:
+            return (
+                cancel_event is not None and cancel_event.is_set() and not self._stop_event.is_set()
+            )
+
+        def guard_blocked() -> bool:
+            return execution_guard is not None and not execution_guard()
+
         # Revalidate stop, session, and target freshness immediately before dispatch.
-        if self._stop_event.is_set():
+        if self._stop_event.is_set() or task_cancelled_only() or guard_blocked():
+            if task_cancelled_only() and not self._stop_event.is_set():
+                self._transition_unless_stopped("idle")
+                return SessionResult(
+                    ok=False,
+                    state=self.state,
+                    model_calls=self.model_calls,
+                    route_kind="structured",
+                    error="task_cancelled",
+                    latency_ms=elapsed_ms(),
+                    details={"cancelled": True},
+                )
             with self._state_lock:
                 if self._state not in {"paused", "stopped"}:
                     self._transition("paused")
@@ -1339,14 +1486,30 @@ class AgentSession:
             )
         if on_phase is not None:
             on_phase("acting")
-        # A stop may have arrived while the audit record was being persisted.
-        if self._stop_event.is_set() or self.state in {"paused", "stopped"}:
+        # A stop, task cancel, or ownership revocation may have arrived during audit write.
+        if (
+            self._stop_event.is_set()
+            or self.state in {"paused", "stopped"}
+            or task_cancelled_only()
+            or guard_blocked()
+        ):
             self._audit.after_result(
                 session_id=self._session_id,
                 action_id=proposal.id,
                 ok=False,
                 error_code="injection_suspended",
             )
+            if task_cancelled_only() and not self._stop_event.is_set():
+                self._transition_unless_stopped("idle")
+                return SessionResult(
+                    ok=False,
+                    state=self.state,
+                    model_calls=self.model_calls,
+                    route_kind="structured",
+                    error="task_cancelled",
+                    latency_ms=elapsed_ms(),
+                    details={"cancelled": True},
+                )
             return SessionResult(
                 ok=False,
                 state=self.state,
@@ -1367,9 +1530,14 @@ class AgentSession:
             span.request_id = request_id if isinstance(request_id, str) else None
             span.attributes["ok"] = isinstance(response, Mapping) and response.get("ok") is True
         with self._state_lock:
-            stopped_now = self._stop_event.is_set() or self._state in {"paused", "stopped"}
-            if stopped_now and self._state not in {"paused", "stopped"}:
+            cancelled_only = task_cancelled_only()
+            stopped_now = (
+                self._stop_event.is_set() or self._state in {"paused", "stopped"} or cancelled_only
+            )
+            if stopped_now and not cancelled_only and self._state not in {"paused", "stopped"}:
                 self._transition("paused")
+            elif cancelled_only and self._state not in {"paused", "stopped"}:
+                self._transition("idle")
             state_after = self._state
         if stopped_now:
             self._audit.after_result(
@@ -1383,8 +1551,9 @@ class AgentSession:
                 state=state_after,
                 model_calls=self.model_calls,
                 route_kind="structured",
-                error="stopped during execution",
+                error="task_cancelled" if cancelled_only else "stopped during execution",
                 latency_ms=elapsed_ms(),
+                details={"cancelled": True, "in_flight_at_cancel": True} if cancelled_only else {},
             )
 
         if not response.get("ok"):

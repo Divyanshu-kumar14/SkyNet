@@ -1,0 +1,812 @@
+"""Unit, concurrency, integration, and security tests for SkyNet Phase 2.1 runtime."""
+
+from __future__ import annotations
+
+import asyncio
+import dataclasses
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from skynet_agent.audit import AgentAudit
+from skynet_agent.decide import (
+    ModelDecisionCancelled,
+    PreparedRequest,
+    await_model_plan_cancellable,
+)
+from skynet_agent.runtime import (
+    AgentSupervisor,
+    ControlRequestPayload,
+    DesktopOwnership,
+    EmptyPayload,
+    EventBus,
+    EventPriority,
+    EventQueueFullError,
+    EventType,
+    IllegalTaskTransitionError,
+    ResourcePressurePayload,
+    RuntimeEvent,
+    ServiceEventPayload,
+    SystemStopPayload,
+    TaskExecutionContext,
+    TaskOutcome,
+    TaskQueueFullError,
+    TaskRegistry,
+    TaskState,
+    UserRequestPayload,
+    make_event,
+)
+from skynet_agent.service import AgentService, send_agent_request
+from skynet_agent.session import AgentSession
+
+
+def _make_sample_context(title: str = "Docs", seq: int = 1) -> dict[str, Any]:
+    return {
+        "active": {"address": "0x1", "title": title, "class": "firefox", "workspace": {"id": 1}},
+        "clients": [
+            {
+                "address": "0x1",
+                "title": title,
+                "class": "firefox",
+                "workspace": {"id": 1},
+                "pid": 1234,
+                "hidden": False,
+            }
+        ],
+        "monitors": [{"name": "HEADLESS-1", "focused": True, "width": 1920, "height": 1080}],
+        "observation": {
+            "seq": seq,
+            "target": {"kind": "window", "address": "0x1", "observation_seq": seq},
+        },
+    }
+
+
+class _FakeDaemon:
+    def __init__(self, *, propose_delay: float = 0.0, deny: bool = False) -> None:
+        self.calls: list[dict[str, Any]] = []
+        self.lock = threading.Lock()
+        self.propose_entered = threading.Event()
+        self.release_propose = threading.Event()
+        self.release_propose.set()
+        self.propose_delay = propose_delay
+        self.deny = deny
+
+    def get_context(self) -> dict[str, Any]:
+        return _make_sample_context()
+
+    def propose(self, action: dict[str, Any]) -> dict[str, Any]:
+        with self.lock:
+            self.calls.append(action)
+        self.propose_entered.set()
+        self.release_propose.wait(timeout=5.0)
+        if self.propose_delay > 0:
+            time.sleep(self.propose_delay)
+        if self.deny:
+            return {
+                "id": "d-1",
+                "ok": False,
+                "error": {"code": "policy_denied", "message": "target_not_allowed"},
+            }
+        return {
+            "id": "d-1",
+            "ok": True,
+            "result": {"decision": "allow", "executed": True},
+        }
+
+
+# ---------------------------------------------------------------------------
+# Unit tests: Events, queues, backpressure, subscriptions
+# ---------------------------------------------------------------------------
+
+
+def test_event_validation_and_immutability() -> None:
+    ev = make_event(
+        EventType.USER_REQUEST_RECEIVED,
+        source="ipc",
+        correlation_id="req-1",
+        payload=UserRequestPayload(
+            task_id="t1", instruction_chars=12, has_expects=False, max_steps=12, max_seconds=60
+        ),
+        task_id="t1",
+    )
+    assert ev.priority is EventPriority.P2_USER
+    assert ev.schema_version == 1
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        ev.source = "other"  # type: ignore[misc]
+
+    # Unrestricted dict payloads are rejected.
+    with pytest.raises(TypeError, match="unsupported payload type"):
+        RuntimeEvent(
+            event_id="e1",
+            event_type=EventType.USER_REQUEST_RECEIVED,
+            priority=EventPriority.P2_USER,
+            source="ipc",
+            correlation_id="req-1",
+            payload={"raw_secret": "nope"},  # type: ignore[arg-type]
+        )
+
+    # Only safety events may use P0_SAFETY, and safety events must use P0_SAFETY.
+    with pytest.raises(ValueError, match="only safety event types"):
+        make_event(
+            EventType.USER_REQUEST_RECEIVED,
+            source="ipc",
+            correlation_id="c",
+            payload=EmptyPayload(),
+            priority=EventPriority.P0_SAFETY,
+        )
+    with pytest.raises(ValueError, match="must use EventPriority.P0_SAFETY"):
+        make_event(
+            EventType.EMERGENCY_STOP_REQUESTED,
+            source="cli",
+            correlation_id="c",
+            payload=SystemStopPayload(source="cli"),
+            priority=EventPriority.P1_CONTROL,
+        )
+    # Coalescing is restricted to lossy P4 telemetry.
+    with pytest.raises(ValueError, match="coalesce_key"):
+        make_event(
+            EventType.TASK_QUEUED,
+            source="sup",
+            correlation_id="c",
+            payload=EmptyPayload(),
+            coalesce_key="frame",
+        )
+
+
+def test_event_bus_priority_anti_starvation_and_overflow() -> None:
+    bus = EventBus(
+        capacities={
+            EventPriority.P1_CONTROL: 16,
+            EventPriority.P2_USER: 2,
+            EventPriority.P3_LIFECYCLE: 2,
+            EventPriority.P4_TELEMETRY: 2,
+        }
+    )
+    seen: list[str] = []
+    sub = bus.subscribe(lambda ev: seen.append(f"{ev.priority.name}:{ev.correlation_id}"))
+
+    # P1 flood plus P2/P3/P4: weighted burst quotas guarantee lower lanes progress.
+    for i in range(10):
+        bus.publish(
+            make_event(
+                EventType.USER_INTERRUPT_REQUESTED,
+                source="cli",
+                correlation_id=f"p1-{i}",
+                payload=ControlRequestPayload(target_task_id=None, reason="int"),
+            )
+        )
+    bus.publish(
+        make_event(
+            EventType.USER_REQUEST_RECEIVED,
+            source="cli",
+            correlation_id="p2-0",
+            payload=EmptyPayload(),
+        )
+    )
+    bus.publish(
+        make_event(
+            EventType.TASK_CREATED,
+            source="sup",
+            correlation_id="p3-0",
+            payload=EmptyPayload(),
+        )
+    )
+    bus.publish(
+        make_event(
+            EventType.RESOURCE_PRESSURE_DETECTED,
+            source="mon",
+            correlation_id="p4-0",
+            payload=ResourcePressurePayload(resource="cpu", utilization=0.5),
+            coalesce_key="cpu",
+        )
+    )
+    # Coalesced key updates to latest without growing queue depth.
+    bus.publish(
+        make_event(
+            EventType.RESOURCE_PRESSURE_DETECTED,
+            source="mon",
+            correlation_id="p4-latest",
+            payload=ResourcePressurePayload(resource="cpu", utilization=0.9),
+            coalesce_key="cpu",
+        )
+    )
+    assert bus.snapshot()["coalesced_p4"] == 1
+    assert bus.snapshot()["depths"]["P4_TELEMETRY"] == 1
+
+    # Non-lossy P2 raises EventQueueFullError on overflow.
+    bus.publish(
+        make_event(
+            EventType.USER_REQUEST_RECEIVED,
+            source="cli",
+            correlation_id="p2-1",
+            payload=EmptyPayload(),
+        )
+    )
+    with pytest.raises(EventQueueFullError):
+        bus.publish(
+            make_event(
+                EventType.USER_REQUEST_RECEIVED,
+                source="cli",
+                correlation_id="p2-overflow",
+                payload=EmptyPayload(),
+            )
+        )
+
+    # Lossy P4 drops oldest when full instead of raising.
+    bus.publish(
+        make_event(
+            EventType.RESOURCE_PRESSURE_DETECTED,
+            source="mon",
+            correlation_id="p4-u1",
+            payload=ResourcePressurePayload(resource="mem", utilization=0.4),
+        )
+    )
+    bus.publish(
+        make_event(
+            EventType.RESOURCE_PRESSURE_DETECTED,
+            source="mon",
+            correlation_id="p4-u2",
+            payload=ResourcePressurePayload(resource="mem", utilization=0.6),
+        )
+    )
+    assert bus.snapshot()["dropped_p4"] == 1
+
+    bus.drain_sync(max_events=20)
+    assert seen[0] == "P1_CONTROL:p1-0"
+    assert "P2_USER:p2-0" in seen[:12]
+    assert "P3_LIFECYCLE:p3-0" in seen[:16]
+    assert "P4_TELEMETRY:p4-latest" in seen
+    assert "P4_TELEMETRY:p4-0" not in seen
+
+    # Idempotent unsubscribe.
+    sub.unsubscribe()
+    sub.unsubscribe()
+    assert bus.snapshot()["subscriber_count"] == 0
+
+
+def test_event_bus_p0_bypass_and_subscriber_isolation() -> None:
+    p0_seen: list[str] = []
+    critical_errors: list[str] = []
+    bus = EventBus(
+        capacities={
+            EventPriority.P1_CONTROL: 1,
+            EventPriority.P2_USER: 1,
+            EventPriority.P3_LIFECYCLE: 1,
+            EventPriority.P4_TELEMETRY: 1,
+        },
+        on_critical_failure=lambda name, _exc: critical_errors.append(name),
+    )
+    bus.register_safety_handler(lambda ev: p0_seen.append(ev.payload.source))  # type: ignore[union-attr]
+
+    # Saturate P1/P2/P3 first.
+    bus.publish(
+        make_event(
+            EventType.USER_INTERRUPT_REQUESTED,
+            source="cli",
+            correlation_id="i",
+            payload=EmptyPayload(),
+        )
+    )
+    bus.publish(
+        make_event(
+            EventType.USER_REQUEST_RECEIVED,
+            source="cli",
+            correlation_id="u",
+            payload=EmptyPayload(),
+        )
+    )
+    bus.publish(
+        make_event(
+            EventType.TASK_CREATED,
+            source="sup",
+            correlation_id="t",
+            payload=EmptyPayload(),
+        )
+    )
+    # P0 bypasses every saturated lane immediately on publish().
+    bus.publish(
+        make_event(
+            EventType.EMERGENCY_STOP_REQUESTED,
+            source="hotkey",
+            correlation_id="stop-1",
+            payload=SystemStopPayload(source="hotkey"),
+        )
+    )
+    assert p0_seen == ["hotkey"]
+
+    # Non-critical subscriber failure is isolated; critical triggers failure hook.
+    ok_seen: list[str] = []
+
+    def boom(_ev: RuntimeEvent) -> None:
+        raise RuntimeError("telemetry boom")
+
+    bus.subscribe(boom, event_types=frozenset({EventType.SERVICE_STARTED}), critical=False)
+    bus.subscribe(
+        lambda ev: ok_seen.append(ev.correlation_id),
+        event_types=frozenset({EventType.SERVICE_STARTED}),
+    )
+    bus.drain_sync()
+    bus.publish(
+        make_event(
+            EventType.SERVICE_STARTED,
+            source="svc",
+            correlation_id="after-boom",
+            payload=ServiceEventPayload(service_name="svc"),
+        )
+    )
+    bus.drain_sync()
+    assert ok_seen == ["after-boom"]
+    assert critical_errors == []
+    assert bus.snapshot()["subscriber_errors"] == 1
+
+    bus.subscribe(boom, event_types=frozenset({EventType.SERVICE_FAILED}), critical=True)
+    bus.publish(
+        make_event(
+            EventType.SERVICE_FAILED,
+            source="svc",
+            correlation_id="crit",
+            payload=ServiceEventPayload(service_name="svc"),
+        )
+    )
+    bus.drain_sync()
+    assert critical_errors == [EventType.SERVICE_FAILED.value]
+
+
+# ---------------------------------------------------------------------------
+# Unit tests: TaskRegistry state machine & DesktopOwnership
+# ---------------------------------------------------------------------------
+
+
+def test_task_registry_transitions_retention_and_races() -> None:
+    reg = TaskRegistry(max_retained_tasks=3, max_non_terminal_tasks=2)
+    r1, t1 = reg.create(correlation_id="c1", source="ipc")
+    reg.mark_queued(r1.task_id)
+    assert reg.mark_running(r1.task_id) is not None
+
+    with pytest.raises(IllegalTaskTransitionError):
+        reg.mark_queued(r1.task_id)
+
+    # Duplicate cancel is idempotent and flips token once.
+    first = reg.request_cancel(r1.task_id, reason="user_cancel")
+    second = reg.request_cancel(r1.task_id, reason="duplicate")
+    assert first is not None and first[0].newly_requested is True
+    assert first[0].state is TaskState.CANCELLING
+    assert first[0].in_flight_at_cancel is True
+    assert t1.is_cancelled is True
+    assert second is not None and second[0].newly_requested is False
+
+    # Late completion when action already committed cleanly records already_completed honestly.
+    done = reg.finish(r1.task_id, ok=True, executed_actions=1)
+    assert done["state"] == TaskState.COMPLETED.value
+    assert done["cancel_outcome"] == "already_completed"
+
+    # Terminal states cannot be overwritten.
+    ignored = reg.finish(r1.task_id, ok=False, error_code="late_err", cancelled=True)
+    assert ignored["ignored"] is True
+    assert ignored["state"] == TaskState.COMPLETED.value
+    term_cancel = reg.request_cancel(r1.task_id)
+    assert term_cancel is not None and term_cancel[0].already_terminal is True
+
+    # Non-terminal cap rejects overflow explicitly.
+    r2, _ = reg.create(correlation_id="c2", source="ipc")
+    r3, _ = reg.create(correlation_id="c3", source="ipc")
+    with pytest.raises(TaskQueueFullError):
+        reg.create(correlation_id="c4", source="ipc")
+
+    # Bounded retention evicts oldest terminal records, never active/queued tasks.
+    reg.mark_running(r2.task_id)
+    reg.finish(r2.task_id, ok=True)
+    reg.mark_running(r3.task_id)
+    reg.finish(r3.task_id, ok=False, error_code="boom")
+    r4, _ = reg.create(correlation_id="c4", source="ipc")
+    reg.mark_running(r4.task_id)
+    reg.finish(r4.task_id, ok=True)
+    counts = reg.counts()
+    assert counts["retained"] == 3
+    assert counts["evicted"] == 1
+    assert reg.get(r1.task_id) is None
+
+
+def test_desktop_ownership_mutual_exclusion_and_cancellation() -> None:
+    ownership = DesktopOwnership()
+    reg = TaskRegistry()
+    r1, t1 = reg.create(correlation_id="c1", source="ipc")
+    r2, t2 = reg.create(correlation_id="c2", source="ipc")
+
+    lease1 = ownership.try_acquire(r1.task_id, r1.generation, token=t1)
+    assert lease1 is not None
+    assert ownership.is_held_by(r1.task_id, r1.generation)
+    assert ownership.try_acquire(r2.task_id, r2.generation, token=t2) is None
+
+    # Cancelled waiter exits promptly without acquiring.
+    acquired: list[object] = []
+
+    def waiter() -> None:
+        acquired.append(ownership.acquire(r2.task_id, r2.generation, token=t2, timeout=2.0))
+
+    thread = threading.Thread(target=waiter)
+    thread.start()
+    time.sleep(0.01)
+    t2.cancel("user_cancel")
+    thread.join(timeout=1.0)
+    assert not thread.is_alive()
+    assert acquired == [None]
+
+    assert ownership.release(lease1) is True
+    assert not ownership.is_held_by(r1.task_id, r1.generation)
+    # Revoked generation cannot re-acquire.
+    assert ownership.try_acquire(r1.task_id, r1.generation) is None
+
+
+# ---------------------------------------------------------------------------
+# Concurrency tests: Supervisor, zero-poll cancel, serialization, isolation
+# ---------------------------------------------------------------------------
+
+
+def test_async_model_cancel_wakes_without_polling() -> None:
+    stop_event = threading.Event()
+    hooks: list[tuple[asyncio.AbstractEventLoop, asyncio.Event]] = []
+    started = threading.Event()
+
+    def register(loop: asyncio.AbstractEventLoop, ev: asyncio.Event) -> Any:
+        entry = (loop, ev)
+        hooks.append(entry)
+
+        def unregister() -> None:
+            if entry in hooks:
+                hooks.remove(entry)
+
+        return unregister
+
+    class SlowModel:
+        async def propose(self, **kwargs: Any) -> Any:
+            started.set()
+            await asyncio.sleep(5.0)
+            raise AssertionError("should have cancelled")
+
+    prepared = PreparedRequest(
+        observation={"image": b"\x00", "mime_type": "image/png"},
+        instruction="click",
+        history=[],
+        schema={},
+    )
+
+    result_box: list[BaseException | None] = []
+    cancel_at: list[float] = []
+    done_at: list[float] = []
+
+    def run() -> None:
+        try:
+            asyncio.run(
+                await_model_plan_cancellable(
+                    SlowModel(), prepared, stop_event=stop_event, register_cancel=register
+                )
+            )
+            result_box.append(None)
+        except BaseException as exc:
+            done_at.append(time.monotonic())
+            result_box.append(exc)
+
+    thread = threading.Thread(target=run)
+    thread.start()
+    assert started.wait(timeout=2.0)
+    assert len(hooks) == 1
+    loop, ev = hooks[0]
+    cancel_at.append(time.monotonic())
+    loop.call_soon_threadsafe(ev.set)
+    thread.join(timeout=2.0)
+    assert not thread.is_alive()
+    assert isinstance(result_box[0], ModelDecisionCancelled)
+    assert (done_at[0] - cancel_at[0]) * 1000.0 < 100.0
+    assert hooks == []
+
+
+def test_supervisor_accepts_control_and_serializes_tasks() -> None:
+    sup = AgentSupervisor(max_queued_tasks=4, lag_probe_interval_s=0.05)
+    sup.start()
+    try:
+        entered = threading.Event()
+        release = threading.Event()
+        in_flight = 0
+        max_in_flight = 0
+        count_lock = threading.Lock()
+        order: list[str] = []
+
+        def slow_runner(ctx: TaskExecutionContext) -> TaskOutcome:
+            nonlocal in_flight, max_in_flight
+            ctx.report_phase("proposing")
+            with count_lock:
+                in_flight += 1
+                max_in_flight = max(max_in_flight, in_flight)
+                order.append(ctx.task_id)
+            entered.set()
+            release.wait(timeout=3.0)
+            with count_lock:
+                in_flight -= 1
+            return TaskOutcome(value="ok1", ok=True, executed_actions=1)
+
+        def fast_runner(ctx: TaskExecutionContext) -> TaskOutcome:
+            nonlocal in_flight, max_in_flight
+            assert ctx.is_execution_allowed()
+            with count_lock:
+                in_flight += 1
+                max_in_flight = max(max_in_flight, in_flight)
+                order.append(ctx.task_id)
+                in_flight -= 1
+            return TaskOutcome(value="ok2", ok=True)
+
+        def boom_runner(_ctx: TaskExecutionContext) -> TaskOutcome:
+            raise RuntimeError("task exploded")
+
+        h1 = sup.submit(slow_runner, source="t1", instruction_chars=10)
+        assert entered.wait(timeout=2.0)
+
+        # While task 1 blocks, submit task 2 (boom), task 3 (cancel before run), task 4 (ok).
+        h2 = sup.submit(boom_runner, source="t2")
+        h3 = sup.submit(fast_runner, source="t3")
+        h4 = sup.submit(fast_runner, source="t4")
+
+        status = sup.status_snapshot()
+        assert status["running"] is True
+        assert status["tasks"]["active"] == 1
+        assert status["tasks"]["queued"] == 3
+
+        ack3 = sup.cancel_task(h3.task_id, reason="user_cancel")
+        assert ack3 is not None and ack3.state is TaskState.CANCELLED
+        assert h3.wait(timeout=1.0) is not None
+
+        release.set()
+        o1 = h1.wait(timeout=2.0)
+        o2 = h2.wait(timeout=2.0)
+        o4 = h4.wait(timeout=2.0)
+        assert o1 is not None and o1.ok is True
+        assert o2 is not None and o2.ok is False and o2.error_code == "RuntimeError"
+        assert o4 is not None and o4.ok is True
+        assert max_in_flight == 1
+        assert h3.task_id not in order
+        assert order == [h1.task_id, h4.task_id]
+    finally:
+        report = sup.shutdown(timeout=2.0)
+        assert report["clean"] is True
+        assert report["unresolved_tasks"] == []
+        # Repeated shutdown is idempotent.
+        report2 = sup.shutdown(timeout=1.0)
+        assert report2["clean"] is True
+
+
+def test_supervisor_emergency_stop_bypasses_saturated_queue_and_stalled_subscriber() -> None:
+    stopped_sources: list[str] = []
+    sup = AgentSupervisor(
+        max_queued_tasks=4,
+        on_emergency_stop=lambda src: stopped_sources.append(src),
+    )
+    sup.bus.subscribe(lambda _ev: time.sleep(0.3), event_types=frozenset({EventType.TASK_STARTED}))
+    sup.start()
+    try:
+        entered = threading.Event()
+        cancelled_seen = threading.Event()
+
+        def blocking_runner(ctx: TaskExecutionContext) -> TaskOutcome:
+            entered.set()
+            if ctx.cancel_event.wait(timeout=3.0):
+                cancelled_seen.set()
+                return TaskOutcome(value=None, ok=False, error_code="stopped", cancelled=True)
+            return TaskOutcome(value="bad", ok=True)
+
+        h1 = sup.submit(blocking_runner, source="ipc")
+        assert entered.wait(timeout=2.0)
+        started = time.monotonic()
+        acks = sup.emergency_stop(source="hotkey")
+        ack_ms = (time.monotonic() - started) * 1000.0
+        assert stopped_sources == ["hotkey"]
+        assert ack_ms < 100.0
+        assert any(ack.task_id == h1.task_id for ack in acks)
+        assert cancelled_seen.wait(timeout=1.0)
+        out = h1.wait(timeout=2.0)
+        assert out is not None and out.cancelled is True
+    finally:
+        assert sup.shutdown(timeout=2.0)["clean"] is True
+
+
+def test_supervisor_repeated_start_shutdown_no_leaked_threads() -> None:
+    for _ in range(3):
+        sup = AgentSupervisor(lag_probe_interval_s=0.05)
+        sup.start()
+        h = sup.submit(lambda _ctx: TaskOutcome(value="ok", ok=True), source="test")
+        out = h.wait(timeout=2.0)
+        assert out is not None and out.ok is True
+        report = sup.shutdown(timeout=2.0)
+        assert report["clean"] is True
+    leaked = [t.name for t in threading.enumerate() if t.name == "skynet-supervisor"]
+    assert leaked == []
+
+
+# ---------------------------------------------------------------------------
+# Integration & Security tests over real agent.sock
+# ---------------------------------------------------------------------------
+
+
+def test_agent_service_socket_concurrent_submit_status_cancel_and_security(
+    tmp_path: Path,
+) -> None:
+    sock = tmp_path / "agent.sock"
+    audit = AgentAudit(path=tmp_path / "audit.jsonl", journal_dir=tmp_path / "journal")
+    daemon = _FakeDaemon()
+    service = AgentService(
+        agent_socket=sock,
+        daemon_socket=tmp_path / "absent",
+        audit=audit,
+        daemon_factory=lambda: (daemon, "sess-rt"),
+    )
+    service.start()
+    try:
+        # 1. Start a blocking instruction on one socket connection.
+        daemon.release_propose.clear()
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            do_future = pool.submit(
+                send_agent_request,
+                sock,
+                "agent.do",
+                {"instruction": "focus firefox"},
+                timeout=5.0,
+            )
+            assert daemon.propose_entered.wait(timeout=2.0)
+
+            # 2. Control ops stay responsive while task 1 is in flight.
+            status = send_agent_request(sock, "agent.status", timeout=2.0)
+            assert status["ok"] is True
+            assert status["result"]["runtime"]["tasks"]["active"] == 1
+
+            rt = send_agent_request(sock, "agent.runtime_status", timeout=2.0)
+            assert rt["ok"] is True
+            assert rt["result"]["desktop_ownership"]["held"] is True
+
+            # 3. Second request submits cleanly while first is running; raw text is never exposed.
+            sub = send_agent_request(
+                sock,
+                "agent.submit",
+                {"instruction": "focus firefox secret-sentinel-xyz"},
+                timeout=2.0,
+            )
+            assert sub["ok"] is True
+            tid2 = sub["result"]["task_id"]
+            tstat = send_agent_request(sock, "agent.task_status", {"task_id": tid2}, timeout=2.0)
+            assert tstat["ok"] is True
+            assert tstat["result"]["state"] == "queued"
+            assert "secret-sentinel-xyz" not in str(tstat)
+            assert "secret-sentinel-xyz" not in str(rt)
+
+            # 4. Malformed control requests fail closed.
+            bad_cancel = send_agent_request(sock, "agent.cancel", {}, timeout=2.0)
+            assert bad_cancel["ok"] is False and bad_cancel["error"]["code"] == "invalid_request"
+            bad_limit = send_agent_request(sock, "agent.tasks", {"limit": 9999}, timeout=2.0)
+            assert bad_limit["ok"] is False and bad_limit["error"]["code"] == "invalid_request"
+
+            # 5. Cancel queued task 2 before it touches the daemon.
+            cancel2 = send_agent_request(sock, "agent.cancel", {"task_id": tid2}, timeout=2.0)
+            assert cancel2["ok"] is True and cancel2["result"]["state"] == "cancelled"
+
+            # 6. Cancel active task 1, then release blocked daemon.propose.
+            active_tid = rt["result"]["active_task_id"]
+            cancel1 = send_agent_request(sock, "agent.cancel", {"task_id": active_tid}, timeout=2.0)
+            assert cancel1["ok"] is True and cancel1["result"]["state"] == "cancelling"
+            assert cancel1["result"]["in_flight_at_cancel"] is True
+
+            daemon.release_propose.set()
+            reply1 = do_future.result(timeout=5.0)
+            assert reply1["ok"] is True
+            assert reply1["result"]["ok"] is False
+            assert reply1["result"]["error"] == "task_cancelled"
+            # Task-level cancel does NOT pause the whole session.
+            assert reply1["result"]["state"] == "idle"
+            assert len(daemon.calls) == 1
+
+        # 7. After task cancel, runtime remains healthy for subsequent tasks.
+        sub_after = send_agent_request(
+            sock, "agent.do", {"instruction": "focus firefox"}, timeout=3.0
+        )
+        assert sub_after["ok"] is True and sub_after["result"]["ok"] is True
+        assert len(daemon.calls) == 2
+    finally:
+        service.stop_serving()
+
+
+def test_cancelled_task_cannot_dispatch_subsequent_mutation(tmp_path: Path) -> None:
+    audit = AgentAudit(path=tmp_path / "audit.jsonl", journal_dir=tmp_path / "journal")
+    daemon = _FakeDaemon()
+    session = AgentSession(daemon=daemon, audit=audit, session_id="sess-guard")
+    cancel_event = threading.Event()
+    cancel_event.set()
+    res = session.run_instruction(
+        "focus firefox",
+        cancel_event=cancel_event,
+        execution_guard=lambda: False,
+    )
+    assert res.ok is False
+    assert res.error == "task_cancelled"
+    assert res.state == "idle"
+    assert daemon.calls == []
+
+
+def test_daemon_policy_denial_remains_authoritative_through_supervisor(tmp_path: Path) -> None:
+    sock = tmp_path / "agent.sock"
+    audit = AgentAudit(path=tmp_path / "audit.jsonl", journal_dir=tmp_path / "journal")
+    daemon = _FakeDaemon(deny=True)
+    service = AgentService(
+        agent_socket=sock,
+        daemon_socket=tmp_path / "absent",
+        audit=audit,
+        daemon_factory=lambda: (daemon, "sess-deny"),
+    )
+    service.start()
+    try:
+        reply = send_agent_request(sock, "agent.do", {"instruction": "focus firefox"}, timeout=3.0)
+        assert reply["ok"] is True
+        assert reply["result"]["ok"] is False
+        assert "policy_denied" in reply["result"]["error"]
+    finally:
+        service.stop_serving()
+
+
+def test_agent_service_queue_flood_and_emergency_stop_under_load(tmp_path: Path) -> None:
+    sock = tmp_path / "agent.sock"
+    audit = AgentAudit(path=tmp_path / "audit.jsonl", journal_dir=tmp_path / "journal")
+    daemon = _FakeDaemon()
+    daemon.release_propose.clear()
+    service = AgentService(
+        agent_socket=sock,
+        daemon_socket=tmp_path / "absent",
+        audit=audit,
+        daemon_factory=lambda: (daemon, "sess-flood"),
+    )
+    service.start()
+    try:
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            active_future = pool.submit(
+                send_agent_request,
+                sock,
+                "agent.do",
+                {"instruction": "focus firefox"},
+                timeout=5.0,
+            )
+            assert daemon.propose_entered.wait(timeout=2.0)
+
+            # Fill bounded pending queue (default max_queued_tasks=16), then verify service_busy.
+            queued_ids: list[str] = []
+            for _ in range(16):
+                sub = send_agent_request(
+                    sock, "agent.submit", {"instruction": "focus firefox"}, timeout=2.0
+                )
+                assert sub["ok"] is True
+                queued_ids.append(sub["result"]["task_id"])
+
+            overflow = send_agent_request(
+                sock, "agent.submit", {"instruction": "focus firefox"}, timeout=2.0
+            )
+            assert overflow["ok"] is False
+            assert overflow["error"]["code"] == "service_busy"
+
+            # Emergency stop succeeds even while active task blocks and queue is full.
+            t0 = time.monotonic()
+            stop_reply = send_agent_request(sock, "agent.stop", {"source": "test"}, timeout=2.0)
+            assert (time.monotonic() - t0) * 1000.0 < 200.0
+            assert stop_reply["ok"] is True
+            assert stop_reply["result"]["agent_paused"] is True
+
+            # Queued tasks are cancelled without executing.
+            for tid in queued_ids:
+                tstat = send_agent_request(sock, "agent.task_status", {"task_id": tid}, timeout=2.0)
+                assert tstat["result"]["state"] == "cancelled"
+
+            daemon.release_propose.set()
+            active_reply = active_future.result(timeout=5.0)
+            assert active_reply["ok"] is True
+            assert active_reply["result"]["ok"] is False
+            assert active_reply["result"]["state"] == "paused"
+            assert len(daemon.calls) == 1
+    finally:
+        service.stop_serving()

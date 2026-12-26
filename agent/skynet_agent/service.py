@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import binascii
+import inspect
 import json
 import os
 import socket
@@ -39,6 +40,13 @@ from skynet_agent.models.base import (
 from skynet_agent.models.llama import VLMClient, model_display_name
 from skynet_agent.protocol import ProtocolError
 from skynet_agent.router import Router
+from skynet_agent.runtime import (
+    AgentSupervisor,
+    TaskExecutionContext,
+    TaskOutcome,
+    TaskQueueFullError,
+    TaskState,
+)
 from skynet_agent.session import (
     AgentSession,
     DaemonPeer,
@@ -354,6 +362,18 @@ class AgentService:
         self._accept_thread: threading.Thread | None = None
         self._idle_worker: threading.Thread | None = None
         self._workers: list[threading.Thread] = []
+        self._supervisor = AgentSupervisor(
+            heartbeat_interval_s=HEARTBEAT_INTERVAL_S,
+            on_emergency_stop=self._on_supervisor_emergency_stop,
+            idle_heartbeat=self._supervised_idle_heartbeat,
+            can_run_heartbeat=self._can_run_idle_heartbeat,
+        )
+
+    @property
+    def supervisor(self) -> AgentSupervisor:
+        """Return the owning ``AgentSupervisor`` instance."""
+
+        return self._supervisor
 
     @property
     def agent_socket(self) -> Path:
@@ -432,7 +452,12 @@ class AgentService:
             return self._agent_socket
         _apply_process_hardening()
         self._shutdown_event.clear()
-        listener = _bind_agent_socket(self._agent_socket)
+        self._supervisor.start()
+        try:
+            listener = _bind_agent_socket(self._agent_socket)
+        except Exception:
+            self._supervisor.shutdown()
+            raise
         self._listener = listener
         self._accept_thread = threading.Thread(target=self._accept_loop, daemon=True)
         self._accept_thread.start()
@@ -462,6 +487,7 @@ class AgentService:
         self._shutdown_event.set()
         _notify_systemd("STOPPING=1\n")
         self._cancel_active_models()
+        self._supervisor.shutdown()
         if self._listener is not None:
             try:
                 self._listener.close()
@@ -482,6 +508,34 @@ class AgentService:
                 self._agent_socket.unlink(missing_ok=True)
         except OSError:
             pass
+
+    def _on_supervisor_emergency_stop(self, _source: str) -> None:
+        with self._control_lock:
+            self._stopped_flag.set()
+            session = self._session
+            if session is not None:
+                session.preempt()
+        self._cancel_active_models()
+
+    def _can_run_idle_heartbeat(self) -> bool:
+        with self._control_lock:
+            daemon, session = self._daemon, self._session
+            return (
+                isinstance(daemon, SocketDaemonPeer)
+                and session is not None
+                and session.state == "idle"
+                and not self._do_lock.locked()
+                and not self._stopped_flag.is_set()
+                and not self._shutdown_event.is_set()
+                and not self._audit.is_blocked
+            )
+
+    def _supervised_idle_heartbeat(self) -> None:
+        with self._control_lock:
+            daemon, session = self._daemon, self._session
+        if not isinstance(daemon, SocketDaemonPeer) or session is None:
+            return
+        self._idle_heartbeat(daemon, session)
 
     def _schedule_idle_heartbeat(self) -> None:
         with self._control_lock:
@@ -522,8 +576,8 @@ class AgentService:
         listener = self._listener
         next_beat = time.monotonic()
         while listener is not None and not self._shutdown_event.is_set():
-            # Only a responsive listener may renew an idle lease. Keep stop IPC live.
-            if time.monotonic() >= next_beat:
+            # Supervisor owns the idle heartbeat when running; keep fallback for direct loop use.
+            if not self._supervisor.is_running and time.monotonic() >= next_beat:
                 self._schedule_idle_heartbeat()
                 next_beat = time.monotonic() + HEARTBEAT_INTERVAL_S
             try:
@@ -638,6 +692,16 @@ class AgentService:
             return self._handle_stop(req_id, payload)
         if op == "agent.status":
             return self._handle_status(req_id)
+        if op == "agent.runtime_status":
+            return {"id": req_id, "ok": True, "result": self._supervisor.status_snapshot()}
+        if op == "agent.submit":
+            return self._handle_submit(req_id, payload)
+        if op == "agent.cancel":
+            return self._handle_cancel(req_id, payload)
+        if op == "agent.task_status":
+            return self._handle_task_status(req_id, payload)
+        if op == "agent.tasks":
+            return self._handle_tasks(req_id, payload)
         if op == "agent.resume":
             return self._handle_resume(req_id)
         if op == "agent.continue":
@@ -656,6 +720,7 @@ class AgentService:
         raw_source = payload.get("source", "cli")
         source = str(raw_source) if isinstance(raw_source, str) and raw_source.strip() else "cli"
         try:
+            self._supervisor.emergency_stop(source=source)
             with self._control_lock:
                 self._stopped_flag.set()
                 session = self._session
@@ -732,6 +797,55 @@ class AgentService:
                     if session is not None and daemon is not None and not blocked
                     else None
                 ),
+                "runtime": self._supervisor.status_snapshot(),
+            },
+        }
+
+    def _handle_cancel(self, req_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        task_id = payload.get("task_id")
+        if not isinstance(task_id, str) or not task_id.strip():
+            return self._model_error(req_id, "invalid_request", "task_id must be a non-empty str")
+        raw_reason = payload.get("reason", "user_cancel")
+        reason = (
+            raw_reason.strip()
+            if isinstance(raw_reason, str) and raw_reason.strip()
+            else "user_cancel"
+        )
+        ack = self._supervisor.cancel_task(task_id.strip(), reason=reason)
+        if ack is None:
+            return self._model_error(req_id, "task_not_found", f"unknown task_id {task_id!r}")
+        return {
+            "id": req_id,
+            "ok": True,
+            "result": {
+                "task_id": ack.task_id,
+                "state": ack.state.value,
+                "ack_ms": ack.ack_ms,
+                "newly_requested": ack.newly_requested,
+                "already_terminal": ack.already_terminal,
+                "in_flight_at_cancel": ack.in_flight_at_cancel,
+            },
+        }
+
+    def _handle_task_status(self, req_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        task_id = payload.get("task_id")
+        if not isinstance(task_id, str) or not task_id.strip():
+            return self._model_error(req_id, "invalid_request", "task_id must be a non-empty str")
+        record = self._supervisor.registry.get(task_id.strip())
+        if record is None:
+            return self._model_error(req_id, "task_not_found", f"unknown task_id {task_id!r}")
+        return {"id": req_id, "ok": True, "result": record}
+
+    def _handle_tasks(self, req_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        limit = payload.get("limit", 50)
+        if type(limit) is not int or not 1 <= limit <= 256:
+            return self._model_error(req_id, "invalid_request", "limit must be between 1 and 256")
+        return {
+            "id": req_id,
+            "ok": True,
+            "result": {
+                "tasks": self._supervisor.registry.list_tasks(limit=limit),
+                "counts": self._supervisor.registry.counts(),
             },
         }
 
@@ -785,6 +899,91 @@ class AgentService:
                     state = "idle"
             return {"id": req_id, "ok": True, "result": {"resumed": True, "state": state}}
 
+    @staticmethod
+    def _runtime_kwargs(
+        method: Callable[..., Any], ctx: TaskExecutionContext | None
+    ) -> dict[str, Any]:
+        if ctx is None:
+            return {}
+        try:
+            params = inspect.signature(method).parameters
+        except TypeError, ValueError:
+            return {}
+        has_var_kw = any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values())
+        candidates: dict[str, Any] = {
+            "cancel_event": ctx.cancel_event,
+            "execution_guard": ctx.is_execution_allowed,
+            "register_model_cancel": ctx.register_model_cancel,
+        }
+        return {k: v for k, v in candidates.items() if has_var_kw or k in params}
+
+    def _run_continue_task(
+        self,
+        req_id: str,
+        task_id: str,
+        *,
+        on_phase: Callable[[str], None] | None,
+        ctx: TaskExecutionContext | None,
+    ) -> TaskOutcome:
+        if ctx is not None and not ctx.is_execution_allowed():
+            return TaskOutcome(
+                value=self._model_error(req_id, "task_cancelled", "cancelled before continuation"),
+                ok=False,
+                error_code="task_cancelled",
+                cancelled=True,
+            )
+        with self._do_lock:
+            self._wait_idle_heartbeat()
+            if error := self._audit_gate(req_id):
+                with self._control_lock:
+                    if self._session is not None:
+                        self._session.preempt()
+                return TaskOutcome(value=error, ok=False, error_code="in_doubt")
+            with self._control_lock:
+                session, daemon = self._session, self._daemon
+                if self._shutdown_event.is_set() or session is None or daemon is None:
+                    err = self._model_error(req_id, "no_continuation", "no live task session")
+                    return TaskOutcome(value=err, ok=False, error_code="no_continuation")
+                if isinstance(daemon, SocketDaemonPeer) and daemon.is_disconnected():
+                    session.preempt()
+                    err = self._model_error(req_id, "no_continuation", "daemon session ended")
+                    return TaskOutcome(value=err, ok=False, error_code="no_continuation")
+                # The explicit token is consumed under the same lock as stop.
+                if not session.claim_continuation(task_id):
+                    err = self._model_error(
+                        req_id,
+                        "no_continuation",
+                        "task is unavailable, expired, or already consumed",
+                    )
+                    return TaskOutcome(value=err, ok=False, error_code="no_continuation")
+                self._stopped_flag.clear()
+            try:
+                phase_cb = (
+                    ctx.report_phase if (ctx is not None and on_phase is not None) else on_phase
+                )
+                result = session.run_claimed_continuation(
+                    on_phase=phase_cb,
+                    **self._runtime_kwargs(session.run_claimed_continuation, ctx),
+                )
+            except Exception as exc:
+                session.preempt()
+                self._stopped_flag.set()
+                self._close_daemon_locked(end_session=False)
+                err = self._model_error(req_id, "execution_failed", type(exc).__name__)
+                return TaskOutcome(value=err, ok=False, error_code="execution_failed")
+            if result.state in {"paused", "stopped"}:
+                self._stopped_flag.set()
+            cancelled = bool(result.details.get("cancelled")) or result.error == "task_cancelled"
+            return TaskOutcome(
+                value={"id": req_id, "ok": True, "result": asdict(result)},
+                ok=result.ok,
+                error_code=result.error if not result.ok else None,
+                cancelled=cancelled and not result.ok,
+                executed_actions=result.executed_actions,
+                model_calls=result.model_calls,
+                route_kind=result.route_kind,
+            )
+
     def _handle_continue(
         self,
         req_id: str,
@@ -795,38 +994,35 @@ class AgentService:
         task_id = payload.get("task_id")
         if not isinstance(task_id, str) or len(task_id) != 32:
             return self._model_error(req_id, "invalid_request", "explicit task ID required")
-        with self._do_lock:
-            self._wait_idle_heartbeat()
-            if error := self._audit_gate(req_id):
-                with self._control_lock:
-                    if self._session is not None:
-                        self._session.preempt()
-                return error
-            with self._control_lock:
-                session, daemon = self._session, self._daemon
-                if self._shutdown_event.is_set() or session is None or daemon is None:
-                    return self._model_error(req_id, "no_continuation", "no live task session")
-                if isinstance(daemon, SocketDaemonPeer) and daemon.is_disconnected():
-                    session.preempt()
-                    return self._model_error(req_id, "no_continuation", "daemon session ended")
-                # The explicit token is consumed under the same lock as stop.
-                if not session.claim_continuation(task_id):
-                    return self._model_error(
-                        req_id,
-                        "no_continuation",
-                        "task is unavailable, expired, or already consumed",
-                    )
-                self._stopped_flag.clear()
+        if self._supervisor.is_running:
             try:
-                result = session.run_claimed_continuation(on_phase=on_phase)
-            except Exception as exc:
-                session.preempt()
-                self._stopped_flag.set()
-                self._close_daemon_locked(end_session=False)
-                return self._model_error(req_id, "execution_failed", type(exc).__name__)
-            if result.state in {"paused", "stopped"}:
-                self._stopped_flag.set()
-            return {"id": req_id, "ok": True, "result": asdict(result)}
+                handle = self._supervisor.submit(
+                    lambda ctx: self._run_continue_task(
+                        req_id, task_id, on_phase=on_phase, ctx=ctx
+                    ),
+                    source="ipc_continue",
+                    correlation_id=req_id,
+                    on_phase=on_phase,
+                )
+            except TaskQueueFullError as exc:
+                return self._model_error(req_id, "service_busy", str(exc))
+            except RuntimeError as exc:
+                return self._model_error(req_id, "runtime_unavailable", str(exc))
+            outcome = handle.wait(timeout=self._request_timeout)
+            if outcome is None:
+                self._supervisor.cancel_task(handle.task_id, reason="request_timeout")
+                return self._model_error(req_id, "request_timeout", "agent request timed out")
+            if isinstance(outcome.value, dict):
+                return outcome.value
+            return self._model_error(
+                req_id, outcome.error_code or "execution_failed", outcome.error_code or "failed"
+            )
+        outcome = self._run_continue_task(req_id, task_id, on_phase=on_phase, ctx=None)
+        if isinstance(outcome.value, dict):
+            return outcome.value
+        return self._model_error(
+            req_id, outcome.error_code or "execution_failed", outcome.error_code or "failed"
+        )
 
     def _cancel_active_models(self) -> None:
         with self._model_lock:
@@ -988,6 +1184,184 @@ class AgentService:
             },
         }
 
+    def _parse_do_payload(
+        self, req_id: str, payload: dict[str, Any]
+    ) -> tuple[str, int, int, tuple[Expect, ...] | None, bool] | dict[str, Any]:
+        raw_instruction = payload.get("instruction")
+        if not isinstance(raw_instruction, str) or not raw_instruction.strip():
+            return self._model_error(
+                req_id, "invalid_request", "instruction must be a non-empty string"
+            )
+        instruction = raw_instruction.strip()
+        if len(instruction) > MAX_INSTRUCTION_CHARS:
+            return self._model_error(
+                req_id,
+                "invalid_request",
+                f"instruction exceeds {MAX_INSTRUCTION_CHARS} characters",
+            )
+        max_steps = payload.get("max_steps", 12)
+        max_seconds = payload.get("max_seconds", DEFAULT_MAX_SECONDS)
+        if type(max_steps) is not int or not 1 <= max_steps <= 12:
+            return self._model_error(
+                req_id, "invalid_request", "max_steps must be an integer between 1 and 12"
+            )
+        if type(max_seconds) is not int or not 1 <= max_seconds <= 300:
+            return self._model_error(
+                req_id, "invalid_request", "max_seconds must be an integer between 1 and 300"
+            )
+        expects: tuple[Expect, ...] | None = None
+        if "expect" in payload or "expects" in payload:
+            raw_expects = payload.get("expect", payload.get("expects"))
+            try:
+                expects = expects_from_payload(raw_expects)
+            except Exception as exc:
+                return self._model_error(req_id, "invalid_request", f"invalid expect: {exc}")
+        wait_for_confirmation = payload.get("wait_for_confirmation") is not False
+        return instruction, max_steps, max_seconds, expects, wait_for_confirmation
+
+    def _run_do_task(
+        self,
+        req_id: str,
+        instruction: str,
+        *,
+        max_steps: int,
+        max_seconds: int,
+        expects: tuple[Expect, ...] | None,
+        wait_for_confirmation: bool,
+        on_phase: Callable[[str], None] | None,
+        ctx: TaskExecutionContext | None,
+    ) -> TaskOutcome:
+        if ctx is not None and not ctx.is_execution_allowed():
+            return TaskOutcome(
+                value=self._model_error(req_id, "task_cancelled", "cancelled before start"),
+                ok=False,
+                error_code="task_cancelled",
+                cancelled=True,
+            )
+        with self._do_lock:
+            self._wait_idle_heartbeat()
+            if self._stopped_flag.is_set():
+                with self._control_lock:
+                    state = self._session.state if self._session is not None else "paused"
+                response = {
+                    "id": req_id,
+                    "ok": True,
+                    "result": asdict(
+                        SessionResult(
+                            ok=False,
+                            state=state,
+                            error="session is paused or stopped",
+                        )
+                    ),
+                }
+                return TaskOutcome(value=response, ok=False, error_code="session_paused")
+            if ctx is not None and not ctx.is_execution_allowed():
+                response = {
+                    "id": req_id,
+                    "ok": True,
+                    "result": asdict(
+                        SessionResult(
+                            ok=False,
+                            state=self._session.state if self._session is not None else "idle",
+                            error="task_cancelled",
+                            details={"cancelled": True},
+                        )
+                    ),
+                }
+                return TaskOutcome(
+                    value=response, ok=False, error_code="task_cancelled", cancelled=True
+                )
+            if error := self._audit_gate(req_id):
+                return TaskOutcome(value=error, ok=False, error_code="in_doubt")
+            try:
+                session = self._ensure_session_locked()
+            except Exception as exc:
+                self._close_daemon_locked(end_session=False)
+                err = self._model_error(req_id, "daemon_unavailable", str(exc))
+                return TaskOutcome(value=err, ok=False, error_code="daemon_unavailable")
+
+            try:
+                phase_cb = (
+                    ctx.report_phase if (ctx is not None and on_phase is not None) else on_phase
+                )
+                result = session.run_instruction(
+                    instruction,
+                    expects=expects,
+                    max_steps=max_steps,
+                    max_seconds=max_seconds,
+                    wait_for_confirmation=wait_for_confirmation,
+                    on_phase=phase_cb,
+                    **self._runtime_kwargs(session.run_instruction, ctx),
+                )
+            except Exception as exc:
+                self._close_daemon_locked(end_session=False)
+                err = self._model_error(req_id, "execution_failed", str(exc))
+                return TaskOutcome(value=err, ok=False, error_code="execution_failed")
+
+            if result.error and (
+                "injection_suspended" in result.error
+                or "stopped" in result.error
+                or result.state in {"paused", "stopped"}
+            ):
+                if result.state in {"paused", "stopped"}:
+                    self._stopped_flag.set()
+
+            cancelled = bool(result.details.get("cancelled")) or result.error == "task_cancelled"
+            return TaskOutcome(
+                value={"id": req_id, "ok": True, "result": asdict(result)},
+                ok=result.ok,
+                error_code=result.error if not result.ok else None,
+                cancelled=cancelled and not result.ok,
+                executed_actions=result.executed_actions,
+                model_calls=result.model_calls,
+                route_kind=result.route_kind,
+            )
+
+    def _handle_submit(self, req_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        parsed = self._parse_do_payload(req_id, payload)
+        if isinstance(parsed, dict):
+            return parsed
+        instruction, max_steps, max_seconds, expects, wait_for_confirmation = parsed
+        if self._stopped_flag.is_set():
+            return self._model_error(req_id, "session_paused", "session is paused or stopped")
+        if not self._supervisor.is_running:
+            return self._model_error(
+                req_id, "runtime_unavailable", "async supervisor is not running"
+            )
+        try:
+            handle = self._supervisor.submit(
+                lambda ctx: self._run_do_task(
+                    req_id,
+                    instruction,
+                    max_steps=max_steps,
+                    max_seconds=max_seconds,
+                    expects=expects,
+                    wait_for_confirmation=wait_for_confirmation,
+                    on_phase=None,
+                    ctx=ctx,
+                ),
+                source="ipc",
+                correlation_id=req_id,
+                instruction_chars=len(instruction),
+                has_expects=expects is not None,
+                max_steps=max_steps,
+                max_seconds=max_seconds,
+            )
+        except TaskQueueFullError as exc:
+            return self._model_error(req_id, "service_busy", str(exc))
+        except RuntimeError as exc:
+            return self._model_error(req_id, "runtime_unavailable", str(exc))
+        return {
+            "id": req_id,
+            "ok": True,
+            "result": {
+                "task_id": handle.task_id,
+                "correlation_id": handle.correlation_id,
+                "generation": handle.generation,
+                "state": TaskState.QUEUED.value,
+            },
+        }
+
     def _handle_do(
         self,
         req_id: str,
@@ -995,57 +1369,10 @@ class AgentService:
         *,
         on_phase: Callable[[str], None] | None = None,
     ) -> dict[str, Any]:
-        raw_instruction = payload.get("instruction")
-        if not isinstance(raw_instruction, str) or not raw_instruction.strip():
-            return {
-                "id": req_id,
-                "ok": False,
-                "error": {
-                    "code": "invalid_request",
-                    "message": "instruction must be a non-empty string",
-                },
-            }
-        instruction = raw_instruction.strip()
-        if len(instruction) > MAX_INSTRUCTION_CHARS:
-            return {
-                "id": req_id,
-                "ok": False,
-                "error": {
-                    "code": "invalid_request",
-                    "message": f"instruction exceeds {MAX_INSTRUCTION_CHARS} characters",
-                },
-            }
-        max_steps = payload.get("max_steps", 12)
-        max_seconds = payload.get("max_seconds", DEFAULT_MAX_SECONDS)
-        if type(max_steps) is not int or not 1 <= max_steps <= 12:
-            return {
-                "id": req_id,
-                "ok": False,
-                "error": {
-                    "code": "invalid_request",
-                    "message": "max_steps must be an integer between 1 and 12",
-                },
-            }
-        if type(max_seconds) is not int or not 1 <= max_seconds <= 300:
-            return {
-                "id": req_id,
-                "ok": False,
-                "error": {
-                    "code": "invalid_request",
-                    "message": "max_seconds must be an integer between 1 and 300",
-                },
-            }
-        expects: tuple[Expect, ...] | None = None
-        if "expect" in payload or "expects" in payload:
-            raw_expects = payload.get("expect", payload.get("expects"))
-            try:
-                expects = expects_from_payload(raw_expects)
-            except Exception as exc:
-                return {
-                    "id": req_id,
-                    "ok": False,
-                    "error": {"code": "invalid_request", "message": f"invalid expect: {exc}"},
-                }
+        parsed = self._parse_do_payload(req_id, payload)
+        if isinstance(parsed, dict):
+            return parsed
+        instruction, max_steps, max_seconds, expects, wait_for_confirmation = parsed
 
         if self._stopped_flag.is_set():
             with self._control_lock:
@@ -1062,57 +1389,96 @@ class AgentService:
                 ),
             }
 
-        with self._do_lock:
-            self._wait_idle_heartbeat()
-            if self._stopped_flag.is_set():
-                with self._control_lock:
-                    state = self._session.state if self._session is not None else "paused"
-                return {
-                    "id": req_id,
-                    "ok": True,
-                    "result": asdict(
-                        SessionResult(
-                            ok=False,
-                            state=state,
-                            error="session is paused or stopped",
-                        )
+        if self._supervisor.is_running:
+            try:
+                handle = self._supervisor.submit(
+                    lambda ctx: self._run_do_task(
+                        req_id,
+                        instruction,
+                        max_steps=max_steps,
+                        max_seconds=max_seconds,
+                        expects=expects,
+                        wait_for_confirmation=wait_for_confirmation,
+                        on_phase=on_phase,
+                        ctx=ctx,
                     ),
-                }
-            if error := self._audit_gate(req_id):
-                return error
-            try:
-                session = self._ensure_session_locked()
-            except Exception as exc:
-                self._close_daemon_locked(end_session=False)
-                return {
-                    "id": req_id,
-                    "ok": False,
-                    "error": {"code": "daemon_unavailable", "message": str(exc)},
-                }
-
-            try:
-                result = session.run_instruction(
-                    instruction,
-                    expects=expects,
+                    source="ipc",
+                    correlation_id=req_id,
+                    instruction_chars=len(instruction),
+                    has_expects=expects is not None,
                     max_steps=max_steps,
                     max_seconds=max_seconds,
-                    wait_for_confirmation=payload.get("wait_for_confirmation") is not False,
                     on_phase=on_phase,
                 )
-            except Exception as exc:
-                self._close_daemon_locked(end_session=False)
-                return {
-                    "id": req_id,
-                    "ok": False,
-                    "error": {"code": "execution_failed", "message": str(exc)},
-                }
+            except TaskQueueFullError as exc:
+                return self._model_error(req_id, "service_busy", str(exc))
+            except RuntimeError as exc:
+                return self._model_error(req_id, "runtime_unavailable", str(exc))
+            outcome = handle.wait(timeout=self._request_timeout)
+            if outcome is None:
+                self._supervisor.cancel_task(handle.task_id, reason="request_timeout")
+                return self._model_error(req_id, "request_timeout", "agent request timed out")
+            if isinstance(outcome.value, dict):
+                return outcome.value
+            return self._model_error(
+                req_id,
+                outcome.error_code or "task_cancelled",
+                outcome.error_code or "task cancelled before completion",
+            )
 
-            if result.error and (
-                "injection_suspended" in result.error
-                or "stopped" in result.error
-                or result.state in {"paused", "stopped"}
-            ):
-                if result.state in {"paused", "stopped"}:
-                    self._stopped_flag.set()
+        # Inline fallback for direct dispatch() callers that never invoked start().
+        record, token = self._supervisor.registry.create(correlation_id=req_id, source="inline")
+        self._supervisor.registry.mark_running(record.task_id)
+        lease = self._supervisor.ownership.try_acquire(
+            record.task_id, record.generation, token=token
+        )
+        if lease is None:
+            self._supervisor.registry.finish(
+                record.task_id, ok=False, error_code="ownership_unavailable"
+            )
+            return self._model_error(req_id, "service_busy", "desktop ownership is currently held")
 
-            return {"id": req_id, "ok": True, "result": asdict(result)}
+        def report_inline_phase(phase: str) -> None:
+            self._supervisor.registry.update_phase(record.task_id, phase)
+            if on_phase is not None:
+                on_phase(phase)
+
+        ctx = TaskExecutionContext(
+            task_id=record.task_id,
+            correlation_id=req_id,
+            generation=record.generation,
+            token=token,
+            is_execution_allowed=lambda: (
+                not token.is_cancelled
+                and self._supervisor.ownership.is_held_by(record.task_id, record.generation)
+            ),
+            register_model_cancel=token.register_async_event,
+            report_phase=report_inline_phase,
+        )
+        try:
+            outcome = self._run_do_task(
+                req_id,
+                instruction,
+                max_steps=max_steps,
+                max_seconds=max_seconds,
+                expects=expects,
+                wait_for_confirmation=wait_for_confirmation,
+                on_phase=on_phase,
+                ctx=ctx,
+            )
+        finally:
+            self._supervisor.ownership.release(lease)
+        self._supervisor.registry.finish(
+            record.task_id,
+            ok=outcome.ok,
+            error_code=outcome.error_code,
+            executed_actions=outcome.executed_actions,
+            model_calls=outcome.model_calls,
+            route_kind=outcome.route_kind,
+            cancelled=outcome.cancelled,
+        )
+        if isinstance(outcome.value, dict):
+            return outcome.value
+        return self._model_error(
+            req_id, outcome.error_code or "execution_failed", outcome.error_code or "failed"
+        )
