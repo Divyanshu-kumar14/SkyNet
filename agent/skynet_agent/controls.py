@@ -72,6 +72,51 @@ def _window(packet: ObservationPacket) -> tuple[int, int, list[UiNode]] | None:
     return size[0], size[1], list(nodes)
 
 
+def verified_editable_click(
+    before: ObservationPacket, after: ObservationPacket, click: ActionProposal
+) -> bool:
+    """Prove that the cached typing step would follow a click into the same field."""
+    if (
+        click.action != "click"
+        or click.button != "left"
+        or click.count != 1
+        or click.x is None
+        or click.y is None
+    ):
+        return False
+    old, new = _window(before), _window(after)
+    if old is None or new is None or old[:2] != new[:2]:
+        return False
+    w, h = old[:2]
+    x, y = click.x * w, click.y * h
+
+    def at_point(nodes: list[UiNode]) -> list[UiNode]:
+        return [
+            n
+            for n in nodes
+            if n.bounds
+            and n.role in _FIELDS
+            and (_READY | {"editable"}).issubset(n.state)
+            and 0 <= n.bounds.x <= w - n.bounds.width
+            and 0 <= n.bounds.y <= h - n.bounds.height
+            and n.bounds.x <= x < n.bounds.x + n.bounds.width
+            and n.bounds.y <= y < n.bounds.y + n.bounds.height
+        ]
+
+    targets_before, targets_after = at_point(old[2]), at_point(new[2])
+    if len(targets_before) != 1 or len(targets_after) != 1:
+        return False
+    a, b = targets_before[0], targets_after[0]
+    return bool(
+        a.name
+        and a.name == b.name
+        and a.role == b.role
+        and a.bounds == b.bounds
+        and "focused" in b.state
+        and sum("focused" in n.state for n in new[2]) == 1
+    )
+
+
 def single_field_filled(packet: ObservationPacket, goal: str) -> bool:
     """Check the final focused field is now nonempty; content is not inferred."""
     match = _SINGLE_FIELD.fullmatch(goal.strip())

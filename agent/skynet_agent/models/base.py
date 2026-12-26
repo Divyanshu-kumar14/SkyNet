@@ -65,6 +65,10 @@ class ModelResponseError(ModelError):
     default_code = "model_response_invalid"
 
 
+class ModelPlanFailure(ModelResponseError):
+    default_code = "model_plan_failure"
+
+
 class ModelRequestError(ModelError):
     default_code = "model_request_invalid"
 

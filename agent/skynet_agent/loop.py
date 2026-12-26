@@ -24,6 +24,7 @@ from skynet_agent.controls import (
     is_draft_goal,
     is_single_field_goal,
     single_field_filled,
+    verified_editable_click,
 )
 from skynet_agent.decide import (
     InvalidModelProposal,
@@ -38,6 +39,7 @@ from skynet_agent.eval.metrics import SpanRecorder
 from skynet_agent.models.base import (
     ModelCancelledError,
     ModelError,
+    ModelPlanFailure,
     ModelTimeoutError,
     ModelUnavailableError,
 )
@@ -91,7 +93,6 @@ class _LoopStopped(RuntimeError):
 
 HEARTBEAT_INTERVAL_S = 0.7
 _MUTATING_PLAN_ACTIONS = frozenset({"click", "drag", "type", "key", "scroll"})
-_NON_SPATIAL_PLAN_ACTIONS = frozenset({"type", "key", "wait"})
 _SPATIAL_PLAN_ACTIONS = frozenset({"click", "drag", "move", "scroll"})
 _PLAN_MAX_ACTIONS = 2
 _MUTATION_SETTLE_SECONDS = 0.2
@@ -355,7 +356,10 @@ class VisualLoop:
         instruction: str,
         history: Sequence[Mapping[str, Any]],
         attempt: int,
+        max_actions: int = _PLAN_MAX_ACTIONS,
+        remaining_seconds: float | None = None,
     ) -> tuple[list[ValidatedDecision], dict[str, Any]]:
+        budget_started = time.monotonic()
         frame = str(packet.target.observation_seq)
         with self.metrics.span("preprocess", frame_id=frame):
             prepared = self._decider.prepare(packet, instruction=instruction, history=history)
@@ -367,12 +371,19 @@ class VisualLoop:
                 self._model,
                 prepared,
                 stop_event=self._stop_event,
-                max_actions=_PLAN_MAX_ACTIONS,
+                max_actions=max_actions,
             )
 
         try:
             with self.metrics.span("model", frame_id=frame):
-                output = _run_awaitable(run())
+                output = _run_awaitable(
+                    asyncio.wait_for(
+                        run(),
+                        timeout=max(0.0, remaining_seconds - (time.monotonic() - budget_started)),
+                    )
+                    if remaining_seconds is not None
+                    else run()
+                )
         finally:
             self._stop_heartbeat(heartbeat)
         latency_ms = (time.monotonic() - started) * 1000.0
@@ -383,6 +394,7 @@ class VisualLoop:
                 latency_ms=latency_ms,
                 retries=attempt,
             )
+        decisions = decisions[:max_actions]
         first = decisions[0]
         metadata = {
             "target_kind": first.target_kind,
@@ -613,6 +625,20 @@ class VisualLoop:
         return ActionProposal.model_validate(payload)
 
     @classmethod
+    def _same_plan_context(cls, before: ObservationPacket, after: ObservationPacket) -> bool:
+        if (
+            not cls._same_target_identity(before.target, after.target)
+            or cls._active_identity(before.context) != cls._active_identity(after.context)
+            or after.target.observation_seq <= before.target.observation_seq
+        ):
+            return False
+        old, new = before.context.get("active"), after.context.get("active")
+        if isinstance(old, Mapping) and isinstance(new, Mapping):
+            if any(old.get(k) != new.get(k) for k in ("rect", "title", "monitor")):
+                return False
+        return before.context.get("monitors") == after.context.get("monitors")
+
+    @classmethod
     def _requires_reobservation(
         cls,
         proposal: ActionProposal,
@@ -621,9 +647,28 @@ class VisualLoop:
     ) -> bool:
         return (
             proposal.action in _MUTATING_PLAN_ACTIONS
-            or not cls._same_target_identity(proposal.target, fresh_packet.target)
+            or not cls._same_plan_context(pre_packet, fresh_packet)
+            or pre_packet.untrusted_screen != fresh_packet.untrusted_screen
             or not cls._images_safely_unchanged(pre_packet.image, fresh_packet.image)
         )
+
+    @classmethod
+    def _followup_replan_reason(
+        cls,
+        prior: ActionProposal,
+        following: ActionProposal,
+        before: ObservationPacket,
+        after: ObservationPacket,
+        *,
+        reobserve: bool,
+    ) -> str | None:
+        if not cls._same_plan_context(before, after):
+            return "target_context_changed"
+        if not reobserve or following.action == "wait":
+            return None
+        if following.action == "type" and verified_editable_click(before, after, prior):
+            return None
+        return "focus_unverified" if following.action in {"type", "key"} else "screen_changed"
 
     def _refresh_identical_observation(
         self,
@@ -1282,21 +1327,30 @@ class VisualLoop:
                 latency_ms=self._elapsed_ms(started),
             )
 
+        def budget_result(packet: ObservationPacket | None, reason: str) -> LoopResult:
+            self._release(packet)
+            self._call_state("idle")
+            return LoopResult(
+                ok=False,
+                model_calls=model_calls,
+                executed_actions=executed_actions,
+                retries=error_retries,
+                route_kind=route_kind,
+                error=reason,
+                needs_user=True,
+                ask_user=True,
+                approvals=approvals,
+                latency_ms=self._elapsed_ms(started),
+            )
+
+        deadline = started + self._max_seconds
+        plan_limit = _PLAN_MAX_ACTIONS
         for step in range(self._max_steps):
             attempt = error_retries
-            if time.monotonic() - started >= self._max_seconds:
-                return LoopResult(
-                    ok=False,
-                    model_calls=model_calls,
-                    executed_actions=executed_actions,
-                    retries=error_retries,
-                    route_kind=route_kind,
-                    error="time budget exhausted",
-                    needs_user=True,
-                    ask_user=True,
-                    approvals=approvals,
-                    latency_ms=self._elapsed_ms(started),
-                )
+            if executed_actions >= self._max_steps:
+                return budget_result(current_observation, "step budget exhausted")
+            if time.monotonic() >= deadline:
+                return budget_result(current_observation, "time budget exhausted")
             if self._stopped():
                 return LoopResult(
                     ok=False,
@@ -1479,6 +1533,8 @@ class VisualLoop:
                         instruction=instruction,
                         history=history,
                         attempt=attempt,
+                        max_actions=min(plan_limit, self._max_steps - executed_actions),
+                        remaining_seconds=max(0.0, deadline - time.monotonic()),
                     )
                     decision_meta["model_ms"] = round(
                         (time.monotonic() - t_model_start) * 1000.0, 3
@@ -1498,6 +1554,10 @@ class VisualLoop:
                         error="stopped during inference",
                         latency_ms=self._elapsed_ms(started),
                     )
+                except TimeoutError:
+                    return budget_result(packet, "time budget exhausted")
+                except ModelPlanFailure:
+                    return budget_result(packet, "ask_user: model declared task failure")
                 except ModelUnavailableError, ModelTimeoutError:
                     return model_down(packet)
                 except (InvalidModelProposal, StaleObservationError, ModelError) as exc:
@@ -1583,7 +1643,13 @@ class VisualLoop:
             last_result_map: dict[str, Any] = {}
             made_progress = False
             action_line_committed = False
+            plan_start_actions = executed_actions
+            deferred_followup = False
             for plan_index, original_proposal in enumerate(plan):
+                if executed_actions >= self._max_steps:
+                    return budget_result(packet, "step budget exhausted")
+                if time.monotonic() >= deadline:
+                    return budget_result(packet, "time budget exhausted")
                 if plan_index > 0:
                     handoff_result = self._maybe_handoff(
                         packet,
@@ -1766,6 +1832,8 @@ class VisualLoop:
                         executed_actions=executed_actions,
                     )
 
+                if time.monotonic() >= deadline:
+                    return budget_result(packet, "time budget exhausted")
                 self._action_seq += 1
                 wire_action = proposal.model_dump(by_alias=True, exclude_none=True, mode="json")
                 if self._audit is not None and hasattr(self._audit, "before_propose"):
@@ -1813,6 +1881,18 @@ class VisualLoop:
                         approvals=approvals,
                         latency_ms=self._elapsed_ms(started),
                     )
+                if time.monotonic() >= deadline:
+                    if self._audit is not None and hasattr(self._audit, "after_result"):
+                        try:
+                            self._audit.after_result(
+                                session_id=self._session_id,
+                                action_id=proposal.id,
+                                ok=False,
+                                error_code="time_budget_exhausted",
+                            )
+                        except Exception:
+                            return audit_failed(packet)
+                    return budget_result(packet, "time budget exhausted")
                 rpc_started = time.monotonic()
                 try:
                     response = self._daemon.propose(wire_action)
@@ -2122,8 +2202,31 @@ class VisualLoop:
 
                 progress_start = time.monotonic()
                 last_in_plan = plan_index == len(plan) - 1
+                if not last_in_plan:
+                    handoff_result = self._maybe_handoff(
+                        fresh_observation,
+                        model_calls=model_calls,
+                        executed_actions=executed_actions,
+                        retries=error_retries,
+                        approvals=approvals,
+                        started=started,
+                    )
+                    if handoff_result is not None:
+                        self._release(packet)
+                        return handoff_result
                 reobserve_after_step = not last_in_plan and self._requires_reobservation(
                     proposal, packet, fresh_observation
+                )
+                replan_reason = (
+                    None
+                    if last_in_plan
+                    else self._followup_replan_reason(
+                        proposal,
+                        plan[plan_index + 1],
+                        packet,
+                        fresh_observation,
+                        reobserve=reobserve_after_step,
+                    )
                 )
                 after_fixture_state = self._fixture_state()
                 step_visual_change = not self._images_safely_unchanged(
@@ -2172,7 +2275,9 @@ class VisualLoop:
                     )
                     self._release(packet)
                     packet = fresh_observation
-                    if reobserve_after_step and plan_index + 1 < len(plan):
+                    if replan_reason:
+                        history[-1]["replan_reason"] = replan_reason
+                        deferred_followup = True
                         break
                     continue
 
@@ -2320,21 +2425,20 @@ class VisualLoop:
                 plan_failure = None if isinstance(verification, Verified) else verification
                 if not task_mode or plan_index + 1 >= len(plan):
                     break
-                if reobserve_after_step:
-                    next_proposal = plan[plan_index + 1]
-                    if (
-                        next_proposal.action in _NON_SPATIAL_PLAN_ACTIONS
-                        and self._same_target_identity(
-                            next_proposal.target, fresh_observation.target
-                        )
-                    ):
-                        # Re-observe and rebind non-spatial follow-ups after a
-                        # fresh frame; spatial actions still require re-proposal.
-                        continue
+                if replan_reason:
+                    history[-1]["replan_reason"] = replan_reason
+                    deferred_followup = True
                     break
 
             if recovered_stale:
+                plan_limit = 1
                 continue
+            if deferred_followup:
+                plan_limit = 1
+            elif task_mode and made_progress and executed_actions - plan_start_actions >= 2:
+                plan_limit = 3
+            else:
+                plan_limit = _PLAN_MAX_ACTIONS
             verification_name = "mismatch" if isinstance(plan_failure, Mismatch) else "unknown"
             final_reason = (
                 plan_failure.reason
@@ -2379,18 +2483,7 @@ class VisualLoop:
                 },
             )
 
-        return LoopResult(
-            ok=False,
-            model_calls=model_calls,
-            executed_actions=executed_actions,
-            retries=error_retries,
-            route_kind=route_kind,
-            error="step budget exhausted",
-            needs_user=True,
-            ask_user=True,
-            approvals=approvals,
-            latency_ms=self._elapsed_ms(started),
-        )
+        return budget_result(current_observation, "step budget exhausted")
 
 
 AgentLoop = VisualLoop

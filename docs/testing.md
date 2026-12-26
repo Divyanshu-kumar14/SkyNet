@@ -1024,3 +1024,30 @@ comparison semantics, including ignored alpha and row padding. It avoids
 unneeded RGB conversion for packed RGB and full-frame histogram work for
 sparse changes. It does not measure live capture, rendering, or VLM latency.
 Existing settle delays and daemon revalidation remain unchanged.
+
+### Bounded multi-action planning
+
+Visual tasks request at most two proposed actions initially, and the requested
+and executable plan prefix is capped by the remaining successful-action budget.
+With explicit task expectations, a plan that executes at least two actions
+and makes verified or visible progress can raise the next horizon to three.
+A discarded stale or incompatible follow-up reduces the next request to one.
+Outer planning rounds and retries remain bounded. Success still requires the
+existing independent verification checks.
+
+Cached follow-ups require a fresh sequence, matching target and active window,
+and matching known window/monitor geometry. Changed pixels or accessibility
+state require replanning except for a wait or typing after a single click on
+the same uniquely focused, ready, editable field. Sensitive-role handoff
+takes precedence even when a follow-up is discarded. Replanning records a
+bounded reason in action history without the unexecuted action or text.
+
+The wall-clock budget limits async inference and prevents new dispatches after
+expiry, including after audit writes. Already submitted daemon actions and
+pending confirmations still follow their existing timeout and safety
+contracts; synchronous work may complete after the deadline. The model's
+explicit failure marker stops the plan before execution, and its success
+marker never substitutes for independent verification.
+
+Run `python -m pytest agent/tests/test_loop.py agent/tests/test_plan_contract.py
+agent/tests/test_decide.py -q` for simulated coverage of these contracts.

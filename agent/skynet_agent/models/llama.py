@@ -31,6 +31,7 @@ from skynet_agent.models.base import (
     PROMPT_CONVENTIONS,
     ModelCancelledError,
     ModelError,
+    ModelPlanFailure,
     ModelRequestError,
     ModelResponseError,
     ModelTimeoutError,
@@ -242,7 +243,7 @@ def _parse_jedi_tool_calls_with_pointer(
         raise ModelResponseError("model response contains text outside tool calls")
     proposals: list[ActionProposal] = []
     last_point: tuple[float, float] | None = initial_point
-    for match in matches:
+    for index, match in enumerate(matches):
         try:
             payload = json.loads(match.strip())
         except ValueError as exc:
@@ -380,8 +381,11 @@ def _parse_jedi_tool_calls_with_pointer(
                 raise ModelResponseError("terminate arguments must contain only action and status")
             if arguments.get("status") not in ("success", "failure"):
                 raise ModelResponseError("terminate status must be 'success' or 'failure'")
-            # Jedi emits a terminal marker after the plan; it carries no action
-            # to execute in the strict SkyNet action schema.
+            if index != len(matches) - 1:
+                raise ModelResponseError("terminate must be the final tool call")
+            if arguments["status"] == "failure":
+                raise ModelPlanFailure("model declared task failure")
+            # The model's success claim is advisory; independent verification is required.
             continue
         else:
             raise ModelResponseError(f"unsupported computer_use action: {action!r}")
@@ -561,8 +565,16 @@ def _compact_history_for_model(
             "result": entry.get("result"),
             "verification": entry.get("verification"),
         }
-        if entry.get("status_hint") in {"no_state_change", "focus_unchanged"}:
-            entry_out["status_hint"] = entry["status_hint"]
+        status_hint = entry.get("status_hint")
+        if isinstance(status_hint, str) and status_hint in {"no_state_change", "focus_unchanged"}:
+            entry_out["status_hint"] = status_hint
+        reason = entry.get("replan_reason")
+        if isinstance(reason, str) and reason in {
+            "target_context_changed",
+            "focus_unverified",
+            "screen_changed",
+        }:
+            entry_out["replan_reason"] = reason
         out.append({k: v for k, v in entry_out.items() if v is not None})
     return out
 

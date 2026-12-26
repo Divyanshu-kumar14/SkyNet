@@ -450,13 +450,14 @@ async def await_model_plan_cancellable(
         if has_max_actions:
             call_kwargs["max_actions"] = max_actions
     watcher = asyncio.create_task(watch_stop())
+    task: asyncio.Task[Any] | None = None
     try:
         result = caller(**call_kwargs)
         if not inspect.isawaitable(result):
             if stop_event.is_set():
                 raise ModelDecisionCancelled("stopped during inference")
             return result
-        task: asyncio.Task[Any] = asyncio.ensure_future(result)
+        task = asyncio.ensure_future(result)
         done, _pending = await asyncio.wait(
             {task, watcher},
             return_when=asyncio.FIRST_COMPLETED,
@@ -473,6 +474,13 @@ async def await_model_plan_cancellable(
         with contextlib.suppress(BaseException):
             await task
         raise ModelDecisionCancelled("stopped during inference")
+    except asyncio.CancelledError:
+        cancel.set()
+        if task is not None:
+            task.cancel()
+            with contextlib.suppress(BaseException):
+                await task
+        raise
     finally:
         watcher.cancel()
         with contextlib.suppress(BaseException):

@@ -1135,7 +1135,15 @@ def test_loop_input_history_is_bounded() -> None:
 
 
 def test_loop_rebinds_non_spatial_plan_followup_to_fresh_observation() -> None:
-    observer = FakeObserver([packet(seq=4), packet(seq=5), packet(seq=6)])
+    before = _node("entry", "Subject", 185, states=["editable"], filled=False)
+    focused = _node("entry", "Subject", 185, states=["editable", "focused"], filled=False)
+    observer = FakeObserver(
+        [
+            _control_packet(before, seq=4),
+            _control_packet(focused, seq=5),
+            _control_packet(dict(focused, filled=True), seq=6),
+        ]
+    )
     observer.state = {"fields": {"Subject": ""}}
     daemon = PlanStateDaemon(observer)
     model = PlanModel(
@@ -3255,3 +3263,159 @@ def test_accessibility_spatial_action_invalidates_model_pointer_only_after_execu
     assert result.ok is not denied
     assert result.model_calls == 0
     assert model.invalidated == (0 if denied else 1)
+
+
+@pytest.mark.parametrize("case", ["no_atspi", "wrong_focus", "changed_geometry"])
+def test_unverified_typing_followup_is_discarded_and_replanned(case):
+    before = _node("entry", "Subject", 185, states=["editable"], filled=False)
+    target_field = _node("entry", "Subject", 185, states=["editable", "focused"], filled=False)
+    wrong_field = _node("entry", "Body", 80, states=["editable", "focused"], filled=False)
+    first = _control_packet(before, seq=4)
+    second = (
+        packet(seq=5)
+        if case == "no_atspi"
+        else _control_packet(before, wrong_field, seq=5)
+        if case == "wrong_focus"
+        else _control_packet(target_field, seq=5)
+    )
+    if case == "changed_geometry":
+        second.context["active"]["rect"] = [15, 0, 500, 400]
+    third = packet(seq=6)
+    observer = FakeObserver([first, second, third])
+    daemon = PlanStateDaemon(observer)
+    model = PlanModel(
+        [
+            [click(seq=4), typed_action(4, "obsolete", "unsafe-cached")],
+            [typed_action(5, "fresh", "replanned")],
+        ]
+    )
+    loop = VisualLoop(
+        observer=observer,
+        model=model,
+        daemon=daemon,
+        max_retries=1,
+        fixture_state_provider=observer.fixture_state,
+    )
+    result = loop.run_instruction(
+        "Type subject", expects=FixtureState({"fields": {"Subject": "fresh"}})
+    )
+    assert result.ok and result.model_calls == 2, result
+    assert daemon.executed_ids == ["click-1", "replanned"]
+    assert model.calls[1]["max_actions"] == 1
+    assert model.calls[1]["history"][-1]["replan_reason"] in (
+        "focus_unverified",
+        "target_context_changed",
+    )
+
+
+def test_plan_never_dispatches_beyond_action_budget():
+    observer = FakeObserver([packet(seq=i) for i in range(4, 8)])
+    daemon = FakeDaemon()
+    model = PlanModel(
+        [
+            [move_action(4, x=0.2, action_id="first"), move_action(4, x=0.4, action_id="second")],
+            [
+                move_action(6, x=0.6, action_id="third"),
+                move_action(6, x=0.8, action_id="forbidden-fourth"),
+            ],
+        ]
+    )
+    loop = VisualLoop(observer=observer, model=model, daemon=daemon, max_steps=3, max_retries=2)
+    result = loop.run_instruction("Move around", expects=FixtureState({"done": True}))
+    assert result.error == "step budget exhausted", result
+    assert result.executed_actions == 3
+    assert [a["id"] for a in daemon.requests] == ["first", "second", "third"]
+    assert model.calls[-1]["max_actions"] == 1
+
+
+def test_inference_time_budget_cancels_model_without_dispatch():
+    class WaitingModel:
+        cancelled = False
+
+        async def propose(self, **kwargs):
+            try:
+                await asyncio.sleep(10)
+            finally:
+                self.cancelled = True
+
+    observer = FakeObserver([packet(seq=4)])
+    model = WaitingModel()
+    daemon = FakeDaemon()
+    loop = VisualLoop(observer=observer, model=model, daemon=daemon, max_seconds=1)
+    result = loop.run_instruction("Click something not in accessibility")
+    assert result.error == "time budget exhausted", result
+    assert model.cancelled
+    assert not daemon.requests and observer.released == [4]
+
+
+def test_deadline_after_state_callback_prevents_dispatch():
+    def state(name):
+        if name == "acting":
+            time.sleep(1.05)
+
+    observer = FakeObserver([packet(seq=4)])
+    daemon = FakeDaemon()
+    loop = VisualLoop(
+        observer=observer,
+        model=FakeModel([click(seq=4)]),
+        daemon=daemon,
+        max_seconds=1,
+        state_callback=state,
+    )
+    result = loop.run_instruction("Click something not in accessibility")
+    assert result.error == "time budget exhausted", result
+    assert not daemon.requests
+
+
+def test_model_explicit_failure_asks_for_help_without_retry():
+    from skynet_agent.models.base import ModelPlanFailure
+
+    loop, _, daemon = make_loop(
+        observations=[packet(seq=4)], model=FakeModel([ModelPlanFailure("failed")])
+    )
+    result = loop.run_instruction("Click something not in accessibility")
+    assert result.ask_user and result.model_calls == 1
+    assert "model declared task failure" in result.error
+    assert not daemon.requests
+
+
+def test_verified_progress_expands_next_plan_horizon():
+    before = _node("entry", "Subject", 185, states=["editable"], filled=False)
+    focused = _node("entry", "Subject", 185, states=["editable", "focused"], filled=False)
+    frames = [
+        packet(
+            seq=i,
+            screen=dict(provenance="untrusted_atspi", window_size=[500, 400], nodes=[n]),
+            image=rgb_image(color=(i * 17, 5, 10)),
+        )
+        for i, n in [
+            (4, before),
+            (5, focused),
+            (6, dict(focused, filled=True)),
+            (7, dict(focused, filled=True)),
+        ]
+    ]
+    observer = FakeObserver(frames)
+
+    class DraftDaemon(PlanStateDaemon):
+        def propose(self, action):
+            result = super().propose(action)
+            if action["action"] == "move":
+                observer.state["done"] = True
+            return result
+
+    daemon = DraftDaemon(observer)
+    model = PlanModel([[click(seq=4), typed_action(4, "Rome")], [move_action(6)]])
+    loop = VisualLoop(
+        observer=observer,
+        model=model,
+        daemon=daemon,
+        max_retries=1,
+        fixture_state_provider=observer.fixture_state,
+    )
+    result = loop.run_instruction(
+        "Complete the draft", expects=FixtureState({"fields": {"Subject": "Rome"}, "done": True})
+    )
+    assert result.ok and result.model_calls == 2, result
+    assert [c["max_actions"] for c in model.calls] == [2, 3]
+    assert [a["action"] for a in daemon.requests] == ["click", "type", "move"]
