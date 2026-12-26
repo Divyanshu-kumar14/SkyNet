@@ -968,3 +968,34 @@ applies to every action.
 
 These simulated tests include a same-window stale rejection. They do not
 replace the five live T07 runs or update the recorded benchmark scores.
+
+### Offline Phase 2 regression check
+
+In the project Python environment, summarize the checked-in measurements with
+
+```sh
+python -m skynet_agent.eval.regression results/phase2-task11-runs.json results/click-loop-jedi-200.json
+```
+
+Compare a new pair of artifacts in the same format with
+
+```sh
+python -m skynet_agent.eval.regression candidate-tasks.json candidate-clicks.json \
+  --baseline results/phase2-task11-runs.json results/click-loop-jedi-200.json
+```
+
+This reads five trials per task (T06–T10) and 200 successful click samples.
+Use the same desktop setup and workload. Comparisons check model metadata,
+GPU label and confirmation provenance. The report recomputes nearest-rank
+p50/p95/p99 from raw timings. Frame-to-dispatch includes model work, so
+do not sum these stages. Failed click attempts are counted separately.
+
+Exit 0 means summary only or no detected regression. Exit 1 flags any task
+losing successes, more failed click attempts, more total task model calls,
+higher sampled peak VRAM, or a greater than 10% p50 or p95 increase for
+task latency or any click stage. Exit 2 means invalid or incompatible input.
+These screening thresholds can flag noise. Investigate changes with repeat
+runs. A stable baseline can still miss the release targets.
+
+CI runs synthetic regression cases and checks the archived baseline via
+`agent/tests/test_regression.py`. It does not collect live desktop measurements.
