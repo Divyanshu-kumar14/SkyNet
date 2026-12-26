@@ -14,6 +14,86 @@ use crate::policy::rules::terminal_name;
 use crate::stop::effective_uid;
 
 const MAX_FILE_BYTES: u64 = 64 * 1024;
+const SYSTEM_APPLICATIONS_DIR: &str = "/usr/share/applications";
+const UID_MAP_PATH: &str = "/proc/self/uid_map";
+const OVERFLOW_UID_PATH: &str = "/proc/sys/kernel/overflowuid";
+const DEFAULT_OVERFLOW_UID: u32 = 65_534;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OwnerPolicy {
+    Exact(u32),
+    SystemDesktop {
+        overflow_uid: u32,
+        root_unmapped: bool,
+    },
+}
+
+impl OwnerPolicy {
+    fn system() -> Self {
+        Self::SystemDesktop {
+            overflow_uid: overflow_uid(),
+            root_unmapped: root_uid_unmapped_in_proc(),
+        }
+    }
+
+    fn permits(self, uid: u32) -> bool {
+        match self {
+            Self::Exact(expected) => uid == expected,
+            Self::SystemDesktop {
+                overflow_uid,
+                root_unmapped,
+            } => uid == 0 || (root_unmapped && uid == overflow_uid),
+        }
+    }
+}
+
+/// Parse `<inside> <outside> <len>` lines from `/proc/self/uid_map`.
+/// Returns `Some(true)` only when uid 0 lies in a mapped range, `Some(false)`
+/// when a valid map proves it is unmapped, and `None` when the map is malformed,
+/// empty, or overflows.
+fn root_uid_mapped(uid_map: &str) -> Option<bool> {
+    let mut found = false;
+    let mut mapped = false;
+    for line in uid_map.lines() {
+        let mut fields = line.split_whitespace();
+        let (Some(inside), Some(outside), Some(len), None) =
+            (fields.next(), fields.next(), fields.next(), fields.next())
+        else {
+            if line.trim().is_empty() {
+                continue;
+            }
+            return None;
+        };
+        let inside = inside.parse::<u64>().ok()?;
+        outside.parse::<u64>().ok()?;
+        let len = len.parse::<u64>().ok()?;
+        let end = inside.checked_add(len)?;
+        found = true;
+        if (inside..end).contains(&0) {
+            mapped = true;
+        }
+    }
+    found.then_some(mapped)
+}
+
+fn root_uid_unmapped(uid_map: &str) -> bool {
+    root_uid_mapped(uid_map) == Some(false)
+}
+
+fn uid_map_in_proc() -> String {
+    fs::read_to_string(UID_MAP_PATH).unwrap_or_default()
+}
+
+fn root_uid_unmapped_in_proc() -> bool {
+    root_uid_unmapped(&uid_map_in_proc())
+}
+
+fn overflow_uid() -> u32 {
+    fs::read_to_string(OVERFLOW_UID_PATH)
+        .ok()
+        .and_then(|value| value.trim().parse::<u32>().ok())
+        .unwrap_or(DEFAULT_OVERFLOW_UID)
+}
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -44,13 +124,13 @@ struct PrivacyMode {
     mode: Option<String>,
 }
 
-fn open_regular(path: &Path, uid: u32) -> io::Result<File> {
+fn open_regular(path: &Path, owner: OwnerPolicy) -> io::Result<File> {
     let file = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(path)?;
     let meta = file.metadata()?;
-    if !meta.is_file() || meta.uid() != uid || meta.mode() & 0o022 != 0 {
+    if !meta.is_file() || !owner.permits(meta.uid()) || meta.mode() & 0o022 != 0 {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
             "unsafe file ownership or mode",
@@ -73,7 +153,7 @@ fn read_bounded(file: File) -> io::Result<String> {
 
 impl UserConfig {
     pub fn load(path: &Path) -> io::Result<Option<Self>> {
-        let file = match open_regular(path, effective_uid()) {
+        let file = match open_regular(path, OwnerPolicy::Exact(effective_uid())) {
             Ok(file) => file,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(error),
@@ -225,10 +305,10 @@ pub(crate) fn program_allowed(key: &str, path: &Path, argv: &[String]) -> bool {
 
 impl AdapterConfig {
     pub fn discover_desktop_apps(&mut self, dir: &Path) {
-        let uid = if dir == Path::new("/usr/share/applications") {
-            0
+        let owner = if dir == Path::new(SYSTEM_APPLICATIONS_DIR) {
+            OwnerPolicy::system()
         } else {
-            effective_uid()
+            OwnerPolicy::Exact(effective_uid())
         };
         let Ok(entries) = fs::read_dir(dir) else {
             return;
@@ -241,7 +321,7 @@ impl AdapterConfig {
             if path.extension().is_none_or(|ext| ext != "desktop") {
                 continue;
             }
-            let Ok(text) = open_regular(&path, uid).and_then(read_bounded) else {
+            let Ok(text) = open_regular(&path, owner).and_then(read_bounded) else {
                 continue;
             };
             let mut lines = text.lines().map(str::trim);
@@ -308,5 +388,135 @@ impl AdapterConfig {
             self.allowed_commands
                 .insert(key.to_owned(), ProgramSpec { executable, argv });
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::unix::fs::PermissionsExt;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    use super::*;
+
+    static COUNTER: AtomicU64 = AtomicU64::new(1);
+
+    fn temp_dir(label: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "skynet-desktop-test-{label}-{}-{}",
+            std::process::id(),
+            COUNTER.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir_all(&dir).expect("create temp dir");
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).expect("chmod temp dir");
+        dir
+    }
+
+    fn write_executable(path: &Path) {
+        fs::write(path, "#!/bin/sh\nexit 0\n").expect("write executable");
+        fs::set_permissions(path, fs::Permissions::from_mode(0o700)).expect("chmod executable");
+    }
+
+    fn desktop_entry(executable: &Path, extra: &str) -> String {
+        format!(
+            "[Desktop Entry]\nType=Application\nExec={}\n{extra}",
+            executable.display()
+        )
+    }
+
+    #[test]
+    fn uid_map_parser_requires_valid_proof_that_root_is_unmapped() {
+        assert_eq!(
+            root_uid_mapped("         0          0          1\n"),
+            Some(true)
+        );
+        assert_eq!(
+            root_uid_mapped("         0       1000       65536\n"),
+            Some(true)
+        );
+        assert_eq!(
+            root_uid_mapped("         1000       1000          1\n"),
+            Some(false)
+        );
+        assert_eq!(
+            root_uid_mapped("       65534      65534          1\n"),
+            Some(false)
+        );
+        assert_eq!(root_uid_mapped(""), None);
+        assert_eq!(root_uid_mapped("0 0\n"), None);
+        assert_eq!(root_uid_mapped("0 0 0\n"), Some(false));
+        assert_eq!(root_uid_mapped("18446744073709551615 0 2\n"), None);
+        assert!(root_uid_unmapped("1000 1000 1\n"));
+        assert!(!root_uid_unmapped("0 0 1\n"));
+        assert!(!root_uid_unmapped("not a uid map\n"));
+    }
+
+    #[test]
+    fn owner_policy_limits_overflowuid_to_unmapped_root_system_entries() {
+        let unmapped_system = OwnerPolicy::SystemDesktop {
+            overflow_uid: 65_534,
+            root_unmapped: true,
+        };
+        assert!(unmapped_system.permits(0));
+        assert!(unmapped_system.permits(65_534));
+        assert!(!unmapped_system.permits(1000));
+
+        let mapped_system = OwnerPolicy::SystemDesktop {
+            overflow_uid: 65_534,
+            root_unmapped: false,
+        };
+        assert!(mapped_system.permits(0));
+        assert!(!mapped_system.permits(65_534));
+
+        let user_entry = OwnerPolicy::Exact(1000);
+        assert!(user_entry.permits(1000));
+        assert!(!user_entry.permits(0));
+        assert!(!user_entry.permits(65_534));
+    }
+
+    #[test]
+    fn discover_desktop_apps_rejects_group_or_world_writable_entries() {
+        let dir = temp_dir("writable");
+        let app = dir.join("app");
+        write_executable(&app);
+        let desktop = dir.join("writable.desktop");
+        fs::write(&desktop, desktop_entry(&app, "")).expect("write desktop file");
+        fs::set_permissions(&desktop, fs::Permissions::from_mode(0o666)).expect("chmod desktop");
+
+        let mut config = AdapterConfig::default();
+        config.discover_desktop_apps(&dir);
+        assert!(config.allowed_commands.is_empty());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn discover_desktop_apps_preserves_hard_denied_boundaries() {
+        let dir = temp_dir("hard-denied");
+        let app = dir.join("app");
+        write_executable(&app);
+        let denied_exe = dir.join("keepassxc");
+        write_executable(&denied_exe);
+
+        for (name, executable) in [
+            ("sudo.desktop", &app),
+            ("harmless.desktop", &denied_exe),
+            ("good.desktop", &app),
+        ] {
+            let path = dir.join(name);
+            fs::write(&path, desktop_entry(executable, "")).expect("write desktop entry");
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o600))
+                .expect("chmod desktop entry");
+        }
+
+        let mut config = AdapterConfig::default();
+        config.discover_desktop_apps(&dir);
+        assert_eq!(
+            config
+                .allowed_commands
+                .keys()
+                .map(String::as_str)
+                .collect::<Vec<_>>(),
+            ["good"]
+        );
+        fs::remove_dir_all(dir).unwrap();
     }
 }
