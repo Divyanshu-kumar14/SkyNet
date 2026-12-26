@@ -239,3 +239,19 @@ def test_installation_checks_installed_broker(
     report = doctor._check_installation(strict=False)
     assert report["status"] == "warn"
     assert f"{broker} {issue}" in report["issues"]
+
+
+def test_voice_diagnostics_are_optional_and_do_not_open_audio(monkeypatch, tmp_path):
+    monkeypatch.setenv("SKYNET_VOICE_MODELS_DIR", str(tmp_path))
+    monkeypatch.setattr(doctor.shutil, "which", lambda name: "/bin/pw-record")
+    check = doctor.check_voice()
+    assert check["required"] is False
+    assert check["availability"] == "setup_required"
+    assert "./scripts/fetch-voice-model --yes" in check["detail"]
+
+
+def test_doctor_reports_malformed_local_model_address(monkeypatch):
+    monkeypatch.setenv("SKYNET_MODEL_ENDPOINT", "http://[")
+    check = doctor._check_model()
+    assert check["status"] == "fail"
+    assert "invalid local model endpoint" in check["detail"]

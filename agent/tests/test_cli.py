@@ -38,6 +38,7 @@ def test_do_reports_phases_and_confirmation(
     from skynet_agent.service import AgentService
 
     path = tmp_path / "agent.sock"
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
     service = AgentService(agent_socket=path)
     phases = ["observing", "proposing", "pointing", "acting", "confirming"]
     received = []
@@ -74,8 +75,13 @@ def test_do_reports_phases_and_confirmation(
         assert captured.err == ""
     else:
         assert captured.out == ""
-        assert captured.err.splitlines() == phases + [
-            "confirmation pending — approve or cancel on the overlay",
+        assert captured.err.splitlines() == [
+            "Checking the current screen…",
+            "Asking the local model what to do next…",
+            "Highlighting the proposed target…",
+            "Performing the approved or permitted action…",
+            "Waiting for your decision in the confirmation window…",
+            "Review the confirmation window. Approve or press Esc to deny.",
         ]
 
 
@@ -94,3 +100,42 @@ def test_resume_task_is_explicit_thin_ipc(tmp_path, monkeypatch, capsys, ok):
     ) == (0 if ok else 1)
     assert requests[0][0:2] == ("agent.continue", {"task_id": task_id})
     assert json.loads(capsys.readouterr().out)["result"]["ok"] is ok
+
+
+def test_resume_reports_audit_gate_instead_of_empty_state(monkeypatch, capsys):
+    def send(*args, **kwargs):
+        return {
+            "ok": False,
+            "error": {
+                "code": "in_doubt",
+                "message": "unknown outcome requires explicit audit review",
+            },
+        }
+
+    monkeypatch.setattr("skynet_agent.cli.send_agent_request", send)
+    assert main(["resume"]) == 1
+    out = capsys.readouterr()
+    assert not out.out
+    assert "Review the audit journal" in out.err
+
+
+def test_stop_reports_daemon_ack_and_keeps_unconfirmed_stop_nonzero(monkeypatch, capsys, tmp_path):
+    def send(*args, **kwargs):
+        return {"ok": True, "result": {"stopped": True, "daemon_acknowledged": True}}
+
+    monkeypatch.setattr("skynet_agent.cli.send_agent_request", send)
+    assert main(["stop"]) == 0
+    assert "daemon acknowledged" in capsys.readouterr().out
+
+    monkeypatch.setattr(
+        "skynet_agent.cli.send_agent_request",
+        lambda *a, **kw: {"ok": True, "result": {"stopped": False}},
+    )
+    assert main(["stop", "--agent-socket", str(tmp_path / "agent.sock")]) == 1
+    assert "stop unconfirmed" in capsys.readouterr().err
+
+
+def test_voice_requires_an_interactive_terminal(monkeypatch, capsys):
+    monkeypatch.setattr("sys.stdin.isatty", lambda: False)
+    assert main(["voice"]) == 2
+    assert "interactive terminal" in capsys.readouterr().err

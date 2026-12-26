@@ -634,7 +634,9 @@ def test_cli_reports_confirmation_pending(
     args = ["do", "take a screenshot", "--agent-socket", "/unused.sock"]
 
     assert cli_main(args) == 1
-    assert capsys.readouterr().err == "confirmation pending — approve or cancel on the overlay\n"
+    assert (
+        capsys.readouterr().err == "Review the confirmation window. Approve or press Esc to deny.\n"
+    )
 
     assert cli_main([*args, "--json"]) == 1
     captured = capsys.readouterr()

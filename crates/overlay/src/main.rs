@@ -728,14 +728,30 @@ fn run_confirmation_surface(fd: RawFd) -> ExitCode {
 
         let summary = gtk::Label::new(Some(&card_for_activate.summary));
         summary.set_wrap(true);
+        summary.set_wrap_mode(gtk::pango::WrapMode::WordChar);
         summary.set_xalign(0.0);
-        content.append(&summary);
+        let request = gtk::ScrolledWindow::builder()
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .max_content_height(180)
+            .propagate_natural_height(true)
+            .child(&summary)
+            .build();
+        content.append(&request);
 
         let facts = gtk::Label::new(Some(&confirmation_facts_label(&card_for_activate)));
         facts.set_wrap(true);
         facts.set_xalign(0.0);
         facts.set_selectable(false);
-        content.append(&facts);
+        let details = gtk::Expander::new(Some("Technical details"));
+        details.set_child(Some(&facts));
+        content.append(&details);
+
+        let keyboard = gtk::Label::new(Some(
+            "Tab moves between controls. Esc denies. This request expires automatically.",
+        ));
+        keyboard.set_wrap(true);
+        keyboard.set_xalign(0.0);
+        content.append(&keyboard);
 
         let spacer = gtk::Box::new(gtk::Orientation::Vertical, 0);
         spacer.set_vexpand(true);

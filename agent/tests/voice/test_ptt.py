@@ -18,7 +18,7 @@ from helpers import (
 )
 
 from skynet_agent.voice.asr import Transcript
-from skynet_agent.voice.capture import ConsentRequiredError
+from skynet_agent.voice.capture import ConsentRequiredError, VoiceStateError
 from skynet_agent.voice.controller import PushToTalkController, PushToTalkResult
 
 FIXTURES = Path(__file__).resolve().parents[3] / "tests" / "fixtures" / "audio"
@@ -113,10 +113,10 @@ def test_ptt_stop_under_100ms_and_ptt_to_action_latency_measured() -> None:
     assert result.capture_stop_ms < 100.0
     assert result.transcribe_ms == pytest.approx(30.0, abs=0.001)
     assert result.release_to_action_ms is not None
-    assert result.release_to_action_ms == pytest.approx(30.0, abs=0.001)
+    assert result.release_to_action_ms == pytest.approx(42.0, abs=0.001)
     assert result.release_to_action_ms < 800.0
     assert controller.metrics.capture_stop_ms == pytest.approx(12.0, abs=0.001)
-    assert controller.metrics.ptt_to_action_ms == pytest.approx(30.0, abs=0.001)
+    assert controller.metrics.ptt_to_action_ms == pytest.approx(42.0, abs=0.001)
     assert controller.metrics.transcribe_ms == pytest.approx(30.0, abs=0.001)
     assert controller.last_result is result
     assert controller.indicator_visible is False
@@ -295,3 +295,74 @@ def test_ptt_no_audio_files_or_network_and_no_audio_retained(
     assert after == before == set()
     assert not hasattr(outcome, "pcm")
     assert not hasattr(outcome, "audio")
+
+
+@pytest.mark.parametrize("cancel", [False, True])
+def test_ptt_silence_and_timed_out_inference_never_dispatch(cancel: bool) -> None:
+    release = threading.Event()
+    source = FakeAudioSource([_pcm_chunk() if cancel else bytes(1280)], block_after=True)
+    transcriber = FakeTranscriber("open compose", release_event=release)
+    actions: list[str] = []
+    controller = PushToTalkController(
+        transcriber=transcriber, source=source, action_executor=actions.append, consent=True
+    )
+    controller.start()
+    _wait_source_ready(source, 1)
+    try:
+        result = controller.stop(timeout_s=0.05)
+        assert result is not None
+        assert result.reason == (
+            "transcription_deadline_exceeded" if cancel else "no_speech_detected"
+        )
+        assert not controller.microphone_open
+        assert transcriber.calls == int(cancel)
+        if cancel:
+            with pytest.raises(VoiceStateError, match="still finishing"):
+                controller.start()
+    finally:
+        release.set()
+    if cancel:
+        wait_for(
+            lambda: (
+                not any(
+                    thread.name == "skynet-voice-ptt-inference" for thread in threading.enumerate()
+                )
+            )
+        )
+    assert actions == []
+
+
+def test_ptt_release_during_open_cancels_the_capture() -> None:
+    opening = threading.Event()
+    finish_open = threading.Event()
+
+    class SlowSource(FakeAudioSource):
+        def open(self) -> None:
+            opening.set()
+            assert finish_open.wait(2)
+            super().open()
+
+    source = SlowSource([_pcm_chunk()], block_after=True)
+    controller = PushToTalkController(source=source, consent=True)
+    errors: list[str] = []
+
+    def press() -> None:
+        try:
+            controller.start()
+        except VoiceStateError as exc:
+            errors.append(str(exc))
+
+    worker = threading.Thread(target=press)
+    worker.start()
+    try:
+        assert opening.wait(2)
+        assert controller.stop() is None
+        with pytest.raises(VoiceStateError, match="already active"):
+            controller.start()
+    finally:
+        finish_open.set()
+        worker.join(2)
+    assert errors and "cancelled" in errors[0]
+    assert not controller.microphone_open
+    assert not controller.indicator_visible
+    assert source.read_calls == 0

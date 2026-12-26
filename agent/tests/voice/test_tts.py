@@ -100,6 +100,51 @@ def test_ptt_refuses_to_open_mic_while_tts_active() -> None:
     assert controller.microphone_open is False
 
 
+def test_ptt_discards_the_entire_recording_when_playback_overlaps() -> None:
+    import threading
+
+    reading = threading.Event()
+    playback_chunk = threading.Event()
+    playback_observed = threading.Event()
+    tts = FakeSpeechOutput()
+
+    class OverlapSource(FakeAudioSource):
+        def read(self, max_bytes: int) -> bytes:
+            if self.read_calls == 1:
+                reading.set()
+                assert playback_chunk.wait(2)
+            return super().read(max_bytes)
+
+    class ObservedOutput(FakeSpeechOutput):
+        @property
+        def active(self) -> bool:
+            active = tts.active
+            if active:
+                playback_observed.set()
+            return active
+
+    source = OverlapSource([speech_frame(), speech_frame()])
+    transcriber = FakeTranscriber("open compose")
+    controller = PushToTalkController(
+        transcriber=transcriber, source=source, speech_output=ObservedOutput(), consent=True
+    )
+    controller.start()
+    try:
+        assert reading.wait(2)
+        tts.speak("SkyNet speaking")
+        playback_chunk.set()
+        assert playback_observed.wait(2)
+        # Joining capture on release observes the already detected overlap.
+        tts.finish()
+        result = controller.stop()
+        assert result is not None and result.reason == "tts_active_uplink_muted"
+        assert not controller.microphone_open
+        assert transcriber.calls == 0
+    finally:
+        playback_chunk.set()
+        controller.close()
+
+
 def indicator_visible_false(controller: PushToTalkController) -> bool:
     return controller.indicator_visible is False
 

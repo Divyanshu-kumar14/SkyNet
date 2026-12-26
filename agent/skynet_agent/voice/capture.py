@@ -280,8 +280,10 @@ class PipeWireAudioSource:
             data = stream.read(max_bytes)
         except (OSError, ValueError) as exc:
             raise CaptureError(f"capture read failed: {exc}") from exc
-        if data is None:
-            return b""
+        if not data:
+            raise CaptureUnavailableError(
+                "microphone stream ended. Check the selected input and audio service."
+            )
         if not isinstance(data, (bytes, bytearray)):
             raise CaptureError("capture adapter returned non-bytes audio")
         return bytes(data)
@@ -296,20 +298,22 @@ class PipeWireAudioSource:
         if process is None:
             return
         try:
-            if process.stdout is not None:
-                process.stdout.close()
-        except OSError:
-            pass
-        try:
             if process.poll() is None:
                 process.terminate()
                 try:
-                    process.wait(timeout=0.2)
+                    process.wait(timeout=0.05)
                 except subprocess.TimeoutExpired:
                     process.kill()
-                    process.wait(timeout=0.2)
-        except OSError:
+                    process.wait(timeout=0.05)
+        except OSError, subprocess.TimeoutExpired:
             pass
+        finally:
+            # The reader can hold the stream lock while blocked in read().
+            if process.stdout is not None:
+                try:
+                    process.stdout.close()
+                except OSError:
+                    pass
 
 
 class CaptureSession:
@@ -327,6 +331,7 @@ class CaptureSession:
         consent: bool = False,
         indicator: Callable[[bool], None] | None = None,
         on_chunk: Callable[[bytes], None] | None = None,
+        on_muted: Callable[[], None] | None = None,
         buffer: BoundedPcmBuffer | None = None,
         max_buffer_seconds: float = DEFAULT_MAX_BUFFER_SECONDS,
         frame_ms: int = DEFAULT_FRAME_MS,
@@ -342,6 +347,7 @@ class CaptureSession:
         self._consent = consent is True
         self._indicator = indicator
         self._on_chunk = on_chunk
+        self._on_muted = on_muted
         self._buffer = (
             buffer if buffer is not None else BoundedPcmBuffer(max_seconds=max_buffer_seconds)
         )
@@ -429,11 +435,15 @@ class CaptureSession:
             self._set_indicator_safe(False)
             raise CaptureError(f"visible capture indicator failed: {exc}") from exc
         try:
+            if self._stop_event.is_set():
+                raise VoiceStateError("capture cancelled before opening the microphone")
             self._source.open()
+            if self._stop_event.is_set():
+                raise VoiceStateError("capture cancelled while opening the microphone")
         except Exception as exc:
             self._set_indicator_safe(False)
             self._close_source_safe()
-            if isinstance(exc, CaptureError):
+            if isinstance(exc, VoiceError):
                 raise
             raise CaptureUnavailableError(f"cannot open microphone source: {exc}") from exc
         with self._lock:
@@ -490,7 +500,13 @@ class CaptureSession:
                 if not data:
                     continue
                 if self._muted():
-                    continue
+                    if self._on_muted is not None:
+                        self._on_muted()
+                        continue
+                    with self._lock:
+                        self._last_error = "tts_active_uplink_muted"
+                    self._buffer.clear()
+                    break
                 if self._on_chunk is not None:
                     try:
                         self._on_chunk(data)
@@ -501,6 +517,13 @@ class CaptureSession:
                 else:
                     self._buffer.append(data)
         finally:
+            with self._lock:
+                failed = self._last_error is not None and not stop_event.is_set()
+                if failed:
+                    self._active = False
+            if failed:
+                self._close_source_safe()
+                self._set_indicator_safe(False)
             self._done_event.set()
 
     def _shutdown(self, *, clear_buffer: bool) -> bytes:
@@ -520,8 +543,7 @@ class CaptureSession:
             pcm = b""
         else:
             pcm = self._buffer.drain()
-        lower_indicator = was_active or self._indicator_visible or thread is not None
-        if lower_indicator:
+        if self.indicator_visible:
             self._set_indicator_safe(False)
         with self._lock:
             self._thread = None

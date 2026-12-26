@@ -13,6 +13,7 @@ import contextlib
 import io
 import json
 import os
+import resource
 import runpy
 import socket
 import sys
@@ -32,7 +33,7 @@ AGENT_DIR = ROOT / "agent"
 if str(AGENT_DIR) not in sys.path:
     sys.path.insert(0, str(AGENT_DIR))
 
-from skynet_agent.voice.asr import Transcript, load_voice_model_spec  # noqa: E402
+from skynet_agent.voice.asr import Transcriber, Transcript, load_voice_model_spec  # noqa: E402
 from skynet_agent.voice.capture import (  # noqa: E402
     SAMPLE_RATE_HZ,
     SAMPLE_WIDTH_BYTES,
@@ -796,16 +797,67 @@ CHECKS: tuple[tuple[str, Callable[[], dict[str, float]]], ...] = (
 )
 
 
+def profile_pcm(path: Path) -> int:
+    """Measure this process with one cold and three warm offline recognitions."""
+    try:
+        with path.open("rb") as source:
+            pcm = source.read(12 * SAMPLE_RATE_HZ * SAMPLE_WIDTH_BYTES + 1)
+        if (
+            not pcm
+            or len(pcm) % SAMPLE_WIDTH_BYTES
+            or len(pcm) > 12 * SAMPLE_RATE_HZ * SAMPLE_WIDTH_BYTES
+        ):
+            raise ValueError(
+                "Provide up to 12 seconds of signed 16-bit little-endian mono PCM at 16 kHz."
+            )
+        print("Loading and profiling the pinned local voice model…", file=sys.stderr, flush=True)
+        os.environ.setdefault("OMP_NUM_THREADS", "4")
+        transcriber = Transcriber()
+        baseline = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+        runs: list[dict[str, float | int | str]] = []
+        for name in ("cold", "warm", "warm", "warm"):
+            wall = time.perf_counter()
+            cpu = time.process_time()
+            transcript = transcriber.transcribe(pcm)
+            runs.append(
+                {
+                    "mode": name,
+                    "wall_ms": round((time.perf_counter() - wall) * 1000, 2),
+                    "cpu_ms": round((time.process_time() - cpu) * 1000, 2),
+                    "peak_rss_kib": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss,
+                }
+            )
+            if not transcript.ok:
+                raise ValueError(transcript.error)
+    except (OSError, RuntimeError, ValueError) as exc:
+        print(f"Voice profile failed ({exc}). Run skynet doctor to check setup.", file=sys.stderr)
+        return 1
+    print(
+        json.dumps(
+            {
+                "model": transcriber.spec.model_id,
+                "audio_ms": len(pcm) * 1000 / (SAMPLE_RATE_HZ * SAMPLE_WIDTH_BYTES),
+                "baseline_peak_rss_kib": baseline,
+                "runs": runs,
+            },
+            indent=2,
+        )
+    )
+    return 0
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument(
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument(
         "--self-test",
         action="store_true",
         help="run the deterministic local voice self-test suite",
     )
+    mode.add_argument("--profile-pcm", type=Path, help="profile a local 16 kHz mono PCM clip")
     args = parser.parse_args()
-    if not args.self_test:
-        parser.error("--self-test is required")
+    if args.profile_pcm is not None:
+        return profile_pcm(args.profile_pcm)
 
     measurements: dict[str, float] = {
         "capture_stop_ms": 0.0,
@@ -821,9 +873,7 @@ def main() -> int:
             extra = check()
         except Exception as exc:  # noqa: BLE001
             failed += 1
-            results.append(
-                {"name": name, "ok": False, "error": f"{type(exc).__name__}: {exc}"}
-            )
+            results.append({"name": name, "ok": False, "error": f"{type(exc).__name__}: {exc}"})
         else:
             passed += 1
             results.append({"name": name, "ok": True})

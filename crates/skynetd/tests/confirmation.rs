@@ -2371,22 +2371,30 @@ fn consequential_approvals_are_fresh_even_for_identical_actions() {
     );
     let mut config = PolicyConfig::default();
     config.confirm_effects.clear();
-    for (name, effect, parameters) in [
+    for (name, effect, parameters, risk) in [
         (
             "send",
             Effect::Send,
             json!({"draft_id":"a","recipient":"test@example.invalid"}),
+            "send a message",
         ),
-        ("delete", Effect::Delete, json!({"path":"draft.txt"})),
+        (
+            "delete",
+            Effect::Delete,
+            json!({"path":"draft.txt"}),
+            "remove the listed item",
+        ),
         (
             "trash",
             Effect::Delete,
             json!({"path":"fixture/draft.txt","mode":"trash"}),
+            "remove the listed item",
         ),
         (
             "upload",
             Effect::Upload,
             json!({"path":"draft.txt","destination":"fixture"}),
+            "disclose the listed data",
         ),
     ] {
         // Even a mistakenly routine registration must not waive approval.
@@ -2409,10 +2417,9 @@ fn consequential_approvals_are_fresh_even_for_identical_actions() {
             assert!(engine.evaluate_proposal(&proposal, &ctx).is_confirm());
             let view = broker.request(&proposal, 20).unwrap();
             assert_eq!(view.action_hash, action_hash(&proposal).unwrap());
-            assert!(
-                view.summary.contains(&format!("effect {name}"))
-                    || (name == "trash" && view.summary.contains("effect delete"))
-            );
+            assert!(view.summary.contains(&format!("adapter.{name}")));
+            assert!(view.summary.contains(risk));
+            assert!(view.summary.contains(&parameters.to_string()));
             assert_ne!(previous.as_ref(), Some(&view.nonce));
             previous = Some(view.nonce);
             assert!(broker.injection_suspended());
@@ -2525,7 +2532,8 @@ fn restricted_prompt_uses_one_child_per_approval_and_rechecks_focus() {
         let response = client.request("action.propose", Some(&session), payload.clone());
         assert_eq!(response.result.unwrap()["decision"], "confirm");
         let view = server.handle.pending_confirmation_view().unwrap();
-        assert!(view.summary.contains("\"echo café\" + Enter"));
+        assert!(view.summary.contains("\"echo café\""));
+        assert!(view.summary.contains("press Enter"));
         let generation = view
             .summary
             .split_once("clean prompt ")

@@ -149,6 +149,7 @@ skynet stop
 | Command | Purpose |
 |---|---|
 | `skynet do "<instruction>"` | Run an instruction through the agent service |
+| `skynet voice` | Record a short clip in the terminal and print a local transcript |
 | `skynet status` | Query agent service state |
 | `skynet stop` | Stop the agent and daemon actions, with fallback stop sockets |
 | `skynet resume` | Unpause for new work after explicit review (discards suspended task) |
@@ -158,6 +159,12 @@ skynet stop
 | `skynet serve` | Run the constrained local agent service directly |
 | `skynetd authorize-start` | Authorize a new session from the current Hyprland session |
 | `skynet-stop stop \| status` | Independent stop client for the dedicated stop socket |
+
+For voice input, run `./scripts/fetch-voice-model --yes` from the checkout,
+then run `skynet voice`. Press Enter to start, Enter again to finish, or Ctrl+C
+to discard. Recording stops automatically at 12 seconds. Review the transcript
+before using it with `skynet do`. The model initializes on the first
+transcription in each invocation.
 
 Defaults live in [config/example.yaml](config/example.yaml): focused-window
 capture up to 12 fps, `memfd` transport, `local` privacy mode, `balanced`

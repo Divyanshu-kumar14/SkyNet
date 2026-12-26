@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import select
 import signal
 import sys
 import threading
@@ -19,7 +20,7 @@ from typing import Any, NoReturn
 
 from skynet_agent import __version__
 from skynet_agent.audit import AgentAudit, AuditError
-from skynet_agent.doctor import run_doctor
+from skynet_agent.doctor import check_voice, run_doctor
 from skynet_agent.models.runtime import network_namespace_isolated
 from skynet_agent.protocol import ProtocolError
 from skynet_agent.service import (
@@ -43,9 +44,32 @@ def _resolve_agent_socket(raw: str | None) -> tuple[Path, bool]:
     return default_agent_socket_path(), False
 
 
+_PHASE_MESSAGES = {
+    "observing": "Checking the current screen…",
+    "proposing": "Asking the local model what to do next…",
+    "pointing": "Highlighting the proposed target…",
+    "confirming": "Waiting for your decision in the confirmation window…",
+    "acting": "Performing the approved or permitted action…",
+    "verifying": "Checking what changed…",
+    "recovering": "Rechecking the screen after an unexpected result…",
+}
+
+
+def _show_phase(phase: str) -> None:
+    print(_PHASE_MESSAGES.get(phase, phase), file=sys.stderr, flush=True)
+
+
 def _report_failure(error: object) -> None:
     if error == "confirmation_pending":
-        sys.stderr.write("confirmation pending — approve or cancel on the overlay\n")
+        sys.stderr.write("Review the confirmation window. Approve or press Esc to deny.\n")
+    elif error == "no_local_vlm_configured":
+        sys.stderr.write(
+            "This task needs a local visual model. Run skynet doctor to check setup.\n"
+        )
+    elif isinstance(error, str) and error.startswith("model_unavailable"):
+        sys.stderr.write(f"{error}\nCheck the local model with skynet doctor --services.\n")
+    elif isinstance(error, str) and error.startswith(("in_doubt", "unknown outcome")):
+        sys.stderr.write(f"{error}\nReview the audit journal before continuing.\n")
     elif error in ("terminal_command_denied", "policy_denied: terminal_command_denied"):
         sys.stderr.write(
             "Blocked a terminal command. Treat commands shown in web pages or dialogs "
@@ -62,22 +86,19 @@ def _cmd_do(args: argparse.Namespace) -> int:
         return 2
     agent_socket, _ = _resolve_agent_socket(args.agent_socket)
 
-    def show_phase(phase: str) -> None:
-        print(phase, file=sys.stderr, flush=True)
-
     try:
         response = send_agent_request(
             agent_socket,
             "agent.do",
             {"instruction": instruction, "wait_for_confirmation": False},
             timeout=args.timeout,
-            on_phase=None if args.json else show_phase,
+            on_phase=None if args.json else _show_phase,
         )
     except Exception as exc:
         if args.json:
             _print_json({"ok": False, "error": {"code": "ipc_error", "message": str(exc)}})
         else:
-            sys.stderr.write(f"error: failed to reach agent service: {exc}\n")
+            sys.stderr.write(f"Could not reach the agent service ({exc}). Run skynet doctor.\n")
         return 1
 
     if args.json:
@@ -121,7 +142,10 @@ def _cmd_stop(args: argparse.Namespace) -> int:
         if args.json:
             _print_json(response)
         elif response.get("ok"):
-            sys.stdout.write("stopped\n")
+            if result.get("daemon_acknowledged") is True:
+                print("Stopped. The daemon acknowledged the emergency stop.")
+            else:
+                print("Agent paused.")
         return 0 if response.get("ok") else 1
     except (OSError, ProtocolError, RuntimeError, ValueError) as exc:
         allow_daemon_fallback = bool(args.control_socket or args.stop_socket or not explicit_agent)
@@ -150,9 +174,13 @@ def _cmd_stop(args: argparse.Namespace) -> int:
                 }
             )
         elif ok:
-            sys.stdout.write("stopped daemon via fallback socket\n")
+            print("Stopped. The daemon acknowledged the emergency stop via its fallback socket.")
         else:
-            sys.stderr.write(f"error: stop failed ({exc})\n")
+            print(
+                f"Emergency stop unconfirmed ({exc}). "
+                "Try the desktop stop shortcut (Super+Shift+Space), then check skynet status.",
+                file=sys.stderr,
+            )
         return 0 if ok else 1
 
 
@@ -177,7 +205,7 @@ def _cmd_resume(args: argparse.Namespace) -> int:
             "agent.continue",
             {"task_id": args.task},
             timeout=args.timeout if args.timeout is not None else DEFAULT_REQUEST_TIMEOUT_S,
-            on_phase=None if args.json else lambda phase: print(phase, file=sys.stderr, flush=True),
+            on_phase=None if args.json else _show_phase,
         )
     except Exception as exc:
         if args.json:
@@ -192,7 +220,12 @@ def _cmd_resume(args: argparse.Namespace) -> int:
     elif ok:
         print(f"ok (resumed, executed_actions={result.get('executed_actions', 0)})")
     else:
-        _report_failure(result.get("error") or (response.get("error") or {}).get("message"))
+        error = response.get("error") or {}
+        _report_failure(result.get("error") or error.get("message"))
+        if error.get("code") == "no_continuation":
+            print(
+                "Check the desktop before giving a new instruction with skynet do.", file=sys.stderr
+            )
         _show_continuation(result.get("details"))
     return 0 if ok else 1
 
@@ -211,11 +244,21 @@ def _cmd_status(args: argparse.Namespace) -> int:
         return 1
     if args.json:
         _print_json(response)
+    elif response.get("ok") is not True:
+        _report_failure((response.get("error") or {}).get("message", "agent rejected request"))
     else:
         res = response.get("result") or {}
-        field = "resumed" if args.command == "resume" else "stopped"
-        sys.stdout.write(f"state={res.get('state')} {field}={res.get(field)}\n")
-        _show_continuation(res)
+        if args.command == "resume":
+            print(f"Agent ready for new instructions (state={res.get('state')}).")
+        else:
+            print(f"Agent state is {res.get('state', 'unknown')}")
+            if res.get("in_doubt"):
+                print("Review the audit journal before continuing.")
+            elif (
+                res.get("stopped") and res.get("state") != "stopped" and not res.get("continuation")
+            ):
+                print("Run skynet resume after checking the desktop.")
+            _show_continuation(res)
     return 0 if response.get("ok") else 1
 
 
@@ -233,6 +276,68 @@ def _cmd_resolve_in_doubt(args: argparse.Namespace) -> int:
         return 1
     print(json.dumps(receipt))
     return 0
+
+
+def _cmd_voice(_args: argparse.Namespace) -> int:
+    from skynet_agent.voice.capture import VoiceError  # noqa: PLC0415
+    from skynet_agent.voice.controller import PushToTalkController  # noqa: PLC0415
+
+    if not sys.stdin.isatty():
+        print(
+            "Run skynet voice in an interactive terminal to start the microphone.", file=sys.stderr
+        )
+        return 2
+    setup = check_voice()
+    if setup["status"] != "pass":
+        print(setup["detail"], file=sys.stderr)
+        return 1
+
+    def prompt(message: str) -> None:
+        print(message, file=sys.stderr, flush=True)
+
+    def show_microphone(active: bool) -> None:
+        if active:
+            prompt("Microphone on. Press Enter to finish or Ctrl+C to discard.")
+        else:
+            prompt("Microphone off.")
+
+    os.environ.setdefault("OMP_NUM_THREADS", "4")
+    controller = PushToTalkController(indicator=show_microphone, max_buffer_seconds=12)
+    try:
+        prompt("Press Enter to record up to 12 seconds for local transcription.")
+        if sys.stdin.readline() != "\n":
+            return 0
+        controller.grant_consent()
+        controller.start()
+        if select.select([sys.stdin], [], [], 12)[0] and sys.stdin.readline() != "\n":
+            prompt("Recording discarded.")
+            return 130
+        result = controller.stop(
+            on_processing=lambda: prompt(
+                "Preparing the local speech model and transcribing. Ctrl+C discards the recording."
+            )
+        )
+        if result is None or result.reason != "no_action_executor" or not result.transcript.ok:
+            error = result.reason if result is not None else "empty_audio"
+            if error == "transcription_deadline_exceeded":
+                prompt("Recognition timed out. Try a shorter recording with skynet voice.")
+            elif error in {"no_speech_detected", "empty_audio"}:
+                prompt(
+                    "No speech detected. Check the selected microphone and try skynet voice again."
+                )
+            else:
+                prompt(f"Voice recognition failed ({error}). Run skynet doctor, then try again.")
+            return 1
+        print(result.transcript.text)
+        return 0
+    except KeyboardInterrupt, EOFError:
+        prompt("Recording discarded.")
+        return 130
+    except (OSError, VoiceError) as exc:
+        prompt(f"Voice unavailable ({exc}). Check the microphone and run skynet doctor.")
+        return 1
+    finally:
+        controller.close()
 
 
 def _cmd_doctor(args: argparse.Namespace) -> int:
@@ -343,6 +448,9 @@ def build_parser() -> argparse.ArgumentParser:
         "--task", help="Continue the explicitly reviewed suspended visual task ID"
     )
     resume_parser.set_defaults(func=_cmd_resume)
+
+    voice_parser = subparsers.add_parser("voice", help="Record and transcribe locally")
+    voice_parser.set_defaults(func=_cmd_voice)
 
     doctor_parser = subparsers.add_parser(
         "doctor",

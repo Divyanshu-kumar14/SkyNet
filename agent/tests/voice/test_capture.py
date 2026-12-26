@@ -205,11 +205,10 @@ def test_pipewire_source_uses_injected_process_and_streams_bounded_reads() -> No
     source.open()
     assert source.active
     chunks: list[bytes] = []
-    while True:
-        chunk = source.read(640)
-        if not chunk:
-            break
-        chunks.append(chunk)
+    for _ in range(len(pcm) // 640):
+        chunks.append(source.read(640))
+    with pytest.raises(CaptureUnavailableError, match="microphone stream ended"):
+        source.read(640)
     source.close()
     assert not source.active
     assert seen_commands == [command]

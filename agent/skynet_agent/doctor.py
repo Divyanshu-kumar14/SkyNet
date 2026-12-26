@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import getpass
+import importlib.util
 import json
 import os
 import re
@@ -344,36 +345,90 @@ def _check_model() -> dict[str, Any]:
             "default_model": default_id,
             "models_lock": str(lock_path) if lock_path is not None else None,
             "detail": (
-                "; ".join(issues) if issues else "no local VLM configured (structured-first mode)"
+                "; ".join(issues) if issues else "Structured tasks are available without a VLM."
             ),
+            "availability": "invalid" if issues else "structured_only",
         }
 
     if model_path and not Path(model_path).exists():
         issues.append(f"missing SKYNET_MODEL_PATH: {model_path}")
     if endpoint:
-        parsed = urlsplit(endpoint)
-        host = (parsed.hostname or "").lower()
-        if parsed.username is not None or parsed.password is not None:
-            issues.append("model endpoint must not embed credentials")
-        elif parsed.scheme in {"http", "https"}:
-            if host not in _LOOPBACK_HOSTS:
-                issues.append(f"model endpoint host {host!r} is not loopback")
-        elif parsed.scheme == "unix":
-            if not parsed.path:
-                issues.append("unix model endpoint requires a socket path")
-            else:
-                sock_issue = _check_runtime_socket_file(Path(parsed.path), "model endpoint socket")
-                if sock_issue is not None:
-                    issues.append(sock_issue)
+        try:
+            parsed = urlsplit(endpoint)
+            host = (parsed.hostname or "").lower()
+            _ = parsed.port
+        except ValueError:
+            issues.append("invalid local model endpoint address")
         else:
-            issues.append(f"unsupported model endpoint scheme {parsed.scheme!r}")
+            if parsed.username is not None or parsed.password is not None:
+                issues.append("model endpoint must not embed credentials")
+            elif parsed.scheme in {"http", "https"}:
+                if host not in _LOOPBACK_HOSTS:
+                    issues.append(f"model endpoint host {host!r} is not loopback")
+            elif parsed.scheme == "unix":
+                if not parsed.path:
+                    issues.append("unix model endpoint requires a socket path")
+                else:
+                    sock_issue = _check_runtime_socket_file(
+                        Path(parsed.path), "model endpoint socket"
+                    )
+                    if sock_issue is not None:
+                        issues.append(sock_issue)
+            else:
+                issues.append(f"unsupported model endpoint scheme {parsed.scheme!r}")
 
     return {
         "status": "fail" if issues else "pass",
         "mode": "invalid" if issues else "local_vlm",
         "default_model": default_id,
         "models_lock": str(lock_path) if lock_path is not None else None,
-        "detail": "; ".join(issues) if issues else "local model configuration valid",
+        "availability": "invalid" if issues else "configured",
+        "detail": (
+            "; ".join(issues) + ". Check local model settings with skynet doctor --services."
+            if issues
+            else "Local model configured. Run skynet doctor --verify-model for live validation."
+        ),
+    }
+
+
+def check_voice() -> dict[str, Any]:
+    """Inspect optional voice prerequisites without opening audio or loading weights."""
+    from skynet_agent.voice.asr import (  # noqa: PLC0415
+        VoiceModelError,
+        load_voice_model_spec,
+        resolve_voice_model_dir,
+    )
+
+    missing: list[str] = []
+    model_id = None
+    capture = next((name for name in ("pw-record", "parec") if shutil.which(name)), None)
+    if capture is None:
+        missing.append("Install PipeWire's pw-record or PulseAudio's parec.")
+    if importlib.util.find_spec("faster_whisper") is None:
+        missing.append("Install SkyNet's Python voice dependencies.")
+    try:
+        spec = load_voice_model_spec()
+        model_id = spec.model_id
+        directory = resolve_voice_model_dir(spec)
+        for name, artifact in spec.files.items():
+            entry = (directory / name).lstat()
+            if not stat.S_ISREG(entry.st_mode) or entry.st_size != artifact.size:
+                raise OSError("voice artifact is incomplete")
+    except VoiceModelError as exc:
+        missing.append(f"Check the pinned voice model configuration ({exc}).")
+    except OSError:
+        missing.append("Run ./scripts/fetch-voice-model --yes from the SkyNet checkout.")
+    return {
+        "status": "warn" if missing else "pass",
+        "required": False,
+        "availability": "setup_required" if missing else "ready_to_initialize",
+        "capture_adapter": capture,
+        "model": model_id,
+        "detail": (
+            " ".join(missing)
+            if missing
+            else "Voice is off. The first recording verifies and initializes the local model."
+        ),
     }
 
 
@@ -897,6 +952,7 @@ def run_doctor(
         "protocols_and_input": protocols_check,
         "capture_and_overlay": capture_overlay_check,
         "model": _check_model(),
+        "voice": check_voice(),
         "sockets": _check_socket_permissions(agent_socket),
         "isolation": _check_isolation(),
         "hardening": _check_hardening(),
@@ -919,7 +975,7 @@ def run_doctor(
         except OSError, ValueError, subprocess.SubprocessError:
             checks["services"] = {"status": "fail", "detail": "cannot inspect network namespaces"}
         for check in checks.values():
-            if check.get("status") == "warn":
+            if check.get("status") == "warn" and check.get("required", True):
                 check["status"] = "fail"
 
     counts = {"pass": 0, "warn": 0, "fail": 0}

@@ -383,7 +383,9 @@ def _default_model_factory(
         WhisperModel,
     )
 
-    return WhisperModel(model_dir, device="cpu", compute_type="int8")
+    return WhisperModel(
+        model_dir, device=device, compute_type=compute_type, cpu_threads=4, local_files_only=True
+    )
 
 
 def _close_segments(segments: Any) -> None:

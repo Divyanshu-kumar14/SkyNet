@@ -178,6 +178,8 @@ class PushToTalkController:
         self._generation = 0
         self._listening = False
         self._starting = False
+        self._capture_closing = False
+        self._inference_running = False
         self._closed = False
         self._capture: CaptureSession | None = None
         self._state = "off"
@@ -249,8 +251,7 @@ class PushToTalkController:
 
         with self._lock:
             self._consent = False
-        if self.listening:
-            self.cancel()
+        self.cancel()
 
     def _get_transcriber(self) -> TranscriberProtocol:
         with self._lock:
@@ -285,11 +286,13 @@ class PushToTalkController:
                 raise UplinkMutedError("uplink is muted while speech output is active")
             if self._listening or self._starting:
                 raise VoiceStateError("push-to-talk is already active")
+            if self._state == "processing" or self._capture_closing or self._inference_running:
+                raise VoiceStateError("Previous recognition is still finishing. Try again.")
+            source = self._make_source()
             self._starting = True
             self._generation += 1
             generation = self._generation
             self._state = "starting"
-            source = self._make_source()
             capture = CaptureSession(
                 source,
                 consent=True,
@@ -313,18 +316,17 @@ class PushToTalkController:
                 self._indicator_visible = False
             raise
         with self._lock:
-            self._starting = False
-            if self._generation != generation or self._capture is not capture:
-                self._capture = None
-                self._listening = False
-                self._state = "off"
-                cancelled = True
-            else:
+            cancelled = self._generation != generation or self._capture is not capture
+            if not cancelled:
+                self._starting = False
                 self._listening = True
                 self._state = "listening"
-                cancelled = False
         if cancelled:
-            capture.cancel()
+            try:
+                capture.cancel()
+            finally:
+                with self._lock:
+                    self._starting = False
             raise VoiceStateError("capture was cancelled while opening")
         return generation
 
@@ -336,11 +338,16 @@ class PushToTalkController:
             capture = self._capture
             self._capture = None
             self._listening = False
-            self._starting = False
             self._state = "off"
+            if capture is not None:
+                self._capture_closing = True
             self._condition.notify_all()
         if capture is not None:
-            capture.cancel()
+            try:
+                capture.cancel()
+            finally:
+                with self._lock:
+                    self._capture_closing = False
         transcriber = self._transcriber
         if transcriber is not None:
             cancel_method = getattr(transcriber, "cancel", None)
@@ -350,22 +357,42 @@ class PushToTalkController:
                 except Exception:
                     pass
 
-    def stop(self, *, timeout_s: float | None = None) -> PushToTalkResult | None:
+    def stop(
+        self,
+        *,
+        timeout_s: float | None = None,
+        on_processing: Callable[[], None] | None = None,
+    ) -> PushToTalkResult | None:
         """Close capture promptly, transcribe, and conditionally execute an action."""
 
-        with self._lock:
-            if not self._listening or self._capture is None:
-                if self._state == "listening":
-                    self._state = "off"
-                return None
-            capture = self._capture
-            self._capture = None
-            self._listening = False
-            self._state = "processing"
-            generation = self._generation
-        pcm = capture.stop()
-        capture_stop_ms = capture.last_stop_ms
+        timeout = self._inference_timeout_s if timeout_s is None else timeout_s
+        if timeout is not None and (not math.isfinite(timeout) or timeout <= 0):
+            raise ValueError("timeout_s must be positive")
         release_time = self._monotonic()
+        with self._lock:
+            capture = self._capture if self._listening else None
+            opening = self._starting
+            generation = self._generation
+            if capture is not None:
+                self._capture = None
+                self._capture_closing = True
+                self._listening = False
+                self._state = "processing"
+        if opening:
+            self.cancel()
+            return None
+        if capture is None:
+            return None
+        try:
+            pcm = capture.stop()
+        except KeyboardInterrupt:
+            capture.cancel()
+            self.cancel()
+            raise
+        finally:
+            with self._lock:
+                self._capture_closing = False
+        capture_stop_ms = capture.last_stop_ms
         captured_ms = len(pcm) * 1000.0 / BYTES_PER_SECOND
         captured_bytes = len(pcm)
         with self._lock:
@@ -380,10 +407,13 @@ class PushToTalkController:
                 captured_ms=captured_ms,
                 captured_bytes=captured_bytes,
             )
-            self._finish_without_action(result)
+            self._record_result(result)
             return result
-        if not pcm:
-            error = capture.last_error or "empty_audio"
+        error = capture.last_error
+        if uplink_muted(self._speech_output):
+            error = "tts_active_uplink_muted"
+        if error or not pcm or not EnergyVad(rms_threshold=80).is_speech(pcm):
+            error = error or ("no_speech_detected" if pcm else "empty_audio")
             result = PushToTalkResult(
                 generation=generation,
                 transcript=Transcript(error=error),
@@ -392,17 +422,25 @@ class PushToTalkController:
                 captured_ms=captured_ms,
                 captured_bytes=captured_bytes,
             )
-            self._finish_without_action(result)
+            self._record_result(result)
             return result
+
+        if on_processing is not None:
+            try:
+                on_processing()
+            except Exception:
+                self.cancel()
+                raise
 
         holder: dict[str, _WorkerOutcome] = {}
         done = threading.Event()
+        dispatch_started = threading.Event()
 
         def worker() -> None:
             transcribe_started = self._monotonic()
             try:
                 transcriber = self._get_transcriber()
-                transcript = _invoke_transcriber(transcriber, pcm, self._inference_timeout_s)
+                transcript = _invoke_transcriber(transcriber, pcm, timeout)
             except Exception as exc:
                 transcript = Transcript(error=f"transcription_failed: {exc}")
             transcribe_ms = max(0.0, (self._monotonic() - transcribe_started) * 1000.0)
@@ -451,9 +489,23 @@ class PushToTalkController:
                         )
                     else:
                         executor = self._action_executor
-                        with self._lock:
+                        with self._condition:
                             stale_now = self._generation != generation or self._closed
-                        if stale_now:
+                            muted = uplink_muted(self._speech_output)
+                            if not stale_now and not muted and executor is not None:
+                                dispatch_started.set()
+                                self._condition.notify_all()
+                        if muted:
+                            outcome = _WorkerOutcome(
+                                validated,
+                                False,
+                                False,
+                                None,
+                                "tts_active_uplink_muted",
+                                transcribe_ms,
+                                None,
+                            )
+                        elif stale_now:
                             outcome = _WorkerOutcome(
                                 transcript=validated,
                                 cancelled=True,
@@ -497,6 +549,7 @@ class PushToTalkController:
                             )
             with self._condition:
                 holder["outcome"] = outcome
+                self._inference_running = False
                 done.set()
                 self._condition.notify_all()
 
@@ -516,35 +569,47 @@ class PushToTalkController:
                     captured_ms=captured_ms,
                     captured_bytes=captured_bytes,
                 )
-                self._finish_without_action(result)
+                self._record_result(result)
                 return result
-        thread.start()
+            self._inference_running = True
+            try:
+                thread.start()
+            except RuntimeError:
+                self._inference_running = False
+                self._state = "off"
+                raise
         with self._condition:
-            while not done.is_set() and self._generation == generation and not self._closed:
-                self._condition.wait(timeout=0.02)
+
+            def finished_or_cancelled() -> bool:
+                return done.is_set() or self._generation != generation or self._closed
+
+            timed_out = not self._condition.wait_for(
+                lambda: finished_or_cancelled() or dispatch_started.is_set(), timeout=timeout
+            )
+            if timed_out:
+                self._generation += 1
+                self._state = "off"
+            else:
+                self._condition.wait_for(finished_or_cancelled)
             cancelled_now = self._generation != generation or self._closed
             outcome_value = holder.get("outcome")
         if cancelled_now and not done.is_set():
-            transcriber = self._transcriber
-            if transcriber is not None:
-                cancel_method = getattr(transcriber, "cancel", None)
-                if callable(cancel_method):
-                    try:
-                        cancel_method()
-                    except Exception:
-                        pass
             result = PushToTalkResult(
                 generation=generation,
-                transcript=Transcript(error="cancelled"),
+                transcript=Transcript(
+                    error="transcription_deadline_exceeded" if timed_out else "cancelled"
+                ),
                 cancelled=True,
-                reason="cancelled_during_inference",
+                reason="transcription_deadline_exceeded"
+                if timed_out
+                else "cancelled_during_inference",
                 capture_stop_ms=capture_stop_ms,
                 transcribe_ms=None,
                 release_to_action_ms=None,
                 captured_ms=captured_ms,
                 captured_bytes=captured_bytes,
             )
-            self._finish_without_action(result)
+            self._record_result(result)
             return result
         if outcome_value is None:
             outcome_value = _WorkerOutcome(
@@ -569,22 +634,15 @@ class PushToTalkController:
             captured_ms=captured_ms,
             captured_bytes=captured_bytes,
         )
-        with self._lock:
-            if self._generation == generation:
-                self._state = "off"
-            self._last_result = result
-            self._metrics = VoiceMetrics(
-                capture_stop_ms=result.capture_stop_ms,
-                transcribe_ms=result.transcribe_ms,
-                ptt_to_action_ms=result.release_to_action_ms,
-                generation=result.generation,
-            )
+        self._record_result(result)
         return result
 
-    def _finish_without_action(self, result: PushToTalkResult) -> None:
+    def _record_result(self, result: PushToTalkResult) -> None:
         with self._lock:
             if self._generation == result.generation:
                 self._state = "off"
+            if self._last_result is not None and self._last_result.generation > result.generation:
+                return
             self._last_result = result
             self._metrics = VoiceMetrics(
                 capture_stop_ms=result.capture_stop_ms,
@@ -597,14 +655,7 @@ class PushToTalkController:
         with self._condition:
             self._closed = True
             self._consent = False
-            self._generation += 1
-            capture = self._capture
-            self._capture = None
-            self._listening = False
-            self._state = "off"
-            self._condition.notify_all()
-        if capture is not None:
-            capture.cancel()
+        self.cancel()
 
 
 # ---------------------------------------------------------------------------
@@ -912,6 +963,16 @@ class ListeningController:
                     suppressed="capture_feed_failed",
                 )
 
+    def _capture_muted(self) -> None:
+        with self._lock:
+            self._suppress_playback_locked()
+
+    def _suppress_playback_locked(self) -> ListeningResult:
+        self._utterance.clear()
+        if self._state is ListeningState.COLLECTING:
+            self._state = ListeningState.LISTENING
+        return self._suppressed_locked("tts_active_uplink_muted")
+
     def start(self) -> None:
         """Enable optional listening with explicit consent and visible indicator."""
 
@@ -942,6 +1003,7 @@ class ListeningController:
                     consent=True,
                     indicator=self._set_indicator_state,
                     on_chunk=self._capture_chunk,
+                    on_muted=self._capture_muted,
                     max_buffer_seconds=DEFAULT_MAX_BUFFER_SECONDS,
                     frame_ms=self._frame_ms,
                     monotonic=self._monotonic,
@@ -1077,10 +1139,7 @@ class ListeningController:
             if now is None:
                 return self._suppressed_locked("invalid_timestamp")
             if uplink_muted(self._speech_output):
-                self._utterance.clear()
-                if self._state is ListeningState.COLLECTING:
-                    self._state = ListeningState.LISTENING
-                return self._suppressed_locked("tts_active_uplink_muted")
+                return self._suppress_playback_locked()
             try:
                 speech = _vad_speech(self._vad, pcm)
             except Exception:
@@ -1184,6 +1243,8 @@ class ListeningController:
             )
             self._last_result = result
             return result
+        if uplink_muted(self._speech_output):
+            return self._suppress_playback_locked()
         wake_command = match_wake_phrase(validated.text, self._wake_phrase)
         if wake_command is None:
             self._suppressed_count += 1

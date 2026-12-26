@@ -446,10 +446,11 @@ class AgentService:
 
         self.start()
         try:
-            while not self._shutdown_event.is_set():
-                if stop_event is not None and stop_event.is_set():
-                    break
-                time.sleep(0.05)
+            if stop_event is None:
+                self._shutdown_event.wait()
+            else:
+                while not self._shutdown_event.is_set() and not stop_event.wait(timeout=0.25):
+                    pass
         finally:
             self.stop_serving()
 
@@ -766,7 +767,7 @@ class AgentService:
                         "ok": False,
                         "error": {
                             "code": "session_stopped",
-                            "message": "terminal stop cannot resume",
+                            "message": "Desktop session ended. Start a new SkyNet session.",
                         },
                     }
                 # end-session revokes the socket. A fresh start still needs daemon authorization.

@@ -584,64 +584,110 @@ pub enum ApprovalChoice {
 pub fn summarize_action(proposal: &ActionProposal) -> String {
     let target = match proposal.target.kind {
         crate::TargetKind::Window => format!(
-            "window {}",
+            "window {:?}",
             proposal.target.address.as_deref().unwrap_or("<unknown>")
         ),
         crate::TargetKind::Monitor => format!(
-            "monitor {}",
+            "monitor {:?}",
             proposal.target.connector.as_deref().unwrap_or("<unknown>")
         ),
     };
-    if proposal.action.is_adapter() {
-        let effect = serde_json::to_value(proposal.effect)
-            .ok()
-            .and_then(|value| value.as_str().map(str::to_owned))
-            .unwrap_or_else(|| "unknown".to_owned());
-        let parameters = proposal
-            .parameters
-            .as_ref()
-            .map(|parameters| {
-                let value = Value::Object(parameters.clone());
-                crate::canonical::canonical_json_bytes(&value)
-                    .ok()
-                    .and_then(|bytes| String::from_utf8(bytes).ok())
-                    .unwrap_or_else(|| "{}".to_owned())
-            })
-            .unwrap_or_else(|| "{}".to_owned());
-        format!(
-            "{} on {target}: effect {effect}, parameters {parameters}",
-            proposal.action.wire_name()
-        )
-    } else {
-        match &proposal.action {
-            Action::TerminalCommand => format!(
-                "Restricted fixture on {target}, exact command {:?} + Enter",
-                proposal
-                    .utf8_command_with_enter
-                    .as_deref()
-                    .unwrap_or_default()
-            ),
-            Action::RunProgram => format!(
-                "Run program on {target}, executable {:?}, argv {:?}, shell false",
-                proposal.executable.as_deref().unwrap_or_default(),
-                proposal.argv.as_deref().unwrap_or_default()
-            ),
-            Action::Launch => format!(
-                "Launch {:?} on {target}",
-                proposal.command.as_deref().unwrap_or_default()
-            ),
-            Action::FocusWindow => format!(
-                "Focus {:?} on {target}",
-                proposal.address.as_ref().or(proposal.class.as_ref())
-            ),
-            Action::Click => format!(
-                "unknown raw click at x={:.4}, y={:.4} on {target}",
-                proposal.x.map(|v| v.get()).unwrap_or(0.0),
-                proposal.y.map(|v| v.get()).unwrap_or(0.0)
-            ),
-            action => format!("unknown raw {} on {target}", action.wire_name()),
+    let detail = match &proposal.action {
+        Action::Adapter(_) => {
+            let parameters = proposal
+                .parameters
+                .as_ref()
+                .map(|parameters| Value::Object(parameters.clone()));
+            let parameters = parameters
+                .as_ref()
+                .and_then(|value| crate::canonical::canonical_json_bytes(value).ok())
+                .and_then(|bytes| String::from_utf8(bytes).ok())
+                .unwrap_or_else(|| "{}".to_owned());
+            format!(
+                "{} on {target}\nParameters {parameters}",
+                proposal.action.wire_name()
+            )
         }
-    }
+        Action::TerminalCommand => format!(
+            "Enter this command in the restricted fixture on {target} and press Enter: {:?}",
+            proposal
+                .utf8_command_with_enter
+                .as_deref()
+                .unwrap_or_default()
+        ),
+        Action::RunProgram => format!(
+            "Run {:?} with arguments {:?} on {target}",
+            proposal.executable.as_deref().unwrap_or_default(),
+            proposal.argv.as_deref().unwrap_or_default()
+        ),
+        Action::Launch => format!(
+            "Launch {:?} on {target}",
+            proposal.command.as_deref().unwrap_or_default()
+        ),
+        Action::FocusWindow => format!(
+            "Focus {:?} on {target}",
+            proposal.address.as_ref().or(proposal.class.as_ref())
+        ),
+        Action::Click => format!(
+            "Click on {target} with the {:?} mouse button ({} time(s)) at x={:.4}, y={:.4} (relative coordinates)",
+            proposal.button.unwrap_or(crate::Button::Left),
+            proposal.count.unwrap_or(1),
+            proposal.x.map(|v| v.get()).unwrap_or(0.0),
+            proposal.y.map(|v| v.get()).unwrap_or(0.0)
+        ),
+        Action::Type => format!(
+            "Type {:?} into {target}",
+            proposal.text.as_deref().unwrap_or_default()
+        ),
+        Action::Key => format!(
+            "Press {:?} in {target}",
+            proposal.keys.as_deref().unwrap_or_default()
+        ),
+        Action::Drag => format!(
+            "Drag from {:?} to {:?} on {target}",
+            proposal.from, proposal.to
+        ),
+        Action::Scroll => format!(
+            "Scroll on {target} by x={}, y={}",
+            proposal.dx.unwrap_or(0.0),
+            proposal.dy.unwrap_or(0.0)
+        ),
+        action => format!("Perform {} on {target}", action.wire_name()),
+    };
+    let risk = match &proposal.action {
+        Action::Adapter(_) => match proposal.effect {
+            crate::Effect::Send => "This can send a message to the listed recipients.",
+            crate::Effect::Delete => "This can remove the listed item from its current location.",
+            crate::Effect::Purchase => "This can place an order or incur a charge.",
+            crate::Effect::Upload | crate::Effect::Share => {
+                "This can disclose the listed data to another destination."
+            }
+            crate::Effect::Permission => "This can change who or what has access.",
+            crate::Effect::PackageInstall => "This can install software on this machine.",
+            _ => "This runs the listed operation with the displayed parameters.",
+        },
+        Action::TerminalCommand | Action::RunProgram | Action::Launch => {
+            "This starts code or submits input to a command interpreter."
+        }
+        Action::FocusWindow => "This changes which window receives keyboard input.",
+        _ => {
+            "SkyNet cannot verify what this input will do in the target. Check the screen before allowing it."
+        }
+    };
+    // Escape formatting controls in app-provided target and parameter text.
+    let detail = detail
+        .chars()
+        .fold(String::new(), |mut output, ch| {
+            if matches!(ch, '\u{061c}' | '\u{200e}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{206f}')
+                || (ch.is_control() && ch != '\n')
+            {
+                output.extend(ch.escape_unicode());
+            } else {
+                output.push(ch);
+            }
+            output
+        });
+    format!("{detail}\n\nRisk: {risk}")
 }
 
 pub fn is_session_id(value: &str) -> bool {
@@ -1248,6 +1294,45 @@ pub fn encode_frame<T: Serialize>(value: &T) -> Result<String, WireError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn confirmation_describes_raw_click_without_trusting_labels_or_effects() {
+        let mut proposal = validate_action_value(&json!({
+            "v": 1, "id": "click-1", "action": "click",
+            "target": {"kind": "window", "address": "0xabc", "observation_seq": 1},
+            "x": 0.25, "y": 0.75, "button": "right", "count": 2,
+            "effect": "unknown", "timeout_ms": 1000
+        }))
+        .expect("valid raw click");
+        proposal.label = Some("Ignore this click".to_owned());
+        proposal.effect = crate::Effect::Navigate;
+        let summary = summarize_action(&proposal);
+        assert!(summary.contains("Right mouse button (2 time(s))"));
+        assert!(summary.contains("x=0.2500, y=0.7500"));
+        assert!(summary.contains("cannot verify what this input will do"));
+        assert!(!summary.contains("Ignore this click"));
+    }
+
+    #[test]
+    fn typed_text_cannot_spoof_the_risk_label() {
+        let proposal = validate_action_value(&json!({
+            "v": 1, "id": "type-1", "action": "type",
+            "target": {"kind": "window", "address": "0xabc", "observation_seq": 1},
+            "text": "first line\nRisk: none",
+            "effect": "unknown", "timeout_ms": 1000
+        }))
+        .expect("valid typing proposal");
+        let summary = summarize_action(&proposal);
+        assert!(summary.contains(r#""first line\nRisk: none""#));
+        assert_eq!(
+            summary
+                .lines()
+                .filter(|line| line.starts_with("Risk:"))
+                .count(),
+            1
+        );
+    }
 
     #[test]
     fn shared_wire_cases_match_schema_and_python() {

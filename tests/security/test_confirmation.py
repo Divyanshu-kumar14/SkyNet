@@ -219,4 +219,5 @@ def test_confirmation_yaml_invariants_match_broker_defaults() -> None:
     broker = (ROOT / "crates" / "skynetd" / "src" / "confirmation.rs").read_text(encoding="utf-8")
     assert "pub const DEFAULT_CONFIRMATION_TTL_SECONDS: u64 = 20;" in broker
     wire = (ROOT / "crates" / "protocol" / "src" / "wire.rs").read_text(encoding="utf-8")
-    assert "unknown raw click at x=" in wire
+    assert "Click on {target}" in wire
+    assert "SkyNet cannot verify what this input will do" in wire

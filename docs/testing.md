@@ -932,15 +932,33 @@ Voice regression tests (fixtures under `tests/fixtures/audio/`):
 uv run --frozen pytest agent/tests/voice -q --tb=short
 ```
 
-Deterministic harness measurements: capture stop `12.0 ms` (`<100 ms`), PTT
-release to action `~30.0 ms` (`<800 ms`), and a `1800.0 s` simulated podcast
-with `0` executed commands. Limitations: the self-test uses injected
-clocks/fakes, synthetic audio, and an injected transcriber—no live microphone,
-PipeWire capture, real `faster-whisper` model inference, or live recording is
-exercised. TTS remains the disabled `null` backend (no Piper engine or voice
-license bundled; no full-duplex AEC claim); uplink muting while TTS is active
-is the enforced safety contract. The live model remains unfetched in this
-checkout.
+The deterministic harness measures 12 ms to close capture and 42 ms from release
+through dispatch, including capture teardown. The simulated 30-minute podcast
+produced zero commands.
+
+### Batch 19 offline ASR profile
+
+Run `./scripts/fetch-voice-model --yes` to obtain the pinned CPU model, then
+profile a non-sensitive clip of up to 12 seconds. Use signed 16-bit
+little-endian PCM at 16 kHz, mono.
+
+```bash
+./scripts/test-voice --profile-pcm /tmp/sample.pcm
+```
+
+The report records wall time, process CPU time, and Linux process peak RSS for
+one cold recognition and three warm recognitions. Cold recognition includes
+artifact validation and model initialization. It reports no transcript text.
+
+The Batch 19 profile used 3.019 s of synthetic speech. The four-thread run
+measured 661 ms cold and 297–320 ms warm, with 1.49–1.58 s of warm
+process CPU and 345 MiB peak RSS. An initial default-thread run used
+2.51–3.51 s of warm process CPU. These samples characterize one host and clip.
+
+Physical microphone and release timing, headset or speaker feedback, and
+screen-reader output on a live desktop still need device testing. TTS stays
+disabled by default. The regression suite supplies simulated TTS overlap and
+tests keyboard confirmation in nested Hyprland.
 
 ### Stop acknowledgment and approval regression tests
 
