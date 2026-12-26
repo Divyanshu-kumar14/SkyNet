@@ -12,7 +12,6 @@ pub mod keyboard;
 pub mod keymap;
 pub mod pointer;
 
-use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
@@ -20,8 +19,8 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use skynet_protocol::{Button, Target};
 use wayland_client::globals::{GlobalListContents, registry_queue_init};
-use wayland_client::protocol::{wl_output, wl_pointer, wl_registry, wl_seat};
-use wayland_client::{Connection, Dispatch, EventQueue, QueueHandle};
+use wayland_client::protocol::{wl_callback, wl_output, wl_pointer, wl_registry, wl_seat};
+use wayland_client::{Connection, Dispatch, EventQueue, Proxy, QueueHandle};
 use wayland_protocols_misc::zwp_virtual_keyboard_v1::client::zwp_virtual_keyboard_manager_v1;
 use wayland_protocols_wlr::virtual_pointer::v1::client::{
     zwlr_virtual_pointer_manager_v1, zwlr_virtual_pointer_v1,
@@ -30,6 +29,7 @@ use wayland_protocols_wlr::virtual_pointer::v1::client::{
 use crate::context::HyprlandContext;
 use crate::coordinates::{CoordinateError, CurrentTarget, LayoutBounds, map_normalized};
 use crate::wayland::registry::{VIRTUAL_KEYBOARD_GLOBAL, VIRTUAL_POINTER_GLOBAL};
+use crate::wayland::{self, Outputs, SyncDone};
 
 use self::keyboard::VirtualKeyboard;
 pub use keymap::{KeyStroke, Keymap};
@@ -788,42 +788,47 @@ fn run_stroke<S: InputSink>(
     Ok(())
 }
 
-struct OutputSlot {
-    name: String,
-    output: wl_output::WlOutput,
-}
-
 /// Wayland dispatch state for the native input connection.
 struct InputWaylandState {
-    outputs: Vec<OutputSlot>,
+    outputs: Outputs,
 }
 
 impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for InputWaylandState {
     fn event(
-        _state: &mut Self,
-        _proxy: &wl_registry::WlRegistry,
-        _event: wl_registry::Event,
+        state: &mut Self,
+        proxy: &wl_registry::WlRegistry,
+        event: wl_registry::Event,
         _data: &GlobalListContents,
         _connection: &Connection,
-        _queue: &QueueHandle<Self>,
+        queue: &QueueHandle<Self>,
     ) {
+        state.outputs.registry_event(proxy, queue, event);
     }
 }
 
-impl Dispatch<wl_output::WlOutput, usize> for InputWaylandState {
+impl Dispatch<wl_output::WlOutput, u32> for InputWaylandState {
     fn event(
         state: &mut Self,
         _proxy: &wl_output::WlOutput,
         event: wl_output::Event,
-        data: &usize,
+        data: &u32,
         _connection: &Connection,
         _queue: &QueueHandle<Self>,
     ) {
-        if let wl_output::Event::Name { name } = event
-            && let Some(slot) = state.outputs.get_mut(*data)
-        {
-            slot.name = name;
-        }
+        state.outputs.output_event(*data, event);
+    }
+}
+
+impl Dispatch<wl_callback::WlCallback, SyncDone> for InputWaylandState {
+    fn event(
+        _: &mut Self,
+        _: &wl_callback::WlCallback,
+        event: wl_callback::Event,
+        done: &SyncDone,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        wayland::sync_done(event, done);
     }
 }
 
@@ -857,9 +862,11 @@ pub struct NativeInput {
     state: InputWaylandState,
     pointer_manager: zwlr_virtual_pointer_manager_v1::ZwlrVirtualPointerManagerV1,
     pointer_manager_version: u32,
-    outputs: BTreeMap<String, wl_output::WlOutput>,
     global_pointer: Option<zwlr_virtual_pointer_v1::ZwlrVirtualPointerV1>,
-    output_pointers: BTreeMap<String, zwlr_virtual_pointer_v1::ZwlrVirtualPointerV1>,
+    output_pointer: Option<(
+        wl_output::WlOutput,
+        zwlr_virtual_pointer_v1::ZwlrVirtualPointerV1,
+    )>,
     current_pointer: Option<zwlr_virtual_pointer_v1::ZwlrVirtualPointerV1>,
     active_layout: Option<LayoutBounds>,
     active_output_bounds: Option<LayoutBounds>,
@@ -894,7 +901,7 @@ impl NativeInput {
             .map_err(|error| InputError::Wayland(format!("registry: {error}")))?;
         let qh = queue.handle();
         let mut state = InputWaylandState {
-            outputs: Vec::new(),
+            outputs: Outputs::default(),
         };
 
         let seat = globals
@@ -922,26 +929,7 @@ impl NativeInput {
             )
             .map_err(|_| InputError::MissingProtocol(VIRTUAL_KEYBOARD_GLOBAL))?;
 
-        let output_globals: Vec<_> = globals
-            .contents()
-            .clone_list()
-            .into_iter()
-            .filter(|global| global.interface == "wl_output")
-            .collect();
-        for global in output_globals {
-            let index = state.outputs.len();
-            let version = global.version.min(4);
-            let output = globals.registry().bind::<wl_output::WlOutput, usize, _>(
-                global.name,
-                version,
-                &qh,
-                index,
-            );
-            state.outputs.push(OutputSlot {
-                name: String::new(),
-                output,
-            });
-        }
+        state.outputs.bind_initial(&globals, &qh);
         connection
             .flush()
             .map_err(|error| InputError::Wayland(format!("flush: {error}")))?;
@@ -949,12 +937,6 @@ impl NativeInput {
             .roundtrip(&mut state)
             .map_err(|error| InputError::Wayland(format!("output roundtrip: {error}")))?;
 
-        let outputs = state
-            .outputs
-            .iter()
-            .filter(|slot| !slot.name.is_empty())
-            .map(|slot| (slot.name.clone(), slot.output.clone()))
-            .collect();
         let keyboard =
             VirtualKeyboard::create(&keyboard_manager, &seat, &qh, &connection, &keymap, started)?;
 
@@ -968,9 +950,8 @@ impl NativeInput {
             state,
             pointer_manager,
             pointer_manager_version,
-            outputs,
             global_pointer: None,
-            output_pointers: BTreeMap::new(),
+            output_pointer: None,
             current_pointer: None,
             active_layout: None,
             active_output_bounds: None,
@@ -999,26 +980,55 @@ impl NativeInput {
         self.last_event_unix_ns = Some(crate::stop::unix_now_ns());
     }
 
+    fn refresh_output(&mut self, monitor: &str) -> Result<(), InputError> {
+        wayland::dispatch_ready(&mut self.queue, &mut self.state).map_err(InputError::Wayland)?;
+        if self.state.outputs.get(monitor).is_none() {
+            wayland::dispatch_until(
+                &mut self.queue,
+                &mut self.state,
+                Instant::now() + Duration::from_millis(100),
+                |state| state.outputs.get(monitor).is_some(),
+            )
+            .map_err(InputError::Wayland)?;
+        }
+        Ok(())
+    }
+
     fn select_pointer(
         &mut self,
         monitor: &str,
         output_bounds: Option<LayoutBounds>,
     ) -> Result<(), InputError> {
-        if self.pointer_manager_version >= 2
-            && let Some(output) = self.outputs.get(monitor).cloned()
-            && output_bounds.is_some()
-        {
-            let pointer = if let Some(pointer) = self.output_pointers.get(monitor) {
+        if self.pointer_manager_version >= 2 && output_bounds.is_some() {
+            wayland::dispatch_ready(&mut self.queue, &mut self.state)
+                .map_err(InputError::Wayland)?;
+            if self
+                .output_pointer
+                .as_ref()
+                .is_some_and(|(output, _)| !output.is_alive())
+                && let Some((_, pointer)) = self.output_pointer.take()
+            {
+                self.current_pointer = None;
+                pointer.destroy();
+            }
+            let output = self.state.outputs.get(monitor).cloned().ok_or_else(|| {
+                InputError::StaleTarget(format!("Wayland output {monitor} is unavailable"))
+            })?;
+            let pointer = if let Some((current, pointer)) = &self.output_pointer
+                && *current == output
+            {
                 pointer.clone()
             } else {
+                if let Some((_, pointer)) = self.output_pointer.take() {
+                    pointer.destroy();
+                }
                 let pointer = self.pointer_manager.create_virtual_pointer_with_output(
                     None,
                     Some(&output),
                     &self.qh,
                     (),
                 );
-                self.output_pointers
-                    .insert(monitor.to_owned(), pointer.clone());
+                self.output_pointer = Some((output, pointer.clone()));
                 pointer
             };
             self.current_pointer = Some(pointer);
@@ -1160,6 +1170,16 @@ impl InputBackend for NativeInput {
         cancel: &CancellationToken,
     ) -> Result<InputReceipt, InputError> {
         cancel.check()?;
+        let pointer_action = matches!(
+            action,
+            NativeAction::Move { .. }
+                | NativeAction::Click { .. }
+                | NativeAction::Scroll { .. }
+                | NativeAction::Drag { .. }
+        );
+        if pointer_action && self.pointer_manager_version >= 2 {
+            self.refresh_output(&target.monitor)?;
+        }
         // Requery live compositor state immediately before injection: a stale
         // window address, moved/resized geometry, or observation sequence is
         // rejected before any event is queued.
@@ -1173,13 +1193,7 @@ impl InputBackend for NativeInput {
                 "target geometry changed immediately before injection".to_owned(),
             ));
         }
-        if matches!(
-            action,
-            NativeAction::Move { .. }
-                | NativeAction::Click { .. }
-                | NativeAction::Scroll { .. }
-                | NativeAction::Drag { .. }
-        ) {
+        if pointer_action {
             let output_bounds = state.monitor(&live.monitor).map(|monitor| {
                 let geometry = monitor.logical_geometry();
                 LayoutBounds::new(geometry.x, geometry.y, geometry.width, geometry.height)
@@ -1193,10 +1207,20 @@ impl InputBackend for NativeInput {
         // Ensure the compositor has processed every queued request (including
         // release events and any newly created output pointer) before the
         // caller observes the result or this one-shot client disconnects.
-        let sync = self
-            .queue
-            .roundtrip(&mut self.state)
-            .map_err(|error| InputError::Wayland(format!("roundtrip: {error}")));
+        let sync = wayland::sync(
+            &self.connection,
+            &mut self.queue,
+            &mut self.state,
+            Instant::now() + Duration::from_millis(500),
+        )
+        .map_err(InputError::Wayland)
+        .and_then(|done| {
+            if done {
+                Ok(())
+            } else {
+                Err(InputError::Wayland("input sync timed out".to_owned()))
+            }
+        });
         match result {
             Ok(receipt) => {
                 sync?;
@@ -1239,7 +1263,7 @@ impl Drop for NativeInput {
         // `current_pointer` is a handle clone of one of the stored pointers;
         // destroy each unique pointer object once.
         self.current_pointer = None;
-        for (_, pointer) in std::mem::take(&mut self.output_pointers) {
+        if let Some((_, pointer)) = self.output_pointer.take() {
             pointer.destroy();
         }
         if let Some(pointer) = self.global_pointer.take() {

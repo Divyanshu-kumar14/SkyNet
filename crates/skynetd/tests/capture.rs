@@ -751,3 +751,78 @@ fn capture_context_reports_missing_environment_and_socket_paths() {
         Some("/run/user/1001/hypr/sig123/.socket2.sock")
     );
 }
+
+#[test]
+#[ignore = "run inside scripts/test-session with disposable Hyprland"]
+fn live_capture_reuses_connection_across_output_hotplug() {
+    use skynetd::capture::{CaptureBackend, WaylandCapture};
+    use std::process::Command;
+
+    let status = Command::new("python3")
+        .arg(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../scripts/session-preflight.py"
+        ))
+        .status()
+        .expect("run isolated session preflight");
+    assert!(status.success());
+    let context = HyprlandContext::from_env().expect("isolated Hyprland context");
+    let mut capture = WaylandCapture::connect(context.clone()).expect("connect before hotplug");
+    let original = context.query_state().expect("initial monitors").monitors;
+    let hyprctl = |args: &[&str]| {
+        let output = Command::new("hyprctl")
+            .args(args)
+            .output()
+            .expect("run hyprctl");
+        assert!(output.status.success());
+        assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "ok");
+    };
+    let capture_monitor = |capture: &mut WaylandCapture, name: &str| {
+        capture.capture(CaptureRequest {
+            target: Target {
+                kind: TargetKind::Monitor,
+                address: None,
+                connector: Some(name.to_owned()),
+                observation_seq: 0,
+            },
+            fresh_after_seq: None,
+            max_width: Some(640),
+            deadline: Some(Instant::now() + Duration::from_secs(2)),
+        })
+    };
+    hyprctl(&["output", "create", "headless"]);
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let added = loop {
+        let state = context.query_state().expect("monitors after hotplug");
+        if let Some(monitor) = state.monitors.into_iter().find(|monitor| {
+            !monitor.disabled && !original.iter().any(|before| before.name == monitor.name)
+        }) {
+            break monitor;
+        }
+        assert!(Instant::now() < deadline, "headless output was not added");
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let frame = capture_monitor(&mut capture, &added.name).expect("capture hotplugged output");
+    assert_eq!(frame.logical_geometry, added.logical_geometry());
+    assert_eq!(frame.pixel_geometry.width, 640);
+    hyprctl(&["output", "remove", &added.name]);
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while context
+        .query_state()
+        .expect("monitors after unplug")
+        .monitor(&added.name)
+        .is_some()
+    {
+        assert!(Instant::now() < deadline, "headless output was not removed");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(matches!(
+        capture_monitor(&mut capture, &added.name),
+        Err(CaptureError::UnknownMonitor(_))
+    ));
+    let remaining = original
+        .iter()
+        .find(|monitor| !monitor.disabled)
+        .expect("original output");
+    capture_monitor(&mut capture, &remaining.name).expect("capture surviving output");
+}

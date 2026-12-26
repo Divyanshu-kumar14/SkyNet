@@ -1,12 +1,12 @@
 //! Daemon lifecycle state machine: capture, input execution, confirmation
 //! pumping, watchdog, lock/suspend handling, stop, and journal integration.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::mpsc::{self, Sender};
+use std::sync::mpsc::{self, Sender, SyncSender};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -315,11 +315,10 @@ struct InputRequest {
 }
 
 struct ServiceExecutor {
-    input_tx: Option<Sender<InputRequest>>,
+    input_tx: Option<SyncSender<InputRequest>>,
     resolver: Option<Arc<dyn TargetResolver>>,
     adapters: Option<AdapterRegistry>,
     active: Mutex<HashMap<u64, ActiveExecution>>,
-    cancelled_connections: Mutex<HashSet<u64>>,
     next_id: AtomicU64,
     base_cancel: CancellationToken,
     pause_flag: Arc<AtomicBool>,
@@ -334,7 +333,7 @@ impl ServiceExecutor {
         pause_flag: Arc<AtomicBool>,
     ) -> Result<Self, ServiceError> {
         let input_tx = if let Some(factory) = factory {
-            let (input_tx, input_rx) = mpsc::channel::<InputRequest>();
+            let (input_tx, input_rx) = mpsc::sync_channel::<InputRequest>(1);
             let (ready_tx, ready_rx) = mpsc::channel::<Result<(), String>>();
             let spawned = thread::Builder::new()
                 .name("skynetd-input".to_owned())
@@ -370,25 +369,15 @@ impl ServiceExecutor {
             resolver,
             adapters,
             active: Mutex::new(HashMap::new()),
-            cancelled_connections: Mutex::new(HashSet::new()),
             next_id: AtomicU64::new(1),
             base_cancel,
             pause_flag,
         })
     }
 
-    fn connection_cancelled(&self, connection_id: u64) -> bool {
-        self.cancelled_connections
-            .lock()
-            .expect("cancelled connections lock")
-            .contains(&connection_id)
-    }
-
     fn cancel_connection(&self, connection_id: u64) {
-        self.cancelled_connections
-            .lock()
-            .expect("cancelled connections lock")
-            .insert(connection_id);
+        // The daemon's execution token checks the live connection on worker
+        // handoff, including disconnects before an execution registers here.
         let active = self.active.lock().expect("active executions lock");
         for execution in active.values() {
             if execution.connection_id == connection_id {
@@ -462,13 +451,6 @@ impl ActionExecutor for ServiceExecutor {
                 "input execution is paused or stopping",
             );
         }
-        if self.connection_cancelled(connection_id) {
-            return ExecutionOutcome::failure(
-                elapsed(),
-                ErrorCode::InjectionSuspended,
-                "connection was cancelled before dispatch",
-            );
-        }
         if matches!(proposal.action, Action::Wait) {
             let ms = proposal.ms.unwrap_or(0);
             let execution_id = self.next_id.fetch_add(1, Ordering::Relaxed);
@@ -479,14 +461,10 @@ impl ActionExecutor for ServiceExecutor {
                     token: token.clone(),
                 },
             );
-            if self.base_cancel.is_cancelled()
-                || self.pause_flag.load(Ordering::SeqCst)
-                || self.connection_cancelled(connection_id)
-            {
+            if self.base_cancel.is_cancelled() || self.pause_flag.load(Ordering::SeqCst) {
                 token.cancel();
             }
-            let completed =
-                wait_cancelable(ms, &token) && !self.connection_cancelled(connection_id);
+            let completed = wait_cancelable(ms, &token);
             self.active
                 .lock()
                 .expect("active executions lock")
@@ -540,10 +518,7 @@ impl ActionExecutor for ServiceExecutor {
                     token: token.clone(),
                 },
             );
-            if self.base_cancel.is_cancelled()
-                || self.pause_flag.load(Ordering::SeqCst)
-                || self.connection_cancelled(connection_id)
-            {
+            if self.base_cancel.is_cancelled() || self.pause_flag.load(Ordering::SeqCst) {
                 token.cancel();
             }
             let outcome = adapters.execute(proposal, &token);
@@ -608,7 +583,6 @@ impl ActionExecutor for ServiceExecutor {
         if self.base_cancel.is_cancelled()
             || self.pause_flag.load(Ordering::SeqCst)
             || token.is_cancelled()
-            || self.connection_cancelled(connection_id)
         {
             self.active
                 .lock()
@@ -621,21 +595,22 @@ impl ActionExecutor for ServiceExecutor {
             );
         }
         let (reply_tx, reply_rx) = mpsc::channel();
-        let result = if input_tx
-            .send(InputRequest {
-                action: native,
-                target: current,
-                token: token.clone(),
-                reply: reply_tx,
-            })
-            .is_err()
-        {
-            Err(InputError::Io("input worker is unavailable".to_owned()))
-        } else {
-            match reply_rx.recv() {
+        let result = match input_tx.try_send(InputRequest {
+            action: native,
+            target: current,
+            token: token.clone(),
+            reply: reply_tx,
+        }) {
+            Err(mpsc::TrySendError::Full(_)) => {
+                Err(InputError::Io("input worker is busy".to_owned()))
+            }
+            Err(mpsc::TrySendError::Disconnected(_)) => {
+                Err(InputError::Io("input worker is unavailable".to_owned()))
+            }
+            Ok(()) => match reply_rx.recv() {
                 Ok(result) => result,
                 Err(_) => Err(InputError::Io("input worker stopped".to_owned())),
-            }
+            },
         };
         self.active
             .lock()
@@ -1017,6 +992,7 @@ impl DaemonService {
                 .latest_observation
                 .lock()
                 .unwrap_or_else(|p| p.into_inner()) = None;
+            self.inner.handle.wake_capture();
         }
     }
 
@@ -1067,48 +1043,48 @@ impl DaemonService {
     }
 
     /// Keep watching even when capture is idle or frozen for confirmation.
-    pub fn watch_compositor(&self, context: HyprlandContext, mut events: EventStream) {
+    pub fn watch_compositor(&self, context: HyprlandContext, events: EventStream) {
         let service = self.clone();
         thread::spawn(move || {
-            while !service.is_stopped() {
-                match events.read_available() {
-                    Ok(batch) => {
-                        for event in batch {
-                            service.apply_compositor_event(event);
-                        }
+            let mut events = events;
+            loop {
+                while !service.is_stopped() {
+                    let Ok(batch) = events.wait_available() else {
+                        break;
+                    };
+                    for event in batch {
+                        service.apply_compositor_event(event);
                     }
-                    Err(_) => {
+                }
+                drop(events);
+                if service.is_stopped() {
+                    return;
+                }
+                service
+                    .inner
+                    .handle
+                    .with_guard_mut(|g| g.compositor_connected(false));
+                service
+                    .inner
+                    .trigger_pause("compositor_disconnected", StopSource::Lock, None);
+                // Reconnect to the pinned instance, with review still required.
+                loop {
+                    if service
+                        .inner
+                        .cancel
+                        .wait_timeout(Duration::from_millis(250))
+                    {
+                        return;
+                    }
+                    if let Ok(stream) = context.subscribe() {
+                        events = stream;
                         service
                             .inner
                             .handle
-                            .with_guard_mut(|g| g.compositor_connected(false));
-                        service.inner.trigger_pause(
-                            "compositor_disconnected",
-                            StopSource::Lock,
-                            None,
-                        );
-                        // Retry only the pinned instance. A replacement instance needs
-                        // fresh Wayland objects and an explicitly authorised rebind.
-                        loop {
-                            if service
-                                .inner
-                                .cancel
-                                .wait_timeout(Duration::from_millis(250))
-                            {
-                                return;
-                            }
-                            if let Ok(stream) = context.subscribe() {
-                                events = stream;
-                                service
-                                    .inner
-                                    .handle
-                                    .with_guard_mut(|g| g.compositor_connected(true));
-                                break;
-                            }
-                        }
+                            .with_guard_mut(|g| g.compositor_connected(true));
+                        break;
                     }
                 }
-                service.inner.cancel.wait_timeout(Duration::from_millis(10));
             }
         });
     }
@@ -1129,6 +1105,10 @@ impl DaemonService {
             HyprlandEvent::MonitorRemoved { .. } => {
                 self.inner
                     .trigger_pause("monitor_removed", StopSource::Lock, None);
+            }
+            HyprlandEvent::MonitorAddedV2 { .. } | HyprlandEvent::ConfigReloaded => {
+                self.inner.handle.clear_stale_target();
+                self.inner.handle.wake_capture();
             }
             HyprlandEvent::ActiveWindowV2 { address } => self.inner.handle.focus_changed(&address),
             HyprlandEvent::CloseWindow { address } => {
@@ -1163,6 +1143,7 @@ impl DaemonService {
             return;
         }
         self.inner.cancel.cancel();
+        self.inner.handle.wake_capture();
         self.inner.pause_flag.store(true, Ordering::SeqCst);
         self.inner.handle.cancel_all_executions();
         self.inner.handle.pause("daemon_stopped");
@@ -1323,6 +1304,7 @@ fn stop_subscription_loop(inner: Arc<ServiceInner>, socket_path: PathBuf) {
 }
 
 fn capture_loop(inner: Arc<ServiceInner>, mut backend: Box<dyn ServiceCapture + Send>) {
+    inner.handle.set_capture_worker(Some(thread::current()));
     let mut gate = SamplingGate::with_max_fps(inner.capture_max_fps);
     // The backend and daemon registries allocate independent sequences.
     // Only wait for damage after a successful publication in this session.
@@ -1343,9 +1325,7 @@ fn capture_loop(inner: Arc<ServiceInner>, mut backend: Box<dyn ServiceCapture + 
             previous = None;
             gate.pause();
             clear_target(&inner);
-            if inner.cancel.wait_timeout(SERVICE_POLL_INTERVAL) {
-                break;
-            }
+            thread::park();
             continue;
         }
         if inner.handle.injection_suspended() {
@@ -1364,9 +1344,7 @@ fn capture_loop(inner: Arc<ServiceInner>, mut backend: Box<dyn ServiceCapture + 
         let Some(target) = target else {
             previous = None;
             gate.pause();
-            if inner.cancel.wait_timeout(SERVICE_POLL_INTERVAL) {
-                break;
-            }
+            thread::park();
             continue;
         };
         let now = Instant::now();
@@ -1377,11 +1355,9 @@ fn capture_loop(inner: Arc<ServiceInner>, mut backend: Box<dyn ServiceCapture + 
             deadline: Some(now + CAPTURE_REQUEST_DEADLINE),
         };
         let Some(mut request) = gate.offer(request, true, now) else {
-            let delay = gate
-                .time_until_ready(Instant::now())
-                .min(Duration::from_millis(20));
-            if !delay.is_zero() && inner.cancel.wait_timeout(delay) {
-                break;
+            let delay = gate.time_until_ready(Instant::now());
+            if !delay.is_zero() {
+                thread::park_timeout(delay);
             }
             continue;
         };
@@ -1466,6 +1442,16 @@ fn capture_loop(inner: Arc<ServiceInner>, mut backend: Box<dyn ServiceCapture + 
                 if inner.cancel.is_cancelled() {
                     break;
                 }
+                if matches!(error, CaptureError::GeometryChangedDuringCapture) {
+                    // The target still resolves, but the pixels may describe
+                    // its old geometry. Drop the observation and resample.
+                    inner.handle.invalidate_capture_generation(generation);
+                    clear_target(&inner);
+                    continue;
+                }
+                if inner.handle.capture_generation() != Some(generation) {
+                    continue;
+                }
                 if matches!(
                     error,
                     CaptureError::StaleTarget(_)
@@ -1493,6 +1479,7 @@ fn capture_loop(inner: Arc<ServiceInner>, mut backend: Box<dyn ServiceCapture + 
             }
         }
     }
+    inner.handle.set_capture_worker(None);
 }
 
 /// Test/utility helper to validate a raw action value before sending it.

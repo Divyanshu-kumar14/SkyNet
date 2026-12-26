@@ -3,9 +3,10 @@ use crate::capture::Observation;
 use crate::frames::{Frame, with_read_only_mapping};
 use skynet_protocol::{Action, ActionProposal};
 use std::os::fd::OwnedFd;
+use std::sync::Arc;
 
 pub(super) struct FreshFrame {
-    fd: OwnedFd,
+    fd: Arc<OwnedFd>,
     pub(super) observation: Observation,
     pub(super) generation: u64,
     stride: usize,
@@ -16,16 +17,18 @@ impl FreshFrame {
         frame: &Frame,
         mut observation: Observation,
         generation: u64,
-    ) -> std::io::Result<Self> {
+    ) -> Result<Self, crate::frames::FrameError> {
         if observation.pixel_geometry.width != frame.width
             || observation.pixel_geometry.height != frame.height
         {
-            return Err(std::io::ErrorKind::InvalidData.into());
+            return Err(crate::frames::FrameError::InvalidFrame(
+                "observation and frame dimensions differ",
+            ));
         }
         observation.seq = frame.seq;
         observation.target = frame.target.clone();
         Ok(Self {
-            fd: frame.fd.try_clone()?,
+            fd: Arc::clone(&frame.fd),
             observation,
             generation,
             stride: frame.stride as usize,

@@ -14,6 +14,7 @@ use std::ffi::c_void;
 use std::fmt;
 use std::io;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
+use std::sync::Arc;
 
 use rustix::fs::{
     MemfdFlags, SealFlags, copy_file_range, fcntl_add_seals, fcntl_get_seals, ftruncate,
@@ -81,9 +82,9 @@ impl fmt::Display for LeaseId {
 /// array (`fd_index`) and `lease` is rendered as `lease-{n}`.
 #[derive(Debug)]
 pub struct Frame {
-    /// A duplicated descriptor for the sealed `memfd`. The daemon keeps its own
-    /// descriptor so leases stay independent.
-    pub fd: OwnedFd,
+    /// Shared in-process ownership of the sealed memfd. SCM_RIGHTS gives the
+    /// receiver its own descriptor.
+    pub fd: Arc<OwnedFd>,
     pub seq: u64,
     pub lease: LeaseId,
     pub target: Target,
@@ -137,7 +138,7 @@ impl Default for FrameRegistry {
 struct Slot {
     /// Kept open while a lease is outstanding; closed when the lease is
     /// released so disconnect/release does not leak sealed descriptors.
-    fd: Option<OwnedFd>,
+    fd: Option<Arc<OwnedFd>>,
     seq: u64,
     lease: Option<LeaseId>,
 }
@@ -204,7 +205,7 @@ impl FrameRegistry {
     #[allow(clippy::too_many_arguments)]
     pub fn publish_owned_fd(
         &mut self,
-        fd: OwnedFd,
+        fd: impl Into<Arc<OwnedFd>>,
         byte_len: usize,
         target: Target,
         width: u32,
@@ -216,6 +217,7 @@ impl FrameRegistry {
             .validate()
             .map_err(|error| FrameError::InvalidTarget(error.to_string()))?;
         let length = validate_frame_parts(byte_len, width, height, stride, timestamp)?;
+        let fd = fd.into();
         seal_immutable(&fd)?;
         verify_mapping_readable(&fd, length)?;
         self.finish_publish(fd, target, width, height, stride, timestamp)
@@ -266,7 +268,7 @@ impl FrameRegistry {
     #[allow(clippy::too_many_arguments)]
     pub fn adopt_sealed_fd(
         &mut self,
-        fd: OwnedFd,
+        fd: impl Into<Arc<OwnedFd>>,
         target: Target,
         width: u32,
         height: u32,
@@ -282,6 +284,7 @@ impl FrameRegistry {
         let length = usize::try_from(expected)
             .map_err(|_| FrameError::InvalidFrame("frame size overflows"))?;
         validate_frame_parts(length, width, height, stride, timestamp)?;
+        let fd = fd.into();
         let seals = fcntl_get_seals(&fd).map_err(|error| FrameError::Sealing(error.into()))?;
         if !seals.contains(MANDATORY_SEALS) {
             return Err(FrameError::MissingSeals(seals));
@@ -335,17 +338,13 @@ impl FrameRegistry {
 
     fn finish_publish(
         &mut self,
-        fd: OwnedFd,
+        fd: impl Into<Arc<OwnedFd>>,
         target: Target,
         width: u32,
         height: u32,
         stride: u32,
         timestamp: f64,
     ) -> Result<FrameLease, FrameError> {
-        // The frame is now immutable. Only create the reader-visible descriptor
-        // after every safety step above has succeeded.
-        let reader_fd = fd.try_clone().map_err(FrameError::CloneDescriptor)?;
-
         let seq = self.next_seq;
         let lease = LeaseId(self.next_lease);
         if seq >= self.limit || self.next_lease >= self.limit {
@@ -354,8 +353,9 @@ impl FrameRegistry {
         self.next_seq += 1;
         self.next_lease += 1;
 
+        let fd = fd.into();
         let slot = Slot {
-            fd: Some(fd),
+            fd: Some(Arc::clone(&fd)),
             seq,
             lease: Some(lease),
         };
@@ -366,7 +366,7 @@ impl FrameRegistry {
 
         Ok(FrameLease {
             frame: Frame {
-                fd: reader_fd,
+                fd,
                 seq,
                 lease,
                 target,
@@ -594,7 +594,6 @@ pub enum FrameError {
     MissingSeals(SealFlags),
     Mapping(io::Error),
     MappingMismatch,
-    CloneDescriptor(io::Error),
     UnknownFrame(u64),
     UnknownLease { seq: u64, lease: LeaseId },
 }
@@ -617,9 +616,6 @@ impl fmt::Display for FrameError {
             Self::MappingMismatch => {
                 write!(formatter, "read-only mapping does not match captured bytes")
             }
-            Self::CloneDescriptor(error) => {
-                write!(formatter, "cannot duplicate the sealed descriptor: {error}")
-            }
             Self::UnknownFrame(seq) => write!(formatter, "no published frame with seq {seq}"),
             Self::UnknownLease { seq, lease } => {
                 write!(formatter, "frame {seq} has no outstanding lease {lease}")
@@ -634,8 +630,7 @@ impl std::error::Error for FrameError {
             Self::Allocate(error)
             | Self::Write(error)
             | Self::Sealing(error)
-            | Self::Mapping(error)
-            | Self::CloneDescriptor(error) => Some(error),
+            | Self::Mapping(error) => Some(error),
             Self::InvalidFrame(_)
             | Self::InvalidTarget(_)
             | Self::MissingSeals(_)

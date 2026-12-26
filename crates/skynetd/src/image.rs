@@ -126,26 +126,42 @@ pub fn resize_bgra(
 ) -> Result<Vec<u8>, ImageError> {
     let (src_w, src_h, _) = checked_bgra_len(src, src_width, src_height, "source")?;
     let (dst_w, dst_h) = checked_dimensions(dst_width, dst_height, "destination")?;
-    let out_len = dst_w
-        .checked_mul(dst_h)
-        .and_then(|pixels| pixels.checked_mul(4))
-        .ok_or_else(|| ImageError::Overflow("destination size overflows".to_owned()))?;
     if (dst_w, dst_h) == (src_w, src_h) {
         return Ok(src.to_vec());
     }
-    let mut out = vec![0_u8; out_len];
-    let src_row_bytes = src_w * 4;
-    let dst_row_bytes = dst_w * 4;
-    for y in 0..dst_h {
-        let src_y = ((y * src_h) / dst_h).min(src_h - 1);
-        let src_row = &src[src_y * src_row_bytes..(src_y + 1) * src_row_bytes];
-        let dst_row = &mut out[y * dst_row_bytes..(y + 1) * dst_row_bytes];
-        for x in 0..dst_w {
-            let src_x = ((x * src_w) / dst_w).min(src_w - 1);
-            dst_row[x * 4..x * 4 + 4].copy_from_slice(&src_row[src_x * 4..src_x * 4 + 4]);
+    Ok(sample_bgra(
+        src,
+        [src_w, src_h],
+        src_w * 4,
+        [dst_w, dst_h],
+        false,
+        false,
+    ))
+}
+
+/// Sample validated SHM geometry directly, including padded and inverted rows.
+pub(crate) fn sample_bgra(
+    src: &[u8],
+    [src_w, src_h]: [usize; 2],
+    stride: usize,
+    [dst_w, dst_h]: [usize; 2],
+    y_invert: bool,
+    opaque: bool,
+) -> Vec<u8> {
+    let columns: Vec<_> = (0..dst_w).map(|x| x * src_w / dst_w).collect();
+    let mut out = vec![0; dst_w * dst_h * 4];
+    for (y, destination) in out.chunks_exact_mut(dst_w * 4).enumerate() {
+        let sy = y * src_h / dst_h;
+        let row = if y_invert { src_h - 1 - sy } else { sy } * stride;
+        let pixels = src[row..row + src_w * 4].as_chunks::<4>().0;
+        for (pixel, &column) in destination.as_chunks_mut::<4>().0.iter_mut().zip(&columns) {
+            *pixel = pixels[column];
+            if opaque {
+                pixel[3] = 0xff;
+            }
         }
     }
-    Ok(out)
+    out
 }
 
 /// Downscale tightly packed BGRA pixels; upscaling is rejected.
@@ -284,6 +300,18 @@ mod tests {
                 .0
                 .iter()
                 .all(|pixel| *pixel == [10, 20, 30, 255])
+        );
+    }
+
+    #[test]
+    fn sample_bgra_handles_padding_inversion_and_opaque_alpha() {
+        let source = [
+            1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 99, 99, 99, 99, 13, 14, 15, 16, 17, 18, 19, 20,
+            21, 22, 23, 24, 99, 99, 99, 99,
+        ];
+        assert_eq!(
+            sample_bgra(&source, [3, 2], 16, [2, 1], true, true),
+            [13, 14, 15, 255, 17, 18, 19, 255]
         );
     }
 

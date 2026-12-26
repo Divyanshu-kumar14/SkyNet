@@ -28,10 +28,7 @@ pub(crate) fn capture(
     let request_frame = frame.clone();
     session.set_pending(PendingFrame::screencopy(frame));
     let result = run(session, &request_frame, &qh, immediate, deadline);
-    if let Some(pending) = session.take_pending() {
-        pending.object.destroy();
-    }
-    let _ = session.flush();
+    session.finish_pending();
     result
 }
 
@@ -42,14 +39,11 @@ fn run(
     immediate: bool,
     deadline: Instant,
 ) -> Result<CapturedFrame, CaptureError> {
-    session.flush()?;
     let negotiated = session.wait_pending(deadline, |pending| match pending {
         None => true,
         Some(pending) => pending.screencopy_negotiated(),
     })?;
     if !negotiated {
-        session.cancel_pending_object();
-        let _ = session.flush();
         return Err(CaptureError::Timeout {
             operation: "screencopy buffer negotiation",
         });
@@ -84,15 +78,14 @@ fn run(
     } else {
         frame.copy(holder.buffer());
     }
-    session.flush()?;
 
     let completed = session.wait_pending(deadline, |pending| match pending {
         None => true,
         Some(pending) => pending.ready || pending.failed.is_some(),
-    })?;
+    });
+    session.finish_pending_on_copy_error(&completed);
+    let completed = completed?;
     if !completed {
-        session.cancel_pending_object();
-        let _ = session.flush();
         return Err(CaptureError::Timeout {
             operation: "screencopy copy",
         });
@@ -114,11 +107,8 @@ fn run(
             reason: "screencopy frame ended without a ready event".to_owned(),
         });
     }
-    let y_invert = flags & 1 != 0;
-    let captured = CapturedFrame::from_shm(holder, y_invert)?;
-    if let Some(pending) = session.take_pending() {
-        pending.object.destroy();
-    }
-    let _ = session.flush();
-    Ok(captured)
+    Ok(CapturedFrame {
+        holder,
+        y_invert: flags & 1 != 0,
+    })
 }

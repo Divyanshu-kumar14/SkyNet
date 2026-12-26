@@ -9,15 +9,17 @@ use std::ffi::c_void;
 use std::fmt;
 use std::io;
 use std::os::fd::{AsFd, OwnedFd};
+use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use rustix::event::{PollFd, PollFlags, Timespec};
 use rustix::fs::{MemfdFlags, ftruncate, memfd_create};
 use rustix::mm::{MapFlags, ProtFlags, mmap, munmap};
 use skynet_protocol::{Target, TargetKind};
-use wayland_client::backend::{ObjectId, WaylandError};
+use wayland_client::backend::ObjectId;
 use wayland_client::globals::{GlobalListContents, registry_queue_init};
-use wayland_client::protocol::{wl_buffer, wl_output, wl_registry, wl_shm, wl_shm_pool};
+use wayland_client::protocol::{
+    wl_buffer, wl_callback, wl_output, wl_registry, wl_shm, wl_shm_pool,
+};
 use wayland_client::{Connection, Dispatch, EventQueue, Proxy, QueueHandle, WEnum};
 use wayland_protocols_wlr::screencopy::v1::client::{
     zwlr_screencopy_frame_v1, zwlr_screencopy_manager_v1,
@@ -30,6 +32,7 @@ use crate::frames::{
 use crate::wayland::protocols::hyprland_toplevel_export::{
     hyprland_toplevel_export_frame_v1, hyprland_toplevel_export_manager_v1,
 };
+use crate::wayland::{self, Outputs, SyncDone};
 
 pub use crate::context::{LogicalGeometry, PixelGeometry, Transform};
 
@@ -330,52 +333,10 @@ pub fn downscale_bgra(
         .map_err(map_image_error)
 }
 
-/// Pixels copied out of one compositor frame, tightly packed upright BGRA.
+/// A completed compositor frame, before normalization or publication.
 pub(crate) struct CapturedFrame {
-    pub(crate) pixels: CapturedPixels,
-    pub(crate) width: u32,
-    pub(crate) height: u32,
-}
-
-/// Backing storage for captured pixels.
-///
-/// The common compositor layout (tightly packed, upright ARGB with no scaling)
-/// is normalized in place and published straight from the writable `wl_shm`
-/// mapping, avoiding an intermediate frame-sized copy.
-pub(crate) enum CapturedPixels {
-    Owned(Vec<u8>),
-    Shm(ShmBuffer),
-}
-
-impl CapturedFrame {
-    pub(crate) fn from_shm(mut holder: ShmBuffer, y_invert: bool) -> Result<Self, CaptureError> {
-        let width = holder.width;
-        let height = holder.height;
-        let pixels = if holder.normalize_in_place(y_invert)? {
-            CapturedPixels::Shm(holder)
-        } else {
-            CapturedPixels::Owned(normalize_bgra(
-                holder.bytes(),
-                holder.width,
-                holder.height,
-                holder.stride,
-                holder.format,
-                y_invert,
-            )?)
-        };
-        Ok(Self {
-            pixels,
-            width,
-            height,
-        })
-    }
-
-    pub(crate) fn bytes(&self) -> &[u8] {
-        match &self.pixels {
-            CapturedPixels::Owned(data) => data,
-            CapturedPixels::Shm(holder) => holder.bytes(),
-        }
-    }
+    holder: ShmBuffer,
+    y_invert: bool,
 }
 
 /// Shm buffer parameters reported by a capture frame object.
@@ -389,7 +350,7 @@ pub(crate) struct BufferSpec {
 
 /// A client-side `wl_shm` buffer plus its writable mapping.
 pub(crate) struct ShmBuffer {
-    fd: OwnedFd,
+    fd: Arc<OwnedFd>,
     buffer: wl_buffer::WlBuffer,
     ptr: *mut c_void,
     len: usize,
@@ -426,6 +387,11 @@ impl ShmBuffer {
             .ok_or_else(|| CaptureError::InvalidBuffer("shm buffer size overflows".to_owned()))?;
         let len = usize::try_from(length)
             .map_err(|_| CaptureError::InvalidBuffer("shm buffer size overflows".to_owned()))?;
+        if len > crate::image::MAX_IMAGE_BYTES {
+            return Err(CaptureError::InvalidBuffer(
+                "shm buffer is too large".to_owned(),
+            ));
+        }
         let pool_len = i32::try_from(length)
             .map_err(|_| CaptureError::InvalidBuffer("shm buffer is too large".to_owned()))?;
         let width = i32::try_from(spec.width)
@@ -463,7 +429,7 @@ impl ShmBuffer {
         // The pool can be destroyed once the buffer is created; the buffer stays valid.
         pool.destroy();
         Ok(Self {
-            fd,
+            fd: Arc::new(fd),
             buffer,
             ptr,
             len,
@@ -532,14 +498,11 @@ impl ShmBuffer {
         // SAFETY: the mapping covers `len` writable bytes owned by this buffer.
         let data = unsafe { std::slice::from_raw_parts_mut(self.ptr.cast::<u8>(), self.len) };
         if y_invert {
-            let mut row = vec![0_u8; row_bytes];
             for index in 0..height / 2 {
-                let bottom = height - 1 - index;
                 let top_start = index * row_bytes;
-                let bottom_start = bottom * row_bytes;
-                row.copy_from_slice(&data[top_start..top_start + row_bytes]);
-                data.copy_within(bottom_start..bottom_start + row_bytes, top_start);
-                data[bottom_start..bottom_start + row_bytes].copy_from_slice(&row);
+                let bottom_start = (height - 1 - index) * row_bytes;
+                let (top, bottom) = data.split_at_mut(bottom_start);
+                top[top_start..top_start + row_bytes].swap_with_slice(&mut bottom[..row_bytes]);
             }
         }
         if self.format == ShmFormat::Xrgb8888 {
@@ -555,7 +518,9 @@ impl Drop for ShmBuffer {
     fn drop(&mut self) {
         if !self.proxies_destroyed {
             self.buffer.destroy();
-            self.proxies_destroyed = true;
+            if let Some(backend) = self.buffer.backend().upgrade() {
+                let _ = backend.flush();
+            }
         }
         if self.mapped {
             // SAFETY: `ptr` and `len` came from `mmap` in `new` and are unmapped once.
@@ -689,43 +654,48 @@ impl PendingFrame {
     }
 }
 
-struct OutputSlot {
-    name: String,
-    output: wl_output::WlOutput,
-}
-
 /// Wayland state shared with dispatch handlers.
 pub(crate) struct WaylandState {
-    outputs: Vec<OutputSlot>,
+    outputs: Outputs,
     pending: Option<PendingFrame>,
 }
 
 impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for WaylandState {
     fn event(
-        _state: &mut Self,
-        _proxy: &wl_registry::WlRegistry,
-        _event: wl_registry::Event,
+        state: &mut Self,
+        proxy: &wl_registry::WlRegistry,
+        event: wl_registry::Event,
         _data: &GlobalListContents,
         _connection: &Connection,
-        _queue: &QueueHandle<Self>,
+        queue: &QueueHandle<Self>,
     ) {
+        state.outputs.registry_event(proxy, queue, event);
     }
 }
 
-impl Dispatch<wl_output::WlOutput, usize> for WaylandState {
+impl Dispatch<wl_output::WlOutput, u32> for WaylandState {
     fn event(
         state: &mut Self,
         _proxy: &wl_output::WlOutput,
         event: wl_output::Event,
-        data: &usize,
+        data: &u32,
         _connection: &Connection,
         _queue: &QueueHandle<Self>,
     ) {
-        if let wl_output::Event::Name { name } = event
-            && let Some(slot) = state.outputs.get_mut(*data)
-        {
-            slot.name = name;
-        }
+        state.outputs.output_event(*data, event);
+    }
+}
+
+impl Dispatch<wl_callback::WlCallback, SyncDone> for WaylandState {
+    fn event(
+        _: &mut Self,
+        _: &wl_callback::WlCallback,
+        event: wl_callback::Event,
+        done: &SyncDone,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        wayland::sync_done(event, done);
     }
 }
 
@@ -837,7 +807,7 @@ impl WaylandSession {
             .map_err(|error| CaptureError::Wayland(format!("registry: {error}")))?;
         let qh = queue.handle();
         let mut state = WaylandState {
-            outputs: Vec::new(),
+            outputs: Outputs::default(),
             pending: None,
         };
 
@@ -855,26 +825,7 @@ impl WaylandSession {
             .bind::<zwlr_screencopy_manager_v1::ZwlrScreencopyManagerV1, _, _>(&qh, 1..=2, ())
             .ok();
 
-        let output_globals: Vec<_> = globals
-            .contents()
-            .clone_list()
-            .into_iter()
-            .filter(|global| global.interface == "wl_output")
-            .collect();
-        for global in output_globals {
-            let index = state.outputs.len();
-            let version = global.version.min(4);
-            let output = globals.registry().bind::<wl_output::WlOutput, usize, _>(
-                global.name,
-                version,
-                &qh,
-                index,
-            );
-            state.outputs.push(OutputSlot {
-                name: String::new(),
-                output,
-            });
-        }
+        state.outputs.bind_initial(&globals, &qh);
         connection
             .flush()
             .map_err(|error| CaptureError::Wayland(format!("flush: {error}")))?;
@@ -913,12 +864,25 @@ impl WaylandSession {
         self.screencopy_manager.clone()
     }
 
-    pub(crate) fn output_for(&self, name: &str) -> Option<wl_output::WlOutput> {
+    fn output_for(
+        &mut self,
+        name: &str,
+        deadline: Instant,
+    ) -> Result<wl_output::WlOutput, CaptureError> {
+        wayland::dispatch_ready(&mut self.queue, &mut self.state).map_err(CaptureError::Wayland)?;
+        if self.state.outputs.get(name).is_none() {
+            // Hyprland IPC can see the output before the Wayland name arrives.
+            let deadline = deadline.min(Instant::now() + Duration::from_millis(100));
+            wayland::dispatch_until(&mut self.queue, &mut self.state, deadline, |state| {
+                state.outputs.get(name).is_some()
+            })
+            .map_err(CaptureError::Wayland)?;
+        }
         self.state
             .outputs
-            .iter()
-            .find(|slot| slot.name == name)
-            .map(|slot| slot.output.clone())
+            .get(name)
+            .cloned()
+            .ok_or_else(|| CaptureError::UnknownMonitor(name.to_owned()))
     }
 
     pub(crate) fn flush(&self) -> Result<(), CaptureError> {
@@ -927,14 +891,16 @@ impl WaylandSession {
             .map_err(|error| CaptureError::Wayland(format!("flush: {error}")))
     }
 
-    pub(crate) fn roundtrip(&mut self) -> Result<(), CaptureError> {
-        self.connection
-            .flush()
-            .map_err(|error| CaptureError::Wayland(format!("flush: {error}")))?;
-        self.queue
-            .roundtrip(&mut self.state)
-            .map_err(|error| CaptureError::Wayland(format!("roundtrip: {error}")))?;
-        Ok(())
+    fn sync(&mut self, deadline: Instant) -> Result<(), CaptureError> {
+        let completed = wayland::sync(&self.connection, &mut self.queue, &mut self.state, deadline)
+            .map_err(CaptureError::Wayland)?;
+        if completed {
+            Ok(())
+        } else {
+            Err(CaptureError::Timeout {
+                operation: "shm buffer release",
+            })
+        }
     }
 
     pub(crate) fn set_pending(&mut self, pending: PendingFrame) {
@@ -948,13 +914,16 @@ impl WaylandSession {
         self.state.pending.as_ref()
     }
 
-    pub(crate) fn take_pending(&mut self) -> Option<PendingFrame> {
-        self.state.pending.take()
-    }
-
-    pub(crate) fn cancel_pending_object(&mut self) {
+    pub(crate) fn finish_pending(&mut self) {
         if let Some(pending) = self.state.pending.take() {
             pending.object.destroy();
+            let _ = self.flush();
+        }
+    }
+
+    pub(crate) fn finish_pending_on_copy_error(&mut self, completed: &Result<bool, CaptureError>) {
+        if !matches!(completed, Ok(true)) {
+            self.finish_pending();
         }
     }
 
@@ -969,46 +938,10 @@ impl WaylandSession {
     where
         F: FnMut(Option<&PendingFrame>) -> bool,
     {
-        loop {
-            self.queue
-                .dispatch_pending(&mut self.state)
-                .map_err(|error| CaptureError::Wayland(format!("dispatch: {error}")))?;
-            if predicate(self.state.pending.as_ref()) {
-                return Ok(true);
-            }
-            let now = Instant::now();
-            if now >= deadline {
-                return Ok(false);
-            }
-            self.connection
-                .flush()
-                .map_err(|error| CaptureError::Wayland(format!("flush: {error}")))?;
-            let remaining = deadline.saturating_duration_since(now);
-            let Some(guard) = self.queue.prepare_read() else {
-                std::thread::sleep(Duration::from_millis(1));
-                continue;
-            };
-            let fd = guard.connection_fd();
-            let mut fds = [PollFd::new(&fd, PollFlags::IN)];
-            let timeout = Timespec {
-                tv_sec: i64::try_from(remaining.as_secs()).unwrap_or(i64::MAX),
-                tv_nsec: i64::from(remaining.subsec_nanos()),
-            };
-            let ready = rustix::event::poll(&mut fds, Some(&timeout)).map_err(|error| {
-                let io_error: io::Error = error.into();
-                CaptureError::Io(io_error)
-            })?;
-            if ready == 0 {
-                return Ok(false);
-            }
-            match guard.read() {
-                Ok(_) => {}
-                Err(WaylandError::Io(error)) if error.kind() == io::ErrorKind::WouldBlock => {}
-                Err(error) => {
-                    return Err(CaptureError::Wayland(format!("read: {error}")));
-                }
-            }
-        }
+        wayland::dispatch_until(&mut self.queue, &mut self.state, deadline, |state| {
+            predicate(state.pending.as_ref())
+        })
+        .map_err(CaptureError::Wayland)
     }
 }
 
@@ -1143,83 +1076,97 @@ impl WaylandCapture {
     fn publish(
         &mut self,
         request: &CaptureRequest,
+        deadline: Instant,
         resolved: &crate::context::ResolvedTarget,
-        mut captured: CapturedFrame,
+        captured: CapturedFrame,
         active_window: Option<crate::context::ActiveWindowInfo>,
     ) -> Result<Observation, CaptureError> {
         let captured_at = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map(|duration| duration.as_secs_f64())
             .unwrap_or(0.0);
+        let CapturedFrame {
+            mut holder,
+            y_invert,
+        } = captured;
         let observation = {
-            let (width, height) =
-                fit_dimensions(captured.width, captured.height, request.max_width)?;
-            let downscaled = if (width, height) != (captured.width, captured.height) {
-                Some(downscale_bgra(
-                    captured.bytes(),
-                    captured.width,
-                    captured.height,
-                    width,
-                    height,
-                )?)
-            } else {
-                None
-            };
+            let (width, height) = fit_dimensions(holder.width, holder.height, request.max_width)?;
             if let Some(old) = self.latest_lease.take() {
                 let _ = self.registry.release(old.seq(), old.lease());
             }
             let seq = self.registry.next_seq();
             let mut target = request.target.clone();
             target.observation_seq = seq;
-            let lease = match (&mut captured.pixels, downscaled.as_deref()) {
-                (CapturedPixels::Shm(holder), None) => {
-                    holder.detach_for_sealing();
-                    self.session.roundtrip()?;
-                    let candidate = holder.fd.try_clone()?;
-                    match self.registry.publish_owned_fd(
-                        candidate,
+            let lease = if (width, height) == (holder.width, holder.height)
+                && holder.normalize_in_place(y_invert)?
+            {
+                holder.detach_for_sealing();
+                self.session.flush()?;
+                let publish_shm = |registry: &mut FrameRegistry| {
+                    registry.publish_owned_fd(
+                        Arc::clone(&holder.fd),
                         holder.len,
                         target.clone(),
                         width,
                         height,
                         width * 4,
                         captured_at,
-                    ) {
-                        Ok(lease) => lease,
-                        Err(FrameError::Sealing(_)) => {
-                            // The compositor may still hold a writable mapping of
-                            // the shm memfd. Fall back to a sealed copy.
-                            with_read_only_mapping(&holder.fd, holder.len, |slice| {
-                                self.registry.publish_from_fd(
-                                    holder.fd.as_fd(),
-                                    slice,
-                                    target.clone(),
-                                    width,
-                                    height,
-                                    width * 4,
-                                    captured_at,
-                                )
-                            })??
-                        }
-                        Err(error) => return Err(CaptureError::Frame(error)),
-                    }
+                    )
+                };
+                let mut sealed = publish_shm(&mut self.registry);
+                if matches!(&sealed, Err(FrameError::Sealing(error))
+                        if error.raw_os_error() == Some(rustix::io::Errno::BUSY.raw_os_error()))
+                {
+                    self.session.sync(deadline)?;
+                    sealed = publish_shm(&mut self.registry);
                 }
-                (CapturedPixels::Owned(data), None) => self.registry.publish_slice(
-                    data,
+                match sealed {
+                    Ok(lease) => lease,
+                    Err(FrameError::Sealing(_)) => {
+                        // The compositor may still hold a writable mapping of
+                        // the shm memfd. Fall back to a sealed copy.
+                        with_read_only_mapping(&holder.fd, holder.len, |slice| {
+                            self.registry.publish_from_fd(
+                                holder.fd.as_fd(),
+                                slice,
+                                target.clone(),
+                                width,
+                                height,
+                                width * 4,
+                                captured_at,
+                            )
+                        })??
+                    }
+                    Err(error) => return Err(CaptureError::Frame(error)),
+                }
+            } else {
+                let pixels = if (width, height) == (holder.width, holder.height) {
+                    normalize_bgra(
+                        holder.bytes(),
+                        width,
+                        height,
+                        holder.stride,
+                        holder.format,
+                        y_invert,
+                    )?
+                } else {
+                    crate::image::sample_bgra(
+                        holder.bytes(),
+                        [holder.width as usize, holder.height as usize],
+                        holder.stride as usize,
+                        [width as usize, height as usize],
+                        y_invert,
+                        holder.format == ShmFormat::Xrgb8888,
+                    )
+                };
+                self.registry.publish_slice(
+                    &pixels,
                     target.clone(),
                     width,
                     height,
                     width * 4,
                     captured_at,
-                )?,
-                (_, Some(scaled)) => self.registry.publish_slice(
-                    scaled,
-                    target.clone(),
-                    width,
-                    height,
-                    width * 4,
-                    captured_at,
-                )?,
+                )?
             };
             let seq = lease.seq();
             self.latest_lease = Some(lease);
@@ -1235,8 +1182,6 @@ impl WaylandCapture {
                 overlays_present: resolved.overlays_present,
             }
         };
-        drop(captured);
-        let _ = self.session.flush();
         Ok(observation)
     }
 }
@@ -1260,6 +1205,9 @@ impl CaptureBackend for WaylandCapture {
         )?;
 
         let started = Instant::now();
+        let deadline = request
+            .deadline
+            .unwrap_or(started + DEFAULT_CAPTURE_DEADLINE);
         self.drain_events()?;
         let (resolved, active_window) = self.resolve(&request.target)?;
         let resolved_at = Instant::now();
@@ -1271,13 +1219,10 @@ impl CaptureBackend for WaylandCapture {
                         CaptureError::InvalidRequest("missing address".to_owned())
                     })?;
                 let handle = window_handle(address)?;
-                let immediate_deadline = request
-                    .deadline
-                    .unwrap_or_else(|| Instant::now() + DEFAULT_CAPTURE_DEADLINE);
                 run_fresh_fallback(
                     &plan,
                     request.deadline,
-                    immediate_deadline,
+                    deadline,
                     |ignore_damage, attempt_deadline| {
                         toplevel::capture(
                             &mut self.session,
@@ -1289,13 +1234,7 @@ impl CaptureBackend for WaylandCapture {
                 )?
             }
             TargetKind::Monitor => {
-                let deadline = request
-                    .deadline
-                    .unwrap_or_else(|| Instant::now() + DEFAULT_CAPTURE_DEADLINE);
-                let output = self
-                    .session
-                    .output_for(&resolved.monitor)
-                    .ok_or_else(|| CaptureError::UnknownMonitor(resolved.monitor.clone()))?;
+                let output = self.session.output_for(&resolved.monitor, deadline)?;
                 run_fresh_fallback(
                     &plan,
                     request.deadline,
@@ -1308,7 +1247,18 @@ impl CaptureBackend for WaylandCapture {
         };
 
         let copied_at = Instant::now();
-        let observation = self.publish(&request, &resolved, captured, active_window)?;
+        self.drain_events()?;
+        if self
+            .tracker
+            .as_ref()
+            .is_some_and(|tracker| !tracker.is_valid())
+        {
+            let (current, _) = self.resolve(&request.target)?;
+            if current != resolved {
+                return Err(CaptureError::GeometryChangedDuringCapture);
+            }
+        }
+        let observation = self.publish(&request, deadline, &resolved, captured, active_window)?;
         self.last_timings = CaptureTimings {
             ipc: resolved_at - started,
             screencopy: copied_at - resolved_at,
@@ -1376,6 +1326,7 @@ pub enum CaptureError {
     Unsupported(String),
     Context(ContextError),
     StaleTarget(String),
+    GeometryChangedDuringCapture,
     WindowClosed { address: String },
     UnknownMonitor(String),
     InvalidRequest(String),
@@ -1395,7 +1346,7 @@ impl CaptureError {
         match self {
             Self::Unsupported(_) => "unsupported",
             Self::Context(_) => "context",
-            Self::StaleTarget(_) => "target_stale",
+            Self::StaleTarget(_) | Self::GeometryChangedDuringCapture => "target_stale",
             Self::WindowClosed { .. } => "window_closed",
             Self::UnknownMonitor(_) => "unknown_monitor",
             Self::InvalidRequest(_) => "invalid_request",
@@ -1417,6 +1368,12 @@ impl fmt::Display for CaptureError {
             Self::Unsupported(reason) => write!(formatter, "unsupported: {reason}"),
             Self::Context(error) => write!(formatter, "context error: {error}"),
             Self::StaleTarget(reason) => write!(formatter, "stale target: {reason}"),
+            Self::GeometryChangedDuringCapture => {
+                write!(
+                    formatter,
+                    "target geometry or overlays changed during capture"
+                )
+            }
             Self::WindowClosed { address } => write!(formatter, "window {address} is closed"),
             Self::UnknownMonitor(name) => write!(formatter, "unknown monitor {name}"),
             Self::InvalidRequest(reason) => write!(formatter, "invalid capture request: {reason}"),

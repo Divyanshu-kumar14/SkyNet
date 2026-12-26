@@ -272,9 +272,19 @@ class SocketDaemonPeer:
             width = height = stride = seq = 0
             pixel_format = ""
             raw_target: dict[str, Any] = {}
-            chunks = bytearray()
+            image = b""
             frame_error: BaseException | None = None
             try:
+                raw_seq = result.get("seq")
+                raw_lease = result.get("lease")
+                if (
+                    type(raw_seq) is int
+                    and raw_seq > 0
+                    and isinstance(raw_lease, str)
+                    and raw_lease
+                ):
+                    seq_for_release = raw_seq
+                    lease_for_release = raw_lease
 
                 def field_int(name: str) -> int:
                     value = result.get(name)
@@ -300,29 +310,24 @@ class SocketDaemonPeer:
                 if byte_len > max_frame_bytes:
                     raise ProtocolError("frame_too_large", "frame exceeds maximum read size")
                 raw_target_value = result.get("target")
-                lease_value = result.get("lease")
-                if (
-                    not isinstance(raw_target_value, dict)
-                    or not isinstance(lease_value, str)
-                    or not lease_value
-                ):
+                if not isinstance(raw_target_value, dict) or lease_for_release is None:
                     raise ProtocolError("schema_invalid", "frame.get metadata is incomplete")
                 raw_target = raw_target_value
-                seq_for_release = seq
-                lease_for_release = lease_value
                 if fcntl.fcntl(fd, _GET_SEALS) & _REQUIRED_SEALS != _REQUIRED_SEALS:
                     raise ProtocolError("unsupported_descriptor", "missing mandatory frame seals")
-                offset = 0
-                while len(chunks) < byte_len:
-                    chunk = os.pread(fd, byte_len - len(chunks), offset)
-                    if not chunk:
-                        break
-                    chunks.extend(chunk)
-                    offset += len(chunk)
-                if len(chunks) != byte_len:
+                image = os.pread(fd, byte_len, 0)
+                if 0 < len(image) < byte_len:
+                    partial = bytearray(image)
+                    while len(partial) < byte_len:
+                        chunk = os.pread(fd, byte_len - len(partial), len(partial))
+                        if not chunk:
+                            break
+                        partial.extend(chunk)
+                    image = bytes(partial)
+                if len(image) != byte_len:
                     raise ProtocolError(
                         "schema_invalid",
-                        f"frame descriptor has {len(chunks)} bytes, expected {byte_len}",
+                        f"frame descriptor has {len(image)} bytes, expected {byte_len}",
                     )
             except BaseException as exc:
                 frame_error = exc
@@ -344,7 +349,7 @@ class SocketDaemonPeer:
                 raise frame_error
             self.sealed_frames_received += 1
             return {
-                "image": bytes(chunks),
+                "image": image,
                 "width": width,
                 "height": height,
                 "stride": stride,

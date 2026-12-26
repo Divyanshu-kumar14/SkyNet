@@ -4,11 +4,12 @@
 //! the compositor's event socket at
 //! `$XDG_RUNTIME_DIR/hypr/$HYPRLAND_INSTANCE_SIGNATURE/.socket2.sock`.
 
-use std::collections::VecDeque;
 use std::fmt;
 use std::io::{self, Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
+
+use rustix::event::{PollFd, PollFlags, Timespec, poll};
 
 use crate::context::{CompositorState, ContextProvider, HyprlandEvent};
 
@@ -230,24 +231,38 @@ impl ContextProvider for HyprlandContext {
 pub struct EventStream {
     stream: UnixStream,
     buffer: Vec<u8>,
-    pending: VecDeque<HyprlandEvent>,
 }
 
 impl EventStream {
+    const READ_BUDGET: usize = 64 * 1024;
+
     /// Wrap a connected Unix stream; switches it to nonblocking mode.
     pub fn from_stream(stream: UnixStream) -> Result<Self, io::Error> {
         stream.set_nonblocking(true)?;
         Ok(Self {
             stream,
             buffer: Vec::new(),
-            pending: VecDeque::new(),
         })
+    }
+
+    pub(crate) fn wait_available(&mut self) -> Result<Vec<HyprlandEvent>, ContextError> {
+        let mut fds = [PollFd::new(&self.stream, PollFlags::IN)];
+        let timeout = Timespec {
+            tv_sec: 0,
+            tv_nsec: 250_000_000,
+        };
+        match poll(&mut fds, Some(&timeout)) {
+            Ok(0) | Err(rustix::io::Errno::INTR) => Ok(Vec::new()),
+            Ok(_) => self.read_available(),
+            Err(error) => Err(ContextError::Io(error.into())),
+        }
     }
 
     /// Read currently available bytes and return parsed complete events.
     pub fn read_available(&mut self) -> Result<Vec<HyprlandEvent>, ContextError> {
         let mut chunk = [0_u8; 4096];
-        loop {
+        let mut read = 0;
+        while read < Self::READ_BUDGET {
             match self.stream.read(&mut chunk) {
                 // Deliver the final complete lock event even if the compositor
                 // closed its end in the same read cycle. EOF remains readable.
@@ -259,20 +274,35 @@ impl EventStream {
                     )
                     .into());
                 }
-                Ok(count) => self.buffer.extend_from_slice(&chunk[..count]),
+                Ok(count) => {
+                    self.buffer.extend_from_slice(&chunk[..count]);
+                    read += count;
+                }
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
                 Err(error) => return Err(ContextError::Io(error)),
             }
         }
-        while let Some(position) = self.buffer.iter().position(|byte| *byte == b'\n') {
-            let line: Vec<u8> = self.buffer.drain(..=position).collect();
-            let text = String::from_utf8_lossy(&line);
-            let line = text.trim_end_matches(['\n', '\r']);
-            if let Some(event) = HyprlandEvent::parse(line) {
-                self.pending.push_back(event);
+        let mut lines = self.buffer.split_inclusive(|byte| *byte == b'\n');
+        let mut events = Vec::new();
+        let mut consumed = 0;
+        for line in lines.by_ref().take_while(|line| line.ends_with(b"\n")) {
+            if line.len() > Self::READ_BUDGET {
+                return Err(ContextError::Malformed(
+                    "Hyprland event line too long".to_owned(),
+                ));
+            }
+            consumed += line.len();
+            if let Some(event) = HyprlandEvent::parse(&String::from_utf8_lossy(line)) {
+                events.push(event);
             }
         }
-        Ok(self.pending.drain(..).collect())
+        if self.buffer.len() - consumed >= Self::READ_BUDGET {
+            return Err(ContextError::Malformed(
+                "Hyprland event line too long".to_owned(),
+            ));
+        }
+        self.buffer.drain(..consumed);
+        Ok(events)
     }
 }

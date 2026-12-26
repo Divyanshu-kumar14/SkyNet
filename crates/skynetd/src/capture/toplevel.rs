@@ -31,10 +31,7 @@ pub(crate) fn capture(
     let request_frame = frame.clone();
     session.set_pending(PendingFrame::toplevel(frame));
     let result = run(session, &request_frame, &qh, ignore_damage, deadline);
-    if let Some(pending) = session.take_pending() {
-        pending.object.destroy();
-    }
-    let _ = session.flush();
+    session.finish_pending();
     result
 }
 
@@ -45,14 +42,11 @@ fn run(
     ignore_damage: bool,
     deadline: Instant,
 ) -> Result<CapturedFrame, CaptureError> {
-    session.flush()?;
     let negotiated = session.wait_pending(deadline, |pending| match pending {
         None => true,
         Some(pending) => pending.failed.is_some() || pending.buffer_done,
     })?;
     if !negotiated {
-        session.cancel_pending_object();
-        let _ = session.flush();
         return Err(CaptureError::Timeout {
             operation: "toplevel buffer negotiation",
         });
@@ -83,16 +77,15 @@ fn run(
     let shm = session.shm();
     let holder = ShmBuffer::new(&shm, qh, &spec)?;
     frame.copy(holder.buffer(), i32::from(ignore_damage));
-    session.flush()?;
 
     let completed = session.wait_pending(deadline, |pending| match pending {
         None => true,
         Some(pending) => pending.ready || pending.failed.is_some(),
-    })?;
+    });
+    // Destroy the request before the compositor buffer, including on timeout.
+    session.finish_pending_on_copy_error(&completed);
+    let completed = completed?;
     if !completed {
-        // Cancel the copy before the shm buffer is destroyed and unmapped.
-        session.cancel_pending_object();
-        let _ = session.flush();
         return Err(CaptureError::Timeout {
             operation: "toplevel copy",
         });
@@ -114,11 +107,8 @@ fn run(
             reason: "toplevel frame ended without a ready event".to_owned(),
         });
     }
-    let y_invert = flags & 1 != 0;
-    let captured = CapturedFrame::from_shm(holder, y_invert)?;
-    if let Some(pending) = session.take_pending() {
-        pending.object.destroy();
-    }
-    let _ = session.flush();
-    Ok(captured)
+    Ok(CapturedFrame {
+        holder,
+        y_invert: flags & 1 != 0,
+    })
 }

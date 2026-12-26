@@ -793,7 +793,7 @@ struct ServerState {
     sessions: SessionManager,
     policy: DaemonPolicy,
     frames: FrameRegistry,
-    pending_frames: VecDeque<DaemonFrameLease>,
+    pending_frame: Option<DaemonFrameLease>,
     latest_frame: Option<Arc<FreshFrame>>,
     presented_frames: VecDeque<(u64, Arc<FreshFrame>)>,
     generation: u64,
@@ -827,7 +827,7 @@ struct ServerState {
     metrics: Arc<SpanRecorder>,
 }
 
-type RequestResult = Result<(Value, Option<OwnedFd>), (ErrorCode, String)>;
+type RequestResult = Result<(Value, Option<Arc<OwnedFd>>), (ErrorCode, String)>;
 
 fn error_code_name(code: ErrorCode) -> String {
     serde_json::to_value(code)
@@ -950,7 +950,7 @@ impl ServerState {
             sessions,
             policy: DaemonPolicy::new(config.policy.clone()),
             frames: FrameRegistry::for_epoch(frame_epoch),
-            pending_frames: VecDeque::new(),
+            pending_frame: None,
             latest_frame: None,
             presented_frames: VecDeque::new(),
             generation: 0,
@@ -1242,19 +1242,18 @@ impl ServerState {
         let lease =
             self.frames
                 .adopt_sealed_fd(fd, target.clone(), width, height, stride, timestamp)?;
-        while let Some(old) = self.pending_frames.pop_back() {
+        if let Some(old) = self.pending_frame.replace(lease) {
             let _ = self.frames.release(old.seq(), old.lease());
         }
         self.guard
             .set_target_identity(Some(target_identity(&target)));
         self.observation = Some(skynet_protocol::ObservationState::new(target));
-        self.pending_frames.push_back(lease);
         Ok(seq)
     }
 
     fn clear_stale_target_and_frames(&mut self) {
         self.generation = self.generation.wrapping_add(1);
-        while let Some(old) = self.pending_frames.pop_back() {
+        if let Some(old) = self.pending_frame.take() {
             let _ = self.frames.release(old.seq(), old.lease());
         }
         self.observation = None;
@@ -1287,13 +1286,12 @@ impl ServerState {
         let target = frame.target.clone();
         let lease = self.frames.publish(frame)?;
         let seq = lease.seq();
-        while let Some(old) = self.pending_frames.pop_back() {
+        if let Some(old) = self.pending_frame.replace(lease) {
             let _ = self.frames.release(old.seq(), old.lease());
         }
         self.guard
             .set_target_identity(Some(target_identity(&target)));
         self.observation = Some(skynet_protocol::ObservationState::new(target));
-        self.pending_frames.push_back(lease);
         Ok(seq)
     }
 
@@ -2108,15 +2106,16 @@ impl ServerState {
                         ),
                     );
                 }
-                let Some(index) = self.pending_frames.iter().rposition(|lease| {
+                let available = self.pending_frame.as_ref().is_some_and(|lease| {
                     fresh_after_seq.is_none_or(|minimum| lease.seq() > minimum)
                         && max_width.is_none_or(|width| lease.frame().width <= width)
-                }) else {
+                });
+                if !available {
                     return fail(ErrorCode::NoFreshFrame, "no fresh frame available");
-                };
+                }
                 let lease = self
-                    .pending_frames
-                    .remove(index)
+                    .pending_frame
+                    .take()
                     .expect("selected pending frame exists");
                 let frame = lease.into_frame();
                 if let Some(latest) = &self.latest_frame
@@ -2210,6 +2209,7 @@ impl ServerState {
 #[derive(Clone)]
 pub struct DaemonHandle {
     state: Arc<Mutex<ServerState>>,
+    capture_worker: Arc<Mutex<Option<thread::Thread>>>,
     allowed_uid: u32,
     next_connection_id: Arc<AtomicU64>,
     executor: Option<Arc<dyn ActionExecutor>>,
@@ -2227,6 +2227,7 @@ impl DaemonHandle {
         let metrics = Arc::clone(&state.metrics);
         Self {
             state: Arc::new(Mutex::new(state)),
+            capture_worker: Arc::new(Mutex::new(None)),
             allowed_uid,
             next_connection_id: Arc::new(AtomicU64::new(1)),
             executor,
@@ -2234,6 +2235,23 @@ impl DaemonHandle {
             journal,
             metrics,
             overlay,
+        }
+    }
+
+    pub(crate) fn set_capture_worker(&self, worker: Option<thread::Thread>) {
+        *self
+            .capture_worker
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = worker;
+    }
+
+    pub(crate) fn wake_capture(&self) {
+        if let Some(worker) = &*self
+            .capture_worker
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+        {
+            worker.unpark();
         }
     }
 
@@ -2475,6 +2493,7 @@ impl DaemonHandle {
         }
         self.heartbeat();
         state.paused = None;
+        self.wake_capture();
         true
     }
 
@@ -2516,6 +2535,13 @@ impl DaemonHandle {
     pub fn clear_stale_target(&self) {
         let mut state = self.state.lock().expect("server state lock");
         state.clear_stale_target_and_frames();
+    }
+
+    pub(crate) fn invalidate_capture_generation(&self, generation: u64) {
+        let mut state = self.lock_state_recover();
+        if state.generation == generation {
+            state.clear_stale_target_and_frames();
+        }
     }
 
     pub fn cancel_all_executions(&self) {
@@ -2749,8 +2775,8 @@ impl DaemonHandle {
             CapturedFrameData::Sealed(frame) => state.publish_live_sealed_frame(frame),
         }?;
         let frame = state
-            .pending_frames
-            .back()
+            .pending_frame
+            .as_ref()
             .expect("capture just published")
             .frame();
         match FreshFrame::new(frame, observation.clone(), generation) {
@@ -2760,7 +2786,7 @@ impl DaemonHandle {
             }
             Err(error) => {
                 state.clear_stale_target_and_frames();
-                Err(FrameError::CloneDescriptor(error))
+                Err(error)
             }
         }
     }
@@ -3961,10 +3987,12 @@ impl DaemonHandle {
         };
         if result.is_ok() && request.op == Op::SessionEnd {
             self.clear_annotations();
+            self.wake_capture();
         }
         // Release the global state lock before journal disk I/O / fsync.
         if result.is_ok() && matches!(request.op, Op::SessionStart | Op::SessionRebind) {
             self.heartbeat();
+            self.wake_capture();
         }
         if result.is_ok() {
             if let Err((code, message)) = self.flush_journal_records_strict(pending_journal) {
@@ -4115,6 +4143,7 @@ impl DaemonHandle {
             state.take_pending_journal()
         };
         self.flush_journal_records(pending_journal);
+        self.wake_capture();
     }
 }
 
@@ -4404,7 +4433,7 @@ fn spawn_disconnect_watcher(
     thread::spawn(move || {
         while !shared_stop.load(Ordering::SeqCst) {
             let fd = stream.as_fd();
-            let mut fds = [PollFd::new(&fd, PollFlags::empty())];
+            let mut fds = [PollFd::new(&fd, PollFlags::RDHUP)];
             let timeout = Timespec {
                 tv_sec: 0,
                 tv_nsec: 20_000_000,
@@ -4413,11 +4442,14 @@ fn spawn_disconnect_watcher(
                 Ok(0) => continue,
                 Ok(_) => {
                     let revents = fds[0].revents();
-                    if revents.intersects(PollFlags::HUP | PollFlags::ERR | PollFlags::NVAL) {
+                    if revents.intersects(
+                        PollFlags::RDHUP | PollFlags::HUP | PollFlags::ERR | PollFlags::NVAL,
+                    ) {
                         handle.cancel_connection_execution(connection_id);
                         break;
                     }
                 }
+                Err(rustix::io::Errno::INTR) => continue,
                 Err(_) => break,
             }
         }
