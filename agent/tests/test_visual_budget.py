@@ -1,3 +1,4 @@
+import asyncio
 import base64
 import io
 
@@ -13,6 +14,7 @@ from skynet_agent.observe import ImageBuffer
     ("goal", "budget"),
     [
         ("Scroll down", 384),
+        ("Please scroll down.", 384),
         ("Scroll up one page.", 384),
         ('Click the "Sign in" button', 512),
         ("Scroll down and read the table", 704),
@@ -67,3 +69,35 @@ def test_grammar_cache_preserves_validation_and_separates_modes():
     assert jedi_tool_call_grammar(plan=False, max_actions=1) != grammar
     with pytest.raises(ValueError):
         jedi_tool_call_grammar(plan=True, max_actions=True)
+
+
+def test_frame_reuse_boundaries():
+    c = VLMClient("/tmp/unused.sock", reuse_frame=True)
+    data = bytes(64 * 64 * 3)
+    image = ImageBuffer.from_rgb(data, 64, 64)
+    first = c._encoded_frame(image, 704)
+    assert c._encoded_frame(ImageBuffer.from_rgb(data, 64, 64), 704) is first
+    second = c._encoded_frame(image, 384)
+    assert second is not first
+    changed = c._encoded_frame(ImageBuffer.from_rgb(b"\\xff" + data[1:], 64, 64), 384)
+    assert changed != second
+    assert c._encoded_frame(image, 384) is not second
+    reshaped = c._encoded_frame(ImageBuffer.from_rgb(data, 128, 32), 384)
+    assert reshaped != second
+    c.reset_jedi_pointer()
+    assert c._frame_cache is None
+    default = VLMClient("/tmp/unused.sock")
+    default._encoded_frame(image, 704)
+    assert default._frame_cache is None
+
+
+@pytest.mark.asyncio
+async def test_cancel_before_image_validation():
+    from skynet_agent.models.llama import ModelCancelledError
+
+    c = VLMClient("/tmp/unused.sock")
+    cancel = asyncio.Event()
+    cancel.set()
+    for propose in (c.propose, c.propose_plan):
+        with pytest.raises(ModelCancelledError):
+            await propose({}, "Scroll down", [], {}, cancel=cancel)

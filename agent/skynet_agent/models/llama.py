@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import contextlib
+import hashlib
 import io
 import json
 import math
@@ -90,7 +91,7 @@ def _jedi_tool_descs(width: int, height: int) -> str:
 def _visual_budget(limit: int, goal: str) -> int:
     """Experimental first-pass budgets for narrowly matched single gestures."""
     goal = goal.strip().casefold()
-    if re.fullmatch(r"scroll (?:up|down)(?: one page)?[.]?", goal):
+    if re.fullmatch(r"(?:please )?scroll (?:up|down)(?: one page)?[.]?", goal):
         return min(limit, 384)
     if re.fullmatch(r'click (?:on )?(?:the )?(?:"[^"\n]{1,48}"|[\w-]+) button[.]?', goal):
         return min(limit, 512)
@@ -558,7 +559,7 @@ def _compact_history_for_model(
         }
         if entry.get("status_hint") in {"no_state_change", "focus_unchanged"}:
             entry_out["status_hint"] = entry["status_hint"]
-        out.append(entry_out)
+        out.append({k: v for k, v in entry_out.items() if v is not None})
     return out
 
 
@@ -577,6 +578,7 @@ class VLMClient:
         max_output_tokens: int = MAX_OUTPUT_TOKENS,
         image_max_tokens: int = MAX_IMAGE_TOKENS,
         adaptive_image_tokens: bool = False,
+        reuse_frame: bool = False,
     ) -> None:
         self._socket_path = Path(socket_path)
         self._model = model
@@ -586,6 +588,8 @@ class VLMClient:
         self._max_response_bytes = int(max_response_bytes)
         self._max_output_tokens = int(max_output_tokens)
         self._image_max_tokens = int(image_max_tokens)
+        self._reuse_frame = reuse_frame
+        self._frame_cache: tuple[tuple[object, ...], tuple[str, int, int]] | None = None
         self._adaptive_image_tokens = adaptive_image_tokens is True
         self._first_visual_request = True
         self._jedi_pointer: tuple[float, float] | None = None
@@ -640,6 +644,7 @@ class VLMClient:
 
         self._jedi_pointer = None
         self._jedi_pointer_target = None
+        self._frame_cache = None
         self._owl_action_history.clear()
         self._first_visual_request = True
         self._pending_commit = None
@@ -761,6 +766,27 @@ class VLMClient:
                 async with client.stream("POST", "/v1/chat/completions", json=payload) as response:
                     return response.status_code, await self._read_bounded(response)
 
+    def _encoded_frame(self, image: bytes | ImageBuffer, budget: int) -> tuple[str, int, int]:
+        # Only reuse image data. Every request rebuilds its target, history and prompt.
+        key = None
+        if self._reuse_frame and isinstance(image, ImageBuffer):
+            key = (
+                budget,
+                image.width,
+                image.height,
+                image.stride,
+                image.format,
+                hashlib.sha256(image.data).digest(),
+            )
+            if self._frame_cache is not None and self._frame_cache[0] == key:
+                return self._frame_cache[1]
+        self._frame_cache = None
+        png, width, height = _prepare_jedi_image(image, image_max_tokens=budget)
+        result = (base64.b64encode(png).decode("ascii"), width, height)
+        if key is not None and len(result[0]) <= 4 * 1024 * 1024:
+            self._frame_cache = (key, result)
+        return result
+
     def _build_request(
         self,
         observation: dict[str, Any],
@@ -849,10 +875,7 @@ class VLMClient:
             if self._adaptive_image_tokens and self._first_visual_request and not history:
                 budget = _visual_budget(budget, instruction)
             self._first_visual_request = False
-            resized_bytes, width, height = _prepare_jedi_image(
-                prepared_image,
-                image_max_tokens=budget,
-            )
+            encoded_image, width, height = self._encoded_frame(prepared_image, budget)
             # GUI-Owl-1.5 is trained on a fixed 1000x1000 coordinate grid, while
             # Jedi-3B expects resized screenshot pixel coordinates.
             coord_width, coord_height = (
@@ -880,7 +903,6 @@ class VLMClient:
                 and untrusted_screen.get("provenance") == "untrusted_atspi"
                 else untrusted_screen
             )
-            encoded_image = base64.b64encode(resized_bytes).decode("ascii")
             is_owl = self._prompt_convention == GUI_OWL_PROMPT_CONVENTION
             system_text = jedi_system_prompt(
                 coord_width,
@@ -1063,6 +1085,8 @@ class VLMClient:
     ) -> ActionProposal:
         """Request one schema-constrained action proposal over the UDS transport."""
 
+        if cancel is not None and cancel.is_set():
+            raise ModelCancelledError("model request cancelled")
         built = self._build_request(observation, instruction, history, schema)
         content = await self._complete_content(built, cancel)
         if self._prompt_convention in _TOOL_CALL_CONVENTIONS:
@@ -1107,6 +1131,8 @@ class VLMClient:
 
         if type(max_actions) is not int or not 1 <= max_actions <= MAX_PLAN_ACTIONS:
             raise ModelRequestError(f"max_actions must be between 1 and {MAX_PLAN_ACTIONS}")
+        if cancel is not None and cancel.is_set():
+            raise ModelCancelledError("model request cancelled")
         built = self._build_request(
             observation,
             instruction,

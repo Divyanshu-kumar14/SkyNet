@@ -370,3 +370,17 @@ large model files. A missing or inaccessible peer fails this check.
 This verifies launch arguments and current files only. It cannot prove the
 contents of GPU memory or protect against a compromised account. Run
 `skynet doctor --services` separately for service readiness and isolation.
+
+## Optional local frame reuse
+
+Set `Environment=SKYNET_REUSE_FRAME=1` in the same service drop-in to
+reuse the most recent GUI-Owl/Jedi encoded raw frame. This retains up to
+4 MiB of base64 screenshot data in client memory until replacement,
+pointer reset at the next instruction, or client disposal. It is off by
+default. Matching requires identical pixel bytes (SHA-256), dimensions,
+stride, format and budget. Prompts, decisions and targets are never cached.
+Hashing adds work on changing desktops.
+
+Run `python scripts/bench-frame-reuse` in the project environment to compare
+median CPU preparation times for synthetic 1080p frames across three budgets.
+This excludes model inference, transport and desktop capture.

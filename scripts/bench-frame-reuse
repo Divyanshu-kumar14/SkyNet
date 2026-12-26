@@ -1,0 +1,31 @@
+"""Measure local screenshot preparation with synthetic frames and no server."""
+
+from statistics import median
+from time import perf_counter_ns
+
+from skynet_agent.models.llama import VLMClient
+from skynet_agent.observe import ImageBuffer
+
+
+def main() -> None:
+    frames = [
+        ImageBuffer.from_rgb(
+            bytes(range(256)) * (1920 * 1080 * 3 // 256 - 1) + bytes([n]) * 256, 1920, 1080
+        )
+        for n in (0, 255)
+    ]
+    for budget in (384, 512, 704):
+        for enabled, changing in [(False, False), (True, False), (True, True)]:
+            client = VLMClient("/tmp/unused.sock", reuse_frame=enabled)
+            client._encoded_frame(frames[0], budget)
+            samples = []
+            for i in range(11):
+                frame = frames[(i + 1) % 2 if changing else 0]
+                start = perf_counter_ns()
+                client._encoded_frame(frame, budget)
+                samples.append((perf_counter_ns() - start) / 1e6)
+            print(f"{budget=} reuse={enabled} {changing=} median_ms={median(samples):.2f}")
+
+
+if __name__ == "__main__":
+    main()
