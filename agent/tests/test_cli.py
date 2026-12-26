@@ -139,3 +139,73 @@ def test_voice_requires_an_interactive_terminal(monkeypatch, capsys):
     monkeypatch.setattr("sys.stdin.isatty", lambda: False)
     assert main(["voice"]) == 2
     assert "interactive terminal" in capsys.readouterr().err
+
+
+def test_async_do_cancel_tasks_and_task_status_thin_ipc(monkeypatch, capsys, tmp_path):
+    calls: list[tuple[str, dict[str, object], object]] = []
+
+    def send(path, op, payload=None, **kwargs):
+        calls.append((op, dict(payload or {}), kwargs.get("on_phase")))
+        if op == "agent.submit":
+            return {"ok": True, "result": {"task_id": "t1", "state": "queued"}}
+        if op == "agent.cancel":
+            return {
+                "ok": True,
+                "result": {
+                    "task_id": "t1",
+                    "state": "cancelling",
+                    "ack_ms": 0.12,
+                    "in_flight_at_cancel": True,
+                },
+            }
+        if op == "agent.tasks":
+            return {
+                "ok": True,
+                "result": {
+                    "counts": {"active": 1, "queued": 0, "retained": 1, "max_retained": 256},
+                    "tasks": [
+                        {
+                            "task_id": "t1",
+                            "state": "cancelling",
+                            "phase": "proposing",
+                            "generation": 1,
+                        }
+                    ],
+                },
+            }
+        if op == "agent.task_status":
+            return {
+                "ok": True,
+                "result": {
+                    "task_id": "t1",
+                    "state": "cancelled",
+                    "phase": "cancelled",
+                    "generation": 1,
+                    "ok": False,
+                    "error_code": "user_cancel",
+                },
+            }
+        raise AssertionError(f"unexpected op {op}")
+
+    monkeypatch.setattr("skynet_agent.cli.send_agent_request", send)
+    sock = str(tmp_path / "agent.sock")
+
+    assert main(["do", "--async", "focus", "firefox", "--agent-socket", sock]) == 0
+    assert "queued task_id=t1 state=queued" in capsys.readouterr().out
+    assert main(["cancel", "t1", "--reason", "changed_mind", "--agent-socket", sock]) == 0
+    assert "in-flight action may complete" in capsys.readouterr().out
+    assert main(["tasks", "--limit", "5", "--agent-socket", sock]) == 0
+    assert "active=1 queued=0 retained=1/256" in capsys.readouterr().out
+    assert main(["task-status", "t1", "--agent-socket", sock]) == 0
+    assert "state=cancelled" in capsys.readouterr().out
+
+    assert calls == [
+        (
+            "agent.submit",
+            {"instruction": "focus firefox", "wait_for_confirmation": False},
+            None,
+        ),
+        ("agent.cancel", {"task_id": "t1", "reason": "changed_mind"}, None),
+        ("agent.tasks", {"limit": 5}, None),
+        ("agent.task_status", {"task_id": "t1"}, None),
+    ]

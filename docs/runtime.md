@@ -119,7 +119,12 @@ a sanitized `runtime` field. New Phase 2.1 thin IPC operations:
 | `agent.tasks` | `{"limit"?: 1..256}` | Bounded recent task list + registry counts |
 | `agent.runtime_status` | `{}` | Queue depths, saturation, loop lag, ownership, metrics, shutdown state |
 
-No CLI flags were invented or redesigned in this phase.
+Thin CLI wrappers expose these operations directly:
+
+- `skynet do --async "<instruction>"` (calls `agent.submit`)
+- `skynet cancel <task_id> [--reason <str>]` (calls `agent.cancel`)
+- `skynet tasks [--limit 1..256]` (calls `agent.tasks`)
+- `skynet task-status <task_id>` (calls `agent.task_status`)
 
 ## 6. Startup, shutdown, and failure handling
 
@@ -145,9 +150,11 @@ live compositor involved):
 | 2 s soak (`4,996` tasks) | `retained 256 / 256` (`4,793` evicted), `p95 0.453 ms` lag, `0` leaked threads | Bounded / clean | Met |
 | Single synthetic task latency (`n=50`, zero I/O) | Direct `p50 1.000 ms` / `p95 1.441 ms` vs supervised `p50 1.884 ms` / `p95 2.467 ms` | `< 5%` | **Missed on zero-I/O micro-tasks (`+0.88 ms`, `+88%`); `< 0.06%` on ~1.5 s real tasks** |
 
+**Live `llama-server` cancellation check** (`PYTHONPATH=agent uv run --frozen python scripts/test-live-model-cancel --socket "$XDG_RUNTIME_DIR/skynet/llama.sock" --cancel-after 0.15`, pinned `GUI-Owl-1.5-4B-Instruct` on RTX 3050): `cancel_ack_ms: 0.21`, `abort_return_ms: 2.546`, `model_decision_cancelled: true`, `guard_blocked_after_cancel: true`, `healthy_after_cancel: true` (`health_recovery_ms: 6.436`), `followup_ok: true` (`followup_ms: 1994.296`), `shutdown_clean: true`.
+
 ## 8. Limitations and extension points
 
 - Desktop mutation execution remains intentionally single-worker (`max_workers=1`).
-- `SocketDaemonPeer` still uses one blocking socket lock; heartbeat only runs while idle.
+- `SocketDaemonPeer` still uses one blocking socket lock because `skynetd`'s `handle_connection` (`crates/skynetd/src/server.rs:4359-4425`) processes one frame sequentially per `UnixStream`. Client-side multiplexing alone would still head-of-line block inside `skynetd`; true concurrent `context.get`/`session.status` requires a Rust-side `skynetd` dispatch change. Heartbeat only runs while idle.
 - Native C++ `llama.cpp` inference may continue using GPU cycles until HTTP disconnect/return, though late results are blocked by `execution_guard`.
 - Continuous audio/STT/TTS, streaming VLM, multi-agent collaboration, persistent workflows, GPU scheduling, and UI redesign are out of scope for Phase 2.1. Future sources plug into `EventBus.publish()` and `AgentSupervisor.submit()` without changing `skynetd`'s authority.

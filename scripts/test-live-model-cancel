@@ -1,0 +1,215 @@
+#!/usr/bin/env python3
+"""Live cancellation check against the running pinned llama-server Unix socket."""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import io
+import json
+import os
+import threading
+import time
+from pathlib import Path
+from typing import Any
+
+import httpx
+from PIL import Image
+
+from skynet_agent.action import Target
+from skynet_agent.decide import (
+    ModelDecisionCancelled,
+    PreparedRequest,
+    await_model_plan_cancellable,
+)
+from skynet_agent.models.base import (
+    default_model_id,
+    default_socket_path,
+    load_action_schema,
+    load_model_manifest,
+    resolve_models_lock,
+)
+from skynet_agent.models.llama import VLMClient, model_display_name
+from skynet_agent.runtime import (
+    AgentSupervisor,
+    CancellationToken,
+    TaskExecutionContext,
+    TaskOutcome,
+)
+
+
+def _synthetic_png() -> bytes:
+    img = Image.new("RGB", (640, 360), color=(28, 36, 48))
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    return buf.getvalue()
+
+
+def _health_ok(socket_path: Path, timeout: float = 5.0) -> bool:
+    deadline = time.monotonic() + timeout
+    transport = httpx.HTTPTransport(uds=str(socket_path))
+    while time.monotonic() < deadline:
+        try:
+            with httpx.Client(transport=transport, base_url="http://localhost", timeout=1.0) as cli:
+                resp = cli.get("/health")
+                if resp.status_code == 200 and resp.json().get("status") == "ok":
+                    return True
+        except httpx.HTTPError, OSError, ValueError:
+            time.sleep(0.1)
+    return False
+
+
+def _make_client(socket_path: Path) -> VLMClient:
+    lock_path = resolve_models_lock()
+    model_id = os.environ.get("SKYNET_MODEL_ID", "").strip() or default_model_id(lock_path)
+    manifest = load_model_manifest(lock_path, model_id)
+    return VLMClient(
+        socket_path,
+        model=model_display_name(manifest.model_id),
+        prompt_convention=manifest.prompt_convention,
+        image_max_tokens=manifest.image_max_tokens,
+        max_output_tokens=manifest.max_output_tokens,
+    )
+
+
+def run_check(socket_path: Path, *, cancel_after_s: float = 0.15) -> dict[str, Any]:
+    if not _health_ok(socket_path):
+        raise RuntimeError(f"llama-server unhealthy at {socket_path}")
+    client = _make_client(socket_path)
+    schema = load_action_schema()
+    png = _synthetic_png()
+    target = Target.model_validate({"kind": "window", "address": "0x1", "observation_seq": 1})
+    prepared = PreparedRequest(
+        observation={
+            "image": png,
+            "mime_type": "image/png",
+            "typed_target": target.model_dump(mode="json"),
+            "context": {
+                "active": {"address": "0x1", "title": "Cancel Probe", "class": "dev.skynet.test"},
+                "monitors": [{"name": "HEADLESS-1", "focused": True, "width": 640, "height": 360}],
+                "observation": {"seq": 1, "target": target.model_dump(mode="json")},
+            },
+        },
+        instruction="Click the Submit button.",
+        history=[],
+        schema=schema,
+    )
+
+    sup = AgentSupervisor(max_queued_tasks=4)
+    sup.start()
+    guard_blocked_after_cancel = False
+    cancel_ack_ms = -1.0
+    abort_return_ms = -1.0
+    cancelled_exc = False
+    outcome_error: str | None = None
+    try:
+        entered = threading.Event()
+
+        def live_task(ctx: TaskExecutionContext) -> TaskOutcome:
+            nonlocal guard_blocked_after_cancel, cancelled_exc, outcome_error
+            entered.set()
+            try:
+                asyncio.run(
+                    await_model_plan_cancellable(
+                        client,
+                        prepared,
+                        stop_event=ctx.cancel_event,
+                        register_cancel=ctx.register_model_cancel,
+                    )
+                )
+            except ModelDecisionCancelled:
+                cancelled_exc = True
+                guard_blocked_after_cancel = not ctx.is_execution_allowed()
+                return TaskOutcome(
+                    value=None, ok=False, error_code="task_cancelled", cancelled=True
+                )
+            except Exception as exc:
+                outcome_error = f"{type(exc).__name__}: {exc}"
+                guard_blocked_after_cancel = not ctx.is_execution_allowed()
+                return TaskOutcome(
+                    value=None,
+                    ok=False,
+                    error_code=type(exc).__name__,
+                    cancelled=ctx.cancel_event.is_set(),
+                )
+            guard_blocked_after_cancel = not ctx.is_execution_allowed()
+            return TaskOutcome(value="late_response", ok=False, error_code="unexpected_completion")
+
+        handle = sup.submit(live_task, source="live-cancel-probe")
+        if not entered.wait(timeout=2.0):
+            raise RuntimeError("task did not enter live model call")
+        time.sleep(cancel_after_s)
+        t0 = time.monotonic()
+        ack = sup.cancel_task(handle.task_id, reason="live_cancel_test")
+        cancel_ack_ms = (time.monotonic() - t0) * 1000.0
+        out = handle.wait(timeout=15.0)
+        abort_return_ms = (time.monotonic() - t0) * 1000.0
+        if ack is None or out is None:
+            raise RuntimeError("live cancel did not finish before timeout")
+    finally:
+        shutdown = sup.shutdown(timeout=2.0)
+
+    health_t0 = time.monotonic()
+    healthy_after = _health_ok(socket_path, timeout=10.0)
+    health_recovery_ms = (time.monotonic() - health_t0) * 1000.0
+
+    # Verify a real follow-up request still completes cleanly on llama-server.
+    followup_token = CancellationToken()
+    followup_t0 = time.monotonic()
+    followup_ok = False
+    followup_error: str | None = None
+    try:
+        asyncio.run(
+            asyncio.wait_for(
+                await_model_plan_cancellable(
+                    client,
+                    prepared,
+                    stop_event=followup_token.thread_event,
+                    register_cancel=followup_token.register_async_event,
+                ),
+                timeout=30.0,
+            )
+        )
+        followup_ok = True
+    except Exception as exc:
+        followup_error = f"{type(exc).__name__}: {exc}"
+    followup_ms = (time.monotonic() - followup_t0) * 1000.0
+
+    return {
+        "evidence_kind": "live_model_socket",
+        "socket": str(socket_path),
+        "cancel_after_s": cancel_after_s,
+        "cancel_ack_ms": round(cancel_ack_ms, 3),
+        "abort_return_ms": round(abort_return_ms, 3),
+        "model_decision_cancelled": cancelled_exc,
+        "outcome_error": outcome_error,
+        "guard_blocked_after_cancel": guard_blocked_after_cancel,
+        "healthy_after_cancel": healthy_after,
+        "health_recovery_ms": round(health_recovery_ms, 3),
+        "followup_ok": followup_ok,
+        "followup_ms": round(followup_ms, 3),
+        "followup_error": followup_error,
+        "shutdown_clean": shutdown["clean"],
+    }
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Verify live llama-server cancellation recovery")
+    parser.add_argument("--socket", type=Path, default=None)
+    parser.add_argument("--cancel-after", type=float, default=0.15)
+    args = parser.parse_args()
+    socket_path = args.socket if args.socket is not None else default_socket_path()
+    report = run_check(socket_path, cancel_after_s=args.cancel_after)
+    print(json.dumps(report, indent=2, sort_keys=True))
+    ok = (
+        report["model_decision_cancelled"]
+        and report["guard_blocked_after_cancel"]
+        and report["healthy_after_cancel"]
+        and report["followup_ok"]
+        and report["shutdown_clean"]
+    )
+    return 0 if ok else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -85,14 +85,15 @@ def _cmd_do(args: argparse.Namespace) -> int:
         sys.stderr.write("error: instruction cannot be empty\n")
         return 2
     agent_socket, _ = _resolve_agent_socket(args.agent_socket)
-
+    op = "agent.submit" if args.run_async else "agent.do"
+    payload: dict[str, Any] = {"instruction": instruction, "wait_for_confirmation": False}
     try:
         response = send_agent_request(
             agent_socket,
-            "agent.do",
-            {"instruction": instruction, "wait_for_confirmation": False},
+            op,
+            payload,
             timeout=args.timeout,
-            on_phase=None if args.json else _show_phase,
+            on_phase=None if (args.json or args.run_async) else _show_phase,
         )
     except Exception as exc:
         if args.json:
@@ -111,6 +112,13 @@ def _cmd_do(args: argparse.Namespace) -> int:
 
     result = response.get("result")
     result_map = result if isinstance(result, dict) else {}
+    if args.run_async:
+        if not args.json:
+            sys.stdout.write(
+                f"queued task_id={result_map.get('task_id')} "
+                f"state={result_map.get('state', 'queued')}\n"
+            )
+        return 0
     ok = bool(result_map.get("ok"))
     if not args.json:
         if ok:
@@ -121,6 +129,86 @@ def _cmd_do(args: argparse.Namespace) -> int:
             _report_failure(result_map.get("error", "unknown error"))
             _show_continuation(result_map.get("details"))
     return 0 if ok else 1
+
+
+def _cmd_cancel(args: argparse.Namespace) -> int:
+    agent_socket, _ = _resolve_agent_socket(args.agent_socket)
+    payload: dict[str, Any] = {"task_id": args.task_id}
+    if args.reason:
+        payload["reason"] = args.reason
+    try:
+        response = send_agent_request(agent_socket, "agent.cancel", payload, timeout=args.timeout)
+    except Exception as exc:
+        if args.json:
+            _print_json({"ok": False, "error": {"code": "ipc_error", "message": str(exc)}})
+        else:
+            sys.stderr.write(f"error: {exc}\n")
+        return 1
+    if args.json:
+        _print_json(response)
+    elif response.get("ok") is not True:
+        _report_failure((response.get("error") or {}).get("message", "cancel rejected"))
+    else:
+        res = response.get("result") or {}
+        suffix = " (in-flight action may complete)" if res.get("in_flight_at_cancel") else ""
+        print(f"task {res.get('task_id')}: {res.get('state')} (ack_ms={res.get('ack_ms')}){suffix}")
+    return 0 if response.get("ok") else 1
+
+
+def _cmd_tasks(args: argparse.Namespace) -> int:
+    agent_socket, _ = _resolve_agent_socket(args.agent_socket)
+    try:
+        response = send_agent_request(
+            agent_socket, "agent.tasks", {"limit": args.limit}, timeout=args.timeout
+        )
+    except Exception as exc:
+        if args.json:
+            _print_json({"ok": False, "error": {"code": "ipc_error", "message": str(exc)}})
+        else:
+            sys.stderr.write(f"error: {exc}\n")
+        return 1
+    if args.json:
+        _print_json(response)
+    elif response.get("ok") is not True:
+        _report_failure((response.get("error") or {}).get("message", "tasks query failed"))
+    else:
+        res = response.get("result") or {}
+        counts = res.get("counts") or {}
+        print(
+            f"tasks: active={counts.get('active', 0)} queued={counts.get('queued', 0)} "
+            f"retained={counts.get('retained', 0)}/{counts.get('max_retained', 0)}"
+        )
+        for item in res.get("tasks") or []:
+            print(
+                f"  {item.get('task_id')} state={item.get('state')} "
+                f"phase={item.get('phase')} gen={item.get('generation')}"
+            )
+    return 0 if response.get("ok") else 1
+
+
+def _cmd_task_status(args: argparse.Namespace) -> int:
+    agent_socket, _ = _resolve_agent_socket(args.agent_socket)
+    try:
+        response = send_agent_request(
+            agent_socket, "agent.task_status", {"task_id": args.task_id}, timeout=args.timeout
+        )
+    except Exception as exc:
+        if args.json:
+            _print_json({"ok": False, "error": {"code": "ipc_error", "message": str(exc)}})
+        else:
+            sys.stderr.write(f"error: {exc}\n")
+        return 1
+    if args.json:
+        _print_json(response)
+    elif response.get("ok") is not True:
+        _report_failure((response.get("error") or {}).get("message", "task status failed"))
+    else:
+        res = response.get("result") or {}
+        print(
+            f"task {res.get('task_id')}: state={res.get('state')} phase={res.get('phase')} "
+            f"gen={res.get('generation')} ok={res.get('ok')} error={res.get('error_code')}"
+        )
+    return 0 if response.get("ok") else 1
 
 
 def _cmd_stop(args: argparse.Namespace) -> int:
@@ -418,8 +506,36 @@ def build_parser() -> argparse.ArgumentParser:
         default=DEFAULT_REQUEST_TIMEOUT_S,
         help="IPC timeout in seconds",
     )
+    do_parser.add_argument(
+        "--async",
+        dest="run_async",
+        action="store_true",
+        help="Queue the instruction via agent.submit and return immediately",
+    )
     do_parser.add_argument("--json", action="store_true", help="Emit JSON output")
     do_parser.set_defaults(func=_cmd_do)
+
+    cancel_parser = subparsers.add_parser("cancel", help="Cancel a queued or running task by ID")
+    cancel_parser.add_argument("task_id", help="Task ID returned by skynet do --async or tasks")
+    cancel_parser.add_argument("--reason", help="Optional cancellation reason label")
+    cancel_parser.add_argument("--agent-socket", help="Override agent.sock path")
+    cancel_parser.add_argument("--timeout", type=float, default=5.0, help="IPC timeout in seconds")
+    cancel_parser.add_argument("--json", action="store_true", help="Emit JSON output")
+    cancel_parser.set_defaults(func=_cmd_cancel)
+
+    tasks_parser = subparsers.add_parser("tasks", help="List recent supervised tasks")
+    tasks_parser.add_argument("--limit", type=int, default=20, help="Maximum tasks to show (1-256)")
+    tasks_parser.add_argument("--agent-socket", help="Override agent.sock path")
+    tasks_parser.add_argument("--timeout", type=float, default=5.0, help="IPC timeout in seconds")
+    tasks_parser.add_argument("--json", action="store_true", help="Emit JSON output")
+    tasks_parser.set_defaults(func=_cmd_tasks)
+
+    tstatus_parser = subparsers.add_parser("task-status", help="Show sanitized status of one task")
+    tstatus_parser.add_argument("task_id", help="Task ID returned by skynet do --async or tasks")
+    tstatus_parser.add_argument("--agent-socket", help="Override agent.sock path")
+    tstatus_parser.add_argument("--timeout", type=float, default=5.0, help="IPC timeout in seconds")
+    tstatus_parser.add_argument("--json", action="store_true", help="Emit JSON output")
+    tstatus_parser.set_defaults(func=_cmd_task_status)
 
     stop_parser = subparsers.add_parser("stop", help="Immediately stop agent and daemon actions")
     stop_parser.add_argument("--agent-socket", help="Override agent.sock path")
