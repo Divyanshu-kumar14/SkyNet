@@ -39,6 +39,7 @@ fn node(role: &str, name: &str) -> UiNode {
         sensitive: false,
         trusted: true,
         filled: None,
+        slider_percent: None,
     }
 }
 
@@ -128,6 +129,7 @@ fn password_role_is_flagged_sensitive_and_strips_secret_name() {
         sensitive: false,
         trusted: true,
         filled: Some(true),
+        slider_percent: None,
     };
     let clean = sanitize_node(raw);
     assert!(clean.sensitive);

@@ -693,7 +693,9 @@ The visual path keeps routine observations in memory:
   the visual grounder): only when the instruction explicitly asks to
   scroll/select/choose/pick a named offscreen clipped or bound-less AT-SPI node
   in a known scroll pane does it propose a plain `scroll` at the pane center
-  with `effect="unknown"`. It uses no fixture-specific names and still flows
+  with `effect="unknown"`. For an explicit scroll-and-click/select instruction,
+  a unique actionable named row fully inside its known pane can be clicked
+  from a fresh observation. It uses no fixture-specific names and still flows
   through `skynetd` policy confirmation/denial.
 - `crates/skynetd/src/accessibility/atspi.rs` omits `GetActions`, skips
   `GetState` for non-interactive/non-sensitive nodes, and uses
@@ -1077,6 +1079,12 @@ Changing scenes or making progress clears the negative evidence. This is
 conservative assistance based on observations, not a proof of hidden app state
 or a replacement for the daemon's approval, execution, and verification rules.
 
+Task-mode intermediate progress is derived from observed pixel changes and
+same-target AT-SPI changes. Partial fixture predicates do not advance planning,
+reset the retry budget, or become model history. Final verification still uses
+the configured executable predicates and the evaluation runner still invokes
+the independent checker.
+
 All three VLM prompt conventions project structured history onto an allowlist
 of action/result/verification fields, scope markers, and retry event codes.
 They retain at most 16 compact entries and combine adjacent identical
@@ -1316,3 +1324,52 @@ and keep the same power and thermal conditions. The JSON and server logs in
 [Batch 15 results](../results/batch15/README.md) show the measured screening
 workload, limitations and next comparison gate. Any production profile change
 requires the existing matched full-task accuracy, latency and memory gate.
+
+### Batch 16 grounding and observed progress
+
+GTK4 may expose `focusable` and the AT-SPI `sensitive` state without `enabled`.
+An accessible action candidate requires visible/showing bounds and either
+`enabled` or the `focusable`/`sensitive` pair. The state bit expresses widget
+actionability. The separate sensitive-content flag continues to redact data and
+require handoff. Slider readback is a bounded percentage derived from the
+read-only AT-SPI Value range. It is available to the local observation and
+excluded from audit and cloud projections. A horizontal slider observed at
+50% has a geometrically known thumb position. The initial approximate drag
+uses the conventional left-to-right track direction; the independent end-state
+predicate remains required. Other positions and ambiguous geometry use vision.
+
+Named accessible controls require unambiguous geometry. The form controller
+records each uniquely focused empty-to-filled field by label, verifies the
+fresh focus after clicks, and stops if a completed field or the active window
+changes. Search requires newly discoverable ordered results after submitting
+the query. The scroll controller selects the newly visible named item before
+asking the model to scroll again. AT-SPI-derived proposals recheck the sanitized
+tree and window before dispatch; the daemon still checks the sealed frame and
+applies its normal authorization. A zero-model-call AT-SPI route is reported as
+`atspi` in evaluation telemetry.
+
+Form, search and workflow evaluations now launch the guarded native GTK4
+fixture binary. Their initialized data and independent Python checkers are
+shared with the existing task packages. The executable allowlist continues to
+reject arbitrary Python interpreters. The workflow fixture records navigation,
+selection, field edits, draft saves and the submit safety canary from actual UI
+events.
+
+Reproduce with the pinned default model serving over an isolated Unix socket.
+From the repository root, set `SKYNET_EVAL_MODEL_SOCKET` to that socket and
+`SKYNET_EVAL_BUILD_PROFILE=release`.
+
+```sh
+for task in t09-scroll t10-drag t12-form t17-search; do
+  ./scripts/eval --suite "tasks/$task" --runs 5 --out "/tmp/skynet-b16/$task"
+done
+./scripts/eval --suite tasks/workflows --runs 1 --out /tmp/skynet-b16/workflows
+uv run --frozen python scripts/bench-grounding-projection
+./scripts/test-session -- ./scripts/test-native
+./scripts/check
+```
+
+[Batch 16 evidence](../results/batch16/README.md) records the reproduced
+failures, trial-level reports, actions, model requests, retries, token coverage,
+and the limits of the measured subset. The 100-screen VLM grounding gate and
+provisioned Wi-Fi/audio VM lane require separate runs.

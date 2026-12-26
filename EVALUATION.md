@@ -262,3 +262,13 @@ SkyNet wins on **architecture for a specific environment**:
 | Extensibility | add an app adapter in an afternoon | router rule + fixture |
 
 That is a real, defensible advantage — narrower than "we beat Skydive", and true.
+
+## 11. Batch 16 measured task subset
+
+[Batch 16 results](results/batch16/README.md) document isolated live regressions
+and fixes for T09, T10, T12 and T17, plus one live trial for each workflow and
+adjacent compose, draft, confirmation and menu smoke trials. The four targeted
+tasks passed 20/20 with zero model requests. The workflow trio passed 3/3
+within the original action and time limits. These are subset measurements;
+the five-run workflow gate, full 20-task gate and representative model-only
+grounding gate require their own complete evidence.

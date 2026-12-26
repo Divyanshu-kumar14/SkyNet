@@ -255,7 +255,7 @@ def evidence_summary(trials: list[RunResult], planned: int) -> dict[str, Any]:
     token_complete = sum(
         trial.telemetry.usage_complete
         if trial.telemetry is not None
-        else trial.route in {"structured", "rejected"} and trial.model_calls == 0
+        else trial.route in {"structured", "atspi", "rejected"} and trial.model_calls == 0
         for trial in observed
     )
     counters = {

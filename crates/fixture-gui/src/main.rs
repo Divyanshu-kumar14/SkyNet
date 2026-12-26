@@ -15,8 +15,11 @@ use gtk::{
 use gtk4 as gtk;
 use serde::{Deserialize, Serialize};
 
-const SCENARIOS: [&str; 8] = [
-    "basic", "unicode", "menus", "canvas", "mail", "shop", "dialog", "browser",
+mod task_forms;
+
+const SCENARIOS: [&str; 11] = [
+    "basic", "unicode", "menus", "canvas", "mail", "shop", "dialog", "browser", "form", "search",
+    "workflow",
 ];
 
 const SENSITIVE_EXACT: [&str; 20] = [
@@ -1074,6 +1077,15 @@ fn main() -> ExitCode {
         }
     };
 
+    if matches!(scenario.as_str(), "form" | "search" | "workflow") {
+        return match task_forms::run(&scenario, &state_dir) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("fixture-gui: {error}");
+                ExitCode::from(2)
+            }
+        };
+    }
     let mut initial = scenario_state(&scenario);
     if scenario == "browser" && env::var_os("SKYNET_FIXTURE_PREPARED_DRAFT").is_some() {
         let draft = fs::read(state_dir.join("draft.json"))

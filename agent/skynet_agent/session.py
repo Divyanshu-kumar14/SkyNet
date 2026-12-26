@@ -945,7 +945,11 @@ class AgentSession:
                 "manual_rescue": loop_result.manual_rescue,
             }
         )
-        route_kind = "structured" if loop_result.route_kind == "structured" else "fallback_vision"
+        route_kind = "fallback_vision"
+        if loop_result.route_kind == "structured":
+            route_kind = "structured"
+        elif loop_result.route_kind == "atspi" and self.model_calls == 0:
+            route_kind = "atspi"
         return SessionResult(
             ok=loop_result.ok,
             state=self.state,

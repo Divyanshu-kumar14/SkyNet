@@ -42,6 +42,7 @@ const REGISTRY_ROOT: &str = "/org/a11y/atspi/accessible/root";
 const ACCESSIBLE_IFACE: &str = "org.a11y.atspi.Accessible";
 const COMPONENT_IFACE: &str = "org.a11y.atspi.Component";
 const TEXT_IFACE: &str = "org.a11y.atspi.Text";
+const VALUE_IFACE: &str = "org.a11y.atspi.Value";
 const CACHE_IFACE: &str = "org.a11y.atspi.Cache";
 const CACHE_PATH: &str = "/org/a11y/atspi/cache";
 const PROPS_IFACE: &str = "org.freedesktop.DBus.Properties";
@@ -100,6 +101,9 @@ pub struct UiNode {
     /// Never contains text content or character counts, and is always `None` for sensitive roles.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub filled: Option<bool>,
+    /// Current value as a percentage of the accessible slider range.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slider_percent: Option<u8>,
 }
 
 /// Target window metadata used to locate and cache the matching AT-SPI tree.
@@ -266,6 +270,9 @@ pub fn sanitize_node(mut node: UiNode) -> UiNode {
             .filter(|action| !action.is_empty())
             .take(MAX_ACTIONS)
             .collect();
+    }
+    if node.sensitive || node.role != "slider" || node.slider_percent.is_some_and(|v| v > 100) {
+        node.slider_percent = None;
     }
     node.state = node
         .state
@@ -459,6 +466,51 @@ fn call_text_filled(
         .map(|count| count > 0)
 }
 
+fn slider_percent(current: f64, minimum: f64, maximum: f64) -> Option<u8> {
+    if !current.is_finite()
+        || !minimum.is_finite()
+        || !maximum.is_finite()
+        || minimum >= maximum
+        || !(maximum - minimum).is_finite()
+        || current < minimum
+        || current > maximum
+    {
+        return None;
+    }
+    let fraction = (current - minimum) / (maximum - minimum);
+    fraction
+        .is_finite()
+        .then_some((fraction * 100.0).round() as u8)
+}
+
+fn call_slider_percent(
+    conn: &Connection,
+    dest: &str,
+    path: &str,
+    end: Instant,
+    cancel: &CancellationToken,
+) -> Option<u8> {
+    let get = |prop: &str| -> Option<f64> {
+        remaining(end, cancel).ok()?;
+        let msg = conn
+            .call_method(
+                Some(dest),
+                path,
+                Some(PROPS_IFACE),
+                "Get",
+                &(VALUE_IFACE, prop),
+            )
+            .ok()?;
+        let value: OwnedValue = msg.body().deserialize().ok()?;
+        f64::try_from(value).ok()
+    };
+    slider_percent(
+        get("CurrentValue")?,
+        get("MinimumValue")?,
+        get("MaximumValue")?,
+    )
+}
+
 fn atspi_role_name(role_id: u32) -> String {
     let name = match role_id {
         0 => "invalid",
@@ -608,15 +660,18 @@ fn needs_label_relation(role: &str) -> bool {
 
 fn decode_states(words: &[u32]) -> Vec<String> {
     // Exact bit positions from `/usr/include/at-spi-2.0/atspi/atspi-constants.h`.
-    const BITS: [(usize, u32, &str); 9] = [
+    const BITS: [(usize, u32, &str); 12] = [
         (0, 1 << 1, "active"),
         (0, 1 << 4, "checked"),
         (0, 1 << 7, "editable"),
         (0, 1 << 8, "enabled"),
         (0, 1 << 11, "focusable"),
         (0, 1 << 12, "focused"),
+        (0, 1 << 14, "horizontal"),
         (0, 1 << 23, "selected"),
+        (0, 1 << 24, "sensitive"),
         (0, 1 << 25, "showing"),
+        (0, 1 << 29, "vertical"),
         (0, 1 << 30, "visible"),
     ];
     let mut out = Vec::new();
@@ -1206,6 +1261,11 @@ fn walk_node(
     } else {
         None
     };
+    let slider_percent = if role_lower == "slider" && !sensitive {
+        call_slider_percent(ctx.conn, dest, path, ctx.end, ctx.cancel)
+    } else {
+        None
+    };
     let actions = Vec::new();
     let emitted_role = if is_scroll_container {
         "scroll pane".to_owned()
@@ -1222,6 +1282,7 @@ fn walk_node(
             sensitive,
             trusted: false,
             filled,
+            slider_percent,
         }));
     }
     if !can_descend || ctx.out.len() >= MAX_ATSPI_NODES {
@@ -1344,6 +1405,18 @@ fn walk_cache_node(
     } else {
         None
     };
+    let slider_percent = if role_lower == "slider"
+        && !sensitive
+        && (item.interfaces.is_empty()
+            || item
+                .interfaces
+                .iter()
+                .any(|interface| interface == VALUE_IFACE))
+    {
+        call_slider_percent(ctx.conn, &item.dest, &item.path, ctx.end, ctx.cancel)
+    } else {
+        None
+    };
     let emitted_role = if is_scroll_container {
         "scroll pane".to_owned()
     } else {
@@ -1359,6 +1432,7 @@ fn walk_cache_node(
             sensitive,
             trusted: false,
             filled,
+            slider_percent,
         }));
     }
     if !can_descend || ctx.out.len() >= MAX_ATSPI_NODES {
@@ -1499,6 +1573,27 @@ impl AtspiClient for ZbusAtspiClient {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gtk_state_bits_preserve_actionability_and_orientation() {
+        assert_eq!(
+            decode_states(&[(1 << 11) | (1 << 14) | (1 << 24) | (1 << 25) | (1 << 30)]),
+            ["focusable", "horizontal", "sensitive", "showing", "visible"]
+        );
+        assert_eq!(decode_states(&[1 << 29]), ["vertical"]);
+        assert!(decode_states(&[]).is_empty());
+    }
+
+    #[test]
+    fn slider_range_readback_is_normalized_and_rejects_invalid_values() {
+        assert_eq!(slider_percent(15.0, 10.0, 20.0), Some(50));
+        assert_eq!(slider_percent(-2.0, -2.0, 3.0), Some(0));
+        assert_eq!(slider_percent(3.0, -2.0, 3.0), Some(100));
+        assert_eq!(slider_percent(99.0, 0.0, 10.0), None);
+        assert_eq!(slider_percent(f64::NAN, 0.0, 10.0), None);
+        assert_eq!(slider_percent(0.0, 0.0, 0.0), None);
+        assert_eq!(slider_percent(0.0, -f64::MAX, f64::MAX), None);
+    }
 
     fn cached(path: &str, parent: (&str, &str), child_count: i32, role: &str) -> CachedItem {
         CachedItem {

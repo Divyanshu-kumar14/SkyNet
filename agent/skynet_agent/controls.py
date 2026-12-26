@@ -4,7 +4,7 @@ import re
 from collections.abc import Mapping
 
 from skynet_agent.action import ActionProposal
-from skynet_agent.context import UiNode, sanitize_nodes
+from skynet_agent.context import UiNode, actionable_state, control_center, sanitize_nodes
 from skynet_agent.observe import ObservationPacket
 
 _SEARCH = re.compile(
@@ -34,8 +34,12 @@ def is_single_field_goal(goal: str) -> bool:
     return _SINGLE_FIELD.fullmatch(goal.strip()) is not None
 
 
-_READY = {"enabled", "showing", "visible"}
 _FIELDS = {"entry", "text", "text box"}
+_SLIDER = re.compile(
+    r"(?:in [\w -]+, )?(?:drag|move) (?:the )?slider to "
+    r"(?:about |approximately )?([0-9]{1,3})%(?: and release)?[.]?",
+    re.I,
+)
 
 
 def _window(packet: ObservationPacket) -> tuple[int, int, list[UiNode]] | None:
@@ -82,6 +86,7 @@ def verified_editable_click(
         or click.count != 1
         or click.x is None
         or click.y is None
+        or not _same_window(before, after)
     ):
         return False
     old, new = _window(before), _window(after)
@@ -96,7 +101,8 @@ def verified_editable_click(
             for n in nodes
             if n.bounds
             and n.role in _FIELDS
-            and (_READY | {"editable"}).issubset(n.state)
+            and actionable_state(n)
+            and "editable" in n.state
             and 0 <= n.bounds.x <= w - n.bounds.width
             and 0 <= n.bounds.y <= h - n.bounds.height
             and n.bounds.x <= x < n.bounds.x + n.bounds.width
@@ -117,6 +123,48 @@ def verified_editable_click(
     )
 
 
+def _same_window(before: ObservationPacket, after: ObservationPacket) -> bool:
+    return (
+        before.target.kind == after.target.kind == "window"
+        and before.target.address == after.target.address
+        and after.target.observation_seq > before.target.observation_seq
+        and before.context.get("active") == after.context.get("active")
+    )
+
+
+def verified_typed_field(before: ObservationPacket, after: ObservationPacket) -> str | None:
+    """Observe an empty, uniquely focused field becoming nonempty after typing."""
+    if not _same_window(before, after):
+        return None
+    old, new = _window(before), _window(after)
+    if not old or not new or old[:2] != new[:2]:
+        return None
+
+    def focused(window: tuple[int, int, list[UiNode]]) -> UiNode | None:
+        matches = [n for n in window[2] if "focused" in n.state]
+        if len(matches) != 1:
+            return None
+        n = matches[0]
+        if n.role not in _FIELDS or not n.name or "editable" not in n.state:
+            return None
+        if control_center(n, window[2], window[:2]) is None:
+            return None
+        return n
+
+    a, b = focused(old), focused(new)
+    if (
+        a is not None
+        and b is not None
+        and a.filled is False
+        and b.filled is True
+        and a.name == b.name
+        and a.role == b.role
+        and a.bounds == b.bounds
+    ):
+        return a.name.strip().casefold()
+    return None
+
+
 def single_field_filled(packet: ObservationPacket, goal: str) -> bool:
     """Check the final focused field is now nonempty; content is not inferred."""
     match = _SINGLE_FIELD.fullmatch(goal.strip())
@@ -133,7 +181,8 @@ def single_field_filled(packet: ObservationPacket, goal: str) -> bool:
     return bool(
         b
         and n.filled is True
-        and (_READY | {"editable", "focused"}).issubset(n.state)
+        and actionable_state(n)
+        and {"editable", "focused"}.issubset(n.state)
         and 0 <= b.x <= w - b.width
         and 0 <= b.y <= h - b.height
     )
@@ -147,12 +196,50 @@ def control_step(
     *,
     draft_stage: int = 0,
     field_stage: int = 0,
+    completed_fields: frozenset[str] | set[str] = frozenset(),
 ) -> ActionProposal | None:
     """Resolve one explicit focus/type step. Never submit a form or press Enter."""
     window = _window(packet)
     if not window:
         return None
     w, h, nodes = window
+    slider_goal = _SLIDER.fullmatch(goal.strip())
+    sliders = [n for n in nodes if n.role == "slider"]
+    if slider_goal:
+        # The midpoint locates the thumb independently of track direction.
+        # Outside the midpoint a model must locate the thumb (e.g. RTL tracks).
+        if len(sliders) != 1 or not actionable_state(sliders[0]):
+            return None
+        slider = sliders[0]
+        b = slider.bounds
+        destination = int(slider_goal[1])
+        if (
+            slider.slider_percent != 50
+            or not b
+            or "vertical" in slider.state
+            or b.width < 3 * b.height
+            or not (0 <= b.x <= w - b.width and 0 <= b.y <= h - b.height)
+            or control_center(slider, nodes, (w, h)) is None
+            or not 0 < destination < 100
+            or destination == 50
+        ):
+            return None
+        return ActionProposal.model_validate(
+            {
+                "v": 1,
+                "id": action_id,
+                "action": "drag",
+                "target": packet.target,
+                "from": {"x": (b.x + b.width / 2) / w, "y": (b.y + b.height / 2) / h},
+                "to": {
+                    "x": (b.x + (b.width - 1) * destination / 100) / w,
+                    "y": (b.y + b.height / 2) / h,
+                },
+                "duration_ms": 300,
+                "effect": "unknown",
+                "timeout_ms": 1500,
+            }
+        )
     fields = [n for n in nodes if n.role in _FIELDS]
     search = _SEARCH.fullmatch(goal.strip())
     draft = _DRAFT.fullmatch(goal.strip())
@@ -185,8 +272,19 @@ def control_step(
     def ready(n: UiNode) -> bool:
         b = n.bounds
         return bool(
-            b and _READY.issubset(n.state) and 0 <= b.x <= w - b.width and 0 <= b.y <= h - b.height
+            b and actionable_state(n) and 0 <= b.x <= w - b.width and 0 <= b.y <= h - b.height
         )
+
+    if not (draft or search or single_field):
+        for label, _value in pairs:
+            matches = [n for n in fields if n.name.strip().casefold() == label.casefold()]
+            if (
+                len(matches) != 1
+                or not ready(matches[0])
+                or "editable" not in matches[0].state
+                or matches[0].filled is not (label.casefold() in completed_fields)
+            ):
+                return None
 
     def proposal(action: str, **kwargs: object) -> ActionProposal:
         return ActionProposal.model_validate(
@@ -201,12 +299,11 @@ def control_step(
             )
         )
 
-    def click(n: UiNode) -> ActionProposal:
-        assert n.bounds
-        b = n.bounds
-        return proposal(
-            "click", x=(b.x + b.width / 2) / w, y=(b.y + b.height / 2) / h, button="left", count=1
-        )
+    def click(n: UiNode) -> ActionProposal | None:
+        point = control_center(n, nodes, (w, h))
+        if point is None:
+            return None
+        return proposal("click", x=point[0], y=point[1], button="left", count=1)
 
     if draft:
         if not draft_stage:
@@ -251,6 +348,8 @@ def control_step(
             return None
         if field.filled:
             continue
+        if label.casefold() in completed_fields:
+            return None
         if search_stage:
             return None
         if "focused" not in field.state:
@@ -294,12 +393,7 @@ def align_slider(packet: ObservationPacket, goal: str, action: ActionProposal) -
         or action.target != packet.target
     ):
         return action
-    match = re.fullmatch(
-        r"(?:in [\w -]+, )?(?:drag|move) (?:the )?slider to "
-        r"(?:about |approximately )?([0-9]{1,3})%(?: and release)?[.]?",
-        goal.strip(),
-        re.I,
-    )
+    match = _SLIDER.fullmatch(goal.strip())
     if not match or int(match[1]) > 100:
         return action
     window = _window(packet)
@@ -307,11 +401,12 @@ def align_slider(packet: ObservationPacket, goal: str, action: ActionProposal) -
         return action
     w, h, nodes = window
     sliders = [n for n in nodes if n.role == "slider"]
-    if len(sliders) != 1 or not _READY.issubset(sliders[0].state):
+    if len(sliders) != 1 or not actionable_state(sliders[0]):
         return action
     b = sliders[0].bounds
     if (
         not b
+        or "vertical" in sliders[0].state
         or b.width < 3 * b.height
         or not (0 <= b.x <= w - b.width and 0 <= b.y <= h - b.height)
     ):
@@ -322,6 +417,13 @@ def align_slider(packet: ObservationPacket, goal: str, action: ActionProposal) -
     ):
         return action
     x = (b.x + (b.width - 1) * int(match[1]) / 100) / w
+    percent = sliders[0].slider_percent
+    if percent is not None:
+        # Compare the model-located thumb against both possible track directions.
+        left = (b.x + (b.width - 1) * percent / 100) / w
+        right = (b.x + (b.width - 1) * (100 - percent) / 100) / w
+        if abs(action.from_.x - right) < abs(action.from_.x - left):
+            x = (b.x + (b.width - 1) * (100 - int(match[1])) / 100) / w
     if (x - action.from_.x) * (action.to.x - action.from_.x) <= 0 or abs(
         x - action.to.x
     ) * w > b.width * 0.15:

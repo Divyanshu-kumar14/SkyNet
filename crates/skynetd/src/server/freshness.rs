@@ -365,6 +365,7 @@ mod tests {
                 sensitive: false,
                 trusted: true,
                 filled: None,
+                slider_percent: None,
             },
             UiNode {
                 role: "text".to_owned(),
@@ -380,6 +381,7 @@ mod tests {
                 sensitive: false,
                 trusted: true,
                 filled: None,
+                slider_percent: None,
             },
         ];
         let scope = CaretScope::from_nodes_in_monitor(&nodes, &client, &monitor)

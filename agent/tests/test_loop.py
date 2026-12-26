@@ -325,14 +325,16 @@ def test_atspi_click_fast_path(instruction: str, scenario: str, model_calls: int
         )
 
 
-@pytest.mark.parametrize("evidence", ["repaint", "focused", "already_focused", "elsewhere"])
+@pytest.mark.parametrize(
+    "evidence", ["repaint", "focused", "already_focused", "elsewhere", "new_control"]
+)
 def test_raw_click_requires_semantic_verification(evidence: str) -> None:
     instruction = "Click the search field"
     node = {
         "role": "text",
         "name": "Search",
         "bounds": {"x": 25, "y": 40, "width": 50, "height": 20},
-        "state": ["editable", "focused"],
+        "state": ["editable", "visible", "showing", "focused"],
     }
     if evidence == "elsewhere":
         node["bounds"] = {"x": 0, "y": 0, "width": 20, "height": 20}
@@ -342,7 +344,11 @@ def test_raw_click_requires_semantic_verification(evidence: str) -> None:
         instruction=instruction,
         screen={
             **screen,
-            "nodes": [node] if evidence == "already_focused" else [],
+            "nodes": [node]
+            if evidence == "already_focused"
+            else []
+            if evidence == "new_control"
+            else [{**node, "state": ["editable", "visible", "showing"]}],
         },
     )
     fresh = packet(
@@ -905,7 +911,9 @@ def test_loop_executes_bounded_plan_until_task_expectation_verified() -> None:
 
 
 def test_loop_three_action_task_uses_steps_without_burning_error_retries() -> None:
-    observer = FakeObserver([packet(seq=4), packet(seq=5), packet(seq=6), packet(seq=7)])
+    observer = FakeObserver(
+        [packet(seq=seq, image=rgb_image(color=(seq * 30, 10, 10))) for seq in range(4, 8)]
+    )
     observer.state = {"compose_open": False, "fields": {"Subject": "", "Body": ""}}
 
     class DraftDaemon(FakeDaemon):
@@ -949,12 +957,20 @@ def test_loop_three_action_task_uses_steps_without_burning_error_retries() -> No
     assert [entry["action"]["target_seq"] for entry in model.calls[-1]["history"]] == [4, 5]
 
 
-def test_loop_does_not_treat_preexisting_predicates_as_progress() -> None:
+@pytest.mark.parametrize("partial_update", [False, True])
+def test_loop_does_not_treat_checker_predicates_as_observable_progress(partial_update) -> None:
     observer = FakeObserver(
         [packet(seq=4), packet(seq=5), packet(seq=6), packet(seq=7), packet(seq=8)]
     )
-    observer.state = {"scenario": "browser", "selected": ""}
-    daemon = FakeDaemon()
+    observer.state = {"scenario": "loading" if partial_update else "browser", "selected": ""}
+
+    class PartialStateDaemon(FakeDaemon):
+        def propose(self, action):
+            if partial_update:
+                observer.state["scenario"] = "browser"
+            return super().propose(action)
+
+    daemon = PartialStateDaemon()
     model = PlanModel(
         [
             [click(seq=4, action_id="c1")],
@@ -2558,6 +2574,50 @@ def test_atspi_scroll_fallback_matches_browser_style_offscreen_item() -> None:
     )
     assert result.ok is True
     assert model.calls == []
+
+
+def test_scroll_clicks_newly_visible_named_item_without_model_overshoot():
+    instruction = "Scroll the list and click Widget-7"
+    initial = scroll_screen()
+    visible = scroll_screen()
+    target_node = visible["nodes"][-1]
+    target_node["state"] = ["visible", "showing", "sensitive", "focusable"]
+    target_node["bounds"] = {"x": 20, "y": 75, "width": 80, "height": 20}
+    frames = [
+        packet(seq=4, screen=initial),
+        packet(seq=5, screen=visible),
+        packet(seq=6, screen=visible),
+    ]
+
+    class ListDaemon(FakeDaemon):
+        scrolled = False
+        selected = ""
+
+        def propose(self, action):
+            if action["action"] == "scroll" and action["dy"] > 0:
+                self.scrolled = True
+            if (
+                self.scrolled
+                and action["action"] == "click"
+                and 20 / 200 < action["x"] < 100 / 200
+                and 75 / 150 < action["y"] < 95 / 150
+            ):
+                self.selected = "Widget-7"
+            return super().propose(action)
+
+    daemon = ListDaemon()
+    loop = VisualLoop(
+        observer=FakeObserver(frames),
+        model=FakeModel([]),
+        daemon=daemon,
+        fixture_state_provider=lambda: {"selected": daemon.selected},
+    )
+    result = loop.run_instruction(instruction, expects=FixtureState({"selected": "Widget-7"}))
+    assert result.ok and result.model_calls == 0
+    assert [r["action"] for r in daemon.requests] == ["scroll", "click"]
+    assert daemon.requests[1]["target"]["observation_seq"] == 5
+    visible["nodes"].append({**target_node})
+    assert loop._atspi_scroll_fallback(packet(seq=7, screen=visible), instruction, "a") is None
     assert daemon.requests[0]["action"] == "scroll"
     assert daemon.requests[0]["effect"] == "unknown"
     assert daemon.requests[0]["dy"] > 0
@@ -2928,8 +2988,10 @@ def test_form_planner_requires_fresh_unique_empty_field():
     city = _node("entry", "City", 10, states=["editable"], filled=False)
     team = _node("entry", "Team", 70, states=["editable"], filled=False)
 
-    def step(*nodes):
-        return control_step(_control_packet(*nodes), goal, "step")
+    def step(*nodes, completed_fields=frozenset()):
+        return control_step(
+            _control_packet(*nodes), goal, "step", completed_fields=completed_fields
+        )
 
     assert step(city, team).action == "click"
     city["state"].append("focused")
@@ -2937,9 +2999,110 @@ def test_form_planner_requires_fresh_unique_empty_field():
     assert step(city, city, team) is None
     assert step(city, team, _node("password text", "Code", 130)) is None
     city["filled"] = True
-    assert step(city, team).y == pytest.approx(85 / 400)
+    assert step(city, team) is None
+    assert step(city, team, completed_fields={"city"}).y == pytest.approx(85 / 400)
     team["filled"] = True
     assert step(city, team) is None
+
+
+@pytest.mark.parametrize("lost_focus", [False, True])
+def test_form_same_literal_requires_two_observed_distinct_fields(lost_focus):
+    goal = 'Fill the profile form with City "East", and Team "East"; do not submit it.'
+
+    def frame(seq, focus, filled):
+        nodes = [
+            _node(
+                "entry",
+                name,
+                y,
+                states=["editable", *(["focused"] if name == focus else [])],
+                filled=name in filled,
+            )
+            for name, y in [("City", 10), ("Team", 70)]
+        ]
+        return _control_packet(*nodes, seq=seq)
+
+    frames = [
+        frame(4, "City", set()),
+        frame(5, "City", {"City"}),
+        frame(6, "City" if lost_focus else "Team", {"City"}),
+        frame(7, "Team", {"City", "Team"}),
+    ]
+
+    class FormDaemon(FakeDaemon):
+        focus = "City"
+        values = {"City": "", "Team": ""}
+
+        def propose(self, action):
+            if action["action"] == "click" and not lost_focus:
+                if 70 / 400 <= action["y"] < 100 / 400:
+                    self.focus = "Team"
+            if action["action"] == "type":
+                self.values[self.focus] += action["text"]
+            return super().propose(action)
+
+    daemon = FormDaemon()
+    loop = VisualLoop(
+        observer=FakeObserver(frames),
+        model=FakeModel([]),
+        daemon=daemon,
+        fixture_state_provider=lambda: {"fields": daemon.values.copy()},
+    )
+    result = loop.run_instruction(
+        goal, expects=FixtureState({"fields": {"City": "East", "Team": "East"}})
+    )
+    assert result.ok is not lost_focus
+    assert result.model_calls == 0
+    assert [r["action"] for r in daemon.requests] == (
+        ["type", "click"] if lost_focus else ["type", "click", "type"]
+    )
+    assert daemon.values == {"City": "East", "Team": "" if lost_focus else "East"}
+
+
+def test_accessible_target_revalidated_before_dispatch():
+    from skynet_agent.context import for_local_model, sanitize_nodes
+    from skynet_agent.observe import DaemonObserver
+
+    root = {
+        **_node("window", "Fixture browser", 0),
+        "bounds": dict(x=0, y=0, width=500, height=400),
+    }
+    slider = _node("slider", "Volume", 185, slider_percent=50)
+    raw = [root, slider]
+    obs = packet(seq=4, screen=for_local_model(sanitize_nodes(raw), window_class="fixture-gui"))
+    daemon = FakeDaemon()
+    loop = VisualLoop(observer=DaemonObserver(daemon), model=FakeModel([]), daemon=daemon)
+    proposal = click(seq=4)
+
+    def probe():
+        return {**obs.context, "atspi": {"nodes": raw}}
+
+    assert loop._revalidate_before_dispatch(obs, proposal, probe, {"controller": "atspi_step"}) == (
+        obs,
+        proposal,
+    )
+    slider["slider_percent"] = 75
+    with pytest.raises(StaleObservationError, match="accessible control observation changed"):
+        loop._revalidate_before_dispatch(obs, proposal, probe, {"controller": "atspi_step"})
+    assert not daemon.requests
+
+
+@pytest.mark.parametrize(
+    "percent,states,valid",
+    [(50, [], True), (40, [], False), (50, ["vertical"], False), (None, [], False)],
+)
+def test_slider_midpoint_grounding_uses_observed_value(percent, states, valid):
+    from skynet_agent.controls import control_step
+
+    slider = _node("slider", "Volume", 185, states=states, slider_percent=percent)
+    proposal = control_step(_control_packet(slider), "Move the slider to 25%", "a")
+    assert (proposal is not None) is valid
+    if proposal:
+        assert proposal.action == "drag"
+        assert proposal.from_.x == pytest.approx(0.5)
+        assert proposal.to.x == pytest.approx((50 + 399 * 0.25) / 500)
+        assert proposal.from_.y == proposal.to.y == 0.5
+        assert control_step(_control_packet(slider, slider), "Move the slider to 25%", "a") is None
 
 
 def test_search_stages_and_ambiguous_results():
@@ -3003,7 +3166,8 @@ def test_accessible_form_dispatch_preserves_daemon_denial():
     assert len(daemon.requests) == 1 and daemon.requests[0]["effect"] == "unknown"
 
 
-def test_search_executes_three_verified_steps_without_inference():
+@pytest.mark.parametrize("stale_results", [False, True])
+def test_search_executes_three_verified_steps_without_inference(stale_results):
     goal = "Search inventory for mug and open the second result."
     button = _node("button", "Search", 60)
     hits = [_node("button", "Blue mug", 230), _node("button", "Red mug", 140)]
@@ -3013,7 +3177,7 @@ def test_search_executes_three_verified_steps_without_inference():
         screen = dict(
             provenance="untrusted_atspi",
             window_size=[500, 400],
-            nodes=[entry, button] + (hits if seq >= 6 else []),
+            nodes=[entry, button] + (hits if seq >= 6 or stale_results else []),
         )
         frames.append(
             packet(
@@ -3025,12 +3189,19 @@ def test_search_executes_three_verified_steps_without_inference():
         observer=FakeObserver(frames),
         model=FakeModel([]),
         daemon=daemon,
-        fixture_state_provider=lambda: {"opened": len(daemon.requests) == 3},
+        fixture_state_provider=lambda: {
+            "opened": len(daemon.requests) == 3
+            and daemon.requests[0].get("text") == "mug"
+            and daemon.requests[1].get("y") == pytest.approx(75 / 400)
+            and daemon.requests[2].get("y") == pytest.approx(245 / 400)
+        },
     )
     result = loop.run_instruction(goal, expects=FixtureState({"opened": True}))
-    assert result.ok and result.model_calls == 0
-    assert [r["action"] for r in daemon.requests] == ["type", "click", "click"]
-    assert daemon.requests[-1]["y"] == pytest.approx(245 / 400)
+    assert result.ok is not stale_results
+    assert result.model_calls == 0
+    assert [r["action"] for r in daemon.requests] == (
+        ["type", "click"] if stale_results else ["type", "click", "click"]
+    )
 
 
 _DRAFT_GOAL = (
@@ -3042,7 +3213,7 @@ _DRAFT_GOAL = (
 def _draft_frame(seq, stage):
     nodes = [_node("button", "Compose", 10), _node("button", "Send", 310)]
     for name, y, focused_at in [("Subject", 90, 2), ("Body", 170, 4)]:
-        states = ["editable", "focused"] if stage == focused_at else ["editable"]
+        states = ["editable", "focused"] if stage in (focused_at, focused_at + 1) else ["editable"]
         nodes.append(_node("entry", name, y, states=states, filled=stage > focused_at))
     return packet(
         seq=seq,

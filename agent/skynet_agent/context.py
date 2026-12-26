@@ -34,6 +34,7 @@ _INTERACTIVE_ROLES = frozenset(
         "radio button",
         "combo box",
         "entry",
+        "text",
         "text box",
         "password text",
         "slider",
@@ -116,6 +117,7 @@ class UiNode(BaseModel):
     sensitive: bool = False
     trusted: bool = False
     filled: bool | None = None
+    slider_percent: int | None = Field(default=None, ge=0, le=100)
 
 
 def _is_sensitive_role(role: str) -> bool:
@@ -169,12 +171,19 @@ def sanitize_nodes(raw: Sequence[Mapping[str, Any]] | None) -> tuple[UiNode, ...
             name = ""
             actions: tuple[str, ...] = ()
             filled: bool | None = None
+            slider_percent: int | None = None
         else:
             raw_name = item.get("name", "")
             name = raw_name[:_MAX_TEXT_CHARS] if isinstance(raw_name, str) else ""
             actions = _string_tuple(item.get("actions"), limit=_MAX_ACTIONS)
             raw_filled = item.get("filled")
             filled = raw_filled if isinstance(raw_filled, bool) else None
+            raw_percent = item.get("slider_percent")
+            slider_percent = (
+                raw_percent
+                if role == "slider" and type(raw_percent) is int and 0 <= raw_percent <= 100
+                else None
+            )
         cleaned.append(
             UiNode(
                 role=role,
@@ -185,6 +194,7 @@ def sanitize_nodes(raw: Sequence[Mapping[str, Any]] | None) -> tuple[UiNode, ...
                 sensitive=sensitive,
                 trusted=False,
                 filled=filled,
+                slider_percent=slider_percent,
             )
         )
     return tuple(cleaned)
@@ -214,6 +224,30 @@ def effect_for_node(node: UiNode) -> str:
     return "unknown"
 
 
+def actionable_state(node: UiNode) -> bool:
+    state = set(node.state)
+    return {"showing", "visible"}.issubset(state) and (
+        "enabled" in state or {"sensitive", "focusable"}.issubset(state)
+    )
+
+
+def control_center(
+    node: UiNode, nodes: Sequence[UiNode], size: tuple[int, int]
+) -> tuple[float, float] | None:
+    rect = _visible_bounds(node, size)
+    if rect is None or node.sensitive or not actionable_state(node):
+        return None
+    left, top, right, bottom = rect
+    x, y = (left + right) / 2, (top + bottom) / 2
+    for other in nodes:
+        if other is node or not (other.sensitive or other.role in _INTERACTIVE_ROLES):
+            continue
+        bounds = _visible_bounds(other, size)
+        if bounds and bounds[0] <= x < bounds[2] and bounds[1] <= y < bounds[3]:
+            return None
+    return x / size[0], y / size[1]
+
+
 def _serialize_node(node: UiNode, *, redact_editable: bool) -> dict[str, Any]:
     redact_name = node.sensitive or _is_sensitive_role(node.role)
     if redact_editable and node.role in _EDITABLE_ROLES:
@@ -229,6 +263,8 @@ def _serialize_node(node: UiNode, *, redact_editable: bool) -> dict[str, Any]:
     }
     if not redact_editable and not redact_name and node.filled is not None:
         payload["filled"] = node.filled
+    if not redact_editable and not redact_name and node.slider_percent is not None:
+        payload["slider_percent"] = node.slider_percent
     return payload
 
 
@@ -290,7 +326,7 @@ def _task_hints(
         if (
             b
             and _visible_bounds(node, size) == (b.x, b.y, b.x + b.width, b.y + b.height)
-            and "enabled" in node.state
+            and actionable_state(node)
             and _interior_coordinate(b.x, b.x + b.width, width, grid_width or 10000) is not None
             and _interior_coordinate(b.y, b.y + b.height, height, grid_height or 10000) is not None
         ):
@@ -488,6 +524,12 @@ def project_atspi_for_model(
         elif node.filled is not None:
             filled_flag = f"filled={1 if node.filled else 0}"
             flags = f"{flags},{filled_flag}" if flags else filled_flag
+        if not sensitive and node.slider_percent is not None:
+            flags = (
+                f"{flags},percent={node.slider_percent}"
+                if flags
+                else f"percent={node.slider_percent}"
+            )
         if span_flag is not None:
             flags = f"{flags},{span_flag}" if flags else span_flag
         role = _ROLE_CODES.get(node.role, node.role)

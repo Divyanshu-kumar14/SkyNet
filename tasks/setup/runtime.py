@@ -264,6 +264,16 @@ def run_task(task: Task, checker: Callable[[Task, Path], bool]) -> RunResult:
                     extra_args.extend(
                         ["--allowed-command", f"dev.skynet.fixture={BIN / 'fixture-gui'}"]
                     )
+            elif scenario in {"form", "search", "workflow"}:
+                stack.enter_context(
+                    service(["fixture-gui", "--scenario", scenario], state / "gui.ready")
+                )
+                extra_args.extend(
+                    ["--allowed-command", f"dev.skynet.fixture={BIN / 'fixture-gui'}"]
+                )
+                title = load_state(state).get("window_title", scenario.title())
+                address = actor["find_fixture_address"](title)
+                target = ["--target-window", address]
             else:
                 gui = [sys.executable, "-m", "tasks.setup.gui"]
                 extra_args.extend(["--allowed-command", f"dev.skynet.fixture={sys.executable}"])
@@ -278,7 +288,7 @@ def run_task(task: Task, checker: Callable[[Task, Path], bool]) -> RunResult:
                 actor["wait_for"](
                     lambda: hyprctl("activewindow").get("address"), 5, "active fixture"
                 )
-                if scenario in {"form", "filemanager", "search", "workflow"}:
+                if scenario == "filemanager":
                     active_addr = hyprctl("activewindow").get("address")
                     if active_addr:
                         target = ["--target-window", active_addr]

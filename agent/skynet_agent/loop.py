@@ -17,7 +17,14 @@ from typing import Any
 
 from skynet_agent.action import ActionProposal, Target
 from skynet_agent.audit import load_daemon_records
-from skynet_agent.context import NodeBounds, UiNode, needs_handoff, sanitize_nodes
+from skynet_agent.context import (
+    NodeBounds,
+    UiNode,
+    control_center,
+    for_local_model,
+    needs_handoff,
+    sanitize_nodes,
+)
 from skynet_agent.controls import (
     align_slider,
     control_step,
@@ -25,6 +32,7 @@ from skynet_agent.controls import (
     is_single_field_goal,
     single_field_filled,
     verified_editable_click,
+    verified_typed_field,
 )
 from skynet_agent.decide import (
     InvalidModelProposal,
@@ -844,6 +852,25 @@ class VisualLoop:
                     for field in ("kind", "address", "connector")
                 ):
                     raise StaleObservationError("stale_target: observation target changed")
+                if decision_meta.get("controller") in {
+                    "atspi_step",
+                    "atspi_click",
+                    "atspi_scroll_fallback",
+                }:
+                    raw = fresh_context.get("atspi")
+                    active = fresh_context.get("active")
+                    if (
+                        not isinstance(raw, Mapping)
+                        or raw.get("truncated")
+                        or not isinstance(raw.get("nodes"), list)
+                        or not isinstance(active, Mapping)
+                        or fresh_context.get("active") != packet.context.get("active")
+                    ):
+                        raise StaleObservationError("accessible control observation changed")
+                    nodes = sanitize_nodes(raw["nodes"])
+                    screen = for_local_model(nodes, window_class=str(active.get("class", "")))
+                    if len(nodes) != len(raw["nodes"]) or screen != packet.untrusted_screen:
+                        raise StaleObservationError("accessible control observation changed")
                 # The daemon compares the original sealed frame with its latest
                 # pixels around the action and repeats the check at dispatch.
                 return packet, proposal
@@ -1067,7 +1094,7 @@ class VisualLoop:
         if size is None:
             return None
         width, height = size
-        match = None
+        matches = []
         for node in nodes:
             bounds = node.bounds
             if (
@@ -1075,7 +1102,7 @@ class VisualLoop:
                 or node.sensitive
                 or node.role not in roles
                 or node.name.strip().casefold() != name
-                or not {"enabled", "showing", "visible"}.issubset(node.state)
+                or not {"showing", "visible"}.issubset(node.state)
             ):
                 continue
             left, top = max(0, bounds.x), max(0, bounds.y)
@@ -1083,10 +1110,12 @@ class VisualLoop:
             bottom = min(height, bounds.y + bounds.height)
             if left >= right or top >= bottom:
                 continue
-            if match is not None:
-                return None
-            match = (node, (left + right) / (2 * width), (top + bottom) / (2 * height))
-        return match
+            matches.append(node)
+        if len(matches) != 1:
+            return None
+        node = matches[0]
+        point = control_center(node, nodes, size)
+        return (node, *point) if point is not None else None
 
     @classmethod
     def _click_focused_control(
@@ -1097,6 +1126,8 @@ class VisualLoop:
             or click.x is None
             or click.y is None
             or not cls._same_target_identity(before.target, fresh.target)
+            or fresh.target.observation_seq <= before.target.observation_seq
+            or not cls._same_scene_context(before, fresh)
         ):
             return False
         active = fresh.context.get("active")
@@ -1149,19 +1180,28 @@ class VisualLoop:
         if not (0 <= x < width and 0 <= y < height):
             return False
 
-        def focused_at_point(candidates: Sequence[UiNode]) -> list[UiNode]:
+        def controls_at_point(candidates: Sequence[UiNode]) -> list[UiNode]:
             return [
                 node
                 for node in candidates
                 if node.bounds
                 and not node.sensitive
                 and node.role not in {"frame", "window", "application", "panel"}
-                and "focused" in node.state
+                and {"visible", "showing"}.issubset(node.state)
                 and node.bounds.x <= x < node.bounds.x + node.bounds.width
                 and node.bounds.y <= y < node.bounds.y + node.bounds.height
             ]
 
-        return len(focused_at_point(nodes)) == 1 and not focused_at_point(cls._atspi_nodes(before))
+        previous_controls = controls_at_point(cls._atspi_nodes(before))
+        current_controls = controls_at_point(nodes)
+        if len(previous_controls) != 1 or len(current_controls) != 1:
+            return False
+        old, new = previous_controls[0], current_controls[0]
+        return (
+            (old.role, old.name, old.bounds) == (new.role, new.name, new.bounds)
+            and "focused" not in old.state
+            and "focused" in new.state
+        )
 
     @classmethod
     def _atspi_scroll_fallback(
@@ -1170,7 +1210,7 @@ class VisualLoop:
         instruction: str,
         action_id: str,
     ) -> ActionProposal | None:
-        """Return a plain scroll proposal for an offscreen AT-SPI item inside a scroll pane.
+        """Scroll toward a named item, or click it once uniquely visible in its pane.
 
         This is a narrow deterministic controller used only when the user
         explicitly asks to scroll/select an item that AT-SPI exposes as
@@ -1221,6 +1261,13 @@ class VisualLoop:
                 continue
             candidates.append((-len(name), index, node))
         candidates.sort(key=lambda item: (item[0], item[1]))
+        click_clause = re.fullmatch(
+            r"(?:in [\w -]+, )?scroll(?: [\w -]+)? and (?:click|select) (?:the )?"
+            r'(?:"([\w -]+)"|([\w-]+))\.?',
+            instruction.strip(),
+            re.I,
+        )
+        click_name = (click_clause[1] or click_clause[2]).casefold() if click_clause else None
 
         for _, target_index, target_node in candidates:
             for pane_index, pane in panes:
@@ -1240,6 +1287,32 @@ class VisualLoop:
                     continue
                 if target_node.bounds is not None:
                     if intersects(target_node.bounds, pane.bounds):
+                        b = target_node.bounds
+                        p = pane.bounds
+                        if (
+                            click_name == target_node.name.strip().casefold()
+                            and len(panes) == 1
+                            and sum(n.name.strip().casefold() == click_name for n in nodes) == 1
+                            and target_node.role in {"button", "push button", "list item", "link"}
+                            and p.x <= b.x < b.x + b.width <= p.x + p.width
+                            and p.y <= b.y < b.y + b.height <= p.y + p.height
+                        ):
+                            point = control_center(target_node, nodes, win_size)
+                            if point is not None:
+                                return ActionProposal.model_validate(
+                                    {
+                                        "v": 1,
+                                        "id": action_id,
+                                        "action": "click",
+                                        "target": packet.target,
+                                        "x": point[0],
+                                        "y": point[1],
+                                        "button": "left",
+                                        "count": 1,
+                                        "effect": "unknown",
+                                        "timeout_ms": 1500,
+                                    }
+                                )
                         continue
                     # Ignore normal widgets elsewhere in the window that only
                     # happen to share a role with the pane's visible children.
@@ -1373,8 +1446,6 @@ class VisualLoop:
         approvals = 0
         current_observation: ObservationPacket | None = None
         route_kind = "visual"
-        baseline_seeded = False
-        prior_satisfied: set[str] = set()
         unverified_click = False
         draft_goal = is_draft_goal(instruction) and bool(expected_list)
         field_goal = is_single_field_goal(instruction) and bool(expected_list)
@@ -1385,6 +1456,7 @@ class VisualLoop:
         control_window: str | None = None
         control_failed = False
         typed_controls: set[str] = set()
+        control_fields_started = False
         recovery_used = False
         recovery_scene_changed = False
 
@@ -1432,6 +1504,7 @@ class VisualLoop:
                 and last_action.get("verification") == "in_progress"
                 and not unverified_click
                 and not bounded_goal
+                and not control_fields_started
                 and not typed_controls
                 and not search_stage
                 and not control_stage
@@ -1696,7 +1769,7 @@ class VisualLoop:
             if (
                 not plan
                 and expected_list
-                and (not control_failed or bounded_goal)
+                and not control_failed
                 and (
                     control_identity is None
                     or self._active_identity(packet.context) == control_identity
@@ -1710,12 +1783,13 @@ class VisualLoop:
                     search_stage,
                     draft_stage=control_stage if draft_goal else 0,
                     field_stage=control_stage if field_goal else 0,
+                    completed_fields=typed_controls,
                 )
-                if candidate is not None and (bounded_goal or candidate.text not in typed_controls):
+                if candidate is not None:
                     plan = [candidate]
                     route_kind = "atspi"
                     decision_meta = {"controller": "atspi_step", "effect": "unknown"}
-            if bounded_goal and not plan:
+            if (bounded_goal or control_fields_started) and not plan:
                 self._release(packet)
                 self._call_state("idle")
                 return LoopResult(
@@ -1765,6 +1839,7 @@ class VisualLoop:
                 )
                 if scroll_fallback is not None:
                     plan = [scroll_fallback]
+                    route_kind = "atspi"
                     decision_meta = {
                         "controller": "atspi_scroll_fallback",
                         "effect": "unknown",
@@ -1876,30 +1951,6 @@ class VisualLoop:
                 )
 
             task_mode = bool(expected_list)
-            if not baseline_seeded and task_mode:
-                baseline_seeded = True
-                baseline_expects = tuple(
-                    expect for expect in expected_list if not isinstance(expect, FrameStable)
-                )
-                if baseline_expects:
-                    baseline_receipt = ActionReceipt(
-                        action_id="baseline",
-                        action="wait",
-                        effect="unknown",
-                        observation_seq=packet.target.observation_seq,
-                        target=packet.target,
-                        daemon_result={"decision": "allow", "executed": True},
-                        before_image=packet.image,
-                        approval=False,
-                        manual_rescue=False,
-                        expects=baseline_expects,
-                    )
-                    baseline_check = Verifier().check(
-                        baseline_receipt,
-                        packet,
-                        self._fixture_state(),
-                    )
-                    prior_satisfied.update(baseline_check.predicates)
             plan_failure: Mismatch | Unknown | None = None
             last_result_map: dict[str, Any] = {}
             made_progress = False
@@ -1973,6 +2024,7 @@ class VisualLoop:
                             search_stage,
                             draft_stage=control_stage if draft_goal else 0,
                             field_stage=control_stage if field_goal else 0,
+                            completed_fields=typed_controls,
                         )
                         != proposal
                     ):
@@ -2419,21 +2471,14 @@ class VisualLoop:
                 executed_actions += 1
                 if decision_meta.get("controller") == "atspi_step":
                     control_window = packet.target.address
-                    if bounded_goal:
+                    if proposal.action != "drag":
+                        control_fields_started = True
                         control_identity = self._active_identity(packet.context)
+                    if bounded_goal:
                         if proposal.action == "type":
                             control_stage = (3 if control_stage <= 2 else 5) if draft_goal else 2
                         else:
                             control_stage += 1
-                    if proposal.text:
-                        typed_controls.add(proposal.text)
-                    if instruction.lower().startswith("search"):
-                        if proposal.action == "type":
-                            search_stage = 1
-                        elif search_stage == 1:
-                            search_stage = 2
-                        elif search_stage == 2:
-                            control_failed = True
                 elif search_stage:
                     control_failed = True
                 commit_state = getattr(self._model, "commit_jedi_state", None)
@@ -2490,6 +2535,30 @@ class VisualLoop:
                 fresh_observation = self._settle_observation(fresh_observation, proposal.action)
                 settle_poll_ms = self._elapsed_ms(settle_started)
 
+                if decision_meta.get("controller") == "atspi_step":
+                    if proposal.action == "type":
+                        field = verified_typed_field(packet, fresh_observation)
+                        if field is None:
+                            control_failed = True
+                        else:
+                            typed_controls.add(field)
+                            if instruction.strip().casefold().startswith("search"):
+                                search_stage = 1
+                    elif search_stage == 1:
+                        # A submitted query must produce a newly discoverable ordered result.
+                        control_failed = (
+                            control_step(packet, instruction, proposal.id, 2) is not None
+                            or control_step(fresh_observation, instruction, proposal.id, 2) is None
+                        )
+                        if not control_failed:
+                            search_stage = 2
+                    elif search_stage == 2:
+                        control_failed = True
+                    elif proposal.action == "click" and not (draft_goal and control_stage == 1):
+                        control_failed = not verified_editable_click(
+                            packet, fresh_observation, proposal
+                        )
+
                 progress_start = time.monotonic()
                 last_in_plan = plan_index == len(plan) - 1
                 if not last_in_plan:
@@ -2530,7 +2599,11 @@ class VisualLoop:
                     or not self._same_scene_context(packet, fresh_observation)
                     or packet.untrusted_screen != fresh_observation.untrusted_screen
                 )
-                made_progress = made_progress or step_visual_change
+                step_made_progress = step_visual_change or (
+                    self._same_target_identity(packet.target, fresh_observation.target)
+                    and packet.untrusted_screen != fresh_observation.untrusted_screen
+                )
+                made_progress = made_progress or step_made_progress
                 action_expects = (
                     expected_list if task_mode else expectations_from_wire(proposal.expect)
                 )
@@ -2542,7 +2615,10 @@ class VisualLoop:
                     if (
                         fresh_control is not None
                         and self._same_target_identity(packet.target, fresh_observation.target)
-                        and before_node.role == fresh_control[0].role
+                        and fresh_observation.target.observation_seq > packet.target.observation_seq
+                        and self._same_scene_context(packet, fresh_observation)
+                        and (before_node.role, before_node.name, before_node.bounds)
+                        == (fresh_control[0].role, fresh_control[0].name, fresh_control[0].bounds)
                     ):
                         new_state = fresh_control[0].state
                         focus_gained = "focused" in new_state and "focused" not in before_node.state
@@ -2627,15 +2703,12 @@ class VisualLoop:
                         ):
                             verification = Unknown("field fill state unverified")
                     verification_span.attributes["result"] = type(verification).__name__
-                newly_satisfied = set(verification.predicates) - prior_satisfied
-                prior_satisfied.update(verification.predicates)
-                step_made_progress = step_visual_change or bool(newly_satisfied)
-                made_progress = made_progress or bool(newly_satisfied)
                 history_verification = (
                     "in_progress"
-                    if task_mode and isinstance(verification, Mismatch) and step_made_progress
+                    if task_mode and not isinstance(verification, Verified) and step_made_progress
                     else "mismatch"
                     if isinstance(verification, Mismatch)
+                    or (task_mode and not isinstance(verification, Verified))
                     else "unknown"
                     if isinstance(verification, Unknown)
                     else "verified"

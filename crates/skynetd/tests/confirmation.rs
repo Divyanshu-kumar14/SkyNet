@@ -649,6 +649,7 @@ fn delegated_pointer_input_requires_live_daemon_evidence_and_scope() {
                 sensitive: false,
                 trusted: false,
                 filled: None,
+                slider_percent: None,
             };
             let mut nodes = vec![node(
                 "frame",

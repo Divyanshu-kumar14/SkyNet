@@ -9,6 +9,8 @@ import pytest
 from skynet_agent.context import (
     MAX_ATSPI_NODES,
     UiNode,
+    actionable_state,
+    control_center,
     effect_for_node,
     fallback_to_vision,
     for_audit,
@@ -39,6 +41,47 @@ def test_empty_electron_tree_falls_back_to_vision() -> None:
     assert fallback_to_vision(sanitize_nodes([])) is True
     nodes = sanitize_nodes([_raw_node()])
     assert fallback_to_vision(nodes) is False
+
+
+def test_gtk_sensitive_state_is_actionability_and_not_privacy() -> None:
+    flags = ["visible", "showing", "focusable", "sensitive"]
+    nodes = sanitize_nodes(
+        [
+            _raw_node(state=flags),
+            _raw_node(state=flags[:-1]),
+            _raw_node(state=flags[1:]),
+        ]
+    )
+    assert [actionable_state(node) for node in nodes] == [True, False, False]
+    assert not nodes[0].sensitive
+
+
+def test_dense_small_controls_require_an_unambiguous_visible_point() -> None:
+    flags = ["visible", "showing", "enabled"]
+    icon = _raw_node(name="Menu", state=flags, bounds={"x": 10, "y": 10, "width": 8, "height": 8})
+    adjacent = _raw_node(
+        name="Close", state=flags, bounds={"x": 18, "y": 10, "width": 8, "height": 8}
+    )
+    nodes = sanitize_nodes([icon, adjacent])
+    assert control_center(nodes[0], nodes, (100, 100)) == (0.14, 0.14)
+    nodes = sanitize_nodes([icon, {**adjacent, "bounds": icon["bounds"]}])
+    assert control_center(nodes[0], nodes, (100, 100)) is None
+
+
+def test_slider_readback_is_bounded_local_only() -> None:
+    nodes = sanitize_nodes(
+        [
+            _raw_node(role="slider", slider_percent=42),
+            _raw_node(role="slider", slider_percent=101),
+            _raw_node(role="slider", slider_percent=True),
+            _raw_node(role="slider", sensitive=True, slider_percent=42),
+            _raw_node(role="entry", slider_percent=42),
+        ]
+    )
+    assert [node.slider_percent for node in nodes] == [42, None, None, None, None]
+    assert for_local_model(nodes, window_class="fixture")["nodes"][0]["slider_percent"] == 42
+    assert "slider_percent" not in json.dumps(for_cloud(nodes, allow_atspi_cloud=True))
+    assert "slider_percent" not in json.dumps(for_audit(nodes))
 
 
 def test_password_role_triggers_handoff_and_strips_secret_text() -> None:
