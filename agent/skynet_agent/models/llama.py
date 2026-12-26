@@ -128,7 +128,7 @@ def _prepare_jedi_image(
                 f"observation.image dimensions are out of bounds: {width}x{height}"
             )
         try:
-            rgb = image.to_pil().convert("RGB")
+            rgb = image.to_pil_rgb()
         except (OSError, ValueError) as exc:
             raise ModelRequestError(f"observation.image could not be decoded: {exc}") from exc
     else:
@@ -155,7 +155,7 @@ def _prepare_jedi_image(
         rgb = rgb.resize((new_width, new_height), Image.Resampling.LANCZOS)
     buffer = io.BytesIO()
     try:
-        rgb.save(buffer, format="PNG")
+        rgb.save(buffer, format="PNG", compress_level=1)
     except OSError as exc:
         raise ModelRequestError(f"observation.image could not be encoded: {exc}") from exc
     return buffer.getvalue(), new_width, new_height

@@ -115,30 +115,18 @@ class ImageBuffer:
             format="RGB",
         )
 
-    def _packed(self) -> bytes:
-        bpp = _BYTES_PER_PIXEL[self.format]
-        row_bytes = self.width * bpp
-        if self.stride == row_bytes:
-            return self.data[: row_bytes * self.height]
-        rows = bytearray()
-        for row in range(self.height):
-            start = row * self.stride
-            rows.extend(self.data[start : start + row_bytes])
-        return bytes(rows)
-
     def _to_pil(self) -> Image.Image:
-        packed = self._packed()
-        if self.format == "BGRA":
-            return Image.frombytes(
-                "RGBA",
-                (self.width, self.height),
-                packed,
-                "raw",
-                "BGRA",
-            )
-        if self.format == "RGBA":
-            return Image.frombytes("RGBA", (self.width, self.height), packed)
-        return Image.frombytes("RGB", (self.width, self.height), packed)
+        mode = "RGB" if self.format == "RGB" else "RGBA"
+        return Image.frombytes(
+            mode, (self.width, self.height), self.data, "raw", self.format, self.stride, 1
+        )
+
+    def to_pil_rgb(self) -> Image.Image:
+        """Decode directly to an independent RGB image, ignoring alpha and row padding."""
+        raw = {"BGRA": "BGRX", "RGBA": "RGBX", "RGB": "RGB"}[self.format]
+        return Image.frombytes(
+            "RGB", (self.width, self.height), self.data, "raw", raw, self.stride, 1
+        )
 
     @classmethod
     def _from_pil(cls, image: Image.Image, fmt: PixelFormat) -> ImageBuffer:
@@ -175,7 +163,7 @@ class ImageBuffer:
     def to_pil(self) -> Image.Image:
         """Return a decoded in-memory Pillow image without encoding it."""
 
-        return self._to_pil().copy()
+        return self._to_pil()
 
     def resize(self, width: int, height: int) -> ImageBuffer:
         _validate_dimensions(width, height, "resized image")
@@ -201,7 +189,7 @@ class ImageBuffer:
     def to_rgb(self) -> ImageBuffer:
         if self.format == "RGB":
             return self
-        return self._from_pil(self._to_pil(), "RGB")
+        return self.from_rgb(self.to_pil_rgb().tobytes(), self.width, self.height)
 
     def encode_for_http(self, format: str = "PNG") -> bytes:
         """Encode once, in memory, only when an HTTP model API requires it."""
@@ -241,7 +229,7 @@ class ImageBuffer:
             return False
         if self.format == other.format and self.stride == other.stride and self.data == other.data:
             return True
-        return self._to_pil().convert("RGB").tobytes() == other._to_pil().convert("RGB").tobytes()
+        return self.to_pil_rgb().tobytes() == other.to_pil_rgb().tobytes()
 
     def diff_summary(self, other: ImageBuffer) -> dict[str, Any] | None:
         """Summarize differing RGB pixels for narrow caret-blink checks.
@@ -261,8 +249,8 @@ class ImageBuffer:
                 "changed_px": 0,
                 "bbox": None,
             }
-        first = self._to_pil().convert("RGB")
-        second = other._to_pil().convert("RGB")
+        first = self.to_pil_rgb()
+        second = other.to_pil_rgb()
         difference = ImageChops.difference(first, second)
         red, green, blue = difference.split()
         mask = ImageChops.lighter(ImageChops.lighter(red, green), blue)

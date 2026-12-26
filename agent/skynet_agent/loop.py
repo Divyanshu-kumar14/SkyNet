@@ -390,8 +390,8 @@ class VisualLoop:
     @staticmethod
     def _image_rgb_signature(image: Any) -> tuple[tuple[int, int], bytes] | None:
         if isinstance(image, ImageBuffer):
-            pil = image.to_pil()
-            return pil.size, pil.convert("RGB").tobytes()
+            pil = image.to_pil_rgb()
+            return pil.size, pil.tobytes()
         if isinstance(image, bytes):
             from PIL import Image, UnidentifiedImageError
 
@@ -434,7 +434,7 @@ class VisualLoop:
     @staticmethod
     def _image_rgb_buffer(image: Any) -> ImageBuffer | None:
         if isinstance(image, ImageBuffer):
-            return image.to_rgb()
+            return image
         if isinstance(image, bytes):
             from PIL import Image, UnidentifiedImageError
 
