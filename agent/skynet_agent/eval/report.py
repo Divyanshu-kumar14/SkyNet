@@ -2162,6 +2162,95 @@ def _render_batch15(results_dir: Path) -> list[str]:
     return lines
 
 
+def _render_batch20(results_dir: Path) -> list[str]:
+    from skynet_agent.eval.suite_report import summarize
+
+    directory = results_dir / "batch20"
+    if not (directory / "legacy.json").is_file():
+        return []
+    lines = ["## Batch 20 isolated evaluation", ""]
+    for suite in ("legacy", "workflow"):
+        primary = directory / f"{suite}.json"
+        if not primary.is_file():
+            continue
+        paths = [primary]
+        if suite == "legacy" and (directory / "vm.json").is_file():
+            paths.append(directory / "vm.json")
+        data = summarize(paths, suite)
+        lines += [
+            f"### {suite.capitalize()} · {data['status']}",
+            "",
+            f"**{data['successes']}/{data['attempts']}** observed passes across "
+            f"{data['planned']} scheduled slots. {data['flaky']} tasks had mixed outcomes. "
+            f"{data['checker_passes']} independent checks passed. "
+            f"{data['manual_rescues']} manual rescues. {data['approvals']} policy approvals.",
+            "",
+        ]
+        if ci := data["wilson95"]:
+            lines += [f"Observed success Wilson 95% interval **{ci[0]:.1%}–{ci[1]:.1%}**.", ""]
+        if latency := data["latency_ms"]:
+            lines += [
+                f"Request-to-result latency over {latency['n']} trials in ms "
+                f"(p50 / p95 / p99) **{latency['p50']:.1f} / {latency['p95']:.1f} / "
+                f"{latency['p99']:.1f}**.",
+                "",
+            ]
+            if bounds := latency.get("bootstrap95"):
+                intervals = " / ".join(
+                    f"{bounds[key][0]:.1f}–{bounds[key][1]:.1f}" for key in ("p50", "p95", "p99")
+                )
+                lines += [f"Trial bootstrap 95% intervals in ms **{intervals}**.", ""]
+        metrics = data["metrics"]
+        counters = metrics["reported_counters"]
+        lines += [
+            f"{metrics['model_calls']} model calls. The server reported "
+            f"{counters['reported_prompt_tokens']} prompt and "
+            f"{counters['reported_completion_tokens']} completion tokens. "
+            f"Usage was complete for {metrics['complete_usage_trials']}/{data['planned']} slots. "
+            f"Model recovery succeeded on {counters['recovery_successes']}/"
+            f"{counters['recovery_attempts']} recorded recovery attempts.",
+            "",
+            "Gate conditions unmet · " + ", ".join(f"`{reason}`" for reason in data["reasons"])
+            if data["reasons"]
+            else "All gate conditions met.",
+            "",
+            "| Task | Passes / attempts / planned | Wilson 95% | Mixed |",
+            "|---|---:|---:|---:|",
+        ]
+        for task, row in data["tasks"].items():
+            ci = row["wilson95"]
+            interval = f"{ci[0]:.1%}–{ci[1]:.1%}" if ci else "—"
+            lines.append(
+                f"| {task} | {row['successes']} / {row['attempts']} / {row['planned']} "
+                f"| {interval} | {'yes' if row['flaky'] else '—'} |"
+            )
+        lines += [
+            "",
+            "Outcomes · "
+            + ", ".join(f"`{kind}` ({count})" for kind, count in sorted(data["outcomes"].items())),
+            "",
+        ]
+        for lane in data["lanes"]:
+            vram = lane["vram"]
+            host = lane["host"]
+            device = vram["device"]
+            description = (
+                f"{device['name']}, driver {device['driver']}, sampled peak "
+                f"{vram['peak_mib']} MiB over {vram['samples']} samples "
+                f"({vram['sample_errors']} sampling errors)"
+                if device
+                else f"{host['virtualization']} lane, no NVIDIA VRAM samples"
+            )
+            model = host["model"]
+            lines += [
+                f"- [{lane['file']}](results/batch20/{lane['file']}) · {description}. "
+                f"Kernel `{host['kernel']}`, build `{host['build_profile']}`. "
+                f"Model evidence `{model['status']}`.",
+            ]
+        lines += ["", "[Commands and diagnosis](results/batch20/commands.md).", ""]
+    return lines
+
+
 def generate_report(results_dir: Path) -> str:
     """Render the full deterministic RESULTS.md text for ``results_dir``."""
 
@@ -2170,6 +2259,7 @@ def generate_report(results_dir: Path) -> str:
     lines: list[str] = []
     lines += _render_header()
     lines += _render_local_suites(results_dir)
+    lines += _render_batch20(results_dir)
     lines += _render_inputs(results_dir)
     lines += _render_phase2_overview(phase2)
     lines += _render_click_loop(results_dir, phase2)

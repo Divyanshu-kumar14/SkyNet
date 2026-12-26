@@ -19,7 +19,6 @@ import stat
 import subprocess
 import sys
 import tempfile
-import time
 from pathlib import Path
 from typing import Any
 
@@ -69,6 +68,8 @@ def sanitized_env():
         env.pop(name, None)
     if cfg["eval_profile"]:
         env["SKYNET_EVAL_BUILD_PROFILE"] = cfg["eval_profile"]
+    if cfg["vm_fixture_lane"]:
+        env["SKYNET_VM_FIXTURE_LANE"] = "1"
     if cfg["security"]:
         env.update(cfg["security"])
         version = f"python{sys.version_info.major}.{sys.version_info.minor}"
@@ -542,20 +543,42 @@ def main(argv: list[str]) -> int:
 
     model_socket = None
     eval_profile = None
+    vm_fixture_lane = False
     if full and Path(command[0]).resolve() == ROOT / "scripts" / "eval" and "--worker" in command:
         eval_profile = os.environ.get("SKYNET_EVAL_BUILD_PROFILE", "debug")
         if eval_profile not in {"debug", "release"}:
-            print("test-session: SKYNET_EVAL_BUILD_PROFILE must be debug or release", file=sys.stderr)
+            print(
+                "test-session: SKYNET_EVAL_BUILD_PROFILE must be debug or release", file=sys.stderr
+            )
             return 2
+        vm_fixture_lane = (
+            os.environ.get("SKYNET_VM_FIXTURE_LANE") == "1"
+            and command[-1] in {"t03-wifi-fixture", "t04-volume-fixture"}
+            and subprocess.run(
+                ["systemd-detect-virt", "--vm"], capture_output=True, check=False, timeout=5
+            ).returncode == 0
+        )
         requested = os.environ.get("SKYNET_EVAL_MODEL_SOCKET")
         if requested:
             model_socket = Path(requested)
-            info = model_socket.lstat()
-            parent = model_socket.parent.stat()
-            if (not model_socket.is_absolute() or not stat.S_ISSOCK(info.st_mode)
-                    or info.st_uid != os.getuid() or parent.st_uid != os.getuid()
-                    or parent.st_mode & 0o077 or model_socket.name != "llama.sock"):
-                print("test-session: expected an owned llama.sock in a private directory", file=sys.stderr)
+            try:
+                info = model_socket.lstat()
+                parent = model_socket.parent.stat()
+            except OSError:
+                print("test-session: model socket is unavailable", file=sys.stderr)
+                return 2
+            if (
+                not model_socket.is_absolute()
+                or not stat.S_ISSOCK(info.st_mode)
+                or info.st_uid != os.getuid()
+                or parent.st_uid != os.getuid()
+                or parent.st_mode & 0o077
+                or model_socket.name != "llama.sock"
+            ):
+                print(
+                    "test-session: expected an owned llama.sock in a private directory",
+                    file=sys.stderr,
+                )
                 return 2
     security = {}
     if Path(command[0]).resolve() == ROOT / "scripts" / "test-security":
@@ -568,7 +591,8 @@ def main(argv: list[str]) -> int:
         security = _security_binaries()
         command.extend(security.values())
     elif command[:3] == ["uv", "run", "pytest"] and any(
-        path in command for path in ("tests/security/test_rt01_rt17.py", "tests/security/test_lock_crash.py")
+        path in command
+        for path in ("tests/security/test_rt01_rt17.py", "tests/security/test_lock_crash.py")
     ):
         # The host venv interpreter lives outside the read-only repository mount.
         # Use the matching system Python and the already locked site-packages.
@@ -653,6 +677,7 @@ def main(argv: list[str]) -> int:
         "mode": "full" if full else "sandbox-only",
         "security": security,
         "eval_profile": eval_profile,
+        "vm_fixture_lane": vm_fixture_lane,
         "root": str(root),
         "home": str(home),
         "runtime": str(runtime),
@@ -695,6 +720,10 @@ def main(argv: list[str]) -> int:
             htop = ROOT / "target/fixtures/htop"
         if htop.is_file() and not htop.is_symlink():
             args.extend(["--ro-bind", str(htop), "/opt/skynet-fixture/htop"])
+    if vm_fixture_lane:
+        for name in ("networkmanager", "pipewire"):
+            args.extend(["--ro-bind", str(ROOT / "tests/fixtures" / name),
+                         f"/opt/skynet-fixture/{name}"])
     if model_socket is not None:
         (runtime / "skynet").mkdir(mode=0o700)
         args.extend(["--ro-bind", str(model_socket), str(runtime / "skynet/llama.sock")])

@@ -1,0 +1,10 @@
+{
+  "peer_uid_matches": true,
+  "model_peer_rows": [
+    {
+      "gpu_uuid": "GPU-59a0a4df-3978-e7fe-f669-7d7f19bf31a9",
+      "model_process_vram_mib": 4398
+    }
+  ],
+  "timestamp_utc": "2026-12-26T18:31:38Z"
+}

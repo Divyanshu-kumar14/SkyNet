@@ -205,9 +205,15 @@ Only if both can run the same task set on comparable hardware. Then: same instru
 - **n**: 3 runs per task minimum, 5 for the published table and **5 complete suite runs minimum for model-selection comparisons**.
 - **Model choice**: for paired **alternative − baseline** differences, latency non-inferiority requires one-sided **upper95(relative p95 difference) < +10%**; success non-inferiority requires one-sided **lower95(success difference) > −5 percentage points**. Replacement additionally requires superiority: **upper95(relative p95 difference) < 0** or **lower95(success difference) > 0**, while the other axis remains non-inferior. Use paired bootstrap for latency and paired-bootstrap or an appropriate paired-proportion method for success. Wilson intervals describe individual run proportions, not paired differences. Fit < 5.5 GB; otherwise, or if bounds cross a margin, retain the simpler baseline.
 - **CIs**: Wilson interval for success rates; bootstrap for latency percentiles.
-- **Flake budget**: a task that passes 2/3 and fails 1/3 is reported as flaky, not rounded up. Flake rate > 5% blocks a release.
+- **Flake budget**: a task that passes 2/3 and fails 1/3 is reported as flaky, not rounded up. The legacy release gate requires a flake rate strictly below 5%.
 - **Environment**: record Hyprland version, GPU driver, model hashes, and compositor scale with every result file.
 - **Outliers**: report p99; do not trim silently.
+
+Batch 20 reports include per-task Wilson intervals, trial latency bootstrap
+intervals, observed coverage and explicit outcome classifications. A blocked
+slot contributes to the published matrix shortfall but has no observed pass or
+fail. For the execution and paired comparison procedure, see
+[Batch 20 release evaluation](docs/testing.md#batch-20-release-evaluation).
 
 ## 8. Results template
 

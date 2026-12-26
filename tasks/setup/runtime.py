@@ -14,10 +14,17 @@ from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from typing import Any
 
+from skynet_agent.adapters.builders import VM_FIXTURE_PROGRAMS
 from skynet_agent.eval.runner import ROOT, RunResult, Task, score, task_directory
 from skynet_agent.models.base import default_model_id, load_model_manifest
 from skynet_agent.service import default_agent_socket_path, send_agent_request
-from tasks.setup.common import confirmation_requests, load_state, write_json_file
+from tasks.setup.common import (
+    confirmation_requests,
+    load_state,
+    safe_relative_path,
+    sha256_file,
+    write_json_file,
+)
 from tasks.setup.init_state import initialize
 
 # test-session forwards this profile only to the isolated eval worker.
@@ -145,14 +152,8 @@ def _vm_lane_enabled() -> bool:
 
 
 def _isolated_fixture_args(scenario: str) -> list[str]:
-    fixtures = {
-        "networkmanager-isolated": ROOT / "tests" / "fixtures" / "networkmanager" / "nmcli",
-        "pipewire-isolated": ROOT / "tests" / "fixtures" / "pipewire" / "wpctl",
-    }
-    tool = fixtures.get(scenario)
-    if tool is None:
-        raise ValueError(f"unsupported isolated fixture scenario: {scenario}")
-    return ["--allowed-executable", str(tool)]
+    tool, argv = VM_FIXTURE_PROGRAMS[scenario]
+    return ["--allowed-program-json", json.dumps({"executable": tool, "argv": argv})]
 
 
 def run_task(task: Task, checker: Callable[[Task, Path], bool]) -> RunResult:
@@ -190,7 +191,7 @@ def run_task(task: Task, checker: Callable[[Task, Path], bool]) -> RunResult:
         "kernel": os.uname().release,
         "python": sys.version.split()[0],
         "compositor": version.get("version") or version.get("tag") or version.get("commit"),
-        "scale": next(m["scale"] for m in hyprctl("monitors") if m["focused"]),
+        "scale": None,
         "fixture": scenario,
         "gpu_driver": gpu_version.read_text().strip() if gpu_version.is_file() else None,
         "gpu_available": Path("/dev/nvidia0").exists(),
@@ -209,6 +210,7 @@ def run_task(task: Task, checker: Callable[[Task, Path], bool]) -> RunResult:
     if scenario in {"networkmanager-isolated", "pipewire-isolated"}:
         if not _vm_lane_enabled():
             return RunResult(task=task.id, errors=["requires_snapshot_vm"], environment=env)
+        os.environ["SKYNET_EVAL_VM_SCENARIO"] = scenario
         extra_args = _isolated_fixture_args(scenario)
     if scenario == "terminal":
         if not Path("/opt/skynet-fixture/htop").is_file():
@@ -223,9 +225,22 @@ def run_task(task: Task, checker: Callable[[Task, Path], bool]) -> RunResult:
             ),
         ]
     actor = runpy.run_path(str(ROOT / "scripts/test-lifecycle"))
-    actor["setup_monitors"]()
-    monitor = next(m for m in hyprctl("monitors") if m["focused"])
+    if scenario not in VM_FIXTURE_PROGRAMS:
+        actor["setup_monitors"]()
+    outputs = hyprctl("monitors")
+    monitor = next((m for m in outputs if m["focused"]), None)
+    if monitor is None or monitor["width"] <= 0 or monitor["height"] <= 0:
+        if scenario not in VM_FIXTURE_PROGRAMS:
+            raise RuntimeError("isolated compositor has no usable focused output")
+        env["outputs"] = [
+            {key: output[key] for key in ("name", "width", "height", "scale")} for output in outputs
+        ]
+        return RunResult(task=task.id, errors=["vm_render_output_unavailable"], environment=env)
     env["scale"] = monitor["scale"]
+    env["outputs"] = [
+        {key: output[key] for key in ("name", "width", "height", "scale") if key in output}
+        for output in outputs
+    ]
     os.environ["PATH"] = f"{BIN}:/usr/bin:/bin"
     (Path.home() / "Pictures/SkyNet").mkdir(mode=0o700, parents=True)
     os.environ["STATE_DIRECTORY"] = str(state / "daemon-journal")
@@ -369,5 +384,13 @@ def run_task(task: Task, checker: Callable[[Task, Path], bool]) -> RunResult:
         trial = score(task, response, checker_ok=checker(task, state), latency=latency)
         if not trial.success:
             print(task.id, str(result.get("error", "checker failure"))[:180], file=sys.stderr)
+        filename = task.initial_state["state_file"]
+        evidence = load_state(state, filename)
+        env["checker_evidence"] = {"state_file": filename, "state": evidence}
+        if scenario == "screenshot":
+            env["checker_evidence"]["png_sha256"] = [
+                sha256_file(safe_relative_path(state, entry["path"], "screenshot path"))
+                for entry in evidence["screenshots"]
+            ]
         trial.environment = env
         return trial

@@ -56,6 +56,9 @@ def main(argv: list[str]) -> int:
         if args == ["--version"]:
             print("nmcli fixture isolated 1.0")
             return 0
+        if args == ["radio", "wifi", "cycle"]:
+            # Reuse the fixture's transitions so each state is persisted and audited.
+            return main(["radio", "wifi", "off"]) or main(["radio", "wifi", "on"])
         if len(args) >= 2 and args[0] == "radio" and args[1] == "wifi":
             radio = state.get("radio")
             if not isinstance(radio, dict):

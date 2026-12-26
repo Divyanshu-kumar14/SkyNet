@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import shlex
 from dataclasses import dataclass
 from datetime import datetime
@@ -19,6 +20,19 @@ class BuildResult:
     kind: str  # "structured" | "rejected"
     proposal: ActionProposal | None = None
     reason: str | None = None
+
+
+# The worker exposes these read-only paths only inside the opted-in snapshot VM.
+VM_FIXTURE_PROGRAMS = {
+    "networkmanager-isolated": (
+        "/opt/skynet-fixture/networkmanager/nmcli",
+        ("radio", "wifi", "cycle"),
+    ),
+    "pipewire-isolated": (
+        "/opt/skynet-fixture/pipewire/wpctl",
+        ("set-volume", "@DEFAULT_AUDIO_SINK@", "40%"),
+    ),
+}
 
 
 def _focused_monitor(context: dict[str, Any] | None) -> str | None:
@@ -189,6 +203,23 @@ def build_intent_proposal(
                 effect="unknown",
                 executable="/usr/bin/grim",
                 argv=argv,
+                shell=False,
+            ),
+        )
+
+    if intent_id in VM_FIXTURE_PROGRAMS:
+        executable, fixture_argv = VM_FIXTURE_PROGRAMS[intent_id]
+        if os.environ.get("SKYNET_EVAL_VM_SCENARIO") != intent_id or not Path(executable).is_file():
+            return BuildResult(kind="rejected", reason="requires_snapshot_vm")
+        return BuildResult(
+            kind="structured",
+            proposal=_proposal(
+                action_id=action_id,
+                action="run_program",
+                target=target,
+                effect="unknown",
+                executable=executable,
+                argv=list(fixture_argv),
                 shell=False,
             ),
         )

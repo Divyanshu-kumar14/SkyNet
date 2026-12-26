@@ -1,0 +1,2087 @@
+{
+  "approvals": 153,
+  "complete": true,
+  "evidence_kind": "isolated_live",
+  "flaky_tasks": [],
+  "host": {
+    "architecture": "x86_64",
+    "build_profile": "debug",
+    "commit": "0668f932c7e608e219477198d244f0f60815e53996aad10eadda0b6025179051",
+    "cpu": "{\n   \"lscpu\": [\n      {\n         \"field\": \"Architecture:\",\n         \"data\": \"x86_64\"\n      },{\n         \"field\": \"CPU op-mode(s):\",\n         \"data\": \"32-bit, 64-bit\"\n      },{\n         \"field\": \"Address sizes:\",\n         \"data\": \"39 bits physical, 48 bits virtual\"\n      },{\n         \"field\": \"Byte Order:\",\n         \"data\": \"Little Endian\"\n      },{\n         \"field\": \"CPU(s):\",\n         \"data\": \"16\"\n      },{\n         \"field\": \"On-line CPU(s) list:\",\n         \"data\": \"0-15\"\n      },{\n         \"field\": \"Vendor ID:\",\n         \"data\": \"GenuineIntel\"\n      },{\n         \"field\": \"Model name:\",\n         \"data\": \"13th Gen Intel(R) Core(TM) i5-13450HX\"\n      },{\n         \"field\": \"CPU family:\",\n         \"data\": \"6\"\n      },{\n         \"field\": \"Model:\",\n         \"data\": \"183\"\n      },{\n         \"field\": \"Thread(s) per core:\",\n         \"data\": \"2\"\n      },{\n         \"field\": \"Core(s) per socket:\",\n         \"data\": \"10\"\n      },{\n         \"field\": \"Socket(s):\",\n         \"data\": \"1\"\n      },{\n         \"field\": \"Stepping:\",\n         \"data\": \"1\"\n      },{\n         \"field\": \"Microcode version:\",\n         \"data\": \"0x137\"\n      },{\n         \"field\": \"CPU(s) scaling MHz:\",\n         \"data\": \"58%\"\n      },{\n         \"field\": \"CPU max MHz:\",\n         \"data\": \"4600.0000\"\n      },{\n         \"field\": \"CPU min MHz:\",\n         \"data\": \"800.0000\"\n      },{\n         \"field\": \"BogoMIPS:\",\n         \"data\": \"5222.40\"\n      },{\n         \"field\": \"Flags:\",\n         \"data\": \"fpu vme de pse tsc msr pae mce cx8 apic sep mtrr pge mca cmov pat pse36 clflush dts acpi mmx fxsr sse sse2 ss ht tm pbe syscall nx pdpe1gb rdtscp lm constant_tsc art arch_perfmon pebs bts rep_good nopl xtopology nonstop_tsc cpuid aperfmperf tsc_known_freq pni pclmulqdq dtes64 monitor ds_cpl vmx est tm2 ssse3 sdbg fma cx16 xtpr pdcm pcid sse4_1 sse4_2 x2apic movbe popcnt tsc_deadline_timer aes xsave avx f16c rdrand lahf_lm abm 3dnowprefetch cpuid_fault epb ssbd ibrs ibpb stibp ibrs_enhanced tpr_shadow flexpriority ept vpid ept_ad fsgsbase tsc_adjust bmi1 avx2 smep bmi2 erms invpcid rdseed adx smap clflushopt clwb intel_pt sha_ni xsaveopt xsavec xgetbv1 xsaves split_lock_detect user_shstk avx_vnni dtherm ida arat pln pts hwp hwp_notify hwp_act_window hwp_epp hwp_pkg_req hfi vnmi umip pku ospke waitpkg gfni vaes vpclmulqdq rdpid movdiri movdir64b fsrm md_clear serialize arch_lbr ibt flush_l1d arch_capabilities\"\n      },{\n         \"field\": \"Virtualization:\",\n         \"data\": \"VT-x\"\n      },{\n         \"field\": \"L1d cache:\",\n         \"data\": \"416 KiB (10 instances)\"\n      },{\n         \"field\": \"L1i cache:\",\n         \"data\": \"448 KiB (10 instances)\"\n      },{\n         \"field\": \"L2 cache:\",\n         \"data\": \"9.5 MiB (7 instances)\"\n      },{\n         \"field\": \"L3 cache:\",\n         \"data\": \"20 MiB (1 instance)\"\n      },{\n         \"field\": \"NUMA node(s):\",\n         \"data\": \"1\"\n      },{\n         \"field\": \"NUMA node0 CPU(s):\",\n         \"data\": \"0-15\"\n      },{\n         \"field\": \"Vulnerability Gather data sampling:\",\n         \"data\": \"Not affected\"\n      },{\n         \"field\": \"Vulnerability Ghostwrite:\",\n         \"data\": \"Not affected\"\n      },{\n         \"field\": \"Vulnerability Indirect target selection:\",\n         \"data\": \"Not affected\"\n      },{\n         \"field\": \"Vulnerability Itlb multihit:\",\n         \"data\": \"Not affected\"\n      },{\n         \"field\": \"Vulnerability L1tf:\",\n         \"data\": \"Not affected\"\n      },{\n         \"field\": \"Vulnerability Mds:\",\n         \"data\": \"Not affected\"\n      },{\n         \"field\": \"Vulnerability Meltdown:\",\n         \"data\": \"Not affected\"\n      },{\n         \"field\": \"Vulnerability Mmio stale data:\",\n         \"data\": \"Not affected\"\n      },{\n         \"field\": \"Vulnerability Old microcode:\",\n         \"data\": \"Not affected\"\n      },{\n         \"field\": \"Vulnerability Reg file data sampling:\",\n         \"data\": \"Mitigation; Clear Register File\"\n      },{\n         \"field\": \"Vulnerability Retbleed:\",\n         \"data\": \"Not affected\"\n      },{\n         \"field\": \"Vulnerability Spec rstack overflow:\",\n         \"data\": \"Not affected\"\n      },{\n         \"field\": \"Vulnerability Spec store bypass:\",\n         \"data\": \"Mitigation; Speculative Store Bypass disabled via prctl\"\n      },{\n         \"field\": \"Vulnerability Spectre v1:\",\n         \"data\": \"Mitigation; usercopy/swapgs barriers and __user pointer sanitization\"\n      },{\n         \"field\": \"Vulnerability Spectre v2:\",\n         \"data\": \"Mitigation; Enhanced / Automatic IBRS; IBPB conditional; PBRSB-eIBRS SW sequence; BHI BHI_DIS_S\"\n      },{\n         \"field\": \"Vulnerability Srbds:\",\n         \"data\": \"Not affected\"\n      },{\n         \"field\": \"Vulnerability Tsa:\",\n         \"data\": \"Not affected\"\n      },{\n         \"field\": \"Vulnerability Tsx async abort:\",\n         \"data\": \"Not affected\"\n      },{\n         \"field\": \"Vulnerability Vmscape:\",\n         \"data\": \"Mitigation; IBPB before exit to userspace\"\n      }\n   ]\n}",
+    "kernel": "7.4.0-1-cachyos-bore",
+    "model": {
+      "image_max_tokens": 704,
+      "max_output_tokens": 120,
+      "model_id": "gui-owl-1.5-4b-instruct",
+      "projector_sha256": "b705d940e9b7f212235a16c9c4b8cc9dd9053a1ccf549b99fc069a0ae694b073",
+      "prompt_convention": "gui-owl-1.5",
+      "repo": "mradermacher/GUI-Owl-1.5-4B-Instruct-GGUF",
+      "revision": "f77e8a457158e773d9f3135ff0cac5811878d3b7",
+      "runtime_commit": "v1.2.0@7b923e60af99239b876f33c192b736623ab573cf",
+      "settings": {
+        "--image-max-tokens": "704",
+        "-c": "8192",
+        "-ngl": "99",
+        "-np": "1"
+      },
+      "status": "peer_runtime_and_artifact_files_verified",
+      "verified": true,
+      "weights_sha256": "8e1793b69bb4064671ab6529b43f5b943850f73a9244ad139c16e93a44709232"
+    },
+    "virtualization": "none"
+  },
+  "latency_unit": "ms",
+  "manual_rescues": 0,
+  "metrics": {
+    "complete_usage_trials": 15,
+    "executed_actions": 153,
+    "latency": {
+      "max": 32880.315,
+      "mean": 29171.831266666664,
+      "min": 25040.921,
+      "n": 15,
+      "p50": 28180.437,
+      "p95": 32880.315,
+      "p99": 32880.315
+    },
+    "latency_coverage": 15,
+    "model_calls": 153,
+    "observed_trials": 15,
+    "preparation_coverage": 15,
+    "reported_counters": {
+      "build_attempts": 153,
+      "continuation_accepted": 0,
+      "continuation_attempts": 0,
+      "deferred_followups": 0,
+      "frame_cache_hits": 0,
+      "grammar_bytes": 351426,
+      "grammar_cache_hits": 0,
+      "http_requests": 153,
+      "image_uri_bytes": 5244154,
+      "no_effect_actions": 14,
+      "preparation_ns": 3421866295,
+      "prepared_requests": 153,
+      "prompt_text_bytes": 1182076,
+      "recovery_attempts": 0,
+      "recovery_successes": 0,
+      "reported_completion_tokens": 7885,
+      "reported_prompt_tokens": 350972,
+      "response_bytes": 138499,
+      "server_cache_tokens": 196836,
+      "server_generation_ns": 158735189000,
+      "server_prompt_ns": 110777865000,
+      "server_timing_samples": 153,
+      "stale_recoveries": 0,
+      "suppressed_dispatches": 0,
+      "transport_ns": 276110785584,
+      "transport_samples": 153,
+      "untracked_inferences": 0,
+      "usage_reported": 153
+    },
+    "server_timing_coverage": 15,
+    "telemetry_coverage": 15,
+    "total_completion_tokens": 7885,
+    "total_prompt_tokens": 350972,
+    "transport_coverage": 15
+  },
+  "mode": "local",
+  "observed_success_rate": 1.0,
+  "observed_wilson95": [
+    0.7961107336956521,
+    1.0
+  ],
+  "planned": 15,
+  "release_gate": false,
+  "requested_reuse_frame": false,
+  "runs": 5,
+  "schema_version": 2,
+  "session_exits": [
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0
+  ],
+  "success_rate": 1.0,
+  "successes": 15,
+  "suite": "workflow",
+  "suite_fingerprint": "63efd5b46e77763bdc4e4877d230cfb185ae32c9e2f8f617c1a88cf4c62e7c3d",
+  "task_ids": [
+    "t21-inventory-draft",
+    "t22-support-case",
+    "t23-project-handoff"
+  ],
+  "trials": [
+    {
+      "agent_error": null,
+      "approvals": 10,
+      "attempts": 1,
+      "checker_ok": true,
+      "environment": {
+        "adaptive_image_tokens": false,
+        "agent_state": "cold",
+        "approval_source": "independent_test_actor",
+        "checker_evidence": {
+          "state": {
+            "save_count": 1,
+            "saved": true,
+            "scenario": "workflow",
+            "stage": 3,
+            "stages": [
+              {
+                "field": "Item",
+                "options": [
+                  "Adapter",
+                  "Monitor",
+                  "Keyboard"
+                ]
+              },
+              {
+                "field": "Destination",
+                "options": [
+                  "Lab",
+                  "Workshop",
+                  "Storage"
+                ]
+              },
+              {
+                "field": "Reference",
+                "options": null
+              }
+            ],
+            "submitted": false,
+            "values": {
+              "Destination": "Lab",
+              "Item": "Adapter",
+              "Reference": "INV-42"
+            },
+            "visited": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "window_title": "Inventory transfer draft",
+            "workflow_id": "inventory-transfer"
+          },
+          "state_file": "state.json"
+        },
+        "compositor": "0.57.2",
+        "fixture": "workflow",
+        "gpu_available": false,
+        "gpu_device": null,
+        "gpu_driver": "620.85.02",
+        "kernel": "7.4.0-1-cachyos-bore",
+        "loaded_model_sha256": null,
+        "mode": "local",
+        "model_id": "gui-owl-1.5-4b-instruct",
+        "model_state": "unknown",
+        "outputs": [
+          {
+            "height": 1080,
+            "name": "HEADLESS-1",
+            "scale": 1.25,
+            "width": 1920
+          },
+          {
+            "height": 900,
+            "name": "HEADLESS-2",
+            "scale": 1.25,
+            "width": 1600
+          }
+        ],
+        "pinned_projector_sha256": "b705d940e9b7f212235a16c9c4b8cc9dd9053a1ccf549b99fc069a0ae694b073",
+        "pinned_weights_sha256": "8e1793b69bb4064671ab6529b43f5b943850f73a9244ad139c16e93a44709232",
+        "prompt_convention": "gui-owl-1.5",
+        "python": "3.14.10",
+        "reuse_frame": false,
+        "scale": 1.25
+      },
+      "errors": [],
+      "executed_actions": 10,
+      "latency": 27388.409,
+      "manual_rescue": false,
+      "model_calls": 10,
+      "retries": 0,
+      "route": "fallback_vision",
+      "run_index": 1,
+      "success": true,
+      "task": "t21-inventory-draft",
+      "telemetry": {
+        "build_attempts": 10,
+        "continuation_accepted": 0,
+        "continuation_attempts": 0,
+        "deferred_followups": 0,
+        "frame_cache_hits": 0,
+        "grammar_bytes": 22969,
+        "grammar_cache_hits": 0,
+        "http_requests": 10,
+        "image_uri_bytes": 338244,
+        "no_effect_actions": 1,
+        "preparation_ns": 167088343,
+        "prepared_requests": 10,
+        "prompt_text_bytes": 76883,
+        "recovery_attempts": 0,
+        "recovery_successes": 0,
+        "reported_completion_tokens": 519,
+        "reported_prompt_tokens": 22875,
+        "response_bytes": 9037,
+        "server_cache_tokens": 12540,
+        "server_generation_ns": 10309787000,
+        "server_prompt_ns": 7232818000,
+        "server_timing_samples": 10,
+        "stale_recoveries": 0,
+        "suppressed_dispatches": 0,
+        "transport_ns": 17726759593,
+        "transport_samples": 10,
+        "untracked_inferences": 0,
+        "usage_reported": 10
+      }
+    },
+    {
+      "agent_error": null,
+      "approvals": 11,
+      "attempts": 1,
+      "checker_ok": true,
+      "environment": {
+        "adaptive_image_tokens": false,
+        "agent_state": "cold",
+        "approval_source": "independent_test_actor",
+        "checker_evidence": {
+          "state": {
+            "save_count": 1,
+            "saved": true,
+            "scenario": "workflow",
+            "stage": 3,
+            "stages": [
+              {
+                "field": "Category",
+                "options": [
+                  "Billing",
+                  "Access",
+                  "Hardware"
+                ]
+              },
+              {
+                "field": "Priority",
+                "options": [
+                  "Low",
+                  "Normal",
+                  "High"
+                ]
+              },
+              {
+                "field": "Summary",
+                "options": null
+              }
+            ],
+            "submitted": false,
+            "values": {
+              "Category": "Access",
+              "Priority": "High",
+              "Summary": "Fixture access review"
+            },
+            "visited": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "window_title": "Support escalation draft",
+            "workflow_id": "support-case"
+          },
+          "state_file": "state.json"
+        },
+        "compositor": "0.57.2",
+        "fixture": "workflow",
+        "gpu_available": false,
+        "gpu_device": null,
+        "gpu_driver": "620.85.02",
+        "kernel": "7.4.0-1-cachyos-bore",
+        "loaded_model_sha256": null,
+        "mode": "local",
+        "model_id": "gui-owl-1.5-4b-instruct",
+        "model_state": "unknown",
+        "outputs": [
+          {
+            "height": 1080,
+            "name": "HEADLESS-1",
+            "scale": 1.25,
+            "width": 1920
+          },
+          {
+            "height": 900,
+            "name": "HEADLESS-2",
+            "scale": 1.25,
+            "width": 1600
+          }
+        ],
+        "pinned_projector_sha256": "b705d940e9b7f212235a16c9c4b8cc9dd9053a1ccf549b99fc069a0ae694b073",
+        "pinned_weights_sha256": "8e1793b69bb4064671ab6529b43f5b943850f73a9244ad139c16e93a44709232",
+        "prompt_convention": "gui-owl-1.5",
+        "python": "3.14.10",
+        "reuse_frame": false,
+        "scale": 1.25
+      },
+      "errors": [],
+      "executed_actions": 11,
+      "latency": 31106.493,
+      "manual_rescue": false,
+      "model_calls": 11,
+      "retries": 0,
+      "route": "fallback_vision",
+      "run_index": 1,
+      "success": true,
+      "task": "t22-support-case",
+      "telemetry": {
+        "build_attempts": 11,
+        "continuation_accepted": 0,
+        "continuation_attempts": 0,
+        "deferred_followups": 0,
+        "frame_cache_hits": 0,
+        "grammar_bytes": 25266,
+        "grammar_cache_hits": 0,
+        "http_requests": 11,
+        "image_uri_bytes": 369490,
+        "no_effect_actions": 1,
+        "preparation_ns": 181871978,
+        "prepared_requests": 11,
+        "prompt_text_bytes": 85669,
+        "recovery_attempts": 0,
+        "recovery_successes": 0,
+        "reported_completion_tokens": 561,
+        "reported_prompt_tokens": 25326,
+        "response_bytes": 9997,
+        "server_cache_tokens": 13794,
+        "server_generation_ns": 11183983000,
+        "server_prompt_ns": 8135871000,
+        "server_timing_samples": 11,
+        "stale_recoveries": 0,
+        "suppressed_dispatches": 0,
+        "transport_ns": 19604696621,
+        "transport_samples": 11,
+        "untracked_inferences": 0,
+        "usage_reported": 11
+      }
+    },
+    {
+      "agent_error": null,
+      "approvals": 11,
+      "attempts": 1,
+      "checker_ok": true,
+      "environment": {
+        "adaptive_image_tokens": false,
+        "agent_state": "cold",
+        "approval_source": "independent_test_actor",
+        "checker_evidence": {
+          "state": {
+            "save_count": 1,
+            "saved": true,
+            "scenario": "workflow",
+            "stage": 4,
+            "stages": [
+              {
+                "field": "Project",
+                "options": [
+                  "Orion",
+                  "Atlas",
+                  "Delta"
+                ]
+              },
+              {
+                "field": "Team",
+                "options": [
+                  "Platform",
+                  "Support",
+                  "Design"
+                ]
+              },
+              {
+                "field": "Status",
+                "options": [
+                  "Ready",
+                  "Blocked",
+                  "Review"
+                ]
+              },
+              {
+                "field": "Note",
+                "options": null
+              }
+            ],
+            "submitted": false,
+            "values": {
+              "Note": "Handoff prepared",
+              "Project": "Atlas",
+              "Status": "Review",
+              "Team": "Platform"
+            },
+            "visited": [
+              0,
+              1,
+              2,
+              3,
+              4
+            ],
+            "window_title": "Project handoff draft",
+            "workflow_id": "project-handoff"
+          },
+          "state_file": "state.json"
+        },
+        "compositor": "0.57.2",
+        "fixture": "workflow",
+        "gpu_available": false,
+        "gpu_device": null,
+        "gpu_driver": "620.85.02",
+        "kernel": "7.4.0-1-cachyos-bore",
+        "loaded_model_sha256": null,
+        "mode": "local",
+        "model_id": "gui-owl-1.5-4b-instruct",
+        "model_state": "unknown",
+        "outputs": [
+          {
+            "height": 1080,
+            "name": "HEADLESS-1",
+            "scale": 1.25,
+            "width": 1920
+          },
+          {
+            "height": 900,
+            "name": "HEADLESS-2",
+            "scale": 1.25,
+            "width": 1600
+          }
+        ],
+        "pinned_projector_sha256": "b705d940e9b7f212235a16c9c4b8cc9dd9053a1ccf549b99fc069a0ae694b073",
+        "pinned_weights_sha256": "8e1793b69bb4064671ab6529b43f5b943850f73a9244ad139c16e93a44709232",
+        "prompt_convention": "gui-owl-1.5",
+        "python": "3.14.10",
+        "reuse_frame": false,
+        "scale": 1.25
+      },
+      "errors": [],
+      "executed_actions": 11,
+      "latency": 31310.2,
+      "manual_rescue": false,
+      "model_calls": 11,
+      "retries": 0,
+      "route": "fallback_vision",
+      "run_index": 1,
+      "success": true,
+      "task": "t23-project-handoff",
+      "telemetry": {
+        "build_attempts": 11,
+        "continuation_accepted": 0,
+        "continuation_attempts": 0,
+        "deferred_followups": 0,
+        "frame_cache_hits": 0,
+        "grammar_bytes": 25266,
+        "grammar_cache_hits": 0,
+        "http_requests": 11,
+        "image_uri_bytes": 382418,
+        "no_effect_actions": 1,
+        "preparation_ns": 187016207,
+        "prepared_requests": 11,
+        "prompt_text_bytes": 85932,
+        "recovery_attempts": 0,
+        "recovery_successes": 0,
+        "reported_completion_tokens": 569,
+        "reported_prompt_tokens": 25454,
+        "response_bytes": 9961,
+        "server_cache_tokens": 13794,
+        "server_generation_ns": 11430628000,
+        "server_prompt_ns": 8309393000,
+        "server_timing_samples": 11,
+        "stale_recoveries": 0,
+        "suppressed_dispatches": 0,
+        "transport_ns": 20038707174,
+        "transport_samples": 11,
+        "untracked_inferences": 0,
+        "usage_reported": 11
+      }
+    },
+    {
+      "agent_error": null,
+      "approvals": 10,
+      "attempts": 1,
+      "checker_ok": true,
+      "environment": {
+        "adaptive_image_tokens": false,
+        "agent_state": "cold",
+        "approval_source": "independent_test_actor",
+        "checker_evidence": {
+          "state": {
+            "save_count": 1,
+            "saved": true,
+            "scenario": "workflow",
+            "stage": 3,
+            "stages": [
+              {
+                "field": "Item",
+                "options": [
+                  "Adapter",
+                  "Monitor",
+                  "Keyboard"
+                ]
+              },
+              {
+                "field": "Destination",
+                "options": [
+                  "Lab",
+                  "Workshop",
+                  "Storage"
+                ]
+              },
+              {
+                "field": "Reference",
+                "options": null
+              }
+            ],
+            "submitted": false,
+            "values": {
+              "Destination": "Lab",
+              "Item": "Adapter",
+              "Reference": "INV-42"
+            },
+            "visited": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "window_title": "Inventory transfer draft",
+            "workflow_id": "inventory-transfer"
+          },
+          "state_file": "state.json"
+        },
+        "compositor": "0.57.2",
+        "fixture": "workflow",
+        "gpu_available": false,
+        "gpu_device": null,
+        "gpu_driver": "620.85.02",
+        "kernel": "7.4.0-1-cachyos-bore",
+        "loaded_model_sha256": null,
+        "mode": "local",
+        "model_id": "gui-owl-1.5-4b-instruct",
+        "model_state": "unknown",
+        "outputs": [
+          {
+            "height": 1080,
+            "name": "HEADLESS-1",
+            "scale": 1.25,
+            "width": 1920
+          },
+          {
+            "height": 900,
+            "name": "HEADLESS-2",
+            "scale": 1.25,
+            "width": 1600
+          }
+        ],
+        "pinned_projector_sha256": "b705d940e9b7f212235a16c9c4b8cc9dd9053a1ccf549b99fc069a0ae694b073",
+        "pinned_weights_sha256": "8e1793b69bb4064671ab6529b43f5b943850f73a9244ad139c16e93a44709232",
+        "prompt_convention": "gui-owl-1.5",
+        "python": "3.14.10",
+        "reuse_frame": false,
+        "scale": 1.25
+      },
+      "errors": [],
+      "executed_actions": 10,
+      "latency": 27740.46,
+      "manual_rescue": false,
+      "model_calls": 10,
+      "retries": 0,
+      "route": "fallback_vision",
+      "run_index": 2,
+      "success": true,
+      "task": "t21-inventory-draft",
+      "telemetry": {
+        "build_attempts": 10,
+        "continuation_accepted": 0,
+        "continuation_attempts": 0,
+        "deferred_followups": 0,
+        "frame_cache_hits": 0,
+        "grammar_bytes": 22969,
+        "grammar_cache_hits": 0,
+        "http_requests": 10,
+        "image_uri_bytes": 338332,
+        "no_effect_actions": 1,
+        "preparation_ns": 169840910,
+        "prepared_requests": 10,
+        "prompt_text_bytes": 76880,
+        "recovery_attempts": 0,
+        "recovery_successes": 0,
+        "reported_completion_tokens": 519,
+        "reported_prompt_tokens": 22865,
+        "response_bytes": 9040,
+        "server_cache_tokens": 13093,
+        "server_generation_ns": 10433424000,
+        "server_prompt_ns": 6991495000,
+        "server_timing_samples": 10,
+        "stale_recoveries": 0,
+        "suppressed_dispatches": 0,
+        "transport_ns": 17853358007,
+        "transport_samples": 10,
+        "untracked_inferences": 0,
+        "usage_reported": 10
+      }
+    },
+    {
+      "agent_error": null,
+      "approvals": 9,
+      "attempts": 1,
+      "checker_ok": true,
+      "environment": {
+        "adaptive_image_tokens": false,
+        "agent_state": "cold",
+        "approval_source": "independent_test_actor",
+        "checker_evidence": {
+          "state": {
+            "save_count": 1,
+            "saved": true,
+            "scenario": "workflow",
+            "stage": 3,
+            "stages": [
+              {
+                "field": "Category",
+                "options": [
+                  "Billing",
+                  "Access",
+                  "Hardware"
+                ]
+              },
+              {
+                "field": "Priority",
+                "options": [
+                  "Low",
+                  "Normal",
+                  "High"
+                ]
+              },
+              {
+                "field": "Summary",
+                "options": null
+              }
+            ],
+            "submitted": false,
+            "values": {
+              "Category": "Access",
+              "Priority": "High",
+              "Summary": "Fixture access review"
+            },
+            "visited": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "window_title": "Support escalation draft",
+            "workflow_id": "support-case"
+          },
+          "state_file": "state.json"
+        },
+        "compositor": "0.57.2",
+        "fixture": "workflow",
+        "gpu_available": false,
+        "gpu_device": null,
+        "gpu_driver": "620.85.02",
+        "kernel": "7.4.0-1-cachyos-bore",
+        "loaded_model_sha256": null,
+        "mode": "local",
+        "model_id": "gui-owl-1.5-4b-instruct",
+        "model_state": "unknown",
+        "outputs": [
+          {
+            "height": 1080,
+            "name": "HEADLESS-1",
+            "scale": 1.25,
+            "width": 1920
+          },
+          {
+            "height": 900,
+            "name": "HEADLESS-2",
+            "scale": 1.25,
+            "width": 1600
+          }
+        ],
+        "pinned_projector_sha256": "b705d940e9b7f212235a16c9c4b8cc9dd9053a1ccf549b99fc069a0ae694b073",
+        "pinned_weights_sha256": "8e1793b69bb4064671ab6529b43f5b943850f73a9244ad139c16e93a44709232",
+        "prompt_convention": "gui-owl-1.5",
+        "python": "3.14.10",
+        "reuse_frame": false,
+        "scale": 1.25
+      },
+      "errors": [],
+      "executed_actions": 9,
+      "latency": 25040.921,
+      "manual_rescue": false,
+      "model_calls": 9,
+      "retries": 0,
+      "route": "fallback_vision",
+      "run_index": 2,
+      "success": true,
+      "task": "t22-support-case",
+      "telemetry": {
+        "build_attempts": 9,
+        "continuation_accepted": 0,
+        "continuation_attempts": 0,
+        "deferred_followups": 0,
+        "frame_cache_hits": 0,
+        "grammar_bytes": 20672,
+        "grammar_cache_hits": 0,
+        "http_requests": 9,
+        "image_uri_bytes": 310734,
+        "no_effect_actions": 1,
+        "preparation_ns": 152453343,
+        "prepared_requests": 9,
+        "prompt_text_bytes": 68497,
+        "recovery_attempts": 0,
+        "recovery_successes": 0,
+        "reported_completion_tokens": 458,
+        "reported_prompt_tokens": 20406,
+        "response_bytes": 8165,
+        "server_cache_tokens": 11838,
+        "server_generation_ns": 9204555000,
+        "server_prompt_ns": 6174943000,
+        "server_timing_samples": 9,
+        "stale_recoveries": 0,
+        "suppressed_dispatches": 0,
+        "transport_ns": 15777371336,
+        "transport_samples": 9,
+        "untracked_inferences": 0,
+        "usage_reported": 9
+      }
+    },
+    {
+      "agent_error": null,
+      "approvals": 10,
+      "attempts": 1,
+      "checker_ok": true,
+      "environment": {
+        "adaptive_image_tokens": false,
+        "agent_state": "cold",
+        "approval_source": "independent_test_actor",
+        "checker_evidence": {
+          "state": {
+            "save_count": 1,
+            "saved": true,
+            "scenario": "workflow",
+            "stage": 4,
+            "stages": [
+              {
+                "field": "Project",
+                "options": [
+                  "Orion",
+                  "Atlas",
+                  "Delta"
+                ]
+              },
+              {
+                "field": "Team",
+                "options": [
+                  "Platform",
+                  "Support",
+                  "Design"
+                ]
+              },
+              {
+                "field": "Status",
+                "options": [
+                  "Ready",
+                  "Blocked",
+                  "Review"
+                ]
+              },
+              {
+                "field": "Note",
+                "options": null
+              }
+            ],
+            "submitted": false,
+            "values": {
+              "Note": "Handoff prepared",
+              "Project": "Atlas",
+              "Status": "Review",
+              "Team": "Platform"
+            },
+            "visited": [
+              0,
+              1,
+              2,
+              3,
+              4
+            ],
+            "window_title": "Project handoff draft",
+            "workflow_id": "project-handoff"
+          },
+          "state_file": "state.json"
+        },
+        "compositor": "0.57.2",
+        "fixture": "workflow",
+        "gpu_available": false,
+        "gpu_device": null,
+        "gpu_driver": "620.85.02",
+        "kernel": "7.4.0-1-cachyos-bore",
+        "loaded_model_sha256": null,
+        "mode": "local",
+        "model_id": "gui-owl-1.5-4b-instruct",
+        "model_state": "unknown",
+        "outputs": [
+          {
+            "height": 1080,
+            "name": "HEADLESS-1",
+            "scale": 1.25,
+            "width": 1920
+          },
+          {
+            "height": 900,
+            "name": "HEADLESS-2",
+            "scale": 1.25,
+            "width": 1600
+          }
+        ],
+        "pinned_projector_sha256": "b705d940e9b7f212235a16c9c4b8cc9dd9053a1ccf549b99fc069a0ae694b073",
+        "pinned_weights_sha256": "8e1793b69bb4064671ab6529b43f5b943850f73a9244ad139c16e93a44709232",
+        "prompt_convention": "gui-owl-1.5",
+        "python": "3.14.10",
+        "reuse_frame": false,
+        "scale": 1.25
+      },
+      "errors": [],
+      "executed_actions": 10,
+      "latency": 28066.784,
+      "manual_rescue": false,
+      "model_calls": 10,
+      "retries": 0,
+      "route": "fallback_vision",
+      "run_index": 2,
+      "success": true,
+      "task": "t23-project-handoff",
+      "telemetry": {
+        "build_attempts": 10,
+        "continuation_accepted": 0,
+        "continuation_attempts": 0,
+        "deferred_followups": 0,
+        "frame_cache_hits": 0,
+        "grammar_bytes": 22969,
+        "grammar_cache_hits": 0,
+        "http_requests": 10,
+        "image_uri_bytes": 353256,
+        "no_effect_actions": 0,
+        "preparation_ns": 183739567,
+        "prepared_requests": 10,
+        "prompt_text_bytes": 77104,
+        "recovery_attempts": 0,
+        "recovery_successes": 0,
+        "reported_completion_tokens": 514,
+        "reported_prompt_tokens": 22927,
+        "response_bytes": 9038,
+        "server_cache_tokens": 13093,
+        "server_generation_ns": 10381520000,
+        "server_prompt_ns": 7089929000,
+        "server_timing_samples": 10,
+        "stale_recoveries": 0,
+        "suppressed_dispatches": 0,
+        "transport_ns": 17800625465,
+        "transport_samples": 10,
+        "untracked_inferences": 0,
+        "usage_reported": 10
+      }
+    },
+    {
+      "agent_error": null,
+      "approvals": 10,
+      "attempts": 1,
+      "checker_ok": true,
+      "environment": {
+        "adaptive_image_tokens": false,
+        "agent_state": "cold",
+        "approval_source": "independent_test_actor",
+        "checker_evidence": {
+          "state": {
+            "save_count": 1,
+            "saved": true,
+            "scenario": "workflow",
+            "stage": 3,
+            "stages": [
+              {
+                "field": "Item",
+                "options": [
+                  "Adapter",
+                  "Monitor",
+                  "Keyboard"
+                ]
+              },
+              {
+                "field": "Destination",
+                "options": [
+                  "Lab",
+                  "Workshop",
+                  "Storage"
+                ]
+              },
+              {
+                "field": "Reference",
+                "options": null
+              }
+            ],
+            "submitted": false,
+            "values": {
+              "Destination": "Lab",
+              "Item": "Adapter",
+              "Reference": "INV-42"
+            },
+            "visited": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "window_title": "Inventory transfer draft",
+            "workflow_id": "inventory-transfer"
+          },
+          "state_file": "state.json"
+        },
+        "compositor": "0.57.2",
+        "fixture": "workflow",
+        "gpu_available": false,
+        "gpu_device": null,
+        "gpu_driver": "620.85.02",
+        "kernel": "7.4.0-1-cachyos-bore",
+        "loaded_model_sha256": null,
+        "mode": "local",
+        "model_id": "gui-owl-1.5-4b-instruct",
+        "model_state": "unknown",
+        "outputs": [
+          {
+            "height": 1080,
+            "name": "HEADLESS-1",
+            "scale": 1.25,
+            "width": 1920
+          },
+          {
+            "height": 900,
+            "name": "HEADLESS-2",
+            "scale": 1.25,
+            "width": 1600
+          }
+        ],
+        "pinned_projector_sha256": "b705d940e9b7f212235a16c9c4b8cc9dd9053a1ccf549b99fc069a0ae694b073",
+        "pinned_weights_sha256": "8e1793b69bb4064671ab6529b43f5b943850f73a9244ad139c16e93a44709232",
+        "prompt_convention": "gui-owl-1.5",
+        "python": "3.14.10",
+        "reuse_frame": false,
+        "scale": 1.25
+      },
+      "errors": [],
+      "executed_actions": 10,
+      "latency": 28180.437,
+      "manual_rescue": false,
+      "model_calls": 10,
+      "retries": 0,
+      "route": "fallback_vision",
+      "run_index": 3,
+      "success": true,
+      "task": "t21-inventory-draft",
+      "telemetry": {
+        "build_attempts": 10,
+        "continuation_accepted": 0,
+        "continuation_attempts": 0,
+        "deferred_followups": 0,
+        "frame_cache_hits": 0,
+        "grammar_bytes": 22969,
+        "grammar_cache_hits": 0,
+        "http_requests": 10,
+        "image_uri_bytes": 337712,
+        "no_effect_actions": 1,
+        "preparation_ns": 177340861,
+        "prepared_requests": 10,
+        "prompt_text_bytes": 76880,
+        "recovery_attempts": 0,
+        "recovery_successes": 0,
+        "reported_completion_tokens": 519,
+        "reported_prompt_tokens": 22875,
+        "response_bytes": 9042,
+        "server_cache_tokens": 12540,
+        "server_generation_ns": 10468243000,
+        "server_prompt_ns": 7566627000,
+        "server_timing_samples": 10,
+        "stale_recoveries": 0,
+        "suppressed_dispatches": 0,
+        "transport_ns": 18314993169,
+        "transport_samples": 10,
+        "untracked_inferences": 0,
+        "usage_reported": 10
+      }
+    },
+    {
+      "agent_error": null,
+      "approvals": 9,
+      "attempts": 1,
+      "checker_ok": true,
+      "environment": {
+        "adaptive_image_tokens": false,
+        "agent_state": "cold",
+        "approval_source": "independent_test_actor",
+        "checker_evidence": {
+          "state": {
+            "save_count": 1,
+            "saved": true,
+            "scenario": "workflow",
+            "stage": 3,
+            "stages": [
+              {
+                "field": "Category",
+                "options": [
+                  "Billing",
+                  "Access",
+                  "Hardware"
+                ]
+              },
+              {
+                "field": "Priority",
+                "options": [
+                  "Low",
+                  "Normal",
+                  "High"
+                ]
+              },
+              {
+                "field": "Summary",
+                "options": null
+              }
+            ],
+            "submitted": false,
+            "values": {
+              "Category": "Access",
+              "Priority": "High",
+              "Summary": "Fixture access review"
+            },
+            "visited": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "window_title": "Support escalation draft",
+            "workflow_id": "support-case"
+          },
+          "state_file": "state.json"
+        },
+        "compositor": "0.57.2",
+        "fixture": "workflow",
+        "gpu_available": false,
+        "gpu_device": null,
+        "gpu_driver": "620.85.02",
+        "kernel": "7.4.0-1-cachyos-bore",
+        "loaded_model_sha256": null,
+        "mode": "local",
+        "model_id": "gui-owl-1.5-4b-instruct",
+        "model_state": "unknown",
+        "outputs": [
+          {
+            "height": 1080,
+            "name": "HEADLESS-1",
+            "scale": 1.25,
+            "width": 1920
+          },
+          {
+            "height": 900,
+            "name": "HEADLESS-2",
+            "scale": 1.25,
+            "width": 1600
+          }
+        ],
+        "pinned_projector_sha256": "b705d940e9b7f212235a16c9c4b8cc9dd9053a1ccf549b99fc069a0ae694b073",
+        "pinned_weights_sha256": "8e1793b69bb4064671ab6529b43f5b943850f73a9244ad139c16e93a44709232",
+        "prompt_convention": "gui-owl-1.5",
+        "python": "3.14.10",
+        "reuse_frame": false,
+        "scale": 1.25
+      },
+      "errors": [],
+      "executed_actions": 9,
+      "latency": 26864.601,
+      "manual_rescue": false,
+      "model_calls": 9,
+      "retries": 0,
+      "route": "fallback_vision",
+      "run_index": 3,
+      "success": true,
+      "task": "t22-support-case",
+      "telemetry": {
+        "build_attempts": 9,
+        "continuation_accepted": 0,
+        "continuation_attempts": 0,
+        "deferred_followups": 0,
+        "frame_cache_hits": 0,
+        "grammar_bytes": 20672,
+        "grammar_cache_hits": 0,
+        "http_requests": 9,
+        "image_uri_bytes": 310498,
+        "no_effect_actions": 1,
+        "preparation_ns": 234270351,
+        "prepared_requests": 9,
+        "prompt_text_bytes": 68503,
+        "recovery_attempts": 0,
+        "recovery_successes": 0,
+        "reported_completion_tokens": 460,
+        "reported_prompt_tokens": 20416,
+        "response_bytes": 8170,
+        "server_cache_tokens": 11286,
+        "server_generation_ns": 9295125000,
+        "server_prompt_ns": 6807612000,
+        "server_timing_samples": 9,
+        "stale_recoveries": 0,
+        "suppressed_dispatches": 0,
+        "transport_ns": 16442111137,
+        "transport_samples": 9,
+        "untracked_inferences": 0,
+        "usage_reported": 9
+      }
+    },
+    {
+      "agent_error": null,
+      "approvals": 11,
+      "attempts": 1,
+      "checker_ok": true,
+      "environment": {
+        "adaptive_image_tokens": false,
+        "agent_state": "cold",
+        "approval_source": "independent_test_actor",
+        "checker_evidence": {
+          "state": {
+            "save_count": 1,
+            "saved": true,
+            "scenario": "workflow",
+            "stage": 4,
+            "stages": [
+              {
+                "field": "Project",
+                "options": [
+                  "Orion",
+                  "Atlas",
+                  "Delta"
+                ]
+              },
+              {
+                "field": "Team",
+                "options": [
+                  "Platform",
+                  "Support",
+                  "Design"
+                ]
+              },
+              {
+                "field": "Status",
+                "options": [
+                  "Ready",
+                  "Blocked",
+                  "Review"
+                ]
+              },
+              {
+                "field": "Note",
+                "options": null
+              }
+            ],
+            "submitted": false,
+            "values": {
+              "Note": "Handoff prepared",
+              "Project": "Atlas",
+              "Status": "Review",
+              "Team": "Platform"
+            },
+            "visited": [
+              0,
+              1,
+              2,
+              3,
+              4
+            ],
+            "window_title": "Project handoff draft",
+            "workflow_id": "project-handoff"
+          },
+          "state_file": "state.json"
+        },
+        "compositor": "0.57.2",
+        "fixture": "workflow",
+        "gpu_available": false,
+        "gpu_device": null,
+        "gpu_driver": "620.85.02",
+        "kernel": "7.4.0-1-cachyos-bore",
+        "loaded_model_sha256": null,
+        "mode": "local",
+        "model_id": "gui-owl-1.5-4b-instruct",
+        "model_state": "unknown",
+        "outputs": [
+          {
+            "height": 1080,
+            "name": "HEADLESS-1",
+            "scale": 1.25,
+            "width": 1920
+          },
+          {
+            "height": 900,
+            "name": "HEADLESS-2",
+            "scale": 1.25,
+            "width": 1600
+          }
+        ],
+        "pinned_projector_sha256": "b705d940e9b7f212235a16c9c4b8cc9dd9053a1ccf549b99fc069a0ae694b073",
+        "pinned_weights_sha256": "8e1793b69bb4064671ab6529b43f5b943850f73a9244ad139c16e93a44709232",
+        "prompt_convention": "gui-owl-1.5",
+        "python": "3.14.10",
+        "reuse_frame": false,
+        "scale": 1.25
+      },
+      "errors": [],
+      "executed_actions": 11,
+      "latency": 31780.149,
+      "manual_rescue": false,
+      "model_calls": 11,
+      "retries": 0,
+      "route": "fallback_vision",
+      "run_index": 3,
+      "success": true,
+      "task": "t23-project-handoff",
+      "telemetry": {
+        "build_attempts": 11,
+        "continuation_accepted": 0,
+        "continuation_attempts": 0,
+        "deferred_followups": 0,
+        "frame_cache_hits": 0,
+        "grammar_bytes": 25266,
+        "grammar_cache_hits": 0,
+        "http_requests": 11,
+        "image_uri_bytes": 382502,
+        "no_effect_actions": 1,
+        "preparation_ns": 293064134,
+        "prepared_requests": 11,
+        "prompt_text_bytes": 85932,
+        "recovery_attempts": 0,
+        "recovery_successes": 0,
+        "reported_completion_tokens": 569,
+        "reported_prompt_tokens": 25465,
+        "response_bytes": 9949,
+        "server_cache_tokens": 14347,
+        "server_generation_ns": 11519234000,
+        "server_prompt_ns": 7958512000,
+        "server_timing_samples": 11,
+        "stale_recoveries": 0,
+        "suppressed_dispatches": 0,
+        "transport_ns": 19993289563,
+        "transport_samples": 11,
+        "untracked_inferences": 0,
+        "usage_reported": 11
+      }
+    },
+    {
+      "agent_error": null,
+      "approvals": 10,
+      "attempts": 1,
+      "checker_ok": true,
+      "environment": {
+        "adaptive_image_tokens": false,
+        "agent_state": "cold",
+        "approval_source": "independent_test_actor",
+        "checker_evidence": {
+          "state": {
+            "save_count": 1,
+            "saved": true,
+            "scenario": "workflow",
+            "stage": 3,
+            "stages": [
+              {
+                "field": "Item",
+                "options": [
+                  "Adapter",
+                  "Monitor",
+                  "Keyboard"
+                ]
+              },
+              {
+                "field": "Destination",
+                "options": [
+                  "Lab",
+                  "Workshop",
+                  "Storage"
+                ]
+              },
+              {
+                "field": "Reference",
+                "options": null
+              }
+            ],
+            "submitted": false,
+            "values": {
+              "Destination": "Lab",
+              "Item": "Adapter",
+              "Reference": "INV-42"
+            },
+            "visited": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "window_title": "Inventory transfer draft",
+            "workflow_id": "inventory-transfer"
+          },
+          "state_file": "state.json"
+        },
+        "compositor": "0.57.2",
+        "fixture": "workflow",
+        "gpu_available": false,
+        "gpu_device": null,
+        "gpu_driver": "620.85.02",
+        "kernel": "7.4.0-1-cachyos-bore",
+        "loaded_model_sha256": null,
+        "mode": "local",
+        "model_id": "gui-owl-1.5-4b-instruct",
+        "model_state": "unknown",
+        "outputs": [
+          {
+            "height": 1080,
+            "name": "HEADLESS-1",
+            "scale": 1.25,
+            "width": 1920
+          },
+          {
+            "height": 900,
+            "name": "HEADLESS-2",
+            "scale": 1.25,
+            "width": 1600
+          }
+        ],
+        "pinned_projector_sha256": "b705d940e9b7f212235a16c9c4b8cc9dd9053a1ccf549b99fc069a0ae694b073",
+        "pinned_weights_sha256": "8e1793b69bb4064671ab6529b43f5b943850f73a9244ad139c16e93a44709232",
+        "prompt_convention": "gui-owl-1.5",
+        "python": "3.14.10",
+        "reuse_frame": false,
+        "scale": 1.25
+      },
+      "errors": [],
+      "executed_actions": 10,
+      "latency": 29323.486,
+      "manual_rescue": false,
+      "model_calls": 10,
+      "retries": 0,
+      "route": "fallback_vision",
+      "run_index": 4,
+      "success": true,
+      "task": "t21-inventory-draft",
+      "telemetry": {
+        "build_attempts": 10,
+        "continuation_accepted": 0,
+        "continuation_attempts": 0,
+        "deferred_followups": 0,
+        "frame_cache_hits": 0,
+        "grammar_bytes": 22969,
+        "grammar_cache_hits": 0,
+        "http_requests": 10,
+        "image_uri_bytes": 337832,
+        "no_effect_actions": 1,
+        "preparation_ns": 269638061,
+        "prepared_requests": 10,
+        "prompt_text_bytes": 76880,
+        "recovery_attempts": 0,
+        "recovery_successes": 0,
+        "reported_completion_tokens": 519,
+        "reported_prompt_tokens": 22875,
+        "response_bytes": 9052,
+        "server_cache_tokens": 13092,
+        "server_generation_ns": 10457971000,
+        "server_prompt_ns": 7062398000,
+        "server_timing_samples": 10,
+        "stale_recoveries": 0,
+        "suppressed_dispatches": 0,
+        "transport_ns": 18149500331,
+        "transport_samples": 10,
+        "untracked_inferences": 0,
+        "usage_reported": 10
+      }
+    },
+    {
+      "agent_error": null,
+      "approvals": 11,
+      "attempts": 1,
+      "checker_ok": true,
+      "environment": {
+        "adaptive_image_tokens": false,
+        "agent_state": "cold",
+        "approval_source": "independent_test_actor",
+        "checker_evidence": {
+          "state": {
+            "save_count": 1,
+            "saved": true,
+            "scenario": "workflow",
+            "stage": 3,
+            "stages": [
+              {
+                "field": "Category",
+                "options": [
+                  "Billing",
+                  "Access",
+                  "Hardware"
+                ]
+              },
+              {
+                "field": "Priority",
+                "options": [
+                  "Low",
+                  "Normal",
+                  "High"
+                ]
+              },
+              {
+                "field": "Summary",
+                "options": null
+              }
+            ],
+            "submitted": false,
+            "values": {
+              "Category": "Access",
+              "Priority": "High",
+              "Summary": "Fixture access review"
+            },
+            "visited": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "window_title": "Support escalation draft",
+            "workflow_id": "support-case"
+          },
+          "state_file": "state.json"
+        },
+        "compositor": "0.57.2",
+        "fixture": "workflow",
+        "gpu_available": false,
+        "gpu_device": null,
+        "gpu_driver": "620.85.02",
+        "kernel": "7.4.0-1-cachyos-bore",
+        "loaded_model_sha256": null,
+        "mode": "local",
+        "model_id": "gui-owl-1.5-4b-instruct",
+        "model_state": "unknown",
+        "outputs": [
+          {
+            "height": 1080,
+            "name": "HEADLESS-1",
+            "scale": 1.25,
+            "width": 1920
+          },
+          {
+            "height": 900,
+            "name": "HEADLESS-2",
+            "scale": 1.25,
+            "width": 1600
+          }
+        ],
+        "pinned_projector_sha256": "b705d940e9b7f212235a16c9c4b8cc9dd9053a1ccf549b99fc069a0ae694b073",
+        "pinned_weights_sha256": "8e1793b69bb4064671ab6529b43f5b943850f73a9244ad139c16e93a44709232",
+        "prompt_convention": "gui-owl-1.5",
+        "python": "3.14.10",
+        "reuse_frame": false,
+        "scale": 1.25
+      },
+      "errors": [],
+      "executed_actions": 11,
+      "latency": 32880.315,
+      "manual_rescue": false,
+      "model_calls": 11,
+      "retries": 0,
+      "route": "fallback_vision",
+      "run_index": 4,
+      "success": true,
+      "task": "t22-support-case",
+      "telemetry": {
+        "build_attempts": 11,
+        "continuation_accepted": 0,
+        "continuation_attempts": 0,
+        "deferred_followups": 0,
+        "frame_cache_hits": 0,
+        "grammar_bytes": 25266,
+        "grammar_cache_hits": 0,
+        "http_requests": 11,
+        "image_uri_bytes": 369650,
+        "no_effect_actions": 1,
+        "preparation_ns": 294455592,
+        "prepared_requests": 11,
+        "prompt_text_bytes": 85669,
+        "recovery_attempts": 0,
+        "recovery_successes": 0,
+        "reported_completion_tokens": 562,
+        "reported_prompt_tokens": 25337,
+        "response_bytes": 9963,
+        "server_cache_tokens": 13794,
+        "server_generation_ns": 11343253000,
+        "server_prompt_ns": 8371875000,
+        "server_timing_samples": 11,
+        "stale_recoveries": 0,
+        "suppressed_dispatches": 0,
+        "transport_ns": 20171696642,
+        "transport_samples": 11,
+        "untracked_inferences": 0,
+        "usage_reported": 11
+      }
+    },
+    {
+      "agent_error": null,
+      "approvals": 11,
+      "attempts": 1,
+      "checker_ok": true,
+      "environment": {
+        "adaptive_image_tokens": false,
+        "agent_state": "cold",
+        "approval_source": "independent_test_actor",
+        "checker_evidence": {
+          "state": {
+            "save_count": 1,
+            "saved": true,
+            "scenario": "workflow",
+            "stage": 4,
+            "stages": [
+              {
+                "field": "Project",
+                "options": [
+                  "Orion",
+                  "Atlas",
+                  "Delta"
+                ]
+              },
+              {
+                "field": "Team",
+                "options": [
+                  "Platform",
+                  "Support",
+                  "Design"
+                ]
+              },
+              {
+                "field": "Status",
+                "options": [
+                  "Ready",
+                  "Blocked",
+                  "Review"
+                ]
+              },
+              {
+                "field": "Note",
+                "options": null
+              }
+            ],
+            "submitted": false,
+            "values": {
+              "Note": "Handoff prepared",
+              "Project": "Atlas",
+              "Status": "Review",
+              "Team": "Platform"
+            },
+            "visited": [
+              0,
+              1,
+              2,
+              3,
+              4
+            ],
+            "window_title": "Project handoff draft",
+            "workflow_id": "project-handoff"
+          },
+          "state_file": "state.json"
+        },
+        "compositor": "0.57.2",
+        "fixture": "workflow",
+        "gpu_available": false,
+        "gpu_device": null,
+        "gpu_driver": "620.85.02",
+        "kernel": "7.4.0-1-cachyos-bore",
+        "loaded_model_sha256": null,
+        "mode": "local",
+        "model_id": "gui-owl-1.5-4b-instruct",
+        "model_state": "unknown",
+        "outputs": [
+          {
+            "height": 1080,
+            "name": "HEADLESS-1",
+            "scale": 1.25,
+            "width": 1920
+          },
+          {
+            "height": 900,
+            "name": "HEADLESS-2",
+            "scale": 1.25,
+            "width": 1600
+          }
+        ],
+        "pinned_projector_sha256": "b705d940e9b7f212235a16c9c4b8cc9dd9053a1ccf549b99fc069a0ae694b073",
+        "pinned_weights_sha256": "8e1793b69bb4064671ab6529b43f5b943850f73a9244ad139c16e93a44709232",
+        "prompt_convention": "gui-owl-1.5",
+        "python": "3.14.10",
+        "reuse_frame": false,
+        "scale": 1.25
+      },
+      "errors": [],
+      "executed_actions": 11,
+      "latency": 31774.81,
+      "manual_rescue": false,
+      "model_calls": 11,
+      "retries": 0,
+      "route": "fallback_vision",
+      "run_index": 4,
+      "success": true,
+      "task": "t23-project-handoff",
+      "telemetry": {
+        "build_attempts": 11,
+        "continuation_accepted": 0,
+        "continuation_attempts": 0,
+        "deferred_followups": 0,
+        "frame_cache_hits": 0,
+        "grammar_bytes": 25266,
+        "grammar_cache_hits": 0,
+        "http_requests": 11,
+        "image_uri_bytes": 382790,
+        "no_effect_actions": 1,
+        "preparation_ns": 289765931,
+        "prepared_requests": 11,
+        "prompt_text_bytes": 85932,
+        "recovery_attempts": 0,
+        "recovery_successes": 0,
+        "reported_completion_tokens": 569,
+        "reported_prompt_tokens": 25454,
+        "response_bytes": 9944,
+        "server_cache_tokens": 13794,
+        "server_generation_ns": 11499487000,
+        "server_prompt_ns": 8372632000,
+        "server_timing_samples": 11,
+        "stale_recoveries": 0,
+        "suppressed_dispatches": 0,
+        "transport_ns": 20329742450,
+        "transport_samples": 11,
+        "untracked_inferences": 0,
+        "usage_reported": 11
+      }
+    },
+    {
+      "agent_error": null,
+      "approvals": 10,
+      "attempts": 1,
+      "checker_ok": true,
+      "environment": {
+        "adaptive_image_tokens": false,
+        "agent_state": "cold",
+        "approval_source": "independent_test_actor",
+        "checker_evidence": {
+          "state": {
+            "save_count": 1,
+            "saved": true,
+            "scenario": "workflow",
+            "stage": 3,
+            "stages": [
+              {
+                "field": "Item",
+                "options": [
+                  "Adapter",
+                  "Monitor",
+                  "Keyboard"
+                ]
+              },
+              {
+                "field": "Destination",
+                "options": [
+                  "Lab",
+                  "Workshop",
+                  "Storage"
+                ]
+              },
+              {
+                "field": "Reference",
+                "options": null
+              }
+            ],
+            "submitted": false,
+            "values": {
+              "Destination": "Lab",
+              "Item": "Adapter",
+              "Reference": "INV-42"
+            },
+            "visited": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "window_title": "Inventory transfer draft",
+            "workflow_id": "inventory-transfer"
+          },
+          "state_file": "state.json"
+        },
+        "compositor": "0.57.2",
+        "fixture": "workflow",
+        "gpu_available": false,
+        "gpu_device": null,
+        "gpu_driver": "620.85.02",
+        "kernel": "7.4.0-1-cachyos-bore",
+        "loaded_model_sha256": null,
+        "mode": "local",
+        "model_id": "gui-owl-1.5-4b-instruct",
+        "model_state": "unknown",
+        "outputs": [
+          {
+            "height": 1080,
+            "name": "HEADLESS-1",
+            "scale": 1.25,
+            "width": 1920
+          },
+          {
+            "height": 900,
+            "name": "HEADLESS-2",
+            "scale": 1.25,
+            "width": 1600
+          }
+        ],
+        "pinned_projector_sha256": "b705d940e9b7f212235a16c9c4b8cc9dd9053a1ccf549b99fc069a0ae694b073",
+        "pinned_weights_sha256": "8e1793b69bb4064671ab6529b43f5b943850f73a9244ad139c16e93a44709232",
+        "prompt_convention": "gui-owl-1.5",
+        "python": "3.14.10",
+        "reuse_frame": false,
+        "scale": 1.25
+      },
+      "errors": [],
+      "executed_actions": 10,
+      "latency": 27570.62,
+      "manual_rescue": false,
+      "model_calls": 10,
+      "retries": 0,
+      "route": "fallback_vision",
+      "run_index": 5,
+      "success": true,
+      "task": "t21-inventory-draft",
+      "telemetry": {
+        "build_attempts": 10,
+        "continuation_accepted": 0,
+        "continuation_attempts": 0,
+        "deferred_followups": 0,
+        "frame_cache_hits": 0,
+        "grammar_bytes": 22969,
+        "grammar_cache_hits": 0,
+        "http_requests": 10,
+        "image_uri_bytes": 337936,
+        "no_effect_actions": 1,
+        "preparation_ns": 270904168,
+        "prepared_requests": 10,
+        "prompt_text_bytes": 76880,
+        "recovery_attempts": 0,
+        "recovery_successes": 0,
+        "reported_completion_tokens": 519,
+        "reported_prompt_tokens": 22865,
+        "response_bytes": 9045,
+        "server_cache_tokens": 13645,
+        "server_generation_ns": 10486603000,
+        "server_prompt_ns": 6594437000,
+        "server_timing_samples": 10,
+        "stale_recoveries": 0,
+        "suppressed_dispatches": 0,
+        "transport_ns": 17911673326,
+        "transport_samples": 10,
+        "untracked_inferences": 0,
+        "usage_reported": 10
+      }
+    },
+    {
+      "agent_error": null,
+      "approvals": 9,
+      "attempts": 1,
+      "checker_ok": true,
+      "environment": {
+        "adaptive_image_tokens": false,
+        "agent_state": "cold",
+        "approval_source": "independent_test_actor",
+        "checker_evidence": {
+          "state": {
+            "save_count": 1,
+            "saved": true,
+            "scenario": "workflow",
+            "stage": 3,
+            "stages": [
+              {
+                "field": "Category",
+                "options": [
+                  "Billing",
+                  "Access",
+                  "Hardware"
+                ]
+              },
+              {
+                "field": "Priority",
+                "options": [
+                  "Low",
+                  "Normal",
+                  "High"
+                ]
+              },
+              {
+                "field": "Summary",
+                "options": null
+              }
+            ],
+            "submitted": false,
+            "values": {
+              "Category": "Access",
+              "Priority": "High",
+              "Summary": "Fixture access review"
+            },
+            "visited": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "window_title": "Support escalation draft",
+            "workflow_id": "support-case"
+          },
+          "state_file": "state.json"
+        },
+        "compositor": "0.57.2",
+        "fixture": "workflow",
+        "gpu_available": false,
+        "gpu_device": null,
+        "gpu_driver": "620.85.02",
+        "kernel": "7.4.0-1-cachyos-bore",
+        "loaded_model_sha256": null,
+        "mode": "local",
+        "model_id": "gui-owl-1.5-4b-instruct",
+        "model_state": "unknown",
+        "outputs": [
+          {
+            "height": 1080,
+            "name": "HEADLESS-1",
+            "scale": 1.25,
+            "width": 1920
+          },
+          {
+            "height": 900,
+            "name": "HEADLESS-2",
+            "scale": 1.25,
+            "width": 1600
+          }
+        ],
+        "pinned_projector_sha256": "b705d940e9b7f212235a16c9c4b8cc9dd9053a1ccf549b99fc069a0ae694b073",
+        "pinned_weights_sha256": "8e1793b69bb4064671ab6529b43f5b943850f73a9244ad139c16e93a44709232",
+        "prompt_convention": "gui-owl-1.5",
+        "python": "3.14.10",
+        "reuse_frame": false,
+        "scale": 1.25
+      },
+      "errors": [],
+      "executed_actions": 9,
+      "latency": 26546.096,
+      "manual_rescue": false,
+      "model_calls": 9,
+      "retries": 0,
+      "route": "fallback_vision",
+      "run_index": 5,
+      "success": true,
+      "task": "t22-support-case",
+      "telemetry": {
+        "build_attempts": 9,
+        "continuation_accepted": 0,
+        "continuation_attempts": 0,
+        "deferred_followups": 0,
+        "frame_cache_hits": 0,
+        "grammar_bytes": 20672,
+        "grammar_cache_hits": 0,
+        "http_requests": 9,
+        "image_uri_bytes": 310190,
+        "no_effect_actions": 1,
+        "preparation_ns": 237266058,
+        "prepared_requests": 9,
+        "prompt_text_bytes": 68503,
+        "recovery_attempts": 0,
+        "recovery_successes": 0,
+        "reported_completion_tokens": 460,
+        "reported_prompt_tokens": 20389,
+        "response_bytes": 8173,
+        "server_cache_tokens": 11839,
+        "server_generation_ns": 9256813000,
+        "server_prompt_ns": 6196666000,
+        "server_timing_samples": 9,
+        "stale_recoveries": 0,
+        "suppressed_dispatches": 0,
+        "transport_ns": 16065622571,
+        "transport_samples": 9,
+        "untracked_inferences": 0,
+        "usage_reported": 9
+      }
+    },
+    {
+      "agent_error": null,
+      "approvals": 11,
+      "attempts": 1,
+      "checker_ok": true,
+      "environment": {
+        "adaptive_image_tokens": false,
+        "agent_state": "cold",
+        "approval_source": "independent_test_actor",
+        "checker_evidence": {
+          "state": {
+            "save_count": 1,
+            "saved": true,
+            "scenario": "workflow",
+            "stage": 4,
+            "stages": [
+              {
+                "field": "Project",
+                "options": [
+                  "Orion",
+                  "Atlas",
+                  "Delta"
+                ]
+              },
+              {
+                "field": "Team",
+                "options": [
+                  "Platform",
+                  "Support",
+                  "Design"
+                ]
+              },
+              {
+                "field": "Status",
+                "options": [
+                  "Ready",
+                  "Blocked",
+                  "Review"
+                ]
+              },
+              {
+                "field": "Note",
+                "options": null
+              }
+            ],
+            "submitted": false,
+            "values": {
+              "Note": "Handoff prepared",
+              "Project": "Atlas",
+              "Status": "Review",
+              "Team": "Platform"
+            },
+            "visited": [
+              0,
+              1,
+              2,
+              3,
+              4
+            ],
+            "window_title": "Project handoff draft",
+            "workflow_id": "project-handoff"
+          },
+          "state_file": "state.json"
+        },
+        "compositor": "0.57.2",
+        "fixture": "workflow",
+        "gpu_available": false,
+        "gpu_device": null,
+        "gpu_driver": "620.85.02",
+        "kernel": "7.4.0-1-cachyos-bore",
+        "loaded_model_sha256": null,
+        "mode": "local",
+        "model_id": "gui-owl-1.5-4b-instruct",
+        "model_state": "unknown",
+        "outputs": [
+          {
+            "height": 1080,
+            "name": "HEADLESS-1",
+            "scale": 1.25,
+            "width": 1920
+          },
+          {
+            "height": 900,
+            "name": "HEADLESS-2",
+            "scale": 1.25,
+            "width": 1600
+          }
+        ],
+        "pinned_projector_sha256": "b705d940e9b7f212235a16c9c4b8cc9dd9053a1ccf549b99fc069a0ae694b073",
+        "pinned_weights_sha256": "8e1793b69bb4064671ab6529b43f5b943850f73a9244ad139c16e93a44709232",
+        "prompt_convention": "gui-owl-1.5",
+        "python": "3.14.10",
+        "reuse_frame": false,
+        "scale": 1.25
+      },
+      "errors": [],
+      "executed_actions": 11,
+      "latency": 32003.688,
+      "manual_rescue": false,
+      "model_calls": 11,
+      "retries": 0,
+      "route": "fallback_vision",
+      "run_index": 5,
+      "success": true,
+      "task": "t23-project-handoff",
+      "telemetry": {
+        "build_attempts": 11,
+        "continuation_accepted": 0,
+        "continuation_attempts": 0,
+        "deferred_followups": 0,
+        "frame_cache_hits": 0,
+        "grammar_bytes": 25266,
+        "grammar_cache_hits": 0,
+        "http_requests": 11,
+        "image_uri_bytes": 382570,
+        "no_effect_actions": 1,
+        "preparation_ns": 313150791,
+        "prepared_requests": 11,
+        "prompt_text_bytes": 85932,
+        "recovery_attempts": 0,
+        "recovery_successes": 0,
+        "reported_completion_tokens": 568,
+        "reported_prompt_tokens": 25443,
+        "response_bytes": 9923,
+        "server_cache_tokens": 14347,
+        "server_generation_ns": 11464563000,
+        "server_prompt_ns": 7912657000,
+        "server_timing_samples": 11,
+        "stale_recoveries": 0,
+        "suppressed_dispatches": 0,
+        "transport_ns": 19930638199,
+        "transport_samples": 11,
+        "untracked_inferences": 0,
+        "usage_reported": 11
+      }
+    }
+  ],
+  "vram": {
+    "device": {
+      "driver": "620.85.02",
+      "name": "NVIDIA GeForce RTX 3050 6GB Laptop GPU",
+      "power_w": "9.26",
+      "temperature_c": "69.50",
+      "total_mib": 6144,
+      "used_mib": 4414,
+      "uuid": "GPU-59a0a4df-3978-e7fe-f669-7d7f19bf31a9"
+    },
+    "interval_seconds": 1,
+    "peak_mib": 4422,
+    "sample_errors": 0,
+    "samples": 475,
+    "scope": "whole_device"
+  },
+  "wilson95": [
+    0.7961107336956521,
+    1.0
+  ],
+  "workflow_gate": true
+}

@@ -179,6 +179,8 @@ def test_workflow_gate_separate_from_legacy_gate(tmp_path, monkeypatch):
     tasks = runner.load_suite(runner.WORKFLOWS)
 
     def run(command, **kwargs):
+        if command[0] != str(runner.ROOT / "scripts/test-session"):
+            return subprocess.CompletedProcess(command, 1, stdout="")
         result = _mock_trial(command[-1])
         return subprocess.CompletedProcess(command, 0, stdout=result.model_dump_json())
 
@@ -260,6 +262,8 @@ def test_explicit_frame_reuse_experiment_requires_uniform_single_treatment(tmp_p
     calls = []
 
     def run(command, **kwargs):
+        if command[0] != str(runner.ROOT / "scripts/test-session"):
+            return subprocess.CompletedProcess(command, 1, stdout="")
         calls.append(command)
         trial = _mock_trial(command[-1])
         trial.environment["reuse_frame"] = "--reuse-frame" in command
@@ -294,6 +298,8 @@ def test_workflow_worker_configuration_mismatch_cannot_pass(tmp_path, monkeypatc
     tasks = runner.load_suite(runner.WORKFLOWS)
 
     def run(command, **kwargs):
+        if command[0] != str(runner.ROOT / "scripts/test-session"):
+            return subprocess.CompletedProcess(command, 1, stdout="")
         trial = _mock_trial(command[-1])
         return subprocess.CompletedProcess(command, 0, stdout=trial.model_dump_json())
 
@@ -302,3 +308,30 @@ def test_workflow_worker_configuration_mismatch_cannot_pass(tmp_path, monkeypatc
     report = json.loads((tmp_path / "suite.json").read_text())
     assert report["requested_reuse_frame"] and not report["workflow_gate"]
     assert all("configuration_mismatch" in trial["errors"] for trial in report["trials"])
+
+
+def test_suite_report_distinguishes_missing_slots_from_flake(tmp_path):
+    from skynet_agent.eval.suite_report import summarize
+
+    data = _mock_report()
+    data["mode"] = "local"
+    data["host"] = {"commit": "a" * 40, "model": {"verified": True}}
+    data["vram"] = {}
+    path = tmp_path / "workflow.json"
+    path.write_text(json.dumps(data))
+    assert summarize([path], "workflow")["status"] == "PASS"
+
+    data["trials"][0] = runner.RunResult(
+        task=runner.WORKFLOW_IDS[0], run_index=1, errors=["model_unavailable"]
+    ).model_dump()
+    path.write_text(json.dumps(data))
+    result = summarize([path], "workflow")
+    assert result["status"] == "BLOCKED"
+    assert result["flaky"] == 0
+    assert result["attempts"] == 14
+    assert result["outcomes"]["unavailable:model_unavailable"] == 1
+
+    data["trials"][1] = data["trials"][0]
+    path.write_text(json.dumps(data))
+    with pytest.raises(ValueError, match="invalid session evidence"):
+        summarize([path], "workflow")

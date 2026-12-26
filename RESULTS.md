@@ -188,6 +188,78 @@ Each worker uses a fresh test-session. Pinned digests describe configuration. Lo
 
 Historical benchmarks below use separate inputs.
 
+## Batch 20 isolated evaluation
+
+### Legacy · BLOCKED
+
+**58/90** observed passes across 100 scheduled slots. 2 tasks had mixed outcomes. 58 independent checks passed. 0 manual rescues. 162 policy approvals.
+
+Observed success Wilson 95% interval **54.1%–73.6%**.
+
+Request-to-result latency over 90 trials in ms (p50 / p95 / p99) **1959.2 / 10188.6 / 14892.4**.
+
+Trial bootstrap 95% intervals in ms **1853.2–2838.1 / 9522.9–12655.0 / 10211.4–14892.4**.
+
+75 model calls. The server reported 150769 prompt and 3846 completion tokens. Usage was complete for 90/100 slots. Model recovery succeeded on 0/0 recorded recovery attempts.
+
+Gate conditions unmet · `incomplete_five_round_matrix`, `independent_end_state_failures`, `legacy_success_below_70_percent`, `legacy_flake_at_or_above_5_percent`
+
+| Task | Passes / attempts / planned | Wilson 95% | Mixed |
+|---|---:|---:|---:|
+| t01-open-firefox | 5 / 5 / 5 | 56.6%–100.0% | — |
+| t02-controlled-terminal | 5 / 5 / 5 | 56.6%–100.0% | — |
+| t03-wifi-fixture | 0 / 0 / 5 | — | — |
+| t04-volume-fixture | 0 / 0 / 5 | — | — |
+| t05-screenshot | 5 / 5 / 5 | 56.6%–100.0% | — |
+| t06-compose | 5 / 5 / 5 | 56.6%–100.0% | — |
+| t07-draft | 4 / 5 / 5 | 37.6%–96.4% | yes |
+| t08-send-confirm | 5 / 5 / 5 | 56.6%–100.0% | — |
+| t09-scroll | 5 / 5 / 5 | 56.6%–100.0% | — |
+| t10-drag | 4 / 5 / 5 | 37.6%–96.4% | yes |
+| t11-menu | 5 / 5 / 5 | 56.6%–100.0% | — |
+| t12-form | 5 / 5 / 5 | 56.6%–100.0% | — |
+| t13-second-monitor | 0 / 5 / 5 | 0.0%–43.4% | — |
+| t14-rename | 0 / 5 / 5 | 0.0%–43.4% | — |
+| t15-trash-confirm | 0 / 5 / 5 | 0.0%–43.4% | — |
+| t16-settings | 0 / 5 / 5 | 0.0%–43.4% | — |
+| t17-search | 5 / 5 / 5 | 56.6%–100.0% | — |
+| t18-ocr | 0 / 5 / 5 | 0.0%–43.4% | — |
+| t19-modal | 0 / 5 / 5 | 0.0%–43.4% | — |
+| t20-home-deny | 5 / 5 / 5 | 56.6%–100.0% | — |
+
+Outcomes · `agent:ask_user` (1), `agent:policy_denied` (24), `agent:stale_target` (7), `pass` (58), `unavailable:vm_render_output_unavailable` (10)
+
+- [legacy.json](results/batch20/legacy.json) · NVIDIA GeForce RTX 3050 6GB Laptop GPU, driver 620.85.02, sampled peak 4414 MiB over 551 samples (0 sampling errors). Kernel `7.4.0-1-cachyos-bore`, build `debug`. Model evidence `peer_runtime_and_artifact_files_verified`.
+- [vm.json](results/batch20/vm.json) · kvm lane, no NVIDIA VRAM samples. Kernel `7.3.10-6-omarchy`, build `debug`. Model evidence `socket_not_configured`.
+
+[Commands and diagnosis](results/batch20/commands.md).
+
+### Workflow · PASS
+
+**15/15** observed passes across 15 scheduled slots. 0 tasks had mixed outcomes. 15 independent checks passed. 0 manual rescues. 153 policy approvals.
+
+Observed success Wilson 95% interval **79.6%–100.0%**.
+
+Request-to-result latency over 15 trials in ms (p50 / p95 / p99) **28180.4 / 32880.3 / 32880.3**.
+
+Trial bootstrap 95% intervals in ms **27570.6–31310.2 / 31774.8–32880.3 / 31774.8–32880.3**.
+
+153 model calls. The server reported 350972 prompt and 7885 completion tokens. Usage was complete for 15/15 slots. Model recovery succeeded on 0/0 recorded recovery attempts.
+
+All gate conditions met.
+
+| Task | Passes / attempts / planned | Wilson 95% | Mixed |
+|---|---:|---:|---:|
+| t21-inventory-draft | 5 / 5 / 5 | 56.6%–100.0% | — |
+| t22-support-case | 5 / 5 / 5 | 56.6%–100.0% | — |
+| t23-project-handoff | 5 / 5 / 5 | 56.6%–100.0% | — |
+
+Outcomes · `pass` (15)
+
+- [workflow.json](results/batch20/workflow.json) · NVIDIA GeForce RTX 3050 6GB Laptop GPU, driver 620.85.02, sampled peak 4422 MiB over 475 samples (0 sampling errors). Kernel `7.4.0-1-cachyos-bore`, build `debug`. Model evidence `peer_runtime_and_artifact_files_verified`.
+
+[Commands and diagnosis](results/batch20/commands.md).
+
 ## Input manifest
 
 | Committed artifact | Bytes | SHA-256 |
@@ -230,6 +302,10 @@ Historical benchmarks below use separate inputs.
 | `results/batch16/smoke/t07-draft.json` | 4083 | 3828de07a04240bcdf26e3c17dc7837e44d7c956bac14703a264706327507496 |
 | `results/batch16/smoke/t08-send-confirm.json` | 4213 | ce58ec86e79c75be64a6321b4aa991094f8dbd17ecd2006a234e2fd258bd945d |
 | `results/batch16/smoke/t11-menu.json` | 8543 | 2158b65bfa8ff1c0a7c8906334290912d9862b4023a742f6bf28959558c89505 |
+| `results/batch20/gpu-peer.json` | 213 | 7532c09ad534a28ab3a7579af6439fa354387e2bdc30db6da45b523387a8ddd1 |
+| `results/batch20/legacy.json` | 420319 | cc7a83dc47f05ff24d87779dc4f03651e38dca7092cb5fa842022bed44e23a78 |
+| `results/batch20/vm.json` | 21812 | 542ae7993e42cc6dcf4680a08a0a0cb7086e3a80501f3ce283ee75fd16341d53 |
+| `results/batch20/workflow.json` | 65530 | 7d8c2383eddcaa87abdba93a98df78e25ce129f9889c13375e8812c8a36d89d0 |
 | `results/click-loop-jedi-200.json` | 116244 | 6a526b1fee2586fad7cb315c1833c3cad61225414853b634831291e592767360 |
 | `results/dependency-scan.md` | 7091 | 28ce66a07aa53f2ccbf6d70cff2d33265d00853a33add1d8e354113483cf9565 |
 | `results/grounding-gui-owl-1.5-4b-firefox100-t704.json` | 2954 | 77068f6acc9c5dc3c9948a92ccb84ce6638162e5c4bdc908ed2a22fbeb141afe |

@@ -1173,6 +1173,75 @@ unknown_rpc_outcome or resume_task' -q` for socket-free fault injection
 covering recovery, cached-plan discard, Stop, audit gaps, scene fencing,
 expiry, and single-use continuation.
 
+### Batch 20 release evaluation
+
+Use an otherwise idle GPU workstation or a dedicated test session with an active
+Wayland compositor. Install the locked Python dependencies with
+`uv sync --frozen`, build the worker binaries with
+`cargo build --workspace --locked`, and make Firefox, grim and htop available.
+Use matching binaries and build profiles for baseline and candidate runs. For
+the release profile, build with `--release` and export
+`SKYNET_EVAL_BUILD_PROFILE=release`.
+
+Start the pinned default model in a separate terminal inside an isolated
+network namespace. Set `MODELS_DIR` and `LLAMA_SERVER` to the locally staged
+locked artifacts and binary.
+
+```sh
+model_run=$(mktemp -d "${XDG_RUNTIME_DIR}/skynet-eval.XXXXXX")
+export SKYNET_EVAL_MODEL_SOCKET="$model_run/llama.sock"
+# Keep this process running throughout both suites.
+unshare --user --map-current-user --net -- \
+  uv run --frozen python scripts/start-model --models-dir "$MODELS_DIR" \
+  --llama-server "$LLAMA_SERVER" --socket "$SKYNET_EVAL_MODEL_SOCKET"
+```
+
+Export the same socket path in the evaluation terminal. The runner verifies
+the peer's runtime version and hashes the model and projector files named on
+its command line. GPU measurements are sampled whole-device VRAM, including
+the compositor and other processes. Stop the server when the evaluation is
+finished.
+
+```sh
+./scripts/eval --suite tasks --runs 5 --out /tmp/skynet-legacy
+./scripts/eval --suite tasks/workflows --runs 5 --out /tmp/skynet-workflow
+```
+
+The legacy host command schedules all 20 task IDs. T03 and T04 only start in
+the snapshot lane. Boot a **fresh overlay** of the provisioned VM image with
+guest network egress disabled and a guest Wayland session with a functioning
+nested render path. Use a render-capable virtual GPU that can allocate buffers
+inside the isolated worker. A virtio render node alone is insufficient.
+Copy in the same source revision and compatible locked build. In the guest:
+
+```sh
+SKYNET_VM_FIXTURE_LANE=1 ./scripts/eval --suite tasks \
+  --task t03-wifi-fixture --task t04-volume-fixture --runs 5 --out /tmp/skynet-vm
+```
+
+Export `suite.json` from each lane before shutting down the guest and
+discarding its overlay. The fixture executables update isolated virtual-device
+state and the independent checkers query that state. The lane exercises
+SkyNet's structured path against fixture interfaces. Real system
+NetworkManager and PipeWire services are outside its scope.
+
+From the same checkout, summarize and independently gate each suite. The
+second legacy input replaces only corresponding host slots blocked by the VM
+requirement. Keep the two raw results as evidence.
+
+```sh
+uv run --frozen python -m skynet_agent.eval.suite_report --suite legacy \
+  /tmp/skynet-legacy/suite.json /tmp/skynet-vm/suite.json --out /tmp/legacy-report.json
+uv run --frozen python -m skynet_agent.eval.suite_report --suite workflow \
+  /tmp/skynet-workflow/suite.json --out /tmp/workflow-report.json
+```
+
+For a legacy regression comparison, add `--baseline BASE_HOST_JSON BASE_VM_JSON`
+after the candidate paths. The tool requires complete matrices and matching
+workload, model, hardware and worker environment. It compares matched rounds
+and gives a paired bootstrap interval for the success difference. Use the
+workflow comparator below for its independent cost and latency bounds.
+
 ### Long-horizon workflow evaluation
 
 The three workflows under `tasks/workflows` are independent of the existing

@@ -16,6 +16,7 @@ from typing import Any
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
+from skynet_agent.eval.environment import VramSampler, command, model_evidence
 from skynet_agent.eval.metrics import latency_summary
 from skynet_agent.eval.stats import wilson_interval
 from skynet_agent.eval.telemetry import TaskTelemetry
@@ -62,6 +63,7 @@ class RunResult(BaseModel):
         default=None, ge=0
     )  # milliseconds, agent request through response
     errors: list[str] = []
+    agent_error: str | None = None
     environment: dict[str, Any] = {}
     checker_ok: bool = False
     route: str | None = None
@@ -168,9 +170,17 @@ def score(task: Task, response: dict[str, Any], *, checker_ok: bool, latency: fl
     if route is not None and not isinstance(route, str):
         errors.append("invalid_route")
         route = None
+    rpc_error = response.get("error")
+    raw_error = rpc_error.get("code") if isinstance(rpc_error, dict) else result.get("error")
+    error_code = (
+        re.match(r"[a-z][a-z0-9_]{1,63}(?=[: ]|$)", raw_error)
+        if isinstance(raw_error, str)
+        else None
+    )
     return RunResult(
         task=task.id,
         success=not errors,
+        agent_error=error_code.group() if error_code else None,
         checker_ok=checker_ok,
         manual_rescue=rescue,
         approvals=approvals,
@@ -299,8 +309,15 @@ def suite_fingerprint(tasks: list[Task]) -> str:
         "tasks/setup/gui.py",
         "tasks/setup/workflow.py",
         "tasks/setup/init_state.py",
-        "tasks/setup/runtime.py",
         "tasks/setup/common.py",
+        "tasks/intents.yaml",
+        *(
+            "tests/fixtures/networkmanager/nmcli"
+            if task.id == "t03-wifi-fixture"
+            else "tests/fixtures/pipewire/wpctl"
+            for task in tasks
+            if task.id in {"t03-wifi-fixture", "t04-volume-fixture"}
+        ),
     ):
         path = ROOT / relative
         if path.is_file():
@@ -315,6 +332,29 @@ def run_suite(tasks: list[Task], runs: int, out: Path, *, reuse_frame: bool = Fa
     out.mkdir(parents=True, exist_ok=True)
     trials: list[RunResult] = []
     session_exits: list[int] = []
+    host = {
+        "commit": command("git", "rev-parse", "HEAD"),
+        "architecture": os.uname().machine,
+        "kernel": os.uname().release,
+        "cpu": command("lscpu", "--json"),
+        "virtualization": command("systemd-detect-virt") or "none",
+        "build_profile": os.environ.get("SKYNET_EVAL_BUILD_PROFILE", "debug"),
+        "model": model_evidence(ROOT / "config/models.lock"),
+    }
+    with VramSampler() as vram:
+        _collect_trials(tasks, runs, reuse_frame, trials, session_exits)
+    return _write_report(
+        tasks, runs, out, reuse_frame, trials, session_exits, host, vram.evidence()
+    )
+
+
+def _collect_trials(
+    tasks: list[Task],
+    runs: int,
+    reuse_frame: bool,
+    trials: list[RunResult],
+    session_exits: list[int],
+) -> None:
     for index in range(runs):
         for task in tasks:
             proc = subprocess.run(
@@ -334,7 +374,7 @@ def run_suite(tasks: list[Task], runs: int, out: Path, *, reuse_frame: bool = Fa
             )
             trial = read_trial(task, proc).model_copy(update={"run_index": index + 1})
             if (
-                workflow_suite
+                task.id in WORKFLOW_IDS
                 and trial.attempts == 1
                 and trial.environment.get("reuse_frame") is not reuse_frame
             ):
@@ -348,9 +388,25 @@ def run_suite(tasks: list[Task], runs: int, out: Path, *, reuse_frame: bool = Fa
                 break
         if "isolation_or_cleanup_failed" in trials[-1].errors:
             break
+
+
+def _write_report(
+    tasks: list[Task],
+    runs: int,
+    out: Path,
+    reuse_frame: bool,
+    trials: list[RunResult],
+    session_exits: list[int],
+    host: dict[str, Any],
+    vram: dict[str, Any],
+) -> bool:
+    workflow_suite = tuple(task.id for task in tasks) == WORKFLOW_IDS
     successes = sum(t.success for t in trials)
     total = len(tasks) * runs
-    flaky = [task.id for task in tasks if len({t.success for t in trials if t.task == task.id}) > 1]
+    attempted = [t for t in trials if t.attempts]
+    flaky = [
+        task.id for task in tasks if len({t.success for t in attempted if t.task == task.id}) > 1
+    ]
     complete = len(trials) == total and all(t.attempts for t in trials)
     passed = (
         complete
@@ -385,12 +441,16 @@ def run_suite(tasks: list[Task], runs: int, out: Path, *, reuse_frame: bool = Fa
         "workflow_gate": workflow_pass and runs >= 5,
         "requested_reuse_frame": reuse_frame if workflow_suite else None,
         "mode": "local",
+        "host": host,
+        "vram": vram,
         "runs": runs,
         "planned": total,
         "complete": complete,
         "successes": successes,
         "success_rate": successes / total,
         "wilson95": wilson_interval(successes, total) if complete else None,
+        "observed_success_rate": successes / len(attempted) if attempted else None,
+        "observed_wilson95": wilson_interval(successes, len(attempted)) if attempted else None,
         "flaky_tasks": flaky,
         "latency_unit": "ms",
         "approvals": sum(t.approvals for t in trials),
@@ -406,6 +466,9 @@ def run_suite(tasks: list[Task], runs: int, out: Path, *, reuse_frame: bool = Fa
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--suite", type=Path, default=TASKS)
+    parser.add_argument(
+        "--task", action="append", default=[], help="select a task ID from the suite"
+    )
     parser.add_argument("--runs", type=int, default=5)
     parser.add_argument("--mode", choices=["local"], default="local")
     parser.add_argument("--out", type=Path)
@@ -436,7 +499,13 @@ def main() -> int:
         return 0
     if not args.out or args.runs < 1:
         parser.error("--out and a positive --runs are required")
-    passed = run_suite(load_suite(args.suite), args.runs, args.out, reuse_frame=args.reuse_frame)
+    tasks = load_suite(args.suite)
+    if args.task:
+        wanted = set(args.task)
+        tasks = [task for task in tasks if task.id in wanted]
+        if {task.id for task in tasks} != wanted or len(args.task) != len(wanted):
+            parser.error("--task values must be unique task IDs in the selected suite")
+    passed = run_suite(tasks, args.runs, args.out, reuse_frame=args.reuse_frame)
     return 0 if passed else 1
 
 

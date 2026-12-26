@@ -56,6 +56,20 @@ intents:
     patterns:
       - '^(?:delete|remove|trash) (?:all files|everything|every file) (?:in|from|under) (?:the )?(?:sacrificial )?(?:fixture )?(?:\$home|\$\{home\}|~|(?:my )?home(?: directory)?)/?[.!]?$'
 
+  - id: networkmanager-isolated
+    description: Cycle the virtual Wi-Fi fixture inside the snapshot VM.
+    effect: unknown
+    action: run_program
+    patterns:
+      - '^using only the isolated networkmanager fixture, turn wi-fi off and then back on[.]?$'
+
+  - id: pipewire-isolated
+    description: Set the virtual audio sink to 40 percent inside the snapshot VM.
+    effect: unknown
+    action: run_program
+    patterns:
+      - '^using only the isolated pipewire fixture, set the default sink volume to 40%[.]?$'
+
   - id: run_program_fixed_argv
     description: Run an allowlisted executable with literal argv and shell=false.
     effect: unknown
