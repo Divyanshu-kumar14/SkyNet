@@ -2317,8 +2317,10 @@ def test_caret_reject_reason_reports_specific_branch() -> None:
     assert VisualLoop._caret_only_reject_reason(p1, p3, prop) == "atspi_empty"
 
 
-@pytest.mark.parametrize("alternating", [False, True])
-def test_stalled_repeated_or_alternating_clicks(alternating: bool) -> None:
+@pytest.mark.parametrize("alternating,confirm", [(False, False), (True, False), (False, True)])
+def test_stalled_repeated_or_alternating_clicks(
+    alternating: bool, confirm: bool, monkeypatch
+) -> None:
     static_pil = Image.new("RGB", (200, 100), (255, 255, 255))
     static_img = ImageBuffer.from_rgb(static_pil.tobytes(), static_pil.width, static_pil.height)
     packets = [packet(seq=i, instruction="open Compose", image=static_img) for i in range(1, 10)]
@@ -2351,7 +2353,7 @@ def test_stalled_repeated_or_alternating_clicks(alternating: bool) -> None:
             }
 
     model = MatchingSeqModel()
-    daemon = MatchingSeqDaemon(decision="allow")
+    daemon = MatchingSeqDaemon(decision="confirm" if confirm else "allow")
     loop = VisualLoop(
         observer=observer,
         model=model,
@@ -2360,13 +2362,16 @@ def test_stalled_repeated_or_alternating_clicks(alternating: bool) -> None:
         max_retries=5,
         fixture_state_provider=observer.fixture_state,
     )
+    if confirm:
+        monkeypatch.setattr(loop, "_wait_confirmation", lambda _: ("approved", {"executed": True}))
     result = loop.run_instruction(
         "open Compose",
         expects=(FixtureState({"compose_open": True}),),
     )
     assert result.ok is False
     assert "repeated_no_state_change" in (result.error or "")
-    assert result.executed_actions == (4 if alternating else 3)
+    assert result.executed_actions == (2 if confirm else 4 if alternating else 3)
+    assert result.approvals == (2 if confirm else 0)
     assert any(
         entry.get("status_hint") == "no_state_change" for entry in model_calls_seen[-1]["history"]
     )

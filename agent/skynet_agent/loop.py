@@ -838,7 +838,8 @@ class VisualLoop:
                 match = self._match_confirmation_resolution(records, confirmation_id)
                 if match is not None:
                     return match
-                time.sleep(0.005)
+                if self._stop_event.wait(0.005):
+                    return "stopped", {}
             return "timeout", {}
         finally:
             self._stop_heartbeat(heartbeat)
@@ -2167,9 +2168,15 @@ class VisualLoop:
                 self._release(packet)
                 packet = fresh_observation
                 oscillating = len(stalled) == 4 and stalled[:2] == stalled[2:]
-                if (repeat_no_change_count >= 3 or oscillating) and not isinstance(
-                    verification, Verified
-                ):
+                # Stop asking for approval when repeated clicks produce no observable progress.
+                repeated_approval = (
+                    approved_this_action
+                    and proposal.action == "click"
+                    and repeat_no_change_count >= 2
+                )
+                if (
+                    repeat_no_change_count >= 3 or oscillating or repeated_approval
+                ) and not isinstance(verification, Verified):
                     self._release(packet)
                     self._call_state("idle")
                     return LoopResult(

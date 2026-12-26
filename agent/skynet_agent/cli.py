@@ -21,6 +21,7 @@ from skynet_agent import __version__
 from skynet_agent.audit import AgentAudit, AuditError
 from skynet_agent.doctor import run_doctor
 from skynet_agent.models.runtime import network_namespace_isolated
+from skynet_agent.protocol import ProtocolError
 from skynet_agent.service import (
     DEFAULT_REQUEST_TIMEOUT_S,
     AgentService,
@@ -107,20 +108,27 @@ def _cmd_stop(args: argparse.Namespace) -> int:
             agent_socket,
             "agent.stop",
             {"source": args.source},
-            timeout=args.timeout,
+            timeout=min(args.timeout, 1.25) if not explicit_agent else args.timeout,
         )
+        result = response.get("result")
+        if (
+            response.get("ok") is not True
+            or not isinstance(result, dict)
+            or result.get("stopped") is not True
+        ):
+            raise OSError("agent did not confirm a daemon stop")
         if args.json:
             _print_json(response)
         elif response.get("ok"):
             sys.stdout.write("stopped\n")
         return 0 if response.get("ok") else 1
-    except OSError as exc:
+    except (OSError, ProtocolError, RuntimeError, ValueError) as exc:
         allow_daemon_fallback = bool(args.control_socket or args.stop_socket or not explicit_agent)
         if not allow_daemon_fallback:
             if args.json:
                 _print_json({"ok": False, "error": {"code": "ipc_error", "message": str(exc)}})
             else:
-                sys.stderr.write(f"error: failed to reach agent service: {exc}\n")
+                sys.stderr.write(f"error: stop unconfirmed: {exc}\n")
             return 1
         control_path = (
             Path(args.control_socket) if args.control_socket else default_control_socket_path()
@@ -188,7 +196,11 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
     agent_socket = Path(args.agent_socket) if args.agent_socket else None
     probe_bin = Path(args.probe_bin) if args.probe_bin else None
     report = run_doctor(
-        agent_socket=agent_socket, probe_bin=probe_bin, redact=args.report, services=args.services
+        agent_socket=agent_socket,
+        probe_bin=probe_bin,
+        redact=args.report,
+        services=args.services,
+        verify_model=args.verify_model,
     )
     if args.json or args.report:
         _print_json(report)
@@ -292,6 +304,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     doctor_parser.add_argument(
         "--services", action="store_true", help="Require live daemon, agent and model user units"
+    )
+    doctor_parser.add_argument(
+        "--verify-model",
+        action="store_true",
+        help="Check live model launch paths and pinned file hashes",
     )
     doctor_parser.add_argument("--agent-socket", help="Override agent.sock path")
     doctor_parser.add_argument("--probe-bin", help="Override skynet-probe binary path")

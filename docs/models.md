@@ -357,3 +357,16 @@ Structured routes and the Qwen fallback are unchanged.
 Compare task success and end-to-end time on the same screens before keeping
 this setting. Small targets may become harder to identify. To disable,
 remove just the environment line from the drop-in and restart the agent.
+
+### Verify a running local model
+
+Run `skynet doctor --verify-model --report` from the user session. The optional
+`model_identity` check requires a private same-user socket, a readable Linux
+peer command line, and the standard SkyNet launcher arguments. It checks the
+selected manifest's weights and projector paths, hashes both files on disk,
+then compares the socket peer PID and arguments again. This can take time on
+large model files. A missing or inaccessible peer fails this check.
+
+This verifies launch arguments and current files only. It cannot prove the
+contents of GPU memory or protect against a compromised account. Run
+`skynet doctor --services` separately for service readiness and isolation.

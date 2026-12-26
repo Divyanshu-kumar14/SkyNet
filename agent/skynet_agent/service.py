@@ -18,6 +18,7 @@ import stat
 import threading
 import time
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any
@@ -36,6 +37,7 @@ from skynet_agent.models.base import (
     resolve_models_lock,
 )
 from skynet_agent.models.llama import VLMClient, model_display_name
+from skynet_agent.protocol import ProtocolError
 from skynet_agent.router import Router
 from skynet_agent.session import (
     AgentSession,
@@ -170,6 +172,38 @@ def _write_ready_file(path: Path, socket_path: Path) -> None:
     os.replace(tmp_path, path)
 
 
+def _send_stop(path: Path, payload: bytes, timeout: float) -> bool:
+    """Only count a complete positive stop acknowledgement from a same-UID peer."""
+    deadline = time.monotonic() + timeout
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+            sock.settimeout(timeout)
+            sock.connect(str(path))
+            verify_same_uid(sock)
+            sock.settimeout(max(0.001, deadline - time.monotonic()))
+            sock.sendall(payload)
+            line = bytearray()
+            while len(line) < 4096:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return False
+                sock.settimeout(remaining)
+                chunk = sock.recv(4096 - len(line))
+                if not chunk:
+                    return False
+                line.extend(chunk)
+                if b"\n" in line:
+                    reply = json.loads(line.partition(b"\n")[0])
+                    return (
+                        isinstance(reply, dict)
+                        and reply.get("ok") is True
+                        and reply.get("command") == "stop"
+                    )
+    except OSError, ProtocolError, ValueError, RecursionError, OverflowError:
+        return False
+    return False
+
+
 def signal_daemon_stop(
     *,
     control_socket: Path | None,
@@ -177,40 +211,17 @@ def signal_daemon_stop(
     source: str = "cli",
     timeout: float = 1.0,
 ) -> dict[str, bool]:
-    """Send immediate stop commands to `skynetd` control and stop sockets."""
-
-    control_notified = False
-    stop_notified = False
-    if control_socket is not None and control_socket.exists():
-        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        sock.settimeout(timeout)
-        try:
-            sock.connect(str(control_socket))
-            verify_same_uid(sock)
-            sock.sendall(b"stop\n")
-            _ = sock.recv(4096)
-            control_notified = True
-        except OSError:
-            pass
-        finally:
-            sock.close()
-
-    if stop_socket is not None and stop_socket.exists():
-        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        sock.settimeout(timeout)
-        try:
-            sock.connect(str(stop_socket))
-            verify_same_uid(sock)
-            payload = json.dumps({"command": "stop", "source": source}) + "\n"
-            sock.sendall(payload.encode("utf-8"))
-            _ = sock.recv(4096)
-            stop_notified = True
-        except OSError:
-            pass
-        finally:
-            sock.close()
-
-    return {"control_notified": control_notified, "stop_notified": stop_notified}
+    """Allow the independent stop listener to interrupt a blocked control channel."""
+    payload = (json.dumps({"command": "stop", "source": source}) + "\n").encode()
+    if control_socket is not None and stop_socket is not None:
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            independent = pool.submit(_send_stop, stop_socket, payload, timeout)
+            control = _send_stop(control_socket, b"stop\n", timeout)
+            stopped = independent.result()
+    else:
+        stopped = stop_socket is not None and _send_stop(stop_socket, payload, timeout)
+        control = control_socket is not None and _send_stop(control_socket, b"stop\n", timeout)
+    return {"control_notified": control, "stop_notified": stopped}
 
 
 _ACTION_PHASES = frozenset(
@@ -643,27 +654,40 @@ class AgentService:
         with self._control_lock:
             self._stopped_flag.set()
             session = self._session
-        self._cancel_active_models()
-        if session is not None:
-            session.request_stop(source=source)
-            state = session.state
-        else:
-            state = "paused"
-            self._audit.append_event(
-                "session.stop",
-                session_id=self._session_id or "pending",
+        try:
+            self._cancel_active_models()
+            if session is not None:
+                session.request_stop(source=source)
+                state = session.state
+            else:
+                state = "paused"
+                self._audit.append_event(
+                    "session.stop",
+                    session_id=self._session_id or "pending",
+                    source=source,
+                )
+        finally:
+            # A failed audit write must never suppress the daemon interrupt.
+            started = time.monotonic()
+            daemon_stop = signal_daemon_stop(
+                control_socket=self._control_socket,
+                stop_socket=self._stop_socket,
                 source=source,
             )
-
-        daemon_stop = signal_daemon_stop(
-            control_socket=self._control_socket,
-            stop_socket=self._stop_socket,
-            source=source,
-        )
+        acknowledged = any(daemon_stop.values())
+        configured = self._control_socket is not None or self._stop_socket is not None
+        ok = acknowledged or not configured
         return {
             "id": req_id,
             "ok": True,
-            "result": {"stopped": True, "state": state, **daemon_stop},
+            "result": {
+                "stopped": ok,
+                "agent_paused": True,
+                "state": state,
+                "daemon_acknowledged": acknowledged,
+                "stop_ipc_ms": round((time.monotonic() - started) * 1000, 3),
+                **daemon_stop,
+            },
         }
 
     def _handle_status(self, req_id: str) -> dict[str, Any]:

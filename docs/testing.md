@@ -939,3 +939,17 @@ exercised. TTS remains the disabled `null` backend (no Piper engine or voice
 license bundled; no full-duplex AEC claim); uplink muting while TTS is active
 is the enforced safety contract. The live model remains unfetched in this
 checkout.
+
+### Stop acknowledgment and approval regression tests
+
+Run `uv run --frozen pytest -q agent/tests/test_runtime_safety.py agent/tests/test_loop.py`.
+The local agent reports its pause separately from daemon acknowledgment.
+For a configured daemon, `result.stopped` requires a positive stop acknowledgment
+from at least one channel. The outer IPC `ok` indicates agent command handling.
+The CLI checks the nested result before claiming success. The two socket
+requests run concurrently. `stop_ipc_ms` covers both notification attempts,
+including timeouts. It does not measure the last physical input event.
+Use the isolated `scripts/test-stop` harness for interrupt-to-last-event latency.
+
+Repeated identical clicks with no observed progress return control to the user
+when the second click required approval. This never grants future approvals.

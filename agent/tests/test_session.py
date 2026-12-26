@@ -434,7 +434,7 @@ def test_agent_service_serves_do_and_preempts_concurrent_stop(tmp_path: Path) ->
             with conn:
                 data = conn.recv(4096).decode("utf-8", errors="replace")
                 sink.append(data.strip())
-                conn.sendall(b'{"ok":true}\n')
+                conn.sendall(b'{"ok":true,"command":"stop"}\n')
 
         threading.Thread(target=accept_once, daemon=True).start()
         return srv

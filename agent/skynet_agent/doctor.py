@@ -22,8 +22,11 @@ from skynet_agent.models.base import (
     ModelError,
     ModelManifestError,
     default_model_id,
+    default_models_dir,
+    default_socket_path,
     load_model_manifest,
     resolve_models_lock,
+    verify_model_files,
 )
 from skynet_agent.models.llama import VLMClient
 from skynet_agent.protocol import ProtocolError
@@ -750,6 +753,53 @@ def _unit_network(unit: str, proc: Path = Path("/proc")) -> str:
     return namespace
 
 
+def _model_peer_snapshot(path: Path) -> tuple[int, bytes]:
+    if not path.is_socket() or _check_runtime_socket_file(path, "llama.sock"):
+        raise ValueError("missing or insecure socket")
+    with socket.socket(socket.AF_UNIX) as peer:
+        peer.settimeout(1.0)
+        peer.connect(str(path))
+        pid = verify_same_uid(peer).pid
+        if pid <= 0:
+            raise ValueError("missing peer PID")
+        return pid, Path(f"/proc/{pid}/cmdline").read_bytes()
+
+
+def _check_model_identity() -> dict[str, Any]:
+    """Check the server's declared files, without claiming in-memory attestation."""
+    try:
+        lock = resolve_models_lock()
+        name = os.environ.get("SKYNET_MODEL_ID", "").strip() or default_model_id(lock)
+        manifest = load_model_manifest(lock, name)
+        path = default_socket_path()
+        before = _model_peer_snapshot(path)
+        argv = os.fsdecode(before[1]).rstrip("\0").split("\0")
+        if Path(argv[0]).name != "llama-server":
+            raise ValueError("unexpected model executable")
+        directory = default_models_dir()
+        for flag, filename in (("-m", manifest.weights_file), ("--mmproj", manifest.mmproj_file)):
+            if argv.count(flag) != 1 or argv.index(flag) + 1 >= len(argv):
+                raise ValueError("missing or duplicate argument")
+            if argv[argv.index(flag) + 1] != str(directory / filename):
+                raise ValueError("model argument mismatch")
+        if any(
+            arg == "--model" or arg.startswith(("--model=", "--mmproj=", "-m=")) for arg in argv
+        ):
+            raise ValueError("ambiguous model arguments")
+        verify_model_files(manifest, directory)
+        if before != _model_peer_snapshot(path):
+            raise ValueError("server changed during verification")
+    except OSError, RuntimeError, ValueError, ProtocolError:
+        return {"status": "fail", "detail": "Cannot verify local model peer and pinned artifacts"}
+    return {
+        "status": "pass",
+        "detail": "Peer arguments and on-disk hashes match the manifest",
+        "weights_sha256": manifest.weights_sha256,
+        "projector_sha256": manifest.mmproj_sha256,
+        "in_memory_verified": False,
+    }
+
+
 def _check_services() -> dict[str, Any]:
     """Strict installed-service check. Missing evidence fails closed."""
     seen = {os.readlink("/proc/self/ns/net")}
@@ -837,6 +887,7 @@ def run_doctor(
     probe_bin: Path | None = None,
     redact: bool = False,
     services: bool = False,
+    verify_model: bool = False,
 ) -> dict[str, Any]:
     """Run local Wayland, native input/capture, overlay, model, socket, and isolation checks."""
 
@@ -852,6 +903,8 @@ def run_doctor(
         "installation": _check_installation(strict=services),
     }
 
+    if verify_model:
+        checks["model_identity"] = _check_model_identity()
     if services:
         try:
             live = checks["services"] = _check_services()
