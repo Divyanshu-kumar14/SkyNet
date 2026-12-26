@@ -10,6 +10,7 @@ All AT-SPI metadata is untrusted until validated by a daemon adapter:
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping, Sequence
 from typing import Any
 
@@ -250,9 +251,77 @@ def _projection_priority(node: UiNode) -> int:
     return 2
 
 
+def _task_hints(
+    instruction: str, nodes: list[UiNode], size: tuple[int, int], grid_width: int | None
+) -> dict[str, Any]:
+    """Advisory, 1-based projected rows only. Never copy field contents into hints."""
+    width, height = size
+    rows: list[tuple[int, UiNode, NodeBounds]] = []
+    for i, node in enumerate(nodes, 1):
+        b = node.bounds
+        if node.sensitive:
+            return {}
+        if b and 0 <= b.x <= width - b.width and 0 <= b.y <= height - b.height:
+            rows.append((i, node, b))
+    goal = instruction.casefold()
+    if "slider" in goal:
+        sliders = [(i, b) for i, n, b in rows if n.role == "slider"]
+        values = re.findall(r"(?<![\w.+-])([0-9]{1,3})\s*%", goal)
+        if (
+            len(sliders) == 1
+            and len(values) == 1
+            and int(values[0]) <= 100
+            and re.search(r"\bto\s+(?:(?:about|approximately)\s+)?[0-9]{1,3}\s*%", goal)
+        ):
+            i, b = sliders[0]
+            if b.width >= 3 * b.height:
+                x = (b.x + (b.width - 1) * int(values[0]) / 100) / width
+                return {
+                    "slider_row": i,
+                    "approx_x_if_linear_left_to_right": round(x * grid_width)
+                    if grid_width
+                    else round(x, 4),
+                }
+    if "search" in goal:
+        match = re.search(
+            r'\bsearch\b[^.!?]{0,80}?\bfor\s+["\']?([\w-]+)["\']?\s+and\s+(?:open|select|click)\s+(?:the\s+)?(first|second|third|fourth|fifth|[1-9][0-9]?(?:st|nd|rd|th)?)\s+result\b',
+            goal,
+        )
+        if match:
+            query, ordinal = match.groups()
+            words = ["first", "second", "third", "fourth", "fifth"]
+            index = words.index(ordinal) + 1 if ordinal in words else int(ordinal.rstrip("stndrh"))
+            hits = sorted(
+                (b.y, b.y + b.height, i)
+                for i, n, b in rows
+                if n.role in {"button", "push button", "link", "list item"}
+                and query in re.findall(r"[\w-]+", n.name.casefold())
+            )
+            if len(hits) >= index and all(
+                a[1] <= b[0] for a, b in zip(hits, hits[1:], strict=False)
+            ):
+                return {"candidate_result_row_top_to_bottom": hits[index - 1][2]}
+    if re.search(r"\bfill\b", goal) and "form" in goal:
+        fields = [
+            (i, n)
+            for i, n, _ in rows
+            if n.role in {"entry", "text", "text box"} and n.name and n.filled is not None
+        ]
+        labels = [n.name.casefold() for _, n in fields]
+        if len(labels) != len(set(labels)):
+            return {}
+        for i, n in fields:
+            if n.filled is False and re.search(
+                r"(?<!\w)" + re.escape(n.name.casefold()) + r'\s*[:=]?\s*"', goal
+            ):
+                return {"requested_empty_field_row": i, "focused": "focused" in n.state}
+    return {}
+
+
 def project_atspi_for_model(
     untrusted_screen: Mapping[str, Any],
     *,
+    instruction: str = "",
     target_width: int | None = None,
     target_height: int | None = None,
 ) -> dict[str, Any]:
@@ -375,6 +444,22 @@ def project_atspi_for_model(
         ),
         "nodes": ";".join(rows),
     }
+    if (
+        instruction
+        and win_size
+        and not untrusted_screen.get("truncated")
+        and len(raw_nodes) == len(nodes)
+        and len(selected) == len(candidates)
+        and not any(n.sensitive for n in nodes)
+    ):
+        hints = _task_hints(
+            instruction,
+            [n for _, _, n, _ in selected],
+            win_size,
+            target_width if pixel_mode else None,
+        )
+        if hints:
+            out["candidate_rows_1_based"] = hints
     window_class = untrusted_screen.get("window_class")
     if isinstance(window_class, str) and window_class:
         out["window_class"] = window_class

@@ -858,6 +858,7 @@ class VLMClient:
             jedi_screen = (
                 project_atspi_for_model(
                     untrusted_screen,
+                    instruction=instruction,
                     target_width=coord_width,
                     target_height=coord_height,
                 )
@@ -944,7 +945,7 @@ class VLMClient:
             encoded_bytes = image_bytes
         encoded_image = base64.b64encode(encoded_bytes).decode("ascii")
         qwen_screen = (
-            project_atspi_for_model(untrusted_screen)
+            project_atspi_for_model(untrusted_screen, instruction=instruction)
             if isinstance(untrusted_screen, dict)
             and untrusted_screen.get("provenance") == "untrusted_atspi"
             else untrusted_screen
