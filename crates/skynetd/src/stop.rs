@@ -21,6 +21,7 @@ use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::net::sockopt::socket_peercred;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use skynet_protocol::wire::parse_json_bounded;
 use wayland_client::globals::{GlobalListContents, registry_queue_init};
 use wayland_client::protocol::wl_registry;
 use wayland_client::{Connection, Dispatch, EventQueue, Proxy, QueueHandle};
@@ -172,7 +173,7 @@ fn read_json_line(reader: &mut impl BufRead) -> Result<Value, StopError> {
     if trimmed.is_empty() {
         return Err(StopError::Protocol("empty control response".to_owned()));
     }
-    Ok(serde_json::from_str(trimmed)?)
+    parse_json_bounded(trimmed).map_err(|error| StopError::Protocol(error.message))
 }
 
 /// A persistent stop-event subscription over the local control socket.
@@ -241,7 +242,8 @@ impl StopSubscription {
         if trimmed.is_empty() {
             return Ok(None);
         }
-        let value: Value = serde_json::from_str(trimmed)?;
+        let value: Value =
+            parse_json_bounded(trimmed).map_err(|error| StopError::Protocol(error.message))?;
         if value.get("event").and_then(Value::as_str) != Some("stop") {
             return Ok(None);
         }
@@ -690,7 +692,7 @@ fn handle_control_line(
     last_stop: &mut Option<StopEvent>,
     shutting_down: &mut bool,
 ) {
-    let parsed: Result<Value, _> = serde_json::from_str(line);
+    let parsed = parse_json_bounded(line);
     let command = parsed
         .as_ref()
         .ok()
@@ -1031,6 +1033,30 @@ mod tests {
             last_stop.expect("last stop recorded").source,
             StopSource::Cli
         );
+    }
+
+    #[test]
+    fn control_rejects_duplicate_command_key() {
+        let (mut clients, _peers) = control_clients(1);
+        let mut seq = 0;
+        let mut stop_count = 0;
+        let mut last_stop = None;
+        let mut shutting_down = false;
+        handle_control_line(
+            0,
+            r#"{"command":"stop","command":"status"}"#,
+            &mut clients,
+            &mut seq,
+            &mut stop_count,
+            &mut last_stop,
+            &mut shutting_down,
+        );
+        let response: Value =
+            serde_json::from_slice(&clients[0].output).expect("error response is valid JSON");
+        assert_eq!(response["ok"], false);
+        assert_eq!(response["error"], "invalid_json");
+        assert_eq!(stop_count, 0);
+        assert!(last_stop.is_none());
     }
 
     #[test]

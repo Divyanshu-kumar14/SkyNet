@@ -114,8 +114,9 @@ commits fail. The runtime path is `~/.local/bin/llama-server` by default;
 `config/llama-server.service` runs only the model server in its own network
 namespace and verifies the supply chain before launch:
 
-- `ExecStartPre=%h/.local/bin/skynet-model-check` verifies manifest, artifact
-  hashes/sizes, GPU visibility, and pinned runtime commit in the same sandbox;
+- `ExecStart=%h/.local/bin/skynet-model-check --serve` verifies manifest, artifact
+  hashes/sizes, GPU visibility, and pinned runtime commit inside the same private
+  network namespace before `exec`ing `llama-server`;
 - `PrivateNetwork=yes`, `IPAddressDeny=any`, `RestrictAddressFamilies=AF_UNIX`;
 - Unix listener `%t/skynet/llama.sock` (`$XDG_RUNTIME_DIR/skynet/llama.sock`),
   shared with the agent because network namespaces do not isolate filesystem

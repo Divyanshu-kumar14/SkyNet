@@ -14,10 +14,11 @@ policy-checks every action immediately before dispatch.
 
 ## Architecture
 
-Three user-session processes communicate over versioned JSONL IPC at
-`$XDG_RUNTIME_DIR/skynet/daemon.sock`. Frames stay in memory and cross the
-socket as sealed, read-only `memfd` descriptors rather than inline base64 or
-per-frame PNG files.
+Three core SkyNet user-session processes (plus `llama-server` for local visual
+mode, and optional `skynet-stop` / `skynet-cloud-broker`) communicate over
+versioned JSONL IPC at `$XDG_RUNTIME_DIR/skynet/daemon.sock`. Frames stay in
+memory and cross the socket as sealed, read-only `memfd` descriptors rather than
+inline base64 or per-frame PNG files.
 
 ```mermaid
 flowchart LR
@@ -84,10 +85,15 @@ laptop (Arch Linux, Hyprland `0.57.2`, default `gui-owl-1.5-4b-instruct` at
 - **Platform:** Arch Linux `x86_64` with Hyprland `0.57.2` only. Portal capture,
   other compositors, and privileged input helpers are not implemented
   ([docs/compatibility.md](docs/compatibility.md)).
-- **Evaluation coverage:** The full 20-task × 5-round release sweep is
-  incomplete (`T03`/`T04` require a provisioned VM lane; see
-  [RESULTS.md](RESULTS.md)). A 100-screen consented personal-app grounding set,
-  five-run workflow gate, and induced CUDA OOM recovery remain unmeasured.
+- **Evaluation coverage:** Batch 20 ran both release gates on the pinned
+  default (`GUI-Owl-1.5-4B-Instruct`; see [RESULTS.md](RESULTS.md) and
+  [results/batch20/commands.md](results/batch20/commands.md)). The independent
+  workflow gate **passed** (`15/15`, `0` flaky, `0` manual rescues), while the
+  legacy 20-task gate is **BLOCKED** (`58/90` observed passes across `100`
+  planned slots; `10` KVM slots failed with `vm_render_output_unavailable`,
+  `t13`/`t15`/`t16`/`t18`/`t19` hit `/usr/bin/python3` hard-deny, `t14` hit
+  `stale_target`, and `t07`/`t10` were `4/5` flaky). A 100-screen consented
+  personal-app grounding set and induced CUDA OOM recovery remain unmeasured.
 - **Thermal caveat:** In Batch 15, the closing `baseline-repeat` drifted `+9.5%`
   at `p95` (`1,528 → 1,674 ms`, starting GPU temp `39.1 → 83.1 °C`), so no
   experimental inference profile was promoted over the baseline default.
@@ -227,7 +233,7 @@ and benchmark reproduction commands.
 | `tests/` | Contract, security, compatibility, and isolation tests |
 | `docs/` | Install, model, testing, security, compatibility, troubleshooting, ADRs |
 | `packaging/` | Arch `PKGBUILD`, launcher, and user service packaging |
-| `results/` | Committed measurement artifacts (incl. Batch 15 and Batch 16) |
+| `results/` | Committed measurement artifacts (incl. Batch 15, Batch 16, and Batch 20) |
 | `spike/` | Phase 0 capture, input, and overlay prototype |
 
 ## Documentation
@@ -250,6 +256,7 @@ and benchmark reproduction commands.
 | [docs/security.md](docs/security.md) | Trust boundaries, hardening, verification evidence |
 | [docs/compatibility.md](docs/compatibility.md) | Supported compositor profiles and status |
 | [docs/threat-test-matrix.md](docs/threat-test-matrix.md) | Red-team test matrix and VM runbook |
+| [docs/release-v0.1.md](docs/release-v0.1.md) | Batch 22 production-readiness audit, release checklist, and GO/NO-GO verdict |
 | [docs/troubleshooting.md](docs/troubleshooting.md) | Common startup and service failures |
 
 ## Non-goals (v1)

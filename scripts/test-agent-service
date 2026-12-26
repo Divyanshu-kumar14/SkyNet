@@ -202,7 +202,7 @@ def main() -> int:
     assert isinstance(monitors, list) and monitors, f"expected monitors, got {monitors!r}"
     monitor_name = next(m["name"] for m in monitors if m["focused"] and not m.get("disabled", False))
 
-    temp_root = Path(tempfile.mkdtemp(prefix="skynet-t9-"))
+    temp_root = Path(tempfile.mkdtemp(prefix="skynet-t9-", dir=os.environ["HOME"]))
     os.chmod(temp_root, 0o700)
     fixture = None
     try:
