@@ -96,7 +96,15 @@ async def test_client_counts_actual_response_usage_and_failed_attempt(tmp_path, 
 
     monkeypatch.setattr(client, "_request_bounded", response)
     assert await client._complete_content(_BuiltRequest({}), None) == "result"
-    assert client.usage_snapshot() == UsageSnapshot(1, 1, 21, 3)
+    snapshot = client.usage_snapshot()
+    assert (snapshot.requests, snapshot.reported, snapshot.prompt, snapshot.completion) == (
+        1,
+        1,
+        21,
+        3,
+    )
+    assert snapshot.transport_samples == 1 and snapshot.transport_ns > 0
+    assert snapshot.response_bytes > 0
 
     async def unavailable(payload):
         return 503, b""
@@ -104,7 +112,10 @@ async def test_client_counts_actual_response_usage_and_failed_attempt(tmp_path, 
     monkeypatch.setattr(client, "_request_bounded", unavailable)
     with pytest.raises(ModelUnavailableError):
         await client._complete_content(_BuiltRequest({}), None)
-    assert client.usage_snapshot() == UsageSnapshot(2, 1, 21, 3)
+    failed = client.usage_snapshot()
+    assert (failed.requests, failed.reported, failed.prompt, failed.completion) == (2, 1, 21, 3)
+    assert failed.transport_samples == 2 and failed.transport_ns >= snapshot.transport_ns
+    assert failed.response_bytes == snapshot.response_bytes
 
 
 def test_score_rejects_bad_metrics_and_reports_explicit_coverage():
@@ -139,7 +150,12 @@ def test_score_rejects_bad_metrics_and_reports_explicit_coverage():
 
 def _mock_trial(task, index=1):
     env = dict.fromkeys(workflow_regression._ENV_KEYS, "test-value")
-    env.update(gpu_available=True, approval_source="independent_test_actor")
+    env.update(
+        gpu_available=True,
+        approval_source="independent_test_actor",
+        reuse_frame=False,
+        adaptive_image_tokens=False,
+    )
     return runner.RunResult(
         task=task,
         run_index=index,
@@ -225,3 +241,52 @@ def test_comparator_flags_cost_latency_and_missing_usage():
     assert f"{task}.model_calls" in result["regressions"]
     assert f"{task}.latency.p95" in result["regressions"]
     assert f"{task}.reported_prompt_tokens.unmeasured" in result["regressions"]
+
+
+def test_explicit_frame_reuse_experiment_requires_uniform_single_treatment(tmp_path, monkeypatch):
+    tasks = runner.load_suite(runner.WORKFLOWS)
+    calls = []
+
+    def run(command, **kwargs):
+        calls.append(command)
+        trial = _mock_trial(command[-1])
+        trial.environment["reuse_frame"] = "--reuse-frame" in command
+        return subprocess.CompletedProcess(command, 0, stdout=trial.model_dump_json())
+
+    monkeypatch.setattr(runner.subprocess, "run", run)
+    assert runner.run_suite(tasks, 5, tmp_path / "base")
+    assert runner.run_suite(tasks, 5, tmp_path / "candidate", reuse_frame=True)
+    assert all("--reuse-frame" in command for command in calls[15:])
+    base = json.loads((tmp_path / "base" / "suite.json").read_text())
+    candidate = json.loads((tmp_path / "candidate" / "suite.json").read_text())
+    with pytest.raises(ValueError):
+        workflow_regression.compare(base, candidate)
+    result = workflow_regression.compare(base, candidate, vary="reuse_frame")
+    assert result["status"] == "no_regression"
+    assert result["treatment"] == {"reuse_frame": {"baseline": False, "candidate": True}}
+    assert result["comparisons"][tasks[0].id]["request_profile"]["baseline"] is None
+    with pytest.raises(ValueError):
+        workflow_regression.compare(base, base, vary="reuse_frame")
+    with pytest.raises(ValueError):
+        runner.run_suite(tasks[:1], 5, tmp_path / "single", reuse_frame=True)
+    candidate["trials"][0]["environment"]["reuse_frame"] = False
+    with pytest.raises(ValueError):
+        workflow_regression.compare(base, candidate, vary="reuse_frame")
+    candidate["trials"][0]["environment"]["reuse_frame"] = True
+    candidate["trials"][0]["environment"]["adaptive_image_tokens"] = True
+    with pytest.raises(ValueError):
+        workflow_regression.compare(base, candidate, vary="reuse_frame")
+
+
+def test_workflow_worker_configuration_mismatch_cannot_pass(tmp_path, monkeypatch):
+    tasks = runner.load_suite(runner.WORKFLOWS)
+
+    def run(command, **kwargs):
+        trial = _mock_trial(command[-1])
+        return subprocess.CompletedProcess(command, 0, stdout=trial.model_dump_json())
+
+    monkeypatch.setattr(runner.subprocess, "run", run)
+    assert not runner.run_suite(tasks, 5, tmp_path, reuse_frame=True)
+    report = json.loads((tmp_path / "suite.json").read_text())
+    assert report["requested_reuse_frame"] and not report["workflow_gate"]
+    assert all("configuration_mismatch" in trial["errors"] for trial in report["trials"])

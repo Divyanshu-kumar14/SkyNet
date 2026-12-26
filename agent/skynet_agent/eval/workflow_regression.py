@@ -79,12 +79,21 @@ def _matrix(report: dict[str, Any]) -> dict[tuple[str, int], RunResult]:
             and trial.environment["approval_source"] == "independent_test_actor",
             "missing comparable pinned-model, GPU or approval evidence",
         )
+        if "requested_reuse_frame" in report:
+            requested = report["requested_reuse_frame"]
+            _require(
+                type(requested) is bool and trial.environment["reuse_frame"] is requested,
+                "trial configuration differs from declared frame-reuse treatment",
+            )
         matrix[key] = trial
     _require(set(matrix) == expected, "missing trials")
     return matrix
 
 
-def compare(base: dict[str, Any], current: dict[str, Any]) -> dict[str, Any]:
+def compare(
+    base: dict[str, Any], current: dict[str, Any], *, vary: str | None = None
+) -> dict[str, Any]:
+    _require(vary in {None, "reuse_frame"}, "unsupported experimental treatment")
     _require(
         isinstance(base.get("suite_fingerprint"), str)
         and re.fullmatch(r"[0-9a-f]{64}", base["suite_fingerprint"]) is not None
@@ -93,9 +102,22 @@ def compare(base: dict[str, Any], current: dict[str, Any]) -> dict[str, Any]:
     )
     old, new = _matrix(base), _matrix(current)
     _require(set(old) == set(new), "trial matrix mismatch")
+    treatment = {}
+    if vary is not None:
+        before = next(iter(old.values())).environment[vary]
+        after = next(iter(new.values())).environment[vary]
+        _require(
+            type(before) is bool
+            and type(after) is bool
+            and before is not after
+            and all(t.environment[vary] is before for t in old.values())
+            and all(t.environment[vary] is after for t in new.values()),
+            "declared treatment must change exactly once and be uniform within each report",
+        )
+        treatment[vary] = {"baseline": before, "candidate": after}
     for key in old:
         _require(
-            all(old[key].environment[k] == new[key].environment[k] for k in _ENV_KEYS),
+            all(old[key].environment[k] == new[key].environment[k] for k in _ENV_KEYS if k != vary),
             "pinned model, GPU, compositor, configuration or confirmation provenance mismatch",
         )
     regressions = []
@@ -138,6 +160,40 @@ def compare(base: dict[str, Any], current: dict[str, Any]) -> dict[str, Any]:
             info[metric] = {"baseline": before, "candidate": after}
             if after > before:
                 regressions.append(f"{task}.{metric}")
+        # Diagnostic stage costs are not gate thresholds: legacy reports lack these
+        # measurements. Never interpret absent samples as zero preparation or transport.
+        profiles: list[dict[str, int] | None] = []
+        for telemetries in (old_telemetry, new_telemetry):
+            if not all(
+                t is not None
+                and t.build_attempts > 0
+                and t.transport_samples > 0
+                and t.transport_samples == t.http_requests
+                and t.prepared_requests >= t.http_requests
+                and t.untracked_inferences == 0
+                for t in telemetries
+            ):
+                profiles.append(None)
+                continue
+            profiles.append(
+                {
+                    metric: sum(getattr(t, metric) for t in telemetries)
+                    for metric in (
+                        "build_attempts",
+                        "prepared_requests",
+                        "preparation_ns",
+                        "frame_cache_hits",
+                        "grammar_cache_hits",
+                        "image_uri_bytes",
+                        "prompt_text_bytes",
+                        "grammar_bytes",
+                        "transport_samples",
+                        "transport_ns",
+                        "response_bytes",
+                    )
+                }
+            )
+        info["request_profile"] = {"baseline": profiles[0], "candidate": profiles[1]}
         before_latency = percentile_summary(
             [t.latency for t in (old[k] for k in paired) if t.latency is not None]
         )
@@ -151,9 +207,10 @@ def compare(base: dict[str, Any], current: dict[str, Any]) -> dict[str, Any]:
     return {
         "status": "regression_or_missing_evidence" if regressions else "no_regression",
         "regressions": regressions,
+        "treatment": treatment,
         "comparisons": comparisons,
         "identity": (
-            "matched pinned model/configuration and worker environment; "
+            "matched pinned model/configuration and worker environment except explicit treatment; "
             "loaded weight hash not verified"
         ),
         "cost_scope": (
@@ -166,10 +223,13 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("baseline", type=Path)
     parser.add_argument("candidate", type=Path)
+    parser.add_argument("--vary", choices=["reuse_frame"])
     args = parser.parse_args()
     try:
         result = compare(
-            json.loads(args.baseline.read_text()), json.loads(args.candidate.read_text())
+            json.loads(args.baseline.read_text()),
+            json.loads(args.candidate.read_text()),
+            vary=args.vary,
         )
     except (OSError, ValueError, TypeError, KeyError, AssertionError) as exc:
         parser.error(str(exc))

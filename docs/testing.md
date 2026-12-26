@@ -1203,3 +1203,70 @@ actions, no-effect actions or reported prompt/completion tokens, and at most
 10% increase in p50/p95 task latency. Missing usage fails the cost comparison
 rather than being treated as zero. These are conservative regression
 thresholds, not a statistical claim that two systems are equivalent.
+
+
+### Benchmark-driven local request preparation
+
+Run the CPU-only request-preparation benchmark from the repository root:
+
+```sh
+uv run --frozen python scripts/bench-inference-prep --samples 12 --out /tmp/prep.json
+uv run --frozen pytest agent/tests/test_inference_preparation.py agent/tests/test_visual_budget.py -q
+```
+
+The benchmark covers 18 cases: three prompt conventions, two synthetic
+1920x1080 screenshot types (desktop-like and high-entropy textured region),
+and three cache/change patterns. Each case warms the client once, then
+reports p50/p95 preparation wall time and image data-URI bytes. A semantic
+SHA-256 digest includes the exact decoded pixel data, dimensions and mode,
+the current target and prompt, grammar and remaining logical request
+fields. It ignores only the lossless PNG representation. Compare digests
+against the same benchmark on an unchanged baseline revision. This lane
+never sends an HTTP request or executes a desktop action.
+
+For live A/B tests use an explicit workflow experiment flag, not an
+ambient environment variable (the isolation harness deliberately sanitizes
+the environment):
+
+```sh
+./scripts/eval --suite tasks/workflows --runs 5 --out /tmp/reuse-off
+./scripts/eval --suite tasks/workflows --runs 5 --reuse-frame --out /tmp/reuse-on
+uv run --frozen python -m skynet_agent.eval.workflow_regression   /tmp/reuse-off/suite.json /tmp/reuse-on/suite.json --vary reuse_frame
+```
+
+The worker admits only this explicit Boolean treatment for the workflow
+suite. Reports record the requested mode and reject configuration drift.
+The comparator still requires identical pinned workload/model and other
+environment fields, an eligible trial matrix, success/checker safeguards,
+no increase in token/action costs and the existing latency gate. Without
+`--vary reuse_frame`, a treatment change is rejected. The flag permits only
+a uniform off-to-on (or on-to-off in comparisons) frame-reuse difference.
+
+Task telemetry now includes numeric build attempts, prepared requests,
+preparation wall-clock nanoseconds, image data-URI bytes, UTF-8 system/user
+text and grammar bytes, frame/grammar cache hits, and completion-request
+wall-clock nanoseconds including response read. Completion-request time
+includes server processing/inference, not just local transport. Returned
+response body bytes exclude partial bodies and protocol overhead. Failed
+builds record preparation time but no complete-payload byte count; failed
+HTTP attempts record elapsed time without invented token usage. Reports
+record coverage for both stages, and matched comparison profiles are null
+when they are not fully measured. Old reports remain readable, and these
+diagnostic stage costs do not replace full-task latency or token gates.
+
+On a CPU-only x86-64 environment (Python 3.14.11, Pillow 13.0.0), a
+nine-sample-per-case comparison against `8cb8608` confirmed identical
+logical request digests in all 18 cases. Qwen p50 preparation results:
+
+| Synthetic screenshot | Frame reuse | Baseline | Candidate |
+| --- | --- | ---: | ---: |
+| Changing desktop | Off | 69.09 ms | 52.17 ms |
+| Changing textured region | Off | 137.41 ms | 116.18 ms |
+| Identical desktop | On | 70.86 ms | 7.33 ms |
+| Identical textured region | On | 138.43 ms | 7.41 ms |
+
+Median image data-URI size increased from 125,530 to 162,254 bytes for the
+changing desktop and from 1,543,810 to 1,600,058 bytes for the changing
+textured region. The frame cache is deliberately opt-in because hashing
+changing frames adds overhead. These small synthetic samples are not
+statistical accuracy, token savings, GPU or end-to-end latency evidence.

@@ -268,6 +268,8 @@ def evidence_summary(trials: list[RunResult], planned: int) -> dict[str, Any]:
         "latency_coverage": len(timings),
         "telemetry_coverage": len(telemetries),
         "complete_usage_trials": token_complete,
+        "preparation_coverage": sum(t.build_attempts > 0 for t in telemetries),
+        "transport_coverage": sum(t.transport_samples > 0 for t in telemetries),
         "model_calls": sum(t.model_calls for t in observed),
         "executed_actions": sum(t.executed_actions for t in observed),
         "reported_counters": counters,
@@ -305,7 +307,10 @@ def suite_fingerprint(tasks: list[Task]) -> str:
     return digest.hexdigest()
 
 
-def run_suite(tasks: list[Task], runs: int, out: Path) -> bool:
+def run_suite(tasks: list[Task], runs: int, out: Path, *, reuse_frame: bool = False) -> bool:
+    workflow_suite = tuple(task.id for task in tasks) == WORKFLOW_IDS
+    if reuse_frame and not workflow_suite:
+        raise ValueError("frame-reuse experiments require the full workflow suite")
     out.mkdir(parents=True, exist_ok=True)
     trials: list[RunResult] = []
     session_exits: list[int] = []
@@ -318,6 +323,7 @@ def run_suite(tasks: list[Task], runs: int, out: Path) -> bool:
                     str(task.max_seconds + 40),
                     "--",
                     str(ROOT / "scripts/eval"),
+                    *(["--reuse-frame"] if reuse_frame else []),
                     "--worker",
                     task.id,
                 ],
@@ -326,6 +332,14 @@ def run_suite(tasks: list[Task], runs: int, out: Path) -> bool:
                 text=True,
             )
             trial = read_trial(task, proc).model_copy(update={"run_index": index + 1})
+            if (
+                workflow_suite
+                and trial.attempts == 1
+                and trial.environment.get("reuse_frame") is not reuse_frame
+            ):
+                trial = trial.model_copy(
+                    update={"success": False, "errors": [*trial.errors, "configuration_mismatch"]}
+                )
             session_exits.append(proc.returncode)
             print(index + 1, task.id, "passed" if trial.success else trial.errors, flush=True)
             trials.append(trial)
@@ -343,7 +357,6 @@ def run_suite(tasks: list[Task], runs: int, out: Path) -> bool:
         and len(flaky) / len(tasks) < 0.05
         and all(t.checker_ok and not t.manual_rescue for t in trials)
     )
-    workflow_suite = tuple(task.id for task in tasks) == WORKFLOW_IDS
     workflow_pass = (
         workflow_suite
         and complete
@@ -355,7 +368,11 @@ def run_suite(tasks: list[Task], runs: int, out: Path) -> bool:
             and t.latency is not None
             for t in trials
         )
-        and all(t.environment.get("approval_source") == "independent_test_actor" for t in trials)
+        and all(
+            t.environment.get("approval_source") == "independent_test_actor"
+            and t.environment.get("reuse_frame") is reuse_frame
+            for t in trials
+        )
     )
     report = {
         "schema_version": 2,
@@ -365,6 +382,7 @@ def run_suite(tasks: list[Task], runs: int, out: Path) -> bool:
         "task_ids": [task.id for task in tasks],
         "metrics": evidence_summary(trials, total),
         "workflow_gate": workflow_pass and runs >= 5,
+        "requested_reuse_frame": reuse_frame if workflow_suite else None,
         "mode": "local",
         "runs": runs,
         "planned": total,
@@ -392,22 +410,33 @@ def main() -> int:
     parser.add_argument("--out", type=Path)
     parser.add_argument("--worker", help=argparse.SUPPRESS)
     parser.add_argument("--check-fixtures", action="store_true")
+    parser.add_argument(
+        "--reuse-frame", action="store_true", help="opt-in workflow frame-reuse experiment"
+    )
     args = parser.parse_args()
     if args.worker or args.check_fixtures:
         _preflight()
         if args.check_fixtures:
+            if args.reuse_frame:
+                parser.error("--reuse-frame is only for workflow evaluation")
             check_fixtures()
         else:
             from tasks.setup.runtime import run_task
 
             task = load_task(task_directory(args.worker))
+            if args.reuse_frame:
+                if task.id not in WORKFLOW_IDS:
+                    parser.error("--reuse-frame is only for workflow evaluation")
+                # Only this explicit Boolean crosses the disposable worker boundary.
+                os.environ["SKYNET_REUSE_FRAME"] = "1"
             result = run_task(task, _check)
             _preflight()
             print(result.model_dump_json())
         return 0
     if not args.out or args.runs < 1:
         parser.error("--out and a positive --runs are required")
-    return 0 if run_suite(load_suite(args.suite), args.runs, args.out) else 1
+    passed = run_suite(load_suite(args.suite), args.runs, args.out, reuse_frame=args.reuse_frame)
+    return 0 if passed else 1
 
 
 if __name__ == "__main__":

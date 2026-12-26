@@ -1,0 +1,138 @@
+"""Compare local VLM request preparation on deterministic synthetic screenshots."""
+
+import argparse
+import base64
+import hashlib
+import io
+import json
+import platform
+import random
+from pathlib import Path
+from time import perf_counter_ns
+
+from PIL import Image, ImageDraw
+from PIL import __version__ as pillow_version
+
+from skynet_agent.eval.metrics import percentile_summary
+from skynet_agent.models.base import load_action_schema
+from skynet_agent.models.llama import VLMClient
+from skynet_agent.observe import ImageBuffer
+
+
+def frames(textured):
+    image = Image.new("RGBA", (1920, 1080), "#eeeeee")
+    draw = ImageDraw.Draw(image)
+    draw.rectangle((0, 0, 1920, 80), fill="#172339")
+    for i in range(28):
+        y = 96 + i * 32
+        draw.rectangle((20, y, 1890, y + 26), fill="#ffffff" if i % 2 else "#dce3ee")
+        draw.text(
+            (32, y + 5),
+            f"Inventory item {i:03d} | Reference INV-{i * 17:06d} | Awaiting review",
+            fill="#182032",
+        )
+        draw.rectangle((1580, y + 3, 1700, y + 24), fill="#437dd8")
+    if textured:
+        noise = random.Random(42).randbytes(640 * 480 * 3)
+        image.paste(Image.frombytes("RGB", (640, 480), noise), (900, 200))
+    first = ImageBuffer(image.tobytes(), 1920, 1080, 1920 * 4, "RGBA")
+    draw.rectangle((1720, 150, 1860, 270), fill="#147985")
+    return first, ImageBuffer(image.tobytes(), 1920, 1080, 1920 * 4, "RGBA")
+
+
+def semantic_digest(payload):
+    # All inputs are synthetic. Compare exact logical payloads, ignoring only
+    # lossless PNG encoding differences. Never time image decoding as preparation.
+    image_part = payload["messages"][1]["content"][0]["image_url"]
+    url = image_part["url"]
+    with Image.open(io.BytesIO(base64.b64decode(url.split(",", 1)[1]))) as decoded:
+        pixels = hashlib.sha256(decoded.tobytes()).hexdigest()
+        image_part["url"] = {"size": decoded.size, "mode": decoded.mode, "pixels": pixels}
+    digest = hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
+    image_part["url"] = url
+    return digest
+
+
+def measure(convention, budget, images, schema, *, reuse, changing, samples):
+    client = VLMClient(
+        "/tmp/unused.sock",
+        prompt_convention=convention,
+        image_max_tokens=budget,
+        reuse_frame=reuse,
+    )
+    timings, sizes, digests = [], [], []
+    for i in range(samples + 1):
+        observation = {
+            "typed_target": {"kind": "window", "address": "0x1", "observation_seq": i + 1},
+            "image": images[i % 2 if changing else 0],
+            "context": {},
+        }
+        started = perf_counter_ns()
+        request = client._build_request(
+            observation,
+            "Create an inventory draft",
+            [],
+            schema,
+            plan_mode=True,
+            max_actions=3,
+        )
+        elapsed = (perf_counter_ns() - started) / 1e6
+        if i:
+            timings.append(elapsed)
+            sizes.append(len(request.payload["messages"][1]["content"][0]["image_url"]["url"]))
+            digests.append(semantic_digest(request.payload))
+    profile = client.usage_snapshot()
+    return {
+        "latency_ms": percentile_summary(timings),
+        "image_uri_bytes": percentile_summary(sizes),
+        "semantic_sha256": hashlib.sha256("".join(digests).encode()).hexdigest(),
+        "frame_cache_hits": getattr(profile, "frame_cache_hits", None),
+        "grammar_cache_hits": getattr(profile, "grammar_cache_hits", None),
+    }
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--samples", type=int, default=12)
+    parser.add_argument("--out", type=Path)
+    args = parser.parse_args()
+    if not 3 <= args.samples <= 100:
+        parser.error("--samples must be in 3..100")
+    schema = load_action_schema()
+    cases = {}
+    for surface in ("desktop", "textured"):
+        images = frames(surface == "textured")
+        for convention, budget in (
+            ("qwen3-vl", 1024),
+            ("gui-owl-1.5", 704),
+            ("jedi-3b-1080p", 704),
+        ):
+            for reuse, changing in ((False, True), (True, True), (True, False)):
+                label = f"{surface}/{convention}/reuse={reuse}/changing={changing}"
+                cases[label] = measure(
+                    convention,
+                    budget,
+                    images,
+                    schema,
+                    reuse=reuse,
+                    changing=changing,
+                    samples=args.samples,
+                )
+    report = {
+        "evidence_kind": "synthetic_cpu_request_preparation",
+        "python": platform.python_version(),
+        "pillow": pillow_version,
+        "machine": platform.machine(),
+        "samples_per_case": args.samples,
+        "cases": cases,
+        "note": "No real model, HTTP transport, capture, or GPU measurements.",
+    }
+    output = json.dumps(report, indent=2, sort_keys=True) + "\n"
+    if args.out:
+        args.out.write_text(output)
+    else:
+        print(output, end="")
+
+
+if __name__ == "__main__":
+    main()

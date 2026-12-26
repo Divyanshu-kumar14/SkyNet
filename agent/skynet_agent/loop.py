@@ -1284,6 +1284,28 @@ class VisualLoop:
         wait_for_confirmation: bool = True,
         continuation: VisualCheckpoint | None = None,
     ) -> LoopResult:
+        try:
+            return self._run_instruction(
+                instruction,
+                expects=expects,
+                action_history=action_history,
+                wait_for_confirmation=wait_for_confirmation,
+                continuation=continuation,
+            )
+        finally:
+            clear = getattr(self._model, "clear_preparation_cache", None)
+            if callable(clear):
+                clear()
+
+    def _run_instruction(
+        self,
+        instruction: str,
+        *,
+        expects: Sequence[Expect] | Expect | None = None,
+        action_history: Sequence[Mapping[str, Any]] | None = None,
+        wait_for_confirmation: bool = True,
+        continuation: VisualCheckpoint | None = None,
+    ) -> LoopResult:
         self.metrics.clear()
         self.checkpoint = None
         self.telemetry = (

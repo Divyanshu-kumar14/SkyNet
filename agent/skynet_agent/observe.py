@@ -191,18 +191,25 @@ class ImageBuffer:
             return self
         return self.from_rgb(self.to_pil_rgb().tobytes(), self.width, self.height)
 
-    def encode_for_http(self, format: str = "PNG") -> bytes:
+    def encode_for_http(self, format: str = "PNG", *, png_compress_level: int = 6) -> bytes:
         """Encode once, in memory, only when an HTTP model API requires it."""
 
         normalized = format.upper()
         if normalized not in {"PNG", "JPEG", "WEBP"}:
             raise ObservationError(f"unsupported HTTP image format: {format!r}")
+        if normalized == "PNG" and (
+            type(png_compress_level) is not int or not 0 <= png_compress_level <= 9
+        ):
+            raise ObservationError("PNG compression level must be an integer from 0 to 9")
         image = self._to_pil()
         if normalized == "JPEG":
             image = image.convert("RGB")
         buffer = io.BytesIO()
         try:
-            image.save(buffer, format=normalized)
+            if normalized == "PNG":
+                image.save(buffer, format=normalized, compress_level=png_compress_level)
+            else:
+                image.save(buffer, format=normalized)
         except OSError as exc:
             raise ObservationError(f"image could not be encoded: {exc}") from exc
         return buffer.getvalue()

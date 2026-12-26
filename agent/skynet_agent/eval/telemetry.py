@@ -14,6 +14,17 @@ class UsageSnapshot:
     reported: int = 0
     prompt: int = 0
     completion: int = 0
+    build_attempts: int = 0
+    prepared_requests: int = 0
+    preparation_ns: int = 0
+    frame_cache_hits: int = 0
+    grammar_cache_hits: int = 0
+    image_uri_bytes: int = 0
+    prompt_text_bytes: int = 0
+    grammar_bytes: int = 0
+    transport_samples: int = 0
+    transport_ns: int = 0
+    response_bytes: int = 0
 
     def attempted(self) -> UsageSnapshot:
         return replace(self, requests=self.requests + 1)
@@ -45,6 +56,17 @@ class TaskTelemetry(BaseModel):
     untracked_inferences: int = Field(default=0, ge=0)
     reported_prompt_tokens: int = Field(default=0, ge=0)
     reported_completion_tokens: int = Field(default=0, ge=0)
+    build_attempts: int = Field(default=0, ge=0)
+    prepared_requests: int = Field(default=0, ge=0)
+    preparation_ns: int = Field(default=0, ge=0)
+    frame_cache_hits: int = Field(default=0, ge=0)
+    grammar_cache_hits: int = Field(default=0, ge=0)
+    image_uri_bytes: int = Field(default=0, ge=0)
+    prompt_text_bytes: int = Field(default=0, ge=0)
+    grammar_bytes: int = Field(default=0, ge=0)
+    transport_samples: int = Field(default=0, ge=0)
+    transport_ns: int = Field(default=0, ge=0)
+    response_bytes: int = Field(default=0, ge=0)
     recovery_attempts: int = Field(default=0, ge=0)
     recovery_successes: int = Field(default=0, ge=0)
     stale_recoveries: int = Field(default=0, ge=0)
@@ -62,6 +84,16 @@ class TaskTelemetry(BaseModel):
                 self.usage_reported == 0
                 and (self.reported_prompt_tokens or self.reported_completion_tokens)
             )
+            or self.prepared_requests > self.build_attempts
+            or self.frame_cache_hits > self.build_attempts
+            or self.grammar_cache_hits > self.build_attempts
+            or self.transport_samples > self.http_requests
+            or (self.build_attempts == 0 and self.preparation_ns != 0)
+            or (
+                self.prepared_requests == 0
+                and (self.image_uri_bytes or self.prompt_text_bytes or self.grammar_bytes)
+            )
+            or (self.transport_samples == 0 and (self.transport_ns or self.response_bytes))
             or self.recovery_successes > self.recovery_attempts
             or self.continuation_accepted > self.continuation_attempts
         ):
@@ -76,13 +108,28 @@ class TaskTelemetry(BaseModel):
         reported = after.reported - before.reported
         prompt = after.prompt - before.prompt
         completion = after.completion - before.completion
-        if min(requests, reported, prompt, completion) < 0 or reported > requests:
+        extra = {
+            "build_attempts": after.build_attempts - before.build_attempts,
+            "prepared_requests": after.prepared_requests - before.prepared_requests,
+            "preparation_ns": after.preparation_ns - before.preparation_ns,
+            "frame_cache_hits": after.frame_cache_hits - before.frame_cache_hits,
+            "grammar_cache_hits": after.grammar_cache_hits - before.grammar_cache_hits,
+            "image_uri_bytes": after.image_uri_bytes - before.image_uri_bytes,
+            "prompt_text_bytes": after.prompt_text_bytes - before.prompt_text_bytes,
+            "grammar_bytes": after.grammar_bytes - before.grammar_bytes,
+            "transport_samples": after.transport_samples - before.transport_samples,
+            "transport_ns": after.transport_ns - before.transport_ns,
+            "response_bytes": after.response_bytes - before.response_bytes,
+        }
+        if min(requests, reported, prompt, completion, *extra.values()) < 0 or reported > requests:
             self.untracked_inferences += 1
             return
         self.http_requests += requests
         self.usage_reported += reported
         self.reported_prompt_tokens += prompt
         self.reported_completion_tokens += completion
+        for name, delta in extra.items():
+            setattr(self, name, getattr(self, name) + delta)
 
     @property
     def usage_complete(self) -> bool:

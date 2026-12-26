@@ -11,9 +11,10 @@ import json
 import math
 import re
 import stat
+import time
 import uuid
 from collections.abc import Awaitable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -62,6 +63,8 @@ MAX_HISTORY_ITEMS = 32
 MAX_METADATA_BYTES = 32 * 1024
 MAX_SCHEMA_BYTES = 512 * 1024
 MAX_PLAN_ACTIONS = 8
+_MAX_FRAME_CACHE_BYTES = 4 * 1024 * 1024
+_MAX_GRAMMAR_CACHE_BYTES = 128 * 1024
 _JEDI_SCROLL_PIXELS_PER_NOTCH = 0.75
 _JEDI_MAX_SCROLL_NOTCHES = 15.0
 _MAX_JEDI_PIXELS = 64_000_000
@@ -472,14 +475,23 @@ def _extract_error_message(body: bytes) -> str:
     return ""
 
 
-def _serialize_bounded(value: Any, *, label: str, max_bytes: int) -> str:
+def _native_json(value: Any) -> bool:
+    """Reject cache aliases such as Python tuples versus JSON arrays."""
+    if type(value) is dict:
+        return all(type(key) is str and _native_json(item) for key, item in value.items())
+    if type(value) is list:
+        return all(_native_json(item) for item in value)
+    return type(value) in (str, int, float, bool, type(None))
+
+
+def _serialize_bounded(value: Any, *, label: str, max_bytes: int, sort_keys: bool = True) -> str:
     try:
         encoded = json.dumps(
             value,
             ensure_ascii=False,
             allow_nan=False,
             separators=(",", ":"),
-            sort_keys=True,
+            sort_keys=sort_keys,
         )
     except (TypeError, ValueError) as exc:
         raise ModelRequestError(f"{label} is not valid JSON data: {exc}") from exc
@@ -715,6 +727,7 @@ class VLMClient:
         self._image_max_tokens = int(image_max_tokens)
         self._reuse_frame = reuse_frame
         self._frame_cache: tuple[tuple[object, ...], tuple[str, int, int]] | None = None
+        self._grammar_cache: tuple[str, str] | None = None
         self._adaptive_image_tokens = adaptive_image_tokens is True
         self._first_visual_request = True
         self._jedi_pointer: tuple[float, float] | None = None
@@ -781,7 +794,7 @@ class VLMClient:
 
         self.invalidate_jedi_pointer()
         self._jedi_geometry_key = None
-        self._frame_cache = None
+        self.clear_preparation_cache()
         self._owl_action_history.clear()
         self._first_visual_request = True
         self._pending_commit = None
@@ -944,8 +957,17 @@ class VLMClient:
                 async with client.stream("POST", "/v1/chat/completions", json=payload) as response:
                     return response.status_code, await self._read_bounded(response)
 
-    def _encoded_frame(self, image: bytes | ImageBuffer, budget: int) -> tuple[str, int, int]:
-        # Only reuse image data. Every request rebuilds its target, history and prompt.
+    def clear_preparation_cache(self) -> None:
+        """Release task-local encoded pixels and compiled request schema."""
+
+        self._frame_cache = None
+        self._grammar_cache = None
+
+    def _encoded_frame(
+        self, image: bytes | ImageBuffer, budget: int | None
+    ) -> tuple[str, int, int]:
+        # None means full-size Qwen raw PNG; an integer means Jedi/Owl smart resize.
+        # Cache image data only. Never reuse an observation, prompt or decision.
         key = None
         if self._reuse_frame and isinstance(image, ImageBuffer):
             key = (
@@ -957,15 +979,96 @@ class VLMClient:
                 hashlib.sha256(image.data).digest(),
             )
             if self._frame_cache is not None and self._frame_cache[0] == key:
+                self._usage = replace(
+                    self._usage, frame_cache_hits=self._usage.frame_cache_hits + 1
+                )
                 return self._frame_cache[1]
         self._frame_cache = None
-        png, width, height = _prepare_jedi_image(image, image_max_tokens=budget)
+        if budget is None:
+            if not isinstance(image, ImageBuffer):
+                raise ModelRequestError("full-size PNG preparation requires raw pixels")
+            try:
+                # Lossless. A moderately faster PNG encoder trades some local wire bytes
+                # for less CPU without changing dimensions, alpha or decoded pixels.
+                png = image.encode_for_http("PNG", png_compress_level=3)
+            except ObservationError as exc:
+                raise ModelRequestError(f"observation.image could not be encoded: {exc}") from exc
+            width, height = image.width, image.height
+        else:
+            png, width, height = _prepare_jedi_image(image, image_max_tokens=budget)
         result = (base64.b64encode(png).decode("ascii"), width, height)
-        if key is not None and len(result[0]) <= 4 * 1024 * 1024:
+        if key is not None and len(result[0]) <= _MAX_FRAME_CACHE_BYTES:
             self._frame_cache = (key, result)
         return result
 
+    def _compiled_schema(self, schema: dict[str, Any], serialized: str) -> str:
+        # Keep exact insertion order in the cache key: rule ordering is observable.
+        # The caller validates and bounds the current schema before every lookup.
+        if not _native_json(schema):
+            # Preserve validation for Python objects that serialize to the same JSON
+            # as a previously valid schema.
+            self._grammar_cache = None
+            return compact_json_schema_grammar(schema)
+        if self._grammar_cache is not None and self._grammar_cache[0] == serialized:
+            self._usage = replace(
+                self._usage, grammar_cache_hits=self._usage.grammar_cache_hits + 1
+            )
+            return self._grammar_cache[1]
+        self._grammar_cache = None
+        grammar = compact_json_schema_grammar(schema)
+        if (
+            len(serialized.encode("utf-8")) + len(grammar.encode("utf-8"))
+            <= _MAX_GRAMMAR_CACHE_BYTES
+        ):
+            self._grammar_cache = (serialized, grammar)
+        return grammar
+
     def _build_request(
+        self,
+        observation: dict[str, Any],
+        instruction: str,
+        history: Sequence[dict[str, Any]],
+        schema: dict[str, Any],
+        *,
+        plan_mode: bool = False,
+        max_actions: int = MAX_PLAN_ACTIONS,
+    ) -> _BuiltRequest:
+        started = time.perf_counter_ns()
+        built = None
+        try:
+            built = self._build_request_impl(
+                observation,
+                instruction,
+                history,
+                schema,
+                plan_mode=plan_mode,
+                max_actions=max_actions,
+            )
+            return built
+        finally:
+            # Measure preparation, not model latency. Never store the text or pixels in telemetry.
+            elapsed = time.perf_counter_ns() - started
+            image_bytes = text_bytes = grammar_bytes = 0
+            if built is not None:
+                messages = built.payload["messages"]
+                content = messages[1]["content"]
+                image_bytes = len(content[0]["image_url"]["url"])
+                text_bytes = len(messages[0]["content"].encode("utf-8")) + len(
+                    content[1]["text"].encode("utf-8")
+                )
+                grammar_bytes = len(built.payload["grammar"].encode("utf-8"))
+            counters = self._usage
+            self._usage = replace(
+                counters,
+                build_attempts=counters.build_attempts + 1,
+                prepared_requests=counters.prepared_requests + int(built is not None),
+                preparation_ns=counters.preparation_ns + elapsed,
+                image_uri_bytes=counters.image_uri_bytes + image_bytes,
+                prompt_text_bytes=counters.prompt_text_bytes + text_bytes,
+                grammar_bytes=counters.grammar_bytes + grammar_bytes,
+            )
+
+    def _build_request_impl(
         self,
         observation: dict[str, Any],
         instruction: str,
@@ -1157,16 +1260,13 @@ class VLMClient:
             )
 
         if isinstance(image, ImageBuffer):
-            try:
-                encoded_bytes = image.encode_for_http("PNG")
-            except ObservationError as exc:
-                raise ModelRequestError(f"observation.image could not be encoded: {exc}") from exc
+            encoded_image, _, _ = self._encoded_frame(image, None)
             mime_type = "image/png"
         else:
+            self._frame_cache = None
             if image_bytes is None:
                 raise ModelRequestError("observation.image is missing")
-            encoded_bytes = image_bytes
-        encoded_image = base64.b64encode(encoded_bytes).decode("ascii")
+            encoded_image = base64.b64encode(image_bytes).decode("ascii")
         qwen_screen = (
             project_atspi_for_model(untrusted_screen, instruction=instruction)
             if isinstance(untrusted_screen, dict)
@@ -1183,7 +1283,10 @@ class VLMClient:
         except PromptError as exc:
             raise ModelRequestError(str(exc)) from exc
         try:
-            grammar = compact_json_schema_grammar(schema)
+            schema_json = _serialize_bounded(
+                schema, label="schema", max_bytes=MAX_SCHEMA_BYTES, sort_keys=False
+            )
+            grammar = self._compiled_schema(schema, schema_json)
         except ValueError as exc:
             raise ModelRequestError(f"schema cannot be constrained with GBNF: {exc}") from exc
         return _BuiltRequest(
@@ -1219,6 +1322,8 @@ class VLMClient:
         cancel: asyncio.Event | None,
     ) -> str:
         self._usage = self._usage.attempted()
+        started = time.perf_counter_ns()
+        body = b""
         try:
             status, body = await _await_cancellable(
                 self._request_bounded(built.payload),
@@ -1230,6 +1335,14 @@ class VLMClient:
             raise ModelTimeoutError("model request timed out") from exc
         except (httpx.HTTPError, OSError) as exc:
             raise ModelUnavailableError(f"model server unavailable: {exc}") from exc
+        finally:
+            counters = self._usage
+            self._usage = replace(
+                counters,
+                transport_samples=counters.transport_samples + 1,
+                transport_ns=counters.transport_ns + time.perf_counter_ns() - started,
+                response_bytes=counters.response_bytes + len(body),
+            )
         if cancel is not None and cancel.is_set():
             raise ModelCancelledError("model request cancelled")
 
