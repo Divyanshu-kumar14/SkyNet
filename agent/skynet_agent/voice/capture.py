@@ -15,6 +15,7 @@ Privacy and safety invariants enforced by this module:
 
 from __future__ import annotations
 
+import select
 import shutil
 import subprocess
 import threading
@@ -159,13 +160,24 @@ def pipewire_capture_command(
     *,
     sample_rate: int = SAMPLE_RATE_HZ,
     channels: int = CHANNELS,
+    target: str | None = None,
+    stream: bool = False,
 ) -> list[str]:
     """Build the local PipeWire capture command that streams PCM to stdout."""
 
     name = executable.rsplit("/", 1)[-1]
     if name == "pw-record":
+        options = ["--latency=20ms"] if stream else []
+        if target is not None:
+            options.extend(
+                [
+                    f"--target={target}",
+                    "--properties={ node.dont-fallback = true node.dont-reconnect = true }",
+                ]
+            )
         return [
             executable,
+            *options,
             "--rate",
             str(sample_rate),
             "--channels",
@@ -221,6 +233,7 @@ class PipeWireAudioSource:
         sample_rate: int = SAMPLE_RATE_HZ,
         channels: int = CHANNELS,
         popen_factory: PopenFactory | None = None,
+        read_timeout_s: float | None = None,
     ) -> None:
         if command is not None:
             if not command or any(not isinstance(part, str) or not part for part in command):
@@ -231,6 +244,7 @@ class PipeWireAudioSource:
         self._sample_rate = sample_rate
         self._channels = channels
         self._popen = popen_factory if popen_factory is not None else _default_popen
+        self._read_timeout_s = read_timeout_s
         self._process: subprocess.Popen[bytes] | None = None
         self._open = False
         self._lock = threading.Lock()
@@ -277,6 +291,10 @@ class PipeWireAudioSource:
                 raise CaptureError("capture source is not open")
             stream = self._process.stdout
         try:
+            if self._read_timeout_s is not None:
+                ready, _, _ = select.select([stream], [], [], self._read_timeout_s)
+                if not ready:
+                    raise CaptureUnavailableError("microphone stream stalled")
             data = stream.read(max_bytes)
         except (OSError, ValueError) as exc:
             raise CaptureError(f"capture read failed: {exc}") from exc

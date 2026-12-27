@@ -173,6 +173,26 @@ to discard. Recording stops automatically at 12 seconds. Review the transcript
 before using it with `skynet do`. The model initializes on the first
 transcription in each invocation.
 
+Continuous listening uses a separate interactive terminal. Install the optional
+CPU runtime and fetch the pinned English model from the checkout:
+
+```sh
+uv sync --frozen --extra listen
+./scripts/fetch-voice-model --model streaming-zipformer-en-2023-06-26 --yes
+./scripts/fetch-voice-model --yes
+uv run --frozen --extra listen skynet listen
+```
+
+Zipformer supplies live partials and the existing Whisper model refines the
+final English transcript. Use `--stream-only` to run just Zipformer.
+Use `--device NODE_NAME` to select a PipeWire input, `--endpoint-ms` to tune
+trailing silence, or `--wake-phrase "hey skynet"` to require an opening phrase.
+Say “task status”, “start task …”, “cancel task”, “cancel running task”, or
+“emergency stop”. Review the final text and type the displayed confirmation
+for task submission, cancellation, or emergency stop. Type `mute` then Enter
+to release the microphone, `unmute` to resume, or Ctrl+C to exit. The listener
+processes audio locally and keeps no recordings. [Phase 2.3 report](docs/phase-2.3-report.md)
+
 Defaults live in [config/example.yaml](config/example.yaml): focused-window
 capture up to 12 fps, `memfd` transport, `local` privacy mode, `balanced`
 policy with confirmation for unknown raw input.

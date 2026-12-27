@@ -1,0 +1,27 @@
+Phase 2.2 baseline
+uv run --frozen --no-sync pytest agent/tests/test_background_runtime.py agent/tests/test_runtime.py agent/tests/test_service.py agent/tests/test_model_admission.py agent/tests/test_llama_client.py agent/tests/test_cli.py -q --tb=short
+184 passed in 17.83s. Prior conditional runtime qualification remains in force.
+
+Phase 2.3 focused regression
+uv run --frozen --no-sync pytest agent/tests/voice agent/tests/test_cli.py -q --tb=short
+79 passed in 1.95s.
+uv run --frozen --no-sync pytest agent/tests/eval/test_report.py -q --tb=short
+4 passed in 0.75s.
+uv lock --check
+Passed with the offline tool cache. The listen extra dry run selected sherpa-onnx and sherpa-onnx-core 2.0.4.
+scripts/fetch-voice-model --model streaming-zipformer-en-2023-06-26 --models-dir /tmp/skynet-phase23-pinned --yes
+scripts/fetch-voice-model --models-dir /tmp/skynet-b19-voice-model --yes
+Four local model artifacts verified for each model.
+uv run --frozen --no-sync skynet listen </dev/null
+Exited 2 before opening capture because the session lacked a terminal.
+
+Phase 2.3 live harnesses
+benchmark.py completed English Zipformer, Whisper baseline, and hybrid runs. JSON files contain the per-utterance data.
+demo.py passed concurrent task submission, terminal-reviewed cancellation, virtual device recovery, mute, and active capture release on SIGTERM.
+demo.py with --inference-model passed six timed local CPU inference trials. One audio queue overrun occurred under the overlapping workload.
+
+Repository-wide verification
+UV_OFFLINE=1 ./scripts/check
+Passed. Rust formatting, build, Clippy, and 344 tests passed. Ruff and mypy passed. Python passed 905 tests in 87.18s.
+git diff --check
+Passed.

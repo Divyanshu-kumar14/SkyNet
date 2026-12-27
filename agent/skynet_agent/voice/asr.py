@@ -412,6 +412,7 @@ class Transcriber:
         language: str = DEFAULT_LANGUAGE,
         default_timeout_s: float = DEFAULT_TIMEOUT_S,
         max_audio_seconds: float = DEFAULT_MAX_AUDIO_SECONDS,
+        single_pass: bool = False,
     ) -> None:
         if not (isinstance(default_timeout_s, (int, float)) and default_timeout_s > 0):
             raise ValueError("default_timeout_s must be positive")
@@ -431,6 +432,7 @@ class Transcriber:
         self._default_timeout_s = float(default_timeout_s)
         self._max_audio_seconds = float(max_audio_seconds)
         self._max_audio_bytes = int(SAMPLE_RATE_HZ * SAMPLE_WIDTH_BYTES * self._max_audio_seconds)
+        self._single_pass = single_pass
         self._model: Any | None = None
         self._model_lock = threading.Lock()
 
@@ -461,6 +463,10 @@ class Transcriber:
                 raise AsrError("model factory returned no model", code="voice_model_unavailable")
             self._model = model
             return model
+
+    def prepare(self) -> None:
+        """Load the verified local model before opening continuous capture."""
+        self._load_model()
 
     def transcribe(
         self,
@@ -517,6 +523,7 @@ class Transcriber:
                 language=self._language,
                 beam_size=1,
                 vad_filter=False,
+                **({"temperature": 0.0} if self._single_pass else {}),
             )
         except Exception as exc:
             return Transcript(

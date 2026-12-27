@@ -11,6 +11,7 @@ import argparse
 import json
 import os
 import select
+import shutil
 import signal
 import sys
 import threading
@@ -456,6 +457,114 @@ def _cmd_voice(_args: argparse.Namespace) -> int:
         controller.close()
 
 
+def _cmd_listen(args: argparse.Namespace) -> int:
+    from skynet_agent.voice.asr import Transcriber, default_voice_models_dir  # noqa: PLC0415
+    from skynet_agent.voice.capture import (  # noqa: PLC0415
+        PipeWireAudioSource,
+        VoiceError,
+        pipewire_capture_command,
+    )
+    from skynet_agent.voice.controller import EnergyVad, match_wake_phrase  # noqa: PLC0415
+    from skynet_agent.voice.listen import terminal_session  # noqa: PLC0415
+    from skynet_agent.voice.streaming import (  # noqa: PLC0415
+        MAX_UTTERANCE_SECONDS,
+        MODEL_ID,
+        Decoder,
+        RefinedDecoder,
+        StreamingListener,
+        Utterances,
+        ZipformerDecoder,
+    )
+
+    if not sys.stdin.isatty() or not sys.stderr.isatty():
+        print("Continuous listening requires an interactive terminal.", file=sys.stderr)
+        return 2
+    if args.device in {"", "0"} or not 0 < args.vad_rms <= 32768:
+        print("Specify a valid input node and VAD threshold.", file=sys.stderr)
+        return 2
+    wake_phrase = args.wake_phrase
+    if wake_phrase is not None and match_wake_phrase(wake_phrase, wake_phrase) != "":
+        print("Specify a wake phrase consisting of words.", file=sys.stderr)
+        return 2
+    executable = shutil.which("pw-record")
+    if executable is None:
+        print(
+            "Install PipeWire's pw-record, or use skynet voice for push-to-talk.", file=sys.stderr
+        )
+        return 1
+    if not 100 <= args.endpoint_ms <= 2000 or args.endpoint_ms % 20:
+        print("Endpoint must be 100–2000 ms in 20 ms increments.", file=sys.stderr)
+        return 2
+
+    def interrupt(_number: int, _frame: object) -> None:
+        raise KeyboardInterrupt
+
+    def request(op: str, payload: dict[str, Any]) -> dict[str, Any]:
+        return send_agent_request(agent_socket, op, payload, timeout=1.25)
+
+    agent_socket, _ = _resolve_agent_socket(args.agent_socket)
+    model_dir = args.model_dir or default_voice_models_dir() / MODEL_ID
+    command = pipewire_capture_command(executable, target=args.device, stream=True)
+    previous = signal.signal(signal.SIGTERM, interrupt)
+    try:
+        print("Microphone off. Loading the local CPU speech model.", file=sys.stderr, flush=True)
+        decoder: Decoder = ZipformerDecoder(model_dir)
+        if not args.stream_only:
+            final = Transcriber(
+                models_dir=args.whisper_model_dir,
+                max_audio_seconds=MAX_UTTERANCE_SECONDS,
+                single_pass=True,
+            )
+            final.prepare()
+            decoder = RefinedDecoder(decoder, final)
+        listener = StreamingListener(
+            lambda: PipeWireAudioSource(command=command, read_timeout_s=2),
+            Utterances(decoder, EnergyVad(rms_threshold=args.vad_rms), args.endpoint_ms),
+            queue_frames=25 if args.stream_only else 75,
+        )
+        try:
+            return terminal_session(
+                listener,
+                request,
+                lambda: _cmd_stop(
+                    argparse.Namespace(
+                        agent_socket=args.agent_socket,
+                        control_socket=None,
+                        stop_socket=None,
+                        source="cli",
+                        timeout=2.0,
+                        json=False,
+                    )
+                ),
+                wake_phrase,
+                input_fd=sys.stdin.fileno(),
+            )
+        finally:
+            listener.close()
+            print(
+                f"Microphone off. Audio overruns {listener.overruns}. "
+                f"Peak queued frames {listener.peak_frames}.",
+                file=sys.stderr,
+                flush=True,
+            )
+    except KeyboardInterrupt:
+        return 130
+    except ModuleNotFoundError as exc:
+        print(
+            f"Optional listening dependency unavailable ({exc}). Install the listen extra.",
+            file=sys.stderr,
+        )
+        return 1
+    except (OSError, RuntimeError, ValueError, VoiceError) as exc:
+        print(
+            f"Continuous listening unavailable ({exc}). Use skynet voice for push-to-talk.",
+            file=sys.stderr,
+        )
+        return 1
+    finally:
+        signal.signal(signal.SIGTERM, previous)
+
+
 def _cmd_doctor(args: argparse.Namespace) -> int:
     agent_socket = Path(args.agent_socket) if args.agent_socket else None
     probe_bin = Path(args.probe_bin) if args.probe_bin else None
@@ -616,6 +725,25 @@ def build_parser() -> argparse.ArgumentParser:
 
     voice_parser = subparsers.add_parser("voice", help="Record and transcribe locally")
     voice_parser.set_defaults(func=_cmd_voice)
+
+    listen_parser = subparsers.add_parser("listen", help="Enable interactive local listening")
+    listen_parser.add_argument(
+        "--device", help="PipeWire input node name or serial (default source)"
+    )
+    listen_parser.add_argument("--model-dir", type=Path, help="Directory of pinned Zipformer files")
+    listen_parser.add_argument(
+        "--whisper-model-dir", type=Path, help="Override final model directory"
+    )
+    listen_parser.add_argument(
+        "--stream-only", action="store_true", help="Use Zipformer for both partials and finals"
+    )
+    listen_parser.add_argument("--endpoint-ms", type=int, default=400, help="Trailing silence, ms")
+    listen_parser.add_argument("--vad-rms", type=float, default=350, help="VAD minimum PCM RMS")
+    listen_parser.add_argument(
+        "--wake-phrase", help="Require these initial words for voice requests"
+    )
+    listen_parser.add_argument("--agent-socket", help="Override agent.sock path")
+    listen_parser.set_defaults(func=_cmd_listen)
 
     doctor_parser = subparsers.add_parser(
         "doctor",

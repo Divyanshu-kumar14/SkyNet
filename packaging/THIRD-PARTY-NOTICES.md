@@ -53,3 +53,4 @@ Notices for vendored protocol definitions live alongside this file:
   `jedi-3b-1080p` (`Apache-2.0`), `qwen3-vl-4b-instruct` (`Apache-2.0`),
   runtime `llama.cpp` (`MIT`, user-built separately).
 - `config/voice.lock`: `faster-whisper-base.en` (`MIT`).
+- `config/voice.lock`: `streaming-zipformer-en-2023-06-26` (`Apache-2.0`).

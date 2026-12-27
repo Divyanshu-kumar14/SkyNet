@@ -24,7 +24,7 @@ _SHA_RE = re.compile(r"^[0-9a-f]{64}\Z")
 _FILENAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+-]*\Z")
 
 
-def _load_lock(path: Path) -> tuple[str, dict[str, Any]]:
+def _load_lock(path: Path, model: str | None = None) -> tuple[str, dict[str, Any], bool]:
     try:
         document = yaml.safe_load(path.read_text(encoding="utf-8"))
     except (OSError, yaml.YAMLError) as exc:
@@ -34,9 +34,13 @@ def _load_lock(path: Path) -> tuple[str, dict[str, Any]]:
     models = document.get("models")
     if not isinstance(models, dict) or not models:
         raise ModelError("voice lock must define models")
-    model_id = document.get("default_model")
-    if not isinstance(model_id, str) or model_id not in models:
-        model_id = next(iter(models))
+    default_id = document.get("default_model")
+    if not isinstance(default_id, str) or default_id not in models:
+        raise ModelError("voice lock default_model is missing or not pinned")
+    if model is not None:
+        if _FILENAME_RE.fullmatch(model) is None or model not in models:
+            raise ModelError(f"voice model {model!r} is not pinned")
+    model_id = model or default_id
     entry = models[model_id]
     if not isinstance(entry, dict):
         raise ModelError("voice model entry must be a mapping")
@@ -50,11 +54,7 @@ def _load_lock(path: Path) -> tuple[str, dict[str, Any]]:
     if not isinstance(files, dict) or not files:
         raise ModelError("voice model files mapping is required")
     for name, meta in files.items():
-        if (
-            not isinstance(name, str)
-            or _FILENAME_RE.fullmatch(name) is None
-            or name in {".", ".."}
-        ):
+        if not isinstance(name, str) or _FILENAME_RE.fullmatch(name) is None or name in {".", ".."}:
             raise ModelError(f"invalid voice artifact name: {name!r}")
         if not isinstance(meta, dict):
             raise ModelError(f"invalid metadata for {name}")
@@ -64,7 +64,7 @@ def _load_lock(path: Path) -> tuple[str, dict[str, Any]]:
             raise ModelError(f"invalid sha256 for {name}")
         if type(size) is not int or size <= 0:
             raise ModelError(f"invalid size for {name}")
-    return model_id, entry
+    return model_id, entry, model_id == default_id
 
 
 def _hf_url(repo: str, revision: str, filename: str) -> str:
@@ -123,14 +123,13 @@ def main() -> int:
     parser.add_argument("--yes", action="store_true", help="explicitly download pinned artifacts")
     args = parser.parse_args()
     try:
-        default_id, entry = _load_lock(Path(args.lock))
-        model_id = args.model or default_id
-        if args.model and args.model != default_id:
-            raise ModelError("only the pinned default voice model is supported")
+        model_id, entry, is_default = _load_lock(Path(args.lock), args.model)
         if args.models_dir:
             models_dir = Path(args.models_dir)
         else:
             models_dir = default_models_dir() / "voice"
+            if not is_default:
+                models_dir /= model_id
         repo = str(entry["repo"])
         revision = str(entry["revision"])
         license_name = str(entry.get("license", "unknown"))

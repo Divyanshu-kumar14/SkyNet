@@ -1,0 +1,260 @@
+from __future__ import annotations
+
+import contextlib
+import os
+import threading
+import time
+from collections.abc import Callable
+from queue import Queue
+from typing import Any
+
+import pytest
+
+from skynet_agent.voice.asr import Transcript
+from skynet_agent.voice.capture import CaptureUnavailableError, pipewire_capture_command
+from skynet_agent.voice.controller import EnergyVad
+from skynet_agent.voice.listen import route_final, terminal_session
+from skynet_agent.voice.streaming import (
+    FRAME_BYTES,
+    FRAME_MS,
+    RefinedDecoder,
+    Speech,
+    StreamingListener,
+    Utterances,
+)
+
+SILENCE = bytes(FRAME_BYTES)
+SPEECH = (1000).to_bytes(2, "little", signed=True) * (FRAME_BYTES // 2)
+
+
+class Decoder:
+    def reset(self) -> None:
+        self.calls = 0
+
+    def accept(self, pcm: bytes) -> str:
+        self.calls += 1
+        return "start task open calculator" if self.calls >= 3 else ""
+
+    def finish(self) -> str:
+        return "start task open calculator"
+
+
+class Source:
+    def __init__(self) -> None:
+        self.data: Queue[bytes] = Queue()
+        self.closed = threading.Event()
+
+    def open(self) -> None:
+        pass
+
+    def read(self, max_bytes: int) -> bytes:
+        data = self.data.get(timeout=3)
+        if not data:
+            raise CaptureUnavailableError("disconnected")
+        assert len(data) <= max_bytes
+        return data
+
+    def close(self) -> None:
+        self.closed.set()
+        self.data.put(b"")
+
+
+def wait_for(predicate: Callable[[], bool], timeout: float = 2) -> None:
+    deadline = time.monotonic() + timeout
+    while not predicate():
+        assert time.monotonic() < deadline
+        time.sleep(0.005)
+
+
+def test_device_target_is_explicit_and_has_no_fallback() -> None:
+    command = pipewire_capture_command("pw-record", target="input-node", stream=True)
+    assert "--target=input-node" in command
+    assert "--latency=20ms" in command
+    assert any("node.dont-fallback = true" in arg for arg in command)
+
+
+def test_utterance_partials_endpoint_and_silence() -> None:
+    pipeline = Utterances(Decoder(), EnergyVad(), 160)
+    frames = [SILENCE] * 20 + [SPEECH] * 8 + [SILENCE] * 28
+    observed = [
+        result
+        for i, pcm in enumerate(frames)
+        if (result := pipeline.feed(pcm, i * FRAME_MS / 1000))
+    ]
+    assert [event.kind for event in observed] == ["started", "partial", "final"]
+    assert observed[-1].endpoint_at - observed[-1].speech_end_at == pytest.approx(0.16)
+    assert route_final(observed[1], None) is None
+    task = route_final(observed[-1], None)
+    assert task is not None and task.kind == "task" and task.value == "open calculator"
+
+
+def test_final_refinement_has_its_own_text_and_clears_its_pcm() -> None:
+    class Final:
+        def transcribe(self, pcm: bytes, *, timeout_s: float | None = None) -> Transcript:
+            assert timeout_s == 2
+            return (
+                Transcript(text="task status") if pcm == SPEECH * 3 else Transcript(error="empty")
+            )
+
+    decoder = RefinedDecoder(Decoder(), Final())
+    decoder.reset()
+    for _ in range(2):
+        assert decoder.accept(SPEECH) == ""
+    assert decoder.accept(SPEECH) == "start task open calculator"
+    assert decoder.finish() == "task status"
+    decoder.reset()
+    assert decoder.finish() == ""
+
+
+@pytest.mark.parametrize(
+    ("text", "wake", "kind"),
+    [
+        ("I started a task yesterday", None, "conversation"),
+        ("start task Open Firefox.", None, "task"),
+        ("task status?", None, "status"),
+        ("cancel task", None, "cancel"),
+        ("emergency stop!", None, "stop"),
+        ("cancel the task about a stop sign", None, "clarify"),
+        ("Can you send this?", None, "clarify"),
+        ("cancel task", "hey skynet", "conversation"),
+        ("hey skynetly cancel task", "hey skynet", "conversation"),
+        ("Hey SkyNet, emergency stop.", "hey skynet", "stop"),
+        ("Hey SkyNet", "hey skynet", "clarify"),
+        ("\x1b[7mstart task", None, None),
+    ],
+)
+def test_only_exact_final_commands_route(text: str, wake: str | None, kind: str | None) -> None:
+    assert route_final(Speech("partial", text), wake) is None
+    intent = route_final(Speech("final", text), wake)
+    assert (intent.kind if intent else None) == kind
+
+
+def test_mute_invalidates_work_and_disconnect_reopens_target() -> None:
+    class BlockingDecoder(Decoder):
+        def accept(self, pcm: bytes) -> str:
+            decoding.set()
+            assert release.wait(2)
+            return super().accept(pcm)
+
+    decoding, release = threading.Event(), threading.Event()
+    first, second, third = Source(), Source(), Source()
+    sources = iter([first, second, third])
+    listener = StreamingListener(
+        lambda: next(sources), Utterances(BlockingDecoder(), EnergyVad(), 100), queue_frames=3
+    )
+    try:
+        assert listener.service() == "muted"
+        listener.enable()
+        assert listener.service() == "opening"
+        first.data.put(SPEECH[:301])
+        first.data.put(SPEECH[301:])
+        first.data.put(SPEECH)
+        assert decoding.wait(1)
+        for _ in range(20):
+            first.data.put(SPEECH)
+        wait_for(lambda: listener.overruns > 0)
+        assert listener.peak_frames == 3
+        listener.mute()
+        assert first.closed.is_set()
+        assert listener.service() == "muted"
+        release.set()
+        assert listener.drain()[1] == []
+        listener.enable()
+        assert listener.service() == "opening"
+        second.data.put(b"")
+        assert second.closed.wait(1)
+        assert listener.service() == "recovering"
+        third.data.put(SILENCE)
+        wait_for(lambda: listener.service() == "listening")
+        assert not third.closed.is_set()
+        assert listener.drain()[1] == []
+    finally:
+        release.set()
+        listener.close()
+    assert third.closed.is_set()
+
+
+def test_terminal_reviews_exact_task_and_mute_discards_review(capsys: Any) -> None:
+    class Listener:
+        enabled = False
+        error = None
+        epoch = 0
+        events: Queue[Speech] = Queue()
+
+        def service(self) -> str:
+            return "listening" if self.enabled else "muted"
+
+        def enable(self) -> None:
+            self.enabled = True
+
+        def mute(self) -> None:
+            self.enabled = False
+            self.epoch += 1
+
+        def drain(self) -> tuple[int, list[Speech]]:
+            return self.epoch, [] if self.events.empty() else [self.events.get_nowait()]
+
+    fd, write_fd = os.pipe()
+    listener = Listener()
+    calls: Queue[tuple[str, dict[str, Any]]] = Queue()
+    task_id = "e" * 32
+
+    def request(op: str, payload: dict[str, Any]) -> dict[str, Any]:
+        calls.put((op, payload))
+        if op == "agent.tasks":
+            return {
+                "ok": True,
+                "result": {
+                    "tasks": [{"task_id": task_id, "state": "running"}],
+                    "counts": {"active": 1, "queued": 0},
+                },
+            }
+        return {"ok": True, "result": {"task_id": task_id, "state": "cancelling"}}
+
+    def run() -> None:
+        terminal_session(
+            listener, request, lambda: pytest.fail("unexpected stop"), None, input_fd=fd
+        )
+
+    def wait_message(message: str) -> None:
+        seen = ""
+
+        def found() -> bool:
+            nonlocal seen
+            seen += capsys.readouterr().err
+            return message in seen
+
+        wait_for(found)
+
+    worker = threading.Thread(target=run)
+    worker.start()
+    try:
+        listener.events.put(Speech("partial", "start task open calculator"))
+        wait_message("Partial")
+        assert calls.empty()
+        listener.events.put(Speech("final", "start task open calculator"))
+        wait_message("confirm 1")
+        assert calls.empty()
+        os.write(write_fd, b"mute\n")
+        wait_message("Microphone muted")
+        os.write(write_fd, b"confirm 1\n")
+        time.sleep(0.05)
+        assert calls.empty()
+        os.write(write_fd, b"unmute\n")
+        wait_message("Microphone listening")
+        listener.events.put(Speech("final", "cancel task"))
+        assert calls.get(timeout=1)[0] == "agent.tasks"
+        wait_message(f"Cancel task {task_id}. Type confirm 2")
+        assert calls.empty()
+        os.write(write_fd, b"confirm 2\n")
+        assert calls.get(timeout=1) == (
+            "agent.cancel",
+            {"task_id": task_id, "reason": "user_voice_confirmed"},
+        )
+    finally:
+        with contextlib.suppress(OSError):
+            os.write(write_fd, b"quit\n")
+        worker.join(timeout=2)
+        os.close(fd)
+        os.close(write_fd)
+    assert not worker.is_alive()

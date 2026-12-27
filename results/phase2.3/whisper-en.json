@@ -1,0 +1,363 @@
+{
+  "backend": "whisper",
+  "language": "en",
+  "host": "x86_64",
+  "logical_cpus": 16,
+  "inference_threads": 2,
+  "model_load_ms": 759.8566720043891,
+  "process_cpu_s": 312.686268278,
+  "cores_per_audio_second": 5.144558543566963,
+  "peak_rss_kib": 567420,
+  "synthetic": {
+    "wer": 0.16666666666666666,
+    "cases": 16,
+    "latencies": {
+      "vad_ms": {
+        "n": 16,
+        "median": 20.183260003250325,
+        "max": 20.280616998206824
+      },
+      "first_partial_ms": {
+        "n": 16,
+        "median": 1883.3702449992415,
+        "max": 2098.5606370013556
+      },
+      "speech_end_to_final_ms": {
+        "n": 16,
+        "median": 3972.7345449973654,
+        "max": 12988.15903999639
+      },
+      "endpoint_to_final_ms": {
+        "n": 16,
+        "median": 3572.7345449995482,
+        "max": 12588.159039994935
+      },
+      "first_useful_partial_ms": {
+        "n": 14,
+        "median": 2332.063982499676,
+        "max": 3827.363410004182
+      }
+    }
+  },
+  "human": {
+    "wer": 0.0,
+    "cases": 2,
+    "latencies": {
+      "vad_ms": {
+        "n": 2,
+        "median": 190.19625599685241,
+        "max": 360.15364499326097
+      },
+      "first_partial_ms": {
+        "n": 2,
+        "median": 1208.8738964957884,
+        "max": 1492.4050669942517
+      },
+      "first_useful_partial_ms": {
+        "n": 2,
+        "median": 2157.6108424960694,
+        "max": 3389.8789589948137
+      },
+      "speech_end_to_final_ms": {
+        "n": 2,
+        "median": 5302.264489499066,
+        "max": 5830.844105999859
+      },
+      "endpoint_to_final_ms": {
+        "n": 2,
+        "median": 4902.264489497611,
+        "max": 5430.844105998403
+      }
+    }
+  },
+  "trials": {
+    "espeak-en-us-1": {
+      "reference": "task status",
+      "hypothesis": "task status",
+      "audio_s": 2.24,
+      "reference_words": 2,
+      "word_errors": 0,
+      "vad_ms": 20.144617999903858,
+      "first_partial_ms": 1026.612705005391,
+      "first_useful_partial_ms": null,
+      "speech_end_to_final_ms": [
+        12988.15903999639
+      ],
+      "endpoint_to_final_ms": [
+        12588.159039994935
+      ]
+    },
+    "espeak-en-gb-1": {
+      "reference": "task status",
+      "hypothesis": "Task Taters",
+      "audio_s": 2.26,
+      "reference_words": 2,
+      "word_errors": 1,
+      "vad_ms": 20.185012006550096,
+      "first_partial_ms": 928.9818210090743,
+      "first_useful_partial_ms": 1574.4549180089962,
+      "speech_end_to_final_ms": [
+        4552.83649800549
+      ],
+      "endpoint_to_final_ms": [
+        4152.836498004035
+      ]
+    },
+    "espeak-en-us-2": {
+      "reference": "cancel task",
+      "hypothesis": "Cancel task",
+      "audio_s": 2.24,
+      "reference_words": 2,
+      "word_errors": 0,
+      "vad_ms": 20.199871993099805,
+      "first_partial_ms": 1962.7208319943747,
+      "first_useful_partial_ms": 2591.8335059977835,
+      "speech_end_to_final_ms": [
+        3051.660067998455
+      ],
+      "endpoint_to_final_ms": [
+        2651.6600679969997
+      ]
+    },
+    "espeak-en-gb-2": {
+      "reference": "cancel task",
+      "hypothesis": "Console task",
+      "audio_s": 2.2,
+      "reference_words": 2,
+      "word_errors": 1,
+      "vad_ms": 20.17650499328738,
+      "first_partial_ms": 1996.1735539982328,
+      "first_useful_partial_ms": null,
+      "speech_end_to_final_ms": [
+        4261.877194003318
+      ],
+      "endpoint_to_final_ms": [
+        3861.8771940018632
+      ]
+    },
+    "espeak-en-us-3": {
+      "reference": "emergency stop",
+      "hypothesis": "emergency stop.",
+      "audio_s": 2.36,
+      "reference_words": 2,
+      "word_errors": 0,
+      "vad_ms": 20.252234004146885,
+      "first_partial_ms": 2034.798305001459,
+      "first_useful_partial_ms": 3827.363410004182,
+      "speech_end_to_final_ms": [
+        4108.446405996801
+      ],
+      "endpoint_to_final_ms": [
+        3708.446406002622
+      ]
+    },
+    "espeak-en-gb-3": {
+      "reference": "emergency stop",
+      "hypothesis": "emergency stop.",
+      "audio_s": 2.34,
+      "reference_words": 2,
+      "word_errors": 0,
+      "vad_ms": 20.273297996027395,
+      "first_partial_ms": 2007.981994000147,
+      "first_useful_partial_ms": 2625.9604259976186,
+      "speech_end_to_final_ms": [
+        3047.9360969984555
+      ],
+      "endpoint_to_final_ms": [
+        2647.9360969970003
+      ]
+    },
+    "espeak-en-us-4": {
+      "reference": "start task open calculator",
+      "hypothesis": "Start task open calculator.",
+      "audio_s": 3.3,
+      "reference_words": 4,
+      "word_errors": 0,
+      "vad_ms": 20.15318800113164,
+      "first_partial_ms": 927.8732660022797,
+      "first_useful_partial_ms": 927.8732660022797,
+      "speech_end_to_final_ms": [
+        2860.92248299974
+      ],
+      "endpoint_to_final_ms": [
+        2460.922482998285
+      ]
+    },
+    "espeak-en-gb-4": {
+      "reference": "start task open calculator",
+      "hypothesis": "Start task open calculator.",
+      "audio_s": 3.3,
+      "reference_words": 4,
+      "word_errors": 0,
+      "vad_ms": 20.172304997686297,
+      "first_partial_ms": 2053.1375689970446,
+      "first_useful_partial_ms": 3354.696396003419,
+      "speech_end_to_final_ms": [
+        4047.181690999423
+      ],
+      "endpoint_to_final_ms": [
+        3647.181690997968
+      ]
+    },
+    "espeak-en-us-5": {
+      "reference": "start task show the project files",
+      "hypothesis": "Start task show the project file",
+      "audio_s": 3.66,
+      "reference_words": 6,
+      "word_errors": 1,
+      "vad_ms": 20.250419001968112,
+      "first_partial_ms": 923.4420600041631,
+      "first_useful_partial_ms": 923.4420600041631,
+      "speech_end_to_final_ms": [
+        2594.361897005001
+      ],
+      "endpoint_to_final_ms": [
+        2194.361897003546
+      ]
+    },
+    "espeak-en-gb-5": {
+      "reference": "start task show the project files",
+      "hypothesis": "Start task shoulder project aisle.",
+      "audio_s": 3.56,
+      "reference_words": 6,
+      "word_errors": 3,
+      "vad_ms": 20.151178003288805,
+      "first_partial_ms": 1804.0196580041084,
+      "first_useful_partial_ms": 2916.1647360015195,
+      "speech_end_to_final_ms": [
+        4264.3385529954685
+      ],
+      "endpoint_to_final_ms": [
+        3864.3385529940133
+      ]
+    },
+    "espeak-en-us-6": {
+      "reference": "hey skynet task status",
+      "hypothesis": "Hey skydot, task status",
+      "audio_s": 2.98,
+      "reference_words": 4,
+      "word_errors": 1,
+      "vad_ms": 20.17336700373562,
+      "first_partial_ms": 947.4944380053785,
+      "first_useful_partial_ms": 2849.9940800029435,
+      "speech_end_to_final_ms": [
+        6634.920618998876
+      ],
+      "endpoint_to_final_ms": [
+        6234.920618997421
+      ]
+    },
+    "espeak-en-gb-6": {
+      "reference": "hey skynet task status",
+      "hypothesis": "Hey skydit task taters",
+      "audio_s": 2.98,
+      "reference_words": 4,
+      "word_errors": 2,
+      "vad_ms": 20.280616998206824,
+      "first_partial_ms": 918.636198999593,
+      "first_useful_partial_ms": 1554.8374970021541,
+      "speech_end_to_final_ms": [
+        2578.96132300084
+      ],
+      "endpoint_to_final_ms": [
+        2178.9613229993847
+      ]
+    },
+    "espeak-en-us-7": {
+      "reference": "the microphone stays muted until I enable it",
+      "hypothesis": "The microphone stays muted until I enable it.",
+      "audio_s": 3.96,
+      "reference_words": 8,
+      "word_errors": 0,
+      "vad_ms": 20.181507999950554,
+      "first_partial_ms": 930.3565610025544,
+      "first_useful_partial_ms": 930.3565610025544,
+      "speech_end_to_final_ms": [
+        2955.871707003098
+      ],
+      "endpoint_to_final_ms": [
+        2555.8717070089187
+      ]
+    },
+    "espeak-en-gb-7": {
+      "reference": "the microphone stays muted until I enable it",
+      "hypothesis": "The microphone stays muted until I enable it.",
+      "audio_s": 4.02,
+      "reference_words": 8,
+      "word_errors": 0,
+      "vad_ms": 20.180783998512197,
+      "first_partial_ms": 2098.5606370013556,
+      "first_useful_partial_ms": 2724.841605995607,
+      "speech_end_to_final_ms": [
+        4071.291801999905
+      ],
+      "endpoint_to_final_ms": [
+        3671.29180199845
+      ]
+    },
+    "espeak-en-us-8": {
+      "reference": "the weather was warmer yesterday",
+      "hypothesis": "The weather was warmer yesterday.",
+      "audio_s": 3.02,
+      "reference_words": 5,
+      "word_errors": 0,
+      "vad_ms": 20.195336001052056,
+      "first_partial_ms": 2063.4761819965206,
+      "first_useful_partial_ms": 2063.4761819965206,
+      "speech_end_to_final_ms": [
+        3570.2909379979246
+      ],
+      "endpoint_to_final_ms": [
+        3170.2909379964694
+      ]
+    },
+    "espeak-en-gb-8": {
+      "reference": "the weather was warmer yesterday",
+      "hypothesis": "that whether was warmer yesterday.",
+      "audio_s": 2.96,
+      "reference_words": 5,
+      "word_errors": 2,
+      "vad_ms": 20.189270995615516,
+      "first_partial_ms": 2072.2944590015686,
+      "first_useful_partial_ms": 2072.2944590015686,
+      "speech_end_to_final_ms": [
+        3898.2873989953077
+      ],
+      "endpoint_to_final_ms": [
+        3498.2873990011285
+      ]
+    },
+    "0.wav": {
+      "reference": "AFTER EARLY NIGHTFALL THE YELLOW LAMPS WOULD LIGHT UP HERE AND THERE THE SQUALID QUARTER OF THE BROTHELS",
+      "hypothesis": "After early nightfall, the yellow lamps would light up here and there the squalid quarter of the brothels.",
+      "audio_s": 7.6,
+      "reference_words": 18,
+      "word_errors": 0,
+      "vad_ms": 20.23886700044386,
+      "first_partial_ms": 925.342725997325,
+      "first_useful_partial_ms": 925.342725997325,
+      "speech_end_to_final_ms": [
+        5830.844105999859
+      ],
+      "endpoint_to_final_ms": [
+        5430.844105998403
+      ]
+    },
+    "8k.wav": {
+      "reference": "YET THESE THOUGHTS AFFECTED HESTER PRYNNE LESS WITH HOPE THAN APPREHENSION",
+      "hypothesis": "Yet these thoughts affected Hester Prynne less with hope than apprehension.",
+      "audio_s": 5.8,
+      "reference_words": 11,
+      "word_errors": 0,
+      "vad_ms": 360.15364499326097,
+      "first_partial_ms": 1492.4050669942517,
+      "first_useful_partial_ms": 3389.8789589948137,
+      "speech_end_to_final_ms": [
+        4773.684872998274
+      ],
+      "endpoint_to_final_ms": [
+        4373.684872996819
+      ]
+    }
+  }
+}

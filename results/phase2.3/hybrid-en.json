@@ -1,0 +1,366 @@
+{
+  "backend": "hybrid",
+  "language": "en",
+  "host": "x86_64",
+  "logical_cpus": 16,
+  "inference_threads": {
+    "stream": 2,
+    "final": 4
+  },
+  "model_load_ms": 3043.645898003888,
+  "process_cpu_s": 185.490370155,
+  "cores_per_audio_second": 3.0518323487166827,
+  "peak_rss_kib": 540848,
+  "synthetic": {
+    "wer": 0.16666666666666666,
+    "cases": 16,
+    "latencies": {
+      "vad_ms": {
+        "n": 16,
+        "median": 20.802101997105638,
+        "max": 21.08310500625521
+      },
+      "speech_end_to_final_ms": {
+        "n": 16,
+        "median": 1043.4153850001167,
+        "max": 1461.616246997437
+      },
+      "endpoint_to_final_ms": {
+        "n": 16,
+        "median": 643.4153849986615,
+        "max": 1061.6162469959818
+      },
+      "first_partial_ms": {
+        "n": 15,
+        "median": 720.2059979972546,
+        "max": 1678.7858070019865
+      },
+      "first_useful_partial_ms": {
+        "n": 4,
+        "median": 879.1835794982035,
+        "max": 1039.4021609972697
+      }
+    }
+  },
+  "human": {
+    "wer": 0.0,
+    "cases": 2,
+    "latencies": {
+      "vad_ms": {
+        "n": 2,
+        "median": 190.9378225027467,
+        "max": 360.9468310023658
+      },
+      "first_partial_ms": {
+        "n": 2,
+        "median": 1208.6664364978787,
+        "max": 1698.7233219988411
+      },
+      "first_useful_partial_ms": {
+        "n": 1,
+        "median": 718.6095509969164,
+        "max": 718.6095509969164
+      },
+      "speech_end_to_final_ms": {
+        "n": 2,
+        "median": 1078.784302000713,
+        "max": 1091.33993100113
+      },
+      "endpoint_to_final_ms": {
+        "n": 2,
+        "median": 678.7843019992579,
+        "max": 691.3399309996748
+      }
+    }
+  },
+  "trials": {
+    "espeak-en-us-1": {
+      "reference": "task status",
+      "hypothesis": "task status",
+      "audio_s": 2.24,
+      "reference_words": 2,
+      "word_errors": 0,
+      "vad_ms": 20.572402005200274,
+      "first_partial_ms": null,
+      "first_useful_partial_ms": null,
+      "speech_end_to_final_ms": [
+        966.9901640008902
+      ],
+      "endpoint_to_final_ms": [
+        566.990163999435
+      ]
+    },
+    "espeak-en-gb-1": {
+      "reference": "task status",
+      "hypothesis": "Task Taters",
+      "audio_s": 2.26,
+      "reference_words": 2,
+      "word_errors": 1,
+      "vad_ms": 20.882153003185522,
+      "first_partial_ms": 719.2518130032113,
+      "first_useful_partial_ms": null,
+      "speech_end_to_final_ms": [
+        901.1069949992816
+      ],
+      "endpoint_to_final_ms": [
+        501.1069949978264
+      ]
+    },
+    "espeak-en-us-2": {
+      "reference": "cancel task",
+      "hypothesis": "Cancel task",
+      "audio_s": 2.24,
+      "reference_words": 2,
+      "word_errors": 0,
+      "vad_ms": 20.5183739963104,
+      "first_partial_ms": 1039.1306819947204,
+      "first_useful_partial_ms": null,
+      "speech_end_to_final_ms": [
+        948.1263689958723
+      ],
+      "endpoint_to_final_ms": [
+        548.1263689944171
+      ]
+    },
+    "espeak-en-gb-2": {
+      "reference": "cancel task",
+      "hypothesis": "Console task",
+      "audio_s": 2.2,
+      "reference_words": 2,
+      "word_errors": 1,
+      "vad_ms": 20.63329999509733,
+      "first_partial_ms": 719.8150069962139,
+      "first_useful_partial_ms": null,
+      "speech_end_to_final_ms": [
+        1385.9697579973727
+      ],
+      "endpoint_to_final_ms": [
+        985.9697579959175
+      ]
+    },
+    "espeak-en-us-3": {
+      "reference": "emergency stop",
+      "hypothesis": "emergency stop.",
+      "audio_s": 2.36,
+      "reference_words": 2,
+      "word_errors": 0,
+      "vad_ms": 20.921035997162107,
+      "first_partial_ms": 722.3935680012801,
+      "first_useful_partial_ms": null,
+      "speech_end_to_final_ms": [
+        890.0924859917723
+      ],
+      "endpoint_to_final_ms": [
+        490.09248599759303
+      ]
+    },
+    "espeak-en-gb-3": {
+      "reference": "emergency stop",
+      "hypothesis": "emergency stop.",
+      "audio_s": 2.34,
+      "reference_words": 2,
+      "word_errors": 0,
+      "vad_ms": 20.73944199946709,
+      "first_partial_ms": 720.2059979972546,
+      "first_useful_partial_ms": null,
+      "speech_end_to_final_ms": [
+        1083.9716699993005
+      ],
+      "endpoint_to_final_ms": [
+        683.9716699978453
+      ]
+    },
+    "espeak-en-us-4": {
+      "reference": "start task open calculator",
+      "hypothesis": "Start task open calculator.",
+      "audio_s": 3.3,
+      "reference_words": 4,
+      "word_errors": 0,
+      "vad_ms": 20.760166000400204,
+      "first_partial_ms": 1359.3295629980275,
+      "first_useful_partial_ms": null,
+      "speech_end_to_final_ms": [
+        1461.616246997437
+      ],
+      "endpoint_to_final_ms": [
+        1061.6162469959818
+      ]
+    },
+    "espeak-en-gb-4": {
+      "reference": "start task open calculator",
+      "hypothesis": "Start task open calculator.",
+      "audio_s": 3.3,
+      "reference_words": 4,
+      "word_errors": 0,
+      "vad_ms": 20.929427999362815,
+      "first_partial_ms": 718.4197579990723,
+      "first_useful_partial_ms": 1039.4021609972697,
+      "speech_end_to_final_ms": [
+        1103.8740500007407
+      ],
+      "endpoint_to_final_ms": [
+        703.8740499992855
+      ]
+    },
+    "espeak-en-us-5": {
+      "reference": "start task show the project files",
+      "hypothesis": "Start task show the project file",
+      "audio_s": 3.66,
+      "reference_words": 6,
+      "word_errors": 1,
+      "vad_ms": 20.73695199942449,
+      "first_partial_ms": 1358.9163740034564,
+      "first_useful_partial_ms": null,
+      "speech_end_to_final_ms": [
+        1094.0801039978396
+      ],
+      "endpoint_to_final_ms": [
+        694.0801039963844
+      ]
+    },
+    "espeak-en-gb-5": {
+      "reference": "start task show the project files",
+      "hypothesis": "Start task shoulder project aisle.",
+      "audio_s": 3.56,
+      "reference_words": 6,
+      "word_errors": 3,
+      "vad_ms": 20.85961300326744,
+      "first_partial_ms": 718.720121003571,
+      "first_useful_partial_ms": 1039.112908001698,
+      "speech_end_to_final_ms": [
+        933.252957998775
+      ],
+      "endpoint_to_final_ms": [
+        533.2529579973198
+      ]
+    },
+    "espeak-en-us-6": {
+      "reference": "hey skynet task status",
+      "hypothesis": "Hey skydot, task status",
+      "audio_s": 2.98,
+      "reference_words": 4,
+      "word_errors": 1,
+      "vad_ms": 20.886213998892345,
+      "first_partial_ms": 1039.497327998106,
+      "first_useful_partial_ms": null,
+      "speech_end_to_final_ms": [
+        1037.350038997829
+      ],
+      "endpoint_to_final_ms": [
+        637.3500389963738
+      ]
+    },
+    "espeak-en-gb-6": {
+      "reference": "hey skynet task status",
+      "hypothesis": "Hey skydit task taters",
+      "audio_s": 2.98,
+      "reference_words": 4,
+      "word_errors": 2,
+      "vad_ms": 21.08310500625521,
+      "first_partial_ms": 1678.7858070019865,
+      "first_useful_partial_ms": null,
+      "speech_end_to_final_ms": [
+        1055.2521770005114
+      ],
+      "endpoint_to_final_ms": [
+        655.2521769990562
+      ]
+    },
+    "espeak-en-us-7": {
+      "reference": "the microphone stays muted until I enable it",
+      "hypothesis": "The microphone stays muted until I enable it.",
+      "audio_s": 3.96,
+      "reference_words": 8,
+      "word_errors": 0,
+      "vad_ms": 20.84357100102352,
+      "first_partial_ms": 719.137498002965,
+      "first_useful_partial_ms": 719.137498002965,
+      "speech_end_to_final_ms": [
+        977.3558909946587
+      ],
+      "endpoint_to_final_ms": [
+        577.3558910004795
+      ]
+    },
+    "espeak-en-gb-7": {
+      "reference": "the microphone stays muted until I enable it",
+      "hypothesis": "The microphone stays muted until I enable it.",
+      "audio_s": 4.02,
+      "reference_words": 8,
+      "word_errors": 0,
+      "vad_ms": 20.760632993187755,
+      "first_partial_ms": 719.2542509947089,
+      "first_useful_partial_ms": 719.2542509947089,
+      "speech_end_to_final_ms": [
+        1085.314338997705
+      ],
+      "endpoint_to_final_ms": [
+        685.3143389962497
+      ]
+    },
+    "espeak-en-us-8": {
+      "reference": "the weather was warmer yesterday",
+      "hypothesis": "The weather was warmer yesterday.",
+      "audio_s": 3.02,
+      "reference_words": 5,
+      "word_errors": 0,
+      "vad_ms": 20.936761000484694,
+      "first_partial_ms": 719.6556160051841,
+      "first_useful_partial_ms": null,
+      "speech_end_to_final_ms": [
+        1049.4807310024044
+      ],
+      "endpoint_to_final_ms": [
+        649.4807310009492
+      ]
+    },
+    "espeak-en-gb-8": {
+      "reference": "the weather was warmer yesterday",
+      "hypothesis": "that whether was warmer yesterday.",
+      "audio_s": 2.96,
+      "reference_words": 5,
+      "word_errors": 2,
+      "vad_ms": 20.74689499568194,
+      "first_partial_ms": 725.6471489963587,
+      "first_useful_partial_ms": null,
+      "speech_end_to_final_ms": [
+        908.0555419932352
+      ],
+      "endpoint_to_final_ms": [
+        508.055541999056
+      ]
+    },
+    "0.wav": {
+      "reference": "AFTER EARLY NIGHTFALL THE YELLOW LAMPS WOULD LIGHT UP HERE AND THERE THE SQUALID QUARTER OF THE BROTHELS",
+      "hypothesis": "After early nightfall, the yellow lamps would light up here and there the squalid quarter of the brothels.",
+      "audio_s": 7.6,
+      "reference_words": 18,
+      "word_errors": 0,
+      "vad_ms": 20.928814003127627,
+      "first_partial_ms": 718.6095509969164,
+      "first_useful_partial_ms": 718.6095509969164,
+      "speech_end_to_final_ms": [
+        1066.228673000296
+      ],
+      "endpoint_to_final_ms": [
+        666.2286729988409
+      ]
+    },
+    "8k.wav": {
+      "reference": "YET THESE THOUGHTS AFFECTED HESTER PRYNNE LESS WITH HOPE THAN APPREHENSION",
+      "hypothesis": "Yet these thoughts affected Hester Prynne less with hope than apprehension.",
+      "audio_s": 5.8,
+      "reference_words": 11,
+      "word_errors": 0,
+      "vad_ms": 360.9468310023658,
+      "first_partial_ms": 1698.7233219988411,
+      "first_useful_partial_ms": null,
+      "speech_end_to_final_ms": [
+        1091.33993100113
+      ],
+      "endpoint_to_final_ms": [
+        691.3399309996748
+      ]
+    }
+  }
+}

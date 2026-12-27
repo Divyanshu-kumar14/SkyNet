@@ -352,6 +352,11 @@ Outcomes · `pass` (15)
 | `results/phase2.2/single-task-latency.json` | 921 | 5e1324eacdbd1ff05b7883fd0247ae7b78dc6197d9d059563de1cd2447179349 |
 | `results/phase2.2/soak-60m.json` | 2253 | ad90dbbc2b216322540608fb93e87487cf0da1faf61110f5df9dbd1bdefdc34a |
 | `results/phase2.2/soak-smoke.json` | 2168 | c31555b47d6164aa7401851d370c219b85a47a0ea4a75730db2a91a4489ee767 |
+| `results/phase2.3/hybrid-en.json` | 10252 | 996b9321eeb1433be34b2749f6befeec82bae82a478931ee2c0ff688e293f7ca |
+| `results/phase2.3/pipewire-demo.json` | 795 | a1317094ba426f507696a1c339de3c474bde85c2334038f5c1d4f1fe1cb54b30 |
+| `results/phase2.3/pipewire-inference.json` | 3379 | 769faa18275a904490add8b302051bca816feab3a2abcb1e16e1aaa2734576ef |
+| `results/phase2.3/whisper-en.json` | 10402 | 47fa53cdff6c3685f1602058d9a1ca1a7d5426e0bb249f0547ec0cb55c04764f |
+| `results/phase2.3/zipformer-en.json` | 10190 | c56dff05e33c63e6f9c8eb1595fecb43527cdf5edb3c3642279d2cf9c7a63292 |
 | `results/vram-soak-30min.json` | 803 | 10aabe1acd593be208f06fbead838e2299514d2c5cd12c93475b1fbfd609b53e |
 | `results/vram-soak-gui-owl-1.5-4b-30m.json` | 16252 | 4ffd6744e610716fb99e7bc8d31078dba6faa8c17b2092888023ac706b70574e |
 

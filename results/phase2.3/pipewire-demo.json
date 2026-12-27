@@ -1,0 +1,18 @@
+{
+  "audio": "private PipeWire graph with virtual input and eSpeak playback",
+  "desktop": "AgentService and scheduler with a controlled, non-mutating runner",
+  "first_capture_frame_ms": 651.0719660000177,
+  "player_spawn_to_voiced_ms_including_200_ms_silence": 384.1667340020649,
+  "confirmed_second_task_while_first_running": true,
+  "partial_and_unconfirmed_final_submitted_zero_tasks": true,
+  "spoken_cancellation_then_terminal_confirmation": true,
+  "first_task_final_state": "cancelled",
+  "second_task_final_state": "completed",
+  "device_recovery_ms": 957.747376000043,
+  "mute_to_capture_release_ms": 69.16889299463946,
+  "muted_playback_final_count": 0,
+  "sigterm_released_active_capture": true,
+  "audio_overruns": 0,
+  "peak_queued_frames": 54,
+  "local_inference_impact": null
+}
