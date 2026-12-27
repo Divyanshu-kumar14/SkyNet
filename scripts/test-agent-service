@@ -343,6 +343,29 @@ def exercise_async_concurrency(paths, env, entered, release):
 
 
 
+def capture_errors(paths):
+    errors = []
+    for path in paths["journal_dir"].glob("journal.jsonl*"):
+        with path.open() as journal:
+            for line in journal:
+                entry = json.loads(line)
+                if entry.get("kind") == "error":
+                    errors.append(entry.get("data", {}))
+    return errors[-8:]
+
+
+def wait_for_capture_output(monitor, env):
+    def probe():
+        result = run_cmd(
+            [str(ROOT / "target/debug/skynet-capture"), "--monitor", monitor,
+             "--max-width", "1280", "--deadline-ms", "750"],
+            env=env, timeout=3,
+        )
+        return result.returncode == 0
+
+    wait_until(probe, timeout=6, label=f"nested screencopy on {monitor}")
+
+
 def exercise_live_inference(paths, env):
     """Cancel actual admitted inference while a fenced desktop session is owned."""
     from skynet_agent.service import send_agent_request
@@ -368,7 +391,8 @@ def exercise_live_inference(paths, env):
                    timeout=12, label="real admitted model transport")
     except RuntimeError:
         print(json.dumps({"live_task": request("agent.task_status", {"task_id": task_id}),
-                          "model_admission": request("agent.runtime_status")["model_admission"]}),
+                          "model_admission": request("agent.runtime_status")["model_admission"],
+                          "capture_errors": capture_errors(paths)}),
               file=sys.stderr)
         raise
     start = time.monotonic()
@@ -485,6 +509,7 @@ def main() -> int:
             life = runpy.run_path(str(ROOT / "scripts/test-lifecycle"))
             fixture, _, _, address = life["spawn_fixture"](ROOT / "target/debug/fixture-gui", temp_root)
             life["focus_window"](address)
+            wait_for_capture_output(monitor_name, env)
             paths, daemon, agent = start_pair(temp_root / "combined", mode="balanced",
                                               monitor=monitor_name, env=env)
             try:
@@ -535,6 +560,7 @@ def main() -> int:
                     ROOT / "target/debug/fixture-gui", temp_root
                 )
                 life["focus_window"](address)
+                wait_for_capture_output(monitor_name, env)
             paths1, d1, a1 = start_pair(p1_dir, mode="balanced", monitor=monitor_name, env=p1_env)
         except BaseException:
             release.set()
@@ -551,7 +577,10 @@ def main() -> int:
                 print(json.dumps({"phase22_background": background_firefox}), file=sys.stderr)
             else:
                 res_ff = run_skynet(firefox_args, env=env, timeout=20.0)
-            assert res_ff.returncode == 0, f"firefox launch failed: {res_ff.stdout}\n{res_ff.stderr}"
+            assert res_ff.returncode == 0, (
+                f"firefox launch failed: {res_ff.stdout}\n{res_ff.stderr}\n"
+                f"daemon errors: {capture_errors(paths1)}"
+            )
             ff_payload = json.loads(res_ff.stdout)
             ff_result = ff_payload["result"]
             assert ff_result["ok"] is True

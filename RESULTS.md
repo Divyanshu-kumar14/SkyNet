@@ -357,6 +357,11 @@ Outcomes · `pass` (15)
 | `results/phase2.3/pipewire-inference.json` | 3379 | 769faa18275a904490add8b302051bca816feab3a2abcb1e16e1aaa2734576ef |
 | `results/phase2.3/whisper-en.json` | 10402 | 47fa53cdff6c3685f1602058d9a1ca1a7d5426e0bb249f0547ec0cb55c04764f |
 | `results/phase2.3/zipformer-en.json` | 10190 | c56dff05e33c63e6f9c8eb1595fecb43527cdf5edb3c3642279d2cf9c7a63292 |
+| `results/phase2.4/duplex.json` | 3077 | 26a014587f6ee8cfef339b68ac412bf1e2e60054133926b79b0f167faf5d13b9 |
+| `results/phase2.4/gpu.json` | 949 | 172d5ec017b0371e20184a2b719b5f1c5de55f7ca463ee2896db62f74c80c65a |
+| `results/phase2.4/physical-speaker.json` | 2997 | 1ee8cb9c5a33cb7328e1cf398d117cd5bae5c49fa9bd9ab424558d703e0c8963 |
+| `results/phase2.4/pipewire-inference.json` | 3415 | 4e892687efc36c0192d827711848052573373f81d547afd3bf8b10e3b0af957d |
+| `results/phase2.4/tts.json` | 1897 | 20bc82bf16dbd7debdbb64a5cf3e172eff7ad09d8835e4ca47ba8963001eb335 |
 | `results/vram-soak-30min.json` | 803 | 10aabe1acd593be208f06fbead838e2299514d2c5cd12c93475b1fbfd609b53e |
 | `results/vram-soak-gui-owl-1.5-4b-30m.json` | 16252 | 4ffd6744e610716fb99e7bc8d31078dba6faa8c17b2092888023ac706b70574e |
 

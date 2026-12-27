@@ -17,6 +17,7 @@ from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any
 
+import httpx
 import pytest
 import yaml
 from PIL import Image
@@ -2752,3 +2753,30 @@ def test_service_model_clients_share_transport_admission(monkeypatch, tmp_path: 
         assert first.result(3)["ok"]
         assert other.result(3)
         assert second_entered.is_set()
+
+
+@pytest.mark.asyncio
+async def test_text_conversation_stream_admits_after_connect_failure() -> None:
+    from skynet_agent.models.admission import ModelAdmission
+
+    def handler(method, path, headers, body):
+        payload = json.loads(body)
+        assert method == "POST" and path == "/v1/chat/completions"
+        assert payload["stream"] is True and "tools" not in payload
+        return 200, (
+            b'data: {"choices":[{"delta":{"content":"First sentence. "}}]}\n\n'
+            b'data: {"choices":[{"delta":{"tool_calls":[{"id":"unused"}]}}]}\n\n'
+            b'data: {"choices":[{"delta":{"content":"Second sentence."}}]}\n\n'
+            b"data: [DONE]\n\n"
+        )
+
+    gate = ModelAdmission()
+    seen: list[str] = []
+    server = SyncUnixHTTPServer(handler)
+    client = VLMClient(server.path, admission=gate)
+    with pytest.raises(httpx.ConnectError):
+        await client.converse("Question", seen.append, asyncio.Event())
+    with server:
+        client = VLMClient(server.path, admission=gate)
+        await client.converse("Question", seen.append, asyncio.Event())
+    assert seen == ["First sentence. ", "Second sentence."]

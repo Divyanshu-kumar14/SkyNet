@@ -12,6 +12,12 @@ from typing import Any
 from skynet_agent.models.base import ModelCancelledError, ModelUnavailableError
 
 
+class RequestNotSent(Exception):
+    def __init__(self, error: Exception) -> None:
+        super().__init__(str(error))
+        self.error = error
+
+
 @dataclass(slots=True)
 class _Request:
     operation: Callable[[], Coroutine[Any, Any, tuple[int, bytes]]]
@@ -24,8 +30,8 @@ class ModelAdmission:
     """One transport operation at a time; cancellation cannot release active backend work.
 
     A cancelled caller returns immediately. Its admitted HTTP exchange continues
-    to a full response (or a bounded transport error). A transport error has no
-    backend termination proof, so further admission fails closed.
+    to a full response (or a bounded transport error). If a request may have
+    reached the backend, further admission fails closed after a transport error.
     """
 
     def __init__(self, capacity: int = 32) -> None:
@@ -124,6 +130,8 @@ class ModelAdmission:
                 request.started.set_result(None)
             try:
                 response = asyncio.run(request.operation())
+            except RequestNotSent as exc:
+                request.result.set_exception(exc.error)
             except BaseException as exc:
                 with self._lock:
                     self._uncertain = True

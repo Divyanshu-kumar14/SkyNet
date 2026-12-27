@@ -1,0 +1,74 @@
+{
+  "engine": "eSpeak NG text-to-speech: 1.52.0  Data at: /usr/share/espeak-ng-data",
+  "trials": 16,
+  "pcm_read_including_wav_header_bytes": 2048,
+  "first_pcm_median_ms": 7.094366999808699,
+  "first_pcm_max_ms": 11.641261000477243,
+  "child_cpu_median_ms": 9.732,
+  "samples": [
+    {
+      "first_pcm_ms": 7.081777999701444,
+      "synthesis_child_cpu_ms": 10.078
+    },
+    {
+      "first_pcm_ms": 7.124365998606663,
+      "synthesis_child_cpu_ms": 9.168000000000001
+    },
+    {
+      "first_pcm_ms": 6.221937001100741,
+      "synthesis_child_cpu_ms": 9.496999999999998
+    },
+    {
+      "first_pcm_ms": 7.122921000700444,
+      "synthesis_child_cpu_ms": 9.174
+    },
+    {
+      "first_pcm_ms": 6.925904999661725,
+      "synthesis_child_cpu_ms": 9.967
+    },
+    {
+      "first_pcm_ms": 5.765750000136904,
+      "synthesis_child_cpu_ms": 8.351
+    },
+    {
+      "first_pcm_ms": 7.106955999915954,
+      "synthesis_child_cpu_ms": 10.609
+    },
+    {
+      "first_pcm_ms": 11.641261000477243,
+      "synthesis_child_cpu_ms": 14.95499999999999
+    },
+    {
+      "first_pcm_ms": 7.109145000868011,
+      "synthesis_child_cpu_ms": 10.626000000000003
+    },
+    {
+      "first_pcm_ms": 7.504365996283013,
+      "synthesis_child_cpu_ms": 10.535000000000009
+    },
+    {
+      "first_pcm_ms": 8.675887998833787,
+      "synthesis_child_cpu_ms": 11.801999999999985
+    },
+    {
+      "first_pcm_ms": 6.265281001105905,
+      "synthesis_child_cpu_ms": 9.180000000000014
+    },
+    {
+      "first_pcm_ms": 7.918119001260493,
+      "synthesis_child_cpu_ms": 12.22899999999999
+    },
+    {
+      "first_pcm_ms": 6.036063001374714,
+      "synthesis_child_cpu_ms": 8.033000000000005
+    },
+    {
+      "first_pcm_ms": 6.352105003315955,
+      "synthesis_child_cpu_ms": 9.317999999999985
+    },
+    {
+      "first_pcm_ms": 6.608880001294892,
+      "synthesis_child_cpu_ms": 8.707000000000013
+    }
+  ]
+}

@@ -25,7 +25,7 @@ from pydantic import ValidationError
 from skynet_agent.action import MAX_TEXT_CHARS, MAX_WAIT_MS, ActionProposal, Target
 from skynet_agent.context import project_atspi_for_model
 from skynet_agent.eval.telemetry import UsageSnapshot
-from skynet_agent.models.admission import ModelAdmission
+from skynet_agent.models.admission import ModelAdmission, RequestNotSent
 from skynet_agent.models.base import (
     MAX_IMAGE_BYTES,
     MAX_IMAGE_TOKENS,
@@ -964,6 +964,58 @@ class VLMClient:
                 async with client.stream("POST", "/v1/chat/completions", json=payload) as response:
                     return response.status_code, await self._read_bounded(response)
 
+    async def converse(self, text: str, emit: Callable[[str], None], cancel: asyncio.Event) -> None:
+        """Stream text only through the same admission gate as desktop inference."""
+        payload = {
+            "model": self._model,
+            "messages": [
+                {
+                    "role": "system",
+                    "content": "Give a short, direct spoken answer. You have no tools.",
+                },
+                {"role": "user", "content": text},
+            ],
+            "max_tokens": min(self._max_output_tokens, 192),
+            "stream": True,
+        }
+
+        async def request() -> tuple[int, bytes]:
+            try:
+                async with self._make_client() as client, asyncio.timeout(self._timeout):
+                    async with client.stream("POST", "/v1/chat/completions", json=payload) as reply:
+                        if reply.status_code != 200:
+                            return reply.status_code, await self._read_bounded(reply)
+                        pending = b""
+                        received = 0
+                        done = False
+                        async for chunk in reply.aiter_bytes():
+                            received += len(chunk)
+                            if received > self._max_response_bytes:
+                                raise ModelResponseError("conversation stream too large")
+                            *lines, pending = (pending + chunk).split(b"\n")
+                            for line in lines:
+                                if not line.startswith(b"data:"):
+                                    continue
+                                data = line[5:].strip()
+                                if data == b"[DONE]":
+                                    done = True
+                                    continue
+                                choices = json.loads(data).get("choices", [])
+                                if choices and not done and not cancel.is_set():
+                                    delta = choices[0].get("delta", {}).get("content")
+                                    if isinstance(delta, str) and delta:
+                                        emit(delta)
+                        if not done:
+                            raise ModelResponseError("conversation stream ended early")
+                        return reply.status_code, b""
+            except (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout) as exc:
+                raise RequestNotSent(exc) from exc
+
+        assert self._admission is not None
+        status, _ = await self._admission.run(request, cancel=cancel, foreground=True)
+        if status != 200:
+            raise ModelUnavailableError(f"conversation model returned HTTP {status}")
+
     def clear_preparation_cache(self) -> None:
         """Release task-local encoded pixels and compiled request schema."""
 
@@ -1347,7 +1399,10 @@ class VLMClient:
                         self._on_phase("proposing")
 
                 async def request() -> tuple[int, bytes]:
-                    return await self._request_bounded(built.payload)
+                    try:
+                        return await self._request_bounded(built.payload)
+                    except (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout) as exc:
+                        raise RequestNotSent(exc) from exc
 
                 status, body = await self._admission.run(
                     request,

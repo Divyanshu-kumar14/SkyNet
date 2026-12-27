@@ -15,6 +15,7 @@ import inspect
 import json
 import os
 import queue
+import select
 import socket
 import stat
 import threading
@@ -61,6 +62,7 @@ from skynet_agent.session import (
 )
 from skynet_agent.transport import JsonlConnection, verify_same_uid
 from skynet_agent.verify import Expect, expects_from_payload
+from skynet_agent.voice.asr import validate_transcript_text
 
 AGENT_SOCKET_FILE = "agent.sock"
 DAEMON_SOCKET_FILE = "daemon.sock"
@@ -287,6 +289,8 @@ def send_agent_request(
     *,
     timeout: float = DEFAULT_REQUEST_TIMEOUT_S,
     on_phase: Callable[[str], None] | None = None,
+    on_text: Callable[[str], None] | None = None,
+    cancelled: threading.Event | None = None,
 ) -> dict[str, Any]:
     """Return the reply, optionally reporting action phases on the same connection."""
 
@@ -311,12 +315,28 @@ def send_agent_request(
         deadline = time.monotonic() + timeout
         try:
             while True:
-                sock.settimeout(max(0.001, deadline - time.monotonic()))
-                with conn.recv_frame() as frame:
+                if cancelled is not None and cancelled.is_set():
+                    raise InterruptedError("conversation cancelled")
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError("agent request timed out")
+                if (
+                    cancelled is not None
+                    and not select.select([sock], [], [], min(0.1, remaining))[0]
+                ):
+                    continue
+                with conn.recv_frame(deadline=deadline) as frame:
                     value = frame.value
                 if not isinstance(value, dict) or "ok" in value:
                     break
                 phase = value.get("phase")
+                if (
+                    on_text is not None
+                    and value.get("id") == req_id
+                    and isinstance(value.get("text"), str)
+                ):
+                    on_text(value["text"])
+                    continue
                 if (
                     on_phase is None
                     or value.get("id") != req_id
@@ -854,6 +874,10 @@ class AgentService:
                     self._send_error(client, req_id, "invalid_request", "payload must be an object")
                     return
 
+                if op == "agent.converse":
+                    self._serve_conversation(client, conn, req_id, payload)
+                    return
+
                 writable = True
                 streaming = True
                 last_phase = None
@@ -887,6 +911,49 @@ class AgentService:
                         pass
             finally:
                 conn.close_pending()
+
+    def _serve_conversation(
+        self, client: socket.socket, conn: JsonlConnection, req_id: str, payload: dict[str, Any]
+    ) -> None:
+        async def run() -> None:
+            text = validate_transcript_text(payload.get("text"))
+            cancel = asyncio.Event()
+
+            async def watch() -> None:
+                while not cancel.is_set():
+                    if select.select([client], [], [], 0)[0] or self._stopped_flag.is_set():
+                        cancel.set()
+                    else:
+                        await asyncio.sleep(0.05)
+
+            def emit(delta: str) -> None:
+                try:
+                    conn.send_frame({"id": req_id, "text": delta})
+                except OSError:
+                    loop.call_soon_threadsafe(cancel.set)
+
+            loop = asyncio.get_running_loop()
+            entry = (loop, cancel)
+            with self._control_lock:
+                if self._stopped_flag.is_set() or self._shutdown_event.is_set():
+                    raise ModelCancelledError("session is stopped")
+                with self._model_lock:
+                    self._active_model_cancels.add(entry)
+            watcher = asyncio.create_task(watch())
+            try:
+                await self._make_vlm_client().converse(text, emit, cancel)
+            finally:
+                with self._model_lock:
+                    self._active_model_cancels.discard(entry)
+                watcher.cancel()
+                await asyncio.gather(watcher, return_exceptions=True)
+
+        client.settimeout(min(0.05, self._request_timeout))
+        try:
+            asyncio.run(run())
+            conn.send_frame({"id": req_id, "ok": True, "result": {}})
+        except (ModelError, ValueError, OSError, RuntimeError) as exc:
+            self._send_error(client, req_id, "conversation_unavailable", str(exc))
 
     @staticmethod
     def _send_error(sock: socket.socket, req_id: str, code: str, message: str) -> None:

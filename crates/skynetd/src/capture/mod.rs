@@ -1019,19 +1019,19 @@ impl WaylandCapture {
         &self.context
     }
 
-    fn drain_events(&mut self) -> Result<(), CaptureError> {
+    fn drain_events(&mut self) -> Result<bool, CaptureError> {
         let Some(stream) = self.events.as_mut() else {
-            return Ok(());
+            return Ok(false);
         };
         let events = match stream.read_available() {
             Ok(events) => events,
             Err(_) => {
                 self.events = None;
-                return Ok(());
+                return Ok(false);
             }
         };
         if events.is_empty() {
-            return Ok(());
+            return Ok(false);
         }
         if let Some(tracker) = self.tracker.as_mut() {
             let mut became_invalid = false;
@@ -1049,7 +1049,9 @@ impl WaylandCapture {
                 return Err(CaptureError::WindowClosed { address });
             }
         }
-        Ok(())
+        Ok(events
+            .iter()
+            .any(|event| matches!(event, crate::context::HyprlandEvent::ActiveWindowV2 { .. })))
     }
 
     fn resolve(
@@ -1117,8 +1119,12 @@ impl WaylandCapture {
                 if matches!(&sealed, Err(FrameError::Sealing(error))
                         if error.raw_os_error() == Some(rustix::io::Errno::BUSY.raw_os_error()))
                 {
-                    self.session.sync(deadline)?;
-                    sealed = publish_shm(&mut self.registry);
+                    match self.session.sync(deadline) {
+                        Ok(()) => sealed = publish_shm(&mut self.registry),
+                        // The pixels are ready, even if the compositor has not unmapped shm.
+                        Err(CaptureError::Timeout { .. }) => {}
+                        Err(error) => return Err(error),
+                    }
                 }
                 match sealed {
                     Ok(lease) => lease,
@@ -1247,14 +1253,15 @@ impl CaptureBackend for WaylandCapture {
         };
 
         let copied_at = Instant::now();
-        self.drain_events()?;
-        if self
-            .tracker
-            .as_ref()
-            .is_some_and(|tracker| !tracker.is_valid())
+        let focus_changed = self.drain_events()?;
+        if focus_changed
+            || self
+                .tracker
+                .as_ref()
+                .is_some_and(|tracker| !tracker.is_valid())
         {
-            let (current, _) = self.resolve(&request.target)?;
-            if current != resolved {
+            let (current, current_active) = self.resolve(&request.target)?;
+            if current != resolved || !same_focus(active_window.as_ref(), current_active.as_ref()) {
                 return Err(CaptureError::GeometryChangedDuringCapture);
             }
         }
@@ -1266,6 +1273,14 @@ impl CaptureBackend for WaylandCapture {
         };
         Ok(observation)
     }
+}
+
+fn same_focus(
+    before: Option<&crate::context::ActiveWindowInfo>,
+    after: Option<&crate::context::ActiveWindowInfo>,
+) -> bool {
+    before.map(|window| (&window.address, &window.class))
+        == after.map(|window| (&window.address, &window.class))
 }
 
 /// Execute a fresh capture: try damage-driven copy first when planned, then
@@ -1454,6 +1469,25 @@ pub fn build_bgra_frame(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn focus_switch_invalidates_capture_even_when_monitor_geometry_is_unchanged() {
+        use crate::context::ActiveWindowInfo;
+
+        let before = ActiveWindowInfo {
+            address: "0x1".into(),
+            class: "firefox".into(),
+            title: "Loading".into(),
+            workspace_id: 2,
+            workspace_name: "2".into(),
+        };
+        let mut after = before.clone();
+        after.title = "Loaded".into();
+        assert!(same_focus(Some(&before), Some(&after)));
+        after.address = "0x2".into();
+        assert!(!same_focus(Some(&before), Some(&after)));
+        assert!(!same_focus(Some(&before), None));
+    }
 
     #[test]
     fn fresh_fallback_runs_immediate_after_damage_timeout() {

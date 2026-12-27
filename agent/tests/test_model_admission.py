@@ -7,7 +7,7 @@ import threading
 
 import pytest
 
-from skynet_agent.models.admission import ModelAdmission
+from skynet_agent.models.admission import ModelAdmission, RequestNotSent
 from skynet_agent.models.base import ModelCancelledError, ModelUnavailableError
 
 
@@ -111,6 +111,23 @@ async def test_foreground_preference_has_bounded_burst() -> None:
         release.set()
         gate.pause()
         assert await asyncio.to_thread(gate.wait, 2)
+
+
+@pytest.mark.asyncio
+async def test_pre_send_failure_keeps_admission_open() -> None:
+    gate = ModelAdmission()
+
+    async def fail() -> tuple[int, bytes]:
+        raise RequestNotSent(ConnectionRefusedError("server starting"))
+
+    async def recover() -> tuple[int, bytes]:
+        return 200, b"ok"
+
+    with pytest.raises(ConnectionRefusedError, match="server starting"):
+        await gate.run(fail, cancel=None, foreground=True)
+    assert await gate.run(recover, cancel=None, foreground=True) == (200, b"ok")
+    assert await asyncio.to_thread(gate.wait, 2)
+    assert not gate.snapshot()["backend_termination_unconfirmed"]
 
 
 @pytest.mark.asyncio

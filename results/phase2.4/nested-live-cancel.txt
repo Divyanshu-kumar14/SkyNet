@@ -1,0 +1,1 @@
+{"evidence_kind": "real_model_nested_desktop_session", "cancel_ipc_ms": 2.3796339955879375, "cancel_token_ack_ms": 0.01, "worker_quiescence_ms": 0.964, "daemon_fence_acknowledged": true, "backend_response_drain_poll_ms": 1527.4313779955264, "backend_response_completed": true, "unauthorized_dispatches": 0}

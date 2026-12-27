@@ -1,0 +1,48 @@
+{
+  "gpu": "NVIDIA GeForce RTX 3050 6GB Laptop GPU",
+  "sample_period_seconds": 1,
+  "scope": "host-wide samples while the full-duplex demo used the resident llama.cpp server",
+  "observed_resident_model_allocation_mib": 4394,
+  "samples": [
+    {
+      "utilization_percent": 0,
+      "memory_mib": 4410
+    },
+    {
+      "utilization_percent": 0,
+      "memory_mib": 4410
+    },
+    {
+      "utilization_percent": 0,
+      "memory_mib": 4410
+    },
+    {
+      "utilization_percent": 0,
+      "memory_mib": 4410
+    },
+    {
+      "utilization_percent": 0,
+      "memory_mib": 4410
+    },
+    {
+      "utilization_percent": 97,
+      "memory_mib": 4410
+    },
+    {
+      "utilization_percent": 96,
+      "memory_mib": 4410
+    },
+    {
+      "utilization_percent": 0,
+      "memory_mib": 4410
+    },
+    {
+      "utilization_percent": 0,
+      "memory_mib": 4410
+    },
+    {
+      "utilization_percent": 0,
+      "memory_mib": 4410
+    }
+  ]
+}

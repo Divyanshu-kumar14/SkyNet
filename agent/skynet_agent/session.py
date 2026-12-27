@@ -1276,6 +1276,14 @@ class AgentSession:
                         latency_ms=elapsed_ms(),
                     )
                 context = self._daemon.get_context()
+            if context.get("observation") is None:
+                self._transition_unless_stopped("idle")
+                return SessionResult(
+                    ok=False,
+                    state=self.state,
+                    error="observation_failed: no_fresh_frame",
+                    latency_ms=elapsed_ms(),
+                )
         extracted = _extract_observation_target(context)
         if extracted is None:
             self._transition_unless_stopped("idle")

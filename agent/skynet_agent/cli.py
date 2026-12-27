@@ -13,9 +13,11 @@ import os
 import select
 import shutil
 import signal
+import subprocess
 import sys
 import threading
 from collections.abc import Sequence
+from contextlib import ExitStack
 from pathlib import Path
 from typing import Any, NoReturn
 
@@ -465,6 +467,7 @@ def _cmd_listen(args: argparse.Namespace) -> int:
         pipewire_capture_command,
     )
     from skynet_agent.voice.controller import EnergyVad, match_wake_phrase  # noqa: PLC0415
+    from skynet_agent.voice.duplex import Duplex, echo_route  # noqa: PLC0415
     from skynet_agent.voice.listen import terminal_session  # noqa: PLC0415
     from skynet_agent.voice.streaming import (  # noqa: PLC0415
         MAX_UTTERANCE_SECONDS,
@@ -517,12 +520,48 @@ def _cmd_listen(args: argparse.Namespace) -> int:
             )
             final.prepare()
             decoder = RefinedDecoder(decoder, final)
-        listener = StreamingListener(
-            lambda: PipeWireAudioSource(command=command, read_timeout_s=2),
-            Utterances(decoder, EnergyVad(rms_threshold=args.vad_rms), args.endpoint_ms),
-            queue_frames=25 if args.stream_only else 75,
-        )
-        try:
+        with ExitStack() as cleanup:
+            duplex = None
+            if args.duplex:
+                if any(shutil.which(binary) is None for binary in ("pactl", "pacat", "espeak-ng")):
+                    raise VoiceError("Install pactl, pacat and espeak-ng for full duplex")
+                source, sink = cleanup.enter_context(echo_route(args.device, args.speaker))
+                command = pipewire_capture_command(executable, target=source, stream=True)
+
+                def respond(text: str, emit: Any, cancel: threading.Event) -> None:
+                    reply = send_agent_request(
+                        agent_socket,
+                        "agent.converse",
+                        {"text": text},
+                        timeout=45,
+                        on_text=emit,
+                        cancelled=cancel,
+                    )
+                    if reply.get("ok") is not True:
+                        raise RuntimeError(
+                            reply.get("error", {}).get("message", "Model unavailable")
+                        )
+
+                duplex = Duplex(sink, args.tts_voice, respond)
+                cleanup.callback(duplex.close)
+            listener = StreamingListener(
+                lambda: PipeWireAudioSource(command=command, read_timeout_s=2),
+                Utterances(decoder, EnergyVad(rms_threshold=args.vad_rms), args.endpoint_ms),
+                queue_frames=25 if args.stream_only else 75,
+                on_voice=duplex.voice_activity if duplex is not None else None,
+            )
+
+            def close_listener() -> None:
+                listener.close()
+                print(
+                    f"Microphone off. Audio overruns {listener.overruns}. "
+                    f"Peak queued frames {listener.peak_frames}. "
+                    f"Dropped refinements {listener.refinements_dropped}.",
+                    file=sys.stderr,
+                    flush=True,
+                )
+
+            cleanup.callback(close_listener)
             return terminal_session(
                 listener,
                 request,
@@ -538,14 +577,7 @@ def _cmd_listen(args: argparse.Namespace) -> int:
                 ),
                 wake_phrase,
                 input_fd=sys.stdin.fileno(),
-            )
-        finally:
-            listener.close()
-            print(
-                f"Microphone off. Audio overruns {listener.overruns}. "
-                f"Peak queued frames {listener.peak_frames}.",
-                file=sys.stderr,
-                flush=True,
+                duplex=duplex,
             )
     except KeyboardInterrupt:
         return 130
@@ -555,7 +587,7 @@ def _cmd_listen(args: argparse.Namespace) -> int:
             file=sys.stderr,
         )
         return 1
-    except (OSError, RuntimeError, ValueError, VoiceError) as exc:
+    except (OSError, RuntimeError, ValueError, VoiceError, subprocess.SubprocessError) as exc:
         print(
             f"Continuous listening unavailable ({exc}). Use skynet voice for push-to-talk.",
             file=sys.stderr,
@@ -743,6 +775,13 @@ def build_parser() -> argparse.ArgumentParser:
         "--wake-phrase", help="Require these initial words for voice requests"
     )
     listen_parser.add_argument("--agent-socket", help="Override agent.sock path")
+    listen_parser.add_argument(
+        "--duplex", action="store_true", help="Enable interruptible local speech"
+    )
+    listen_parser.add_argument("--speaker", help="Pulse sink name for the duplex echo canceller")
+    listen_parser.add_argument(
+        "--tts-voice", default="en-us", help="eSpeak NG voice for duplex output"
+    )
     listen_parser.set_defaults(func=_cmd_listen)
 
     doctor_parser = subparsers.add_parser(

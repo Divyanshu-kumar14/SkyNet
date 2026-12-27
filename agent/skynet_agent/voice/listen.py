@@ -16,9 +16,22 @@ from typing import Any, Literal
 from skynet_agent.protocol import ProtocolError
 from skynet_agent.voice.asr import TranscriptValidationError, validate_transcript_text
 from skynet_agent.voice.controller import match_wake_phrase
+from skynet_agent.voice.duplex import Duplex
 from skynet_agent.voice.streaming import Speech, StreamingListener
 
-IntentKind = Literal["conversation", "task", "status", "cancel", "stop", "clarify"]
+IntentKind = Literal[
+    "conversation",
+    "task",
+    "status",
+    "cancel",
+    "stop",
+    "clarify",
+    "silence",
+    "discard",
+    "system",
+    "result",
+    "modify",
+]
 ACTIVE_STATES = {"queued", "running", "cancelling"}
 CONFIRM_SECONDS = 15
 
@@ -44,15 +57,27 @@ def route_final(event: Speech, wake_phrase: str | None) -> Intent | None:
     command = text.rstrip(".?!").casefold()
     if command == "emergency stop":
         return Intent("stop")
+    if command == "stop speaking":
+        return Intent("silence")
+    if command in {"cancel response", "cancel current response"}:
+        return Intent("discard")
+    if command == "check system status":
+        return Intent("system")
+    if command == "system status result":
+        return Intent("result")
     if command in {"task status", "show task status", "list tasks", "what is the task status"}:
         return Intent("status")
     if command in {"cancel task", "cancel running task"}:
         return Intent("cancel", "running" if command == "cancel running task" else "")
+    if task_id := re.fullmatch(r"cancel task ([0-9a-f]{32})", command):
+        return Intent("cancel", task_id[1])
+    if change := re.fullmatch(r"modify task ([0-9a-f]{32}) to (.+)", text, re.IGNORECASE):
+        return Intent("modify", f"{change[1].casefold()} {change[2]}")
     task = re.fullmatch(r"(?:start|new) task[ :]+(.+)", text, re.IGNORECASE)
     if task:
         return Intent("task", task[1])
-    if wake_phrase is not None or re.match(
-        r"^(?:cancel|stop|emergency|task|start|new|open|close|delete|send|run|move|"
+    if not command or re.match(
+        r"^(?:cancel|stop|emergency|task|start|new|open|close|delete|send|run|move|modify|"
         r"please|can you|could you)\b",
         command,
     ):
@@ -88,12 +113,16 @@ def terminal_session(
     wake_phrase: str | None,
     *,
     input_fd: int,
+    duplex: Duplex | None = None,
 ) -> int:
     """Poll the keyboard and microphone while short IPC calls run independently."""
     # One read-only query and one confirmed action may be in flight.
     results: SimpleQueue[tuple[str, int, Intent | None, str]] = SimpleQueue()
     busy: set[str] = set()
     pending: Review | None = None
+    system_task: str | None = None
+    system_result: str | None = None
+    next_status = 0.0
     sequence = 0
 
     def show(message: str) -> None:
@@ -110,6 +139,8 @@ def terminal_session(
             "task": f"Start task {intent.value!r}",
             "cancel": f"Cancel task {intent.value}",
             "stop": "Emergency stop all tasks",
+            "system": "Check system resources in the background",
+            "modify": f"Cancel and replace desktop task {intent.value!r}",
         }[intent.kind]
         show(f"{label}. Type confirm {sequence} within {CONFIRM_SECONDS}s or type decline.")
 
@@ -138,6 +169,32 @@ def terminal_session(
                                 "wait_for_confirmation": False,
                             },
                         )
+                    elif confirmed and intent.kind == "system":
+                        op, payload = "agent.background", {"operation": "system_resources"}
+                    elif confirmed and intent.kind == "modify":
+                        task_id, instruction = intent.value.split(" ", 1)
+                        record = request("agent.task_status", {"task_id": task_id}).get(
+                            "result", {}
+                        )
+                        if record.get("execution_class") != "desktop_mutation" or record.get(
+                            "state"
+                        ) not in {"queued", "running"}:
+                            raise ValueError("Specify an active desktop task ID to replace")
+                        ack = request(
+                            "agent.cancel", {"task_id": task_id, "reason": "user_voice_confirmed"}
+                        )
+                        cancelled = ack.get("result", {})
+                        if not cancelled.get("newly_requested") or (
+                            cancelled.get("state") != "cancelled"
+                            and not cancelled.get("action_fence_confirmed")
+                        ):
+                            raise RuntimeError(
+                                "Task replacement requires acknowledged cancellation"
+                            )
+                        op, payload = (
+                            "agent.submit",
+                            {"instruction": instruction, "wait_for_confirmation": False},
+                        )
                     elif confirmed and intent.kind == "cancel":
                         op, payload = (
                             "agent.cancel",
@@ -146,6 +203,8 @@ def terminal_session(
                                 "reason": "user_voice_confirmed",
                             },
                         )
+                    elif intent.kind == "result":
+                        op, payload = "agent.task_status", {"task_id": intent.value}
                     else:
                         op, payload = "agent.tasks", {"limit": 20}
                     reply = request(op, payload)
@@ -164,8 +223,26 @@ def terminal_session(
                         else:
                             message = ", ".join(f"{tid} {state}" for tid, state in tasks)
                             message = message or "No tasks."
+                    elif op == "agent.task_status":
+                        record = reply["result"]
+                        if record["state"] in ACTIVE_STATES:
+                            message = ""
+                        else:
+                            followup = Intent("result")
+                            reading = record.get("result", {})
+                            if record["state"] == "completed" and "logical_cpus" in reading:
+                                memory = reading["physical_memory_bytes"] / 1024**3
+                                load = reading["load_average"][0]
+                                message = (
+                                    f"System status. {reading['logical_cpus']} logical CPUs, "
+                                    f"{memory:.1f} GiB RAM, one-minute load {load:.2f}."
+                                )
+                            else:
+                                message = f"System check {record['state']}."
                     else:
                         result = reply["result"]
+                        if op == "agent.background":
+                            followup = Intent("system", result["task_id"])
                         message = f"Task {result['task_id']!r} {result['state']!r}."
             except (OSError, ProtocolError, RuntimeError, ValueError, KeyError, TypeError) as exc:
                 message = f"Voice request failed ({exc!r})."
@@ -183,6 +260,9 @@ def terminal_session(
         epoch = listener.epoch
         if state != previous:
             show(f"Microphone {state}.")
+            if duplex is not None and state != "listening":
+                duplex.silence(cancel_response=True)
+                duplex.voice_activity(False)
             previous = state
         if listener.error is not None:
             show(f"Speech recognition failed ({listener.error}).")
@@ -192,6 +272,9 @@ def terminal_session(
         ):
             pending = None
             show("Voice review expired.")
+        if system_task is not None and "query" not in busy and time.monotonic() >= next_status:
+            next_status = time.monotonic() + 0.5
+            dispatch(Intent("result", system_task), epoch)
         # Keyboard is serviced before any new decoder output or task lookup.
         if select.select([input_fd], [], [], 0.025)[0]:
             data = os.read(input_fd, 4096)
@@ -200,6 +283,8 @@ def terminal_session(
                 return 0
             if command == "mute":
                 pending = None
+                if duplex is not None:
+                    duplex.silence(cancel_response=True)
                 listener.mute()
                 continue
             if command == "unmute":
@@ -221,12 +306,25 @@ def terminal_session(
                 if message:
                     show(message)
                 if followup is not None:
-                    propose(followup, request_epoch)
+                    if followup.kind == "system":
+                        system_task = followup.value
+                        system_result = None
+                    elif followup.kind == "result":
+                        system_task = None
+                        system_result = message
+                    else:
+                        propose(followup, request_epoch)
 
         event_epoch, events = listener.drain()
         for event in events:
             if event_epoch != listener.epoch:
                 break
+            if (
+                duplex is not None
+                and event.kind in {"partial", "final"}
+                and duplex.matches_playback(event.text, event.speech_end_at)
+            ):
+                continue
             if event.kind == "partial":
                 try:
                     show(f"Partial  {validate_transcript_text(event.text)}")
@@ -236,9 +334,30 @@ def terminal_session(
             if intent is None:
                 continue
             show(f"Final  {validate_transcript_text(event.text)}")
-            if intent.kind in {"task", "stop"}:
+            if intent.kind == "system" and system_task is not None:
+                show("A system check is pending.")
+            elif intent.kind in {"task", "stop", "system", "modify"} or (
+                intent.kind == "cancel" and len(intent.value) == 32
+            ):
                 propose(intent, event_epoch)
             elif intent.kind in {"status", "cancel"}:
                 dispatch(intent, event_epoch)
+            elif intent.kind == "result":
+                if duplex is not None and system_result:
+                    duplex.answer(system_result, show, verbatim=True)
+                else:
+                    show(
+                        system_result
+                        or (
+                            "A system check is pending."
+                            if system_task
+                            else "No system check is pending."
+                        )
+                    )
+            elif duplex is not None and intent.kind in {"silence", "discard"}:
+                duplex.silence(cancel_response=intent.kind == "discard")
+            elif duplex is not None and intent.kind == "conversation":
+                if not duplex.superseded_utterance(event.speech_end_at):
+                    duplex.answer(intent.value, show)
             elif intent.kind == "clarify":
                 show("Say 'start task …', 'task status', 'cancel task', or 'emergency stop'.")

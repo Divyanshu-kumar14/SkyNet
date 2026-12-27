@@ -101,9 +101,43 @@ def test_final_refinement_has_its_own_text_and_clears_its_pcm() -> None:
     for _ in range(2):
         assert decoder.accept(SPEECH) == ""
     assert decoder.accept(SPEECH) == "start task open calculator"
-    assert decoder.finish() == "task status"
+    assert decoder.finish()() == "task status"
     decoder.reset()
-    assert decoder.finish() == ""
+    assert decoder.finish()() == ""
+
+
+def test_blocked_refinement_keeps_draining_audio_and_cannot_cross_mute() -> None:
+    entered, release, finished = threading.Event(), threading.Event(), threading.Event()
+
+    class Final:
+        def transcribe(self, pcm: bytes, *, timeout_s: float | None = None) -> Transcript:
+            entered.set()
+            assert release.wait(3)
+            finished.set()
+            return Transcript(text="task status")
+
+    source = Source()
+    listener = StreamingListener(
+        lambda: source, Utterances(RefinedDecoder(Decoder(), Final()), EnergyVad(), 100)
+    )
+    try:
+        listener.enable()
+        assert listener.service() == "opening"
+        for frame in [SPEECH] * 8 + [SILENCE] * 5:
+            source.data.put(frame)
+        assert entered.wait(1)
+        for frame in [SPEECH] * 8 + [SILENCE] * 5:
+            source.data.put(frame)
+        wait_for(lambda: listener.refinements_dropped == 1)
+        assert listener.overruns == 0
+        assert listener.service() == "listening"
+        listener.mute()
+        release.set()
+        assert finished.wait(1)
+        assert listener.drain()[1] == []
+    finally:
+        release.set()
+        listener.close()
 
 
 @pytest.mark.parametrize(

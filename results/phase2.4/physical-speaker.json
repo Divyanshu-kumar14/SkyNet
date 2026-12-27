@@ -1,0 +1,101 @@
+{
+  "physical_microphone_muted_at_host": false,
+  "headphone_port_available": false,
+  "playback_pulse_volume_units": 24000,
+  "asr": {
+    "pipeline": "Zipformer partials and Whisper final refinement",
+    "final_transcript_count_during_test": 0,
+    "partial_transcript_count_during_test": 0,
+    "capture_overruns": 0,
+    "dropped_refinements": 0
+  },
+  "physical_route": "built-in speaker and microphone",
+  "background_media": "locally synthesized weather bulletin played outside the AEC sink",
+  "measurement": "20 ms RMS and ASR event counts only; no microphone PCM or transcript content retained",
+  "windows": {
+    "speaker_monitor": {
+      "baseline": {
+        "frames": 52,
+        "peak_rms": 0,
+        "mean_signal_rms": 0.0,
+        "frames_above_350_rms": 0
+      },
+      "assistant_playback": {
+        "frames": 90,
+        "peak_rms": 470,
+        "mean_signal_rms": 164.45,
+        "frames_above_350_rms": 5
+      },
+      "assistant_and_background_media": {
+        "frames": 289,
+        "peak_rms": 535,
+        "mean_signal_rms": 185.2,
+        "frames_above_350_rms": 19
+      }
+    },
+    "raw_mic": {
+      "baseline": {
+        "frames": 52,
+        "peak_rms": 19590,
+        "mean_signal_rms": 9842.24,
+        "frames_above_350_rms": 52
+      },
+      "assistant_playback": {
+        "frames": 91,
+        "peak_rms": 23999,
+        "mean_signal_rms": 10234.73,
+        "frames_above_350_rms": 91
+      },
+      "assistant_and_background_media": {
+        "frames": 288,
+        "peak_rms": 25000,
+        "mean_signal_rms": 9956.05,
+        "frames_above_350_rms": 288
+      }
+    },
+    "aec_mic": {
+      "baseline": {
+        "frames": 52,
+        "peak_rms": 10115,
+        "mean_signal_rms": 4781.33,
+        "frames_above_350_rms": 52
+      },
+      "assistant_playback": {
+        "frames": 91,
+        "peak_rms": 8907,
+        "mean_signal_rms": 4795.23,
+        "frames_above_350_rms": 91
+      },
+      "assistant_and_background_media": {
+        "frames": 288,
+        "peak_rms": 9606,
+        "mean_signal_rms": 5019.31,
+        "frames_above_350_rms": 288
+      }
+    }
+  },
+  "raw_microphone_separate_one_second_check": {
+    "sample_rate_hz": 16000,
+    "channels": 2,
+    "rms_by_channel": [
+      9300,
+      9300
+    ],
+    "samples_per_channel_at_or_above_absolute_32000": [
+      90,
+      90
+    ]
+  },
+  "scope": "The unmuted microphone and physical speaker routes were active. Both microphone baselines exceeded the default VAD threshold throughout the pre-playback window. Speaker echo attenuation cannot be isolated from the baseline input in this run.",
+  "automated_test_without_planned_near_end_speech": true,
+  "live_near_end_speech_test": {
+    "vad_threshold_rms": 12000,
+    "default_vad_threshold_rms": 350,
+    "expected_phrase_recognized": true,
+    "events_retained": "counts only",
+    "playback_interruption_detected": true,
+    "interruption_count": 1,
+    "capture_overruns": 0,
+    "playback_process_errors": 0
+  }
+}
