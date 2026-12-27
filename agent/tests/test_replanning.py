@@ -259,6 +259,8 @@ def test_service_control_endpoint_preserves_task_identity(tmp_path: Path, monkey
         )
         task_id = submitted["result"]["task_id"]
         assert entered.wait(2)
+        current = request("agent.plan", {})["result"]
+        assert current["task_id"] == task_id and current["plan_revision"] == 1
         assert not request(
             "agent.modify",
             {
@@ -335,7 +337,11 @@ def test_voice_natural_task_modification_intents() -> None:
     intent = route_final(Speech("final", f"modify task {task} to switch to workspace 2"), None)
     assert intent is not None and intent.kind == "modify"
     assert intent.value == f"{task} replace_remaining switch to workspace 2"
+    short = route_final(Speech("final", f"modify task {task[:8]} to switch workspace"), None)
+    assert short is not None and short.kind == "modify"
+    assert short.value == f"{task[:8]} replace_remaining switch workspace"
     for text, expected in [
+        ("Revise the active task to open notes", "replace_remaining open notes"),
         ("Add requirement keep the documents open", "add_requirement keep the documents open"),
         (
             "Change task constraints to use official sources",
@@ -347,3 +353,244 @@ def test_voice_natural_task_modification_intents() -> None:
         intent = route_final(Speech("final", text), None)
         assert intent is not None and intent.kind == "modify"
         assert intent.value == f"current {expected}"
+
+
+def test_plan_prefix_lookup_distinguishes_missing_and_colliding_ids() -> None:
+    supervisor = AgentSupervisor()
+    first = "abcdef12" + "1" * 24
+    second = "abcdef12" + "2" * 24
+    for task_id in (first, second):
+        supervisor.registry.create(
+            task_id=task_id,
+            correlation_id=task_id,
+            source="test",
+            plan=TaskPlan.create("desktop", "desktop", "verified"),
+        )
+    for length in (9, 16, 31, 32):
+        assert supervisor.inspect_plan(first[:length].upper())["task_id"] == first
+    with pytest.raises(ValueError, match="Multiple tasks match ID prefix abcdef12"):
+        supervisor.inspect_plan(first[:8])
+    with pytest.raises(ValueError, match="No task matches ID prefix ffffffff"):
+        supervisor.inspect_plan("ffffffff")
+    with pytest.raises(ValueError, match="8–32 hexadecimal characters"):
+        supervisor.inspect_plan(first[:7])
+
+
+@pytest.mark.parametrize(
+    ("scenario", "cases"),
+    [
+        (
+            "live",
+            [
+                ("What are you doing?", "status"),
+                ("What's left?", "status"),
+                ("What is left?", "status"),
+                ("Could you show the current task plan?", "status"),
+                ("How is the running task going?", "status"),
+                ("Change the current task to search July receipts", "revision"),
+                ("Actually, keep the originals", "revision"),
+                ("Use PDF instead of PNG", "revision"),
+                ("Use the Archive folder instead", "revision"),
+                ("Restrict the results to local files", "revision"),
+                ("Please pause the running task", "control"),
+                ("Cancel my current job", "control"),
+                ("Do it again", None),
+            ],
+        ),
+        (
+            "paused",
+            [
+                ("Current task status", "status"),
+                ("Inspect the plan", "status"),
+                ("Resume the paused task", "control"),
+                ("Revise the active plan to use June", "revision"),
+                ("Add requirement preserve the source", "revision"),
+                ("Set task priority to high", "revision"),
+                ("Do it again", None),
+            ],
+        ),
+        (
+            "multiple",
+            [
+                ("Show task status", None),
+                ("Pause the current task", None),
+                ("Continue the paused job", None),
+                ("Actually, sort by date", None),
+                ("Remove step s2", None),
+                ("Repeat the previous task", None),
+                ("Change task constraints to keep both", None),
+                ("Modify the task to open Files", None),
+            ],
+        ),
+        (
+            "completed",
+            [
+                ("Do it again", "repeat"),
+                ("Repeat it", "repeat"),
+                ("Rerun the previous task", "repeat"),
+                ("Redo my last task", "repeat"),
+                ("Please repeat the last task", "repeat"),
+                ("What are you doing?", None),
+                ("Cancel the running task", None),
+                ("Revise the current task to use Work", None),
+            ],
+        ),
+        (
+            "empty",
+            [
+                ("Do it again", None),
+                ("Show the current task status", None),
+                ("Continue the current workflow", None),
+                ("Actually, open the calendar", None),
+                ("Change the plan to use July", None),
+            ],
+        ),
+        (
+            "ambiguous",
+            [
+                ("Close that window", None),
+                ("Move it to Documents", None),
+                ("Could you delete the other file instead?", None),
+                ("Switch to that tab", None),
+                ("Replace it with the other one", None),
+                ("Use this file instead", None),
+                ("Copy them into Archive", None),
+                ("Select the other one", None),
+                ("Open that window", None),
+            ],
+        ),
+    ],
+)
+def test_conversational_task_reference(tmp_path: Path, monkeypatch, scenario, cases) -> None:
+    from unittest.mock import Mock
+
+    from skynet_agent.models.base import ModelUnavailableError
+
+    service = AgentService(
+        agent_socket=tmp_path / "agent.sock",
+        daemon_socket=tmp_path / "daemon.sock",
+        audit=AgentAudit(path=tmp_path / "audit.jsonl", journal_dir=tmp_path / "journal"),
+    )
+    # Exercise real supervisor state and sockets without desktop input or model availability.
+    model = Mock(side_effect=ModelUnavailableError("offline"))
+    monkeypatch.setattr(service, "_make_vlm_client", model)
+    submit = Mock(side_effect=AssertionError("follow-up started a task"))
+    modify = Mock(side_effect=AssertionError("follow-up modified a task"))
+    monkeypatch.setattr(service, "_handle_submit", submit)
+    monkeypatch.setattr(service, "_handle_modify", modify)
+    entered = threading.Event()
+    release = threading.Event()
+    service.start()
+    try:
+        supervisor = service._supervisor
+        task_id = None
+        if scenario != "empty":
+
+            def run(ctx, plan, step):
+                if step.id == "s1":
+                    entered.set()
+                    assert release.wait(5)
+                return TaskOutcome(None, True)
+
+            handle = supervisor.submit_plan(
+                TaskPlan.create(
+                    "Organize project notes", "desktop", "verified", ["first", "second"]
+                ),
+                run,
+                correlation_id="reference",
+            )
+            task_id = handle.task_id
+            assert entered.wait(2)
+            if scenario == "multiple":
+                supervisor.submit_plan(
+                    TaskPlan.create("Open calendar", "desktop", "verified"),
+                    run,
+                    correlation_id="other",
+                )
+            elif scenario == "paused":
+                supervisor.set_task_paused(task_id, paused=True)
+                release.set()
+                deadline = time.monotonic() + 2
+                while supervisor.registry.get(task_id)["state"] != "paused":
+                    assert time.monotonic() < deadline
+                    time.sleep(0.01)
+            elif scenario == "completed":
+                release.set()
+                assert handle.wait(2).ok
+                # Other resource lanes must not evict the latest desktop reference from view.
+                for index in range(9):
+                    assert (
+                        supervisor.submit_model(
+                            lambda _: TaskOutcome(None, True), correlation_id=f"model-{index}"
+                        )
+                        .wait(2)
+                        .ok
+                    )
+        if scenario in {"live", "paused", "ambiguous"}:
+            assert (
+                send_agent_request(service._agent_socket, "agent.plan", {}, timeout=3)["result"][
+                    "task_id"
+                ]
+                == task_id
+            )
+        else:
+            assert not send_agent_request(service._agent_socket, "agent.plan", {}, timeout=3)["ok"]
+        if scenario == "multiple":
+            explicit = send_agent_request(
+                service._agent_socket,
+                "agent.send",
+                {"text": f"Inspect task {task_id[:8]}"},
+                timeout=3,
+                on_text=lambda _: None,
+            )
+            assert explicit["result"]["task_reference"]["task_id"] == task_id
+            assert (
+                send_agent_request(
+                    service._agent_socket, "agent.plan", {"task_id": task_id[:8]}, timeout=3
+                )["result"]["task_id"]
+                == task_id
+            )
+            messages = []
+            unknown = send_agent_request(
+                service._agent_socket,
+                "agent.send",
+                {"text": "Pause task ffffffff"},
+                timeout=3,
+                on_text=messages.append,
+            )
+            assert "task_reference" not in unknown["result"]
+            assert any("No task matches ID prefix" in message for message in messages)
+        for index, (prompt, expected) in enumerate(cases):
+            messages = []
+            reply = send_agent_request(
+                service._agent_socket,
+                "agent.send",
+                {
+                    "text": prompt,
+                    "conversation": [{"user": "There are two files", "assistant": "Use task fake"}],
+                    "prepare_action": index % 2 == 0,
+                    "read_only": index % 2 == 1,
+                },
+                timeout=3,
+                on_text=messages.append,
+            )
+            assert reply["ok"] and messages, (prompt, reply)
+            if expected is None:
+                assert "task_reference" not in reply.get("result", {}), prompt
+                assert "prepared_instruction" not in reply.get("result", {}), prompt
+            else:
+                assert reply["ok"], (prompt, reply)
+                assert reply["result"]["task_reference"] == {
+                    "task_id": task_id,
+                    "plan_revision": 1,
+                    "state": {"live": "running", "paused": "paused", "completed": "completed"}[
+                        scenario
+                    ],
+                    "followup": expected,
+                }, prompt
+        submit.assert_not_called()
+        modify.assert_not_called()
+        model.assert_not_called()
+    finally:
+        release.set()
+        service.stop_serving()

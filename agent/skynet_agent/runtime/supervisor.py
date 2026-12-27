@@ -30,6 +30,7 @@ from skynet_agent.runtime.observability import RuntimeMetrics
 from skynet_agent.runtime.plans import MAX_REVISIONS, PlanStep, TaskPlan
 from skynet_agent.runtime.tasks import (
     MAX_TASK_RESULT_BYTES,
+    TERMINAL_TASK_STATES,
     CancelAck,
     CancellationToken,
     DesktopLease,
@@ -514,8 +515,31 @@ class AgentSupervisor:
             on_phase=on_phase,
         )
 
-    def inspect_plan(self, task_id: str) -> dict[str, Any] | None:
+    def inspect_plan(
+        self, task_id: str | None = None, *, repeat: bool = False
+    ) -> dict[str, Any] | None:
         with self._state_lock:
+            if task_id is None:
+                desktop = self.registry.desktop_snapshot(desktop_only=True)
+                live = [record for record in desktop if record["state"] not in TERMINAL_TASK_STATES]
+                if len(live) > 1:
+                    raise ValueError("Multiple desktop tasks are active. Specify a task ID.")
+                if repeat:
+                    if live:
+                        raise ValueError("A desktop task is still active. Specify what to repeat.")
+                    if not desktop or desktop[0]["state"] != TaskState.COMPLETED:
+                        raise ValueError("No recent completed desktop task to repeat.")
+                    task_id = desktop[0]["task_id"]
+                elif live and live[0]["state"] in {
+                    TaskState.QUEUED,
+                    TaskState.RUNNING,
+                    TaskState.PAUSED,
+                }:
+                    task_id = live[0]["task_id"]
+                else:
+                    raise ValueError("No available active desktop task. Specify a task ID.")
+            else:
+                task_id = self.registry.resolve_task_id(task_id)
             plan = self.registry.get_plan(task_id)
             record = self.registry.get(task_id)
             return (

@@ -6,6 +6,23 @@ import pytest
 from skynet_agent.cli import main
 
 
+def test_ask_streams_read_only_reply(tmp_path, capsys, monkeypatch):
+    def request(path, op, payload, *, on_text, **kwargs):
+        assert path == tmp_path / "agent.sock"
+        assert op == "agent.send"
+        assert payload == {"text": "What does that error mean?", "read_only": True}
+        on_text("Here is ")
+        on_text("the explanation.")
+        return {"ok": True}
+
+    monkeypatch.setattr("skynet_agent.cli.send_agent_request", request)
+    assert (
+        main(["ask", "--agent-socket", str(tmp_path / "agent.sock"), "What does that error mean?"])
+        == 0
+    )
+    assert capsys.readouterr().out == "Here is the explanation.\n"
+
+
 def test_status_has_no_local_fallback(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     missing = tmp_path / "absent.sock"
     assert main(["status", "--json", "--agent-socket", str(missing)]) == 1

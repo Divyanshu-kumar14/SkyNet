@@ -402,6 +402,8 @@ physical audio trials are pending.
 The baseline and outstanding release gates are in the prior qualification
 report. [Release qualification](release-qualification.md).
 
+The 0.1.1 verification is tracked in the [Phase 3.3 stabilization baseline](phase-3.3-baseline.md).
+
 - Build both Arch archives and verify the packaged lockfiles and example YAML
   byte-for-byte. The offline package smoke test passed. An egress-disabled
   Arch guest installed the candidate over `69aac6c`, preserved the YAML, and

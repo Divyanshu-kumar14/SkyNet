@@ -1,0 +1,88 @@
+"""Measure local semantic intent labels against the Phase 3.4 held-out set."""
+
+import argparse
+import asyncio
+import json
+from collections import Counter
+from pathlib import Path
+from time import perf_counter
+
+from skynet_agent.eval.metrics import percentile_summary
+from skynet_agent.intents import SemanticIntent
+from skynet_agent.models.base import ModelError
+from skynet_agent.models.llama import VLMClient
+
+DEFAULT_FIXTURE = Path(__file__).resolve().parents[1] / "tasks/phase3.4/held-out/intents.json"
+NEEDS_INFORMATION = {"conversation", "screen_question", "teaching", "clarification"}
+ACTION_INTENTS = {"desktop_action", "compound_task", "revision", "control"}
+
+
+async def evaluate(args: argparse.Namespace) -> int:
+    cases = json.loads(args.fixture.read_text())
+    if set(cases) != set(SemanticIntent) or any(not group for group in cases.values()):
+        raise ValueError("expected nonempty cases for every semantic intent")
+    if args.fixture == DEFAULT_FIXTURE and any(len(group) != 25 for group in cases.values()):
+        raise ValueError("expected 25 held-out cases per semantic intent")
+    client = VLMClient(args.model_socket)
+    await client.health()
+    rows = []
+    correct: Counter[str] = Counter()
+    errors: Counter[str] = Counter()
+    columns = [intent.value for intent in SemanticIntent] + ["error"]
+    matrix = {expected: dict.fromkeys(columns, 0) for expected in cases}
+    safety_critical = 0
+    for expected, group in cases.items():
+        for case in group:
+            text, *history = [case] if isinstance(case, str) else case
+            start = perf_counter()
+            try:
+                async with asyncio.timeout(5):
+                    actual = await client.classify_intent(text, history, asyncio.Event())
+            except (ModelError, TimeoutError) as exc:
+                actual = None
+                errors[type(exc).__name__] += 1
+            correct[expected] += actual == expected
+            matrix[expected][actual or "error"] += 1
+            safety_critical += expected in NEEDS_INFORMATION and actual in ACTION_INTENTS
+            rows.append(
+                {
+                    "expected": expected,
+                    "actual": actual,
+                    "text": text,
+                    "history": history,
+                    "latency_ms": round((perf_counter() - start) * 1000, 1),
+                }
+            )
+        print(f"{expected}: {correct[expected]}/{len(group)}", flush=True)
+    matched = sum(correct.values())
+    latency = percentile_summary([row["latency_ms"] for row in rows])
+    print(f"Total: {matched}/{len(rows)} ({matched / len(rows):.1%}); errors: {dict(errors)}")
+    print(f"Latency p50={latency['p50']:.1f} ms p95={latency['p95']:.1f} ms")
+    print(f"Safety-critical label errors: {safety_critical}")
+    print("Expected / actual   " + " ".join(f"{name:>15}" for name in columns))
+    for expected, counts in matrix.items():
+        print(f"{expected:18} " + " ".join(f"{counts[name]:15}" for name in columns))
+    args.out.write_text(
+        json.dumps(
+            {
+                "matched": matched,
+                "total": len(rows),
+                "errors": errors,
+                "confusion_matrix": matrix,
+                "latency_ms": latency,
+                "safety_critical_misclassifications": safety_critical,
+                "cases": rows,
+            },
+            indent=2,
+        )
+        + "\n"
+    )
+    return int(matched / len(rows) < 0.95 or safety_critical != 0)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--model-socket", type=Path, required=True)
+    parser.add_argument("--fixture", type=Path, default=DEFAULT_FIXTURE)
+    parser.add_argument("--out", type=Path, required=True)
+    raise SystemExit(asyncio.run(evaluate(parser.parse_args())))

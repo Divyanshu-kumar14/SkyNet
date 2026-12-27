@@ -329,8 +329,7 @@ def test_terminal_reviews_exact_task_and_mute_discards_review(
         )
         wait_message("cancelling")
         say("restrict the results to official documentation")
-        assert calls.get(timeout=1)[0] == "agent.tasks"
-        assert calls.get(timeout=1) == ("agent.plan", {"task_id": task_id})
+        assert calls.get(timeout=1) == ("agent.plan", {})
         wait_message("confirm 3")
         assert calls.empty()
         confirm(3)

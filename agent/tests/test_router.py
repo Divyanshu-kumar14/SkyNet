@@ -7,7 +7,7 @@ from typing import Any, Literal
 import pytest
 
 from skynet_agent.action import ActionProposal
-from skynet_agent.intents import default_intents_path, load_intents
+from skynet_agent.intents import TaskFollowup, default_intents_path, load_intents
 from skynet_agent.policy import (
     AllowReason,
     BudgetSnapshot,
@@ -589,6 +589,23 @@ def test_classify_input_routes_without_mislaunching_chat():
     assert bg.background_op == "system_resources"
 
 
+@pytest.mark.parametrize("length", [8, 12, 31, 32])
+@pytest.mark.parametrize(
+    ("template", "kind"),
+    [
+        ("Inspect task {}", TaskFollowup.STATUS),
+        ("Show task plan {}", TaskFollowup.STATUS),
+        ("Modify task {} to open the editor", TaskFollowup.REVISION),
+        ("Pause task {}", TaskFollowup.CONTROL),
+    ],
+)
+def test_task_followup_accepts_hex_prefixes(length, template, kind):
+    prefix = ("AbCdEf12" * 4)[:length]
+    decision = Router().classify_input(template.format(prefix))
+    assert decision.route == "chat"
+    assert decision.followup == (kind, prefix.casefold())
+
+
 def test_unified_input_recognizes_natural_desktop_requests():
     router = Router()
     catalog = {"firefox"}
@@ -609,3 +626,7 @@ def test_unified_input_recognizes_natural_desktop_requests():
         "Can you explain Linux?",
     ):
         assert router.classify_input(question, known_commands=catalog).route == "chat"
+
+    for follow_up in ("close the other window", "Could you delete that other one instead?"):
+        decision = router.classify_input(follow_up, known_commands=catalog)
+        assert (decision.route, decision.reason) == ("chat", "ambiguous_target")

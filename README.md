@@ -160,6 +160,7 @@ skynet stop
 | Command | Purpose |
 |---|---|
 | `skynet do "<instruction>"` | Run an instruction through the agent service |
+| `skynet ask "<question>"` | Ask the local agent a question without running desktop actions |
 | `skynet voice` | Record a short clip in the terminal and print a local transcript |
 | `skynet status` | Query agent service state |
 | `skynet stop` | Stop the agent and daemon actions, with fallback stop sockets |

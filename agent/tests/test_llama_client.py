@@ -2806,6 +2806,99 @@ def test_service_model_clients_share_transport_admission(monkeypatch, tmp_path: 
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "content",
+    [
+        '{"intent":"screen_question"}',
+        '{"intent":"how_to"}',
+        '{"intent":"teaching"}',
+        '{"intent":[]}',
+        '{"intent":"run_command"}',
+        '{"intent":"conversation","instruction":"click Save"}',
+        '{"intent":"conversation","intent":"desktop_action"}',
+        '[["intent","screen_question"]]',
+        "uncertain",
+    ],
+)
+async def test_semantic_intent_completion_validates_closed_schema(content: str) -> None:
+    def handler(method, path, headers, body):
+        payload = json.loads(body)
+        assert method == "POST" and path == "/v1/chat/completions"
+        assert payload["stream"] is False and "tools" not in payload
+        assert "grammar" in payload and payload["max_tokens"] <= 32
+        assert json.loads(payload["messages"][1]["content"]) == {
+            "current_message": "What does this mean?",
+            "earlier_user_messages": ["I see an error"],
+        }
+        return 200, json.dumps({"choices": [{"message": {"content": content}}]}).encode()
+
+    with SyncUnixHTTPServer(handler) as server:
+        client = VLMClient(server.path)
+        expected = {
+            '{"intent":"screen_question"}': "screen_question",
+            '{"intent":"how_to"}': "teaching",
+        }.get(content)
+        if expected is not None:
+            assert (
+                await client.classify_intent(
+                    "What does this mean?", ["I see an error"], asyncio.Event()
+                )
+                == expected
+            )
+        else:
+            with pytest.raises(ModelResponseError, match="invalid semantic intent"):
+                await client.classify_intent(
+                    "What does this mean?", ["I see an error"], asyncio.Event()
+                )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("intent", ["desktop_action", "compound_task", "revision", "control"])
+@pytest.mark.parametrize(
+    ("confirmation", "target"),
+    [
+        ("desktop_action", "clear"),
+        ("desktop_action", "missing"),
+        ("desktop_action", "invalid"),
+        ("teaching", None),
+        ("invalid", None),
+    ],
+)
+async def test_semantic_action_labels_require_confirmation(
+    intent: str, confirmation: str, target: str | None
+) -> None:
+    labels = [{"intent": intent}, {"intent": confirmation}]
+    if target is not None:
+        labels.append({"target": target})
+    responses = iter(labels)
+    calls = []
+
+    def handler(method, path, headers, body):
+        payload = json.loads(body)
+        calls.append(payload)
+        assert method == "POST" and path == "/v1/chat/completions"
+        assert "tools" not in payload and not payload["stream"]
+        assert json.loads(payload["messages"][1]["content"]) == {
+            "current_message": "Move the item",
+            "earlier_user_messages": [],
+        }
+        return 200, json.dumps(
+            {"choices": [{"message": {"content": json.dumps(next(responses))}}]}
+        ).encode()
+
+    with SyncUnixHTTPServer(handler) as server:
+        client = VLMClient(server.path)
+        if "invalid" in (confirmation, target):
+            with pytest.raises(ModelResponseError, match="invalid semantic intent response"):
+                await client.classify_intent("Move the item", [], asyncio.Event())
+        else:
+            expected = intent if target == "clear" else "clarification"
+            assert await client.classify_intent("Move the item", [], asyncio.Event()) == expected
+    assert len(calls) == len(labels)
+    assert len({call["grammar"] for call in calls}) == len(labels)
+
+
+@pytest.mark.asyncio
 async def test_text_conversation_stream_admits_after_connect_failure() -> None:
     from skynet_agent.models.admission import ModelAdmission
 

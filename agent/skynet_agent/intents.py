@@ -4,10 +4,74 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+from enum import StrEnum
 from pathlib import Path
 from typing import Any
 
 import yaml
+
+
+class SemanticIntent(StrEnum):
+    CONVERSATION = "conversation"
+    SCREEN_QUESTION = "screen_question"
+    DESKTOP_ACTION = "desktop_action"
+    COMPOUND_TASK = "compound_task"
+    TEACHING = "teaching"
+    REVISION = "revision"
+    CONTROL = "control"
+    CLARIFICATION = "clarification"
+
+
+class TaskFollowup(StrEnum):
+    STATUS = "status"
+    REVISION = "revision"
+    CONTROL = "control"
+    REPEAT = "repeat"
+
+
+TASK_ID_PREFIX_PATTERN = r"[0-9a-f]{8,32}"
+
+
+_TASK_FOLLOWUPS = {
+    TaskFollowup.STATUS: re.compile(
+        r"(?:what are you doing|what(?: is|'s) (?:left|(?:the )?(?:current )?task status)|"
+        r"how is (?:the |my )?(?:current |running )?task going|"
+        r"(?:show|inspect) (?:the )?(?:current |running )?(?:task status|task plan|plan)|"
+        rf"(?:show|inspect) (?:task(?: plan| status)?|plan) (?P<task_id>{TASK_ID_PREFIX_PATTERN})|"
+        r"(?:current )?task status)",
+        re.I,
+    ),
+    TaskFollowup.REVISION: re.compile(
+        rf"(?:(?:modify|change|revise) (?:task (?P<task_id>{TASK_ID_PREFIX_PATTERN})|"
+        r"(?:the |my )?(?:current |running |active )?(?:task|plan)) to .+|"
+        r"(?:add requirement|remove step|"
+        r"(?:change|set) task (?:constraints|priority) to) .+|"
+        r"(?:restrict|limit) (?:the )?(?:task|results) to .+|"
+        r"actually,? (?:use|keep|include|exclude|sort|search|save|open|change) .+|"
+        r"(?:use|keep|include|exclude|sort|search|save|open) .+ "
+        r"(?:instead(?: of .+)?|rather than .+))",
+        re.I,
+    ),
+    TaskFollowup.CONTROL: re.compile(
+        rf"(?:pause|resume|cancel|continue|stop) (?:task (?P<task_id>{TASK_ID_PREFIX_PATTERN})|"
+        r"(?:the |my )?(?:(?:current|running|active|paused) )?(?:task|workflow|job))",
+        re.I,
+    ),
+    TaskFollowup.REPEAT: re.compile(
+        r"(?:do it again|repeat (?:it|(?:the |my )?(?:last|previous) task)|"
+        r"(?:redo|rerun) (?:it|(?:the |my )?(?:last|previous) task))",
+        re.I,
+    ),
+}
+
+
+def match_task_followup(text: str) -> tuple[TaskFollowup, str | None] | None:
+    command = text.strip().rstrip(".?!").strip()
+    for kind, pattern in _TASK_FOLLOWUPS.items():
+        if match := pattern.fullmatch(command):
+            task_id = match.groupdict().get("task_id")
+            return kind, task_id.casefold() if task_id else None
+    return None
 
 
 @dataclass(frozen=True)

@@ -100,16 +100,13 @@ def held_drag_trials(address, state_file, observation, bounds):
     )
     times = []
     for trial in range(50):
-        # A previous trial's "abc" must never satisfy the next recovery check.
-        notes = bounds["field:Notes"]
-        life.click_widget(input_bin, observation, notes, notes[2] / 2, notes[3] / 2)
-        life.run_input(input_bin, observation, "--action", "key", "--keys", "CTRL,A")
-        life.run_input(input_bin, observation, "--action", "type", "--text", "before")
-        life.wait_state(
-            state_file,
-            lambda s: s["fields"]["Notes"] == "before",
-            4,
-            f"trial {trial} independent typing before forced kill",
+        life.verify_notes_edit(
+            label=f"trial {trial} before forced kill",
+            input_bin=input_bin,
+            observation=observation,
+            state_file=state_file,
+            notes_bounds=bounds["field:Notes"],
+            probe=f"b{trial}z",
         )
         env = life.daemon_env(
             wrapper=wrapper,

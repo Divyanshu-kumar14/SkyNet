@@ -415,7 +415,6 @@ def verify_no_stuck_input(
     bounds: dict[str, list[float]],
 ) -> None:
     canvas_bounds = bounds["canvas"]
-    notes_bounds = bounds["field:Notes"]
     before = read_state(state_file)
     click_before = int(before.get("canvas", {}).get("click_count", 0))
     click_widget(
@@ -438,8 +437,26 @@ def verify_no_stuck_input(
     if int(stable["canvas"]["click_count"]) != click_before + 1:
         fail(f"{label} click count changed again without input (stuck button?)")
 
-    # Require a fresh lowercase edit from one independent keyboard client.
-    # The click can place the caret anywhere in the existing field.
+    verify_notes_edit(
+        label=f"{label} after release",
+        input_bin=input_bin,
+        observation=observation,
+        state_file=state_file,
+        notes_bounds=bounds["field:Notes"],
+        probe=f"a{click_before}z",
+    )
+
+
+def verify_notes_edit(
+    *,
+    label: str,
+    input_bin: Path,
+    observation: dict[str, Any],
+    state_file: Path,
+    notes_bounds: list[float],
+    probe: str,
+) -> None:
+    # Let the pointer release and Notes focus settle before starting the keyboard client.
     time.sleep(0.12)
     click_widget(
         input_bin,
@@ -458,9 +475,9 @@ def verify_no_stuck_input(
     )
     time.sleep(0.12)
     previous = read_state(state_file)["fields"]["Notes"]
-    probe = f"a{click_before}z"
     run_input(input_bin, observation, "--action", "type", "--text", probe)
 
+    # The click can place the caret anywhere in the existing field.
     def edited(payload: dict[str, Any]) -> bool:
         current = payload["fields"]["Notes"]
         return current != previous and (
@@ -468,7 +485,7 @@ def verify_no_stuck_input(
         )
 
     try:
-        wait_state(state_file, edited, 4.0, f"{label} clean lowercase typing after release")
+        wait_state(state_file, edited, 4.0, f"{label} independent lowercase typing")
     except SystemExit:
         current = read_state(state_file)["fields"]["Notes"]
         fail(f"{label} expected lowercase edit {probe!r}, Notes ends with {current[-40:]!r}")

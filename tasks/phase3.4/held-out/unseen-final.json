@@ -1,0 +1,50 @@
+{
+  "conversation": [
+    "What are some advantages of buying refurbished electronics?",
+    "Draft a cheerful farewell note for a colleague moving abroad.",
+    "Why might an airplane have curved wing tips?",
+    "Recommend a few quiet hobbies suitable for winter evenings."
+  ],
+  "screen_question": [
+    "Which notification is covering the corner of my display?",
+    "What does the highlighted row say?",
+    "Is the browser showing an offline warning right now?",
+    "Describe the diagram currently on my desktop."
+  ],
+  "desktop_action": [
+    "Enable dark mode in the system settings.",
+    "Open the file manager at my Pictures directory.",
+    "Rename the selected image to landscape.png.",
+    "Lower the display brightness to 40 percent."
+  ],
+  "compound_task": [
+    "Open the calendar, find my Monday appointments, and save a list in a text file.",
+    "Create a directory called Recordings in Music and move the podcast files into it.",
+    "Open the exported spreadsheet in LibreOffice and sort its rows by the date column.",
+    "Find the invoice named paid.pdf and attach it to a new draft email addressed to billing@example.net."
+  ],
+  "teaching": [
+    "Teach me how to customize the keyboard layout on Linux.",
+    "Walk me through the process of exporting a slide deck as a PDF.",
+    "How do I organize photos by the month they were taken?",
+    "Guide me through setting up a recurring calendar appointment."
+  ],
+  "revision": [
+    ["Use the larger image dimensions for the export instead.", "Export the selected photos at 800 pixels wide."],
+    "Alter the current plan so that it includes only the last two weeks.",
+    ["Switch the output format to CSV, please.", "Compile a report as an HTML document."],
+    "Revise the task to omit all archived projects from its search."
+  ],
+  "control": [
+    "Suspend the operation that is currently under way.",
+    "Resume the workflow from its paused state.",
+    "Abort the ongoing desktop job.",
+    "Stop processing the active task."
+  ],
+  "clarification": [
+    "Update the entry with the correct figure.",
+    "Send the message to the appropriate contact.",
+    "Use whatever option would work best for it.",
+    "Put the selected document in the right location."
+  ]
+}

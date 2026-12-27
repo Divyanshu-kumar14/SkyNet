@@ -5,9 +5,13 @@ import socket
 import threading
 from contextlib import ExitStack
 from pathlib import Path
-from unittest.mock import Mock, patch
+from unittest.mock import AsyncMock, Mock, patch
+
+import pytest
 
 from skynet_agent.audit import AgentAudit
+from skynet_agent.intents import SemanticIntent
+from skynet_agent.models.base import ModelResponseError
 from skynet_agent.runtime import TaskOutcome
 from skynet_agent.service import AgentService, send_agent_request
 
@@ -19,7 +23,10 @@ def test_unified_desktop_preparation_does_not_start_execution(tmp_path: Path) ->
         audit=AgentAudit(path=tmp_path / "audit.jsonl", journal_dir=tmp_path / "journal"),
     )
     conn = Mock()
-    with patch.object(service, "_handle_submit") as submit:
+    with (
+        patch.object(service, "_handle_submit") as submit,
+        patch.object(service, "_make_vlm_client") as model,
+    ):
         for instruction in ("/do click Save", "/do open firefox"):
             service._serve_send(
                 Mock(), conn, "desktop", {"text": instruction, "prepare_action": True}
@@ -29,6 +36,108 @@ def test_unified_desktop_preparation_does_not_start_execution(tmp_path: Path) ->
             assert reply["result"]["prepared_instruction"] == instruction.removeprefix("/do ")
             assert reply["result"]["needs_unmap"] is True
         submit.assert_not_called()
+        model.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("intent", "route"),
+    [
+        (SemanticIntent.DESKTOP_ACTION, "chat"),
+        (SemanticIntent.COMPOUND_TASK, "chat"),
+        (SemanticIntent.CLARIFICATION, "chat"),
+        (SemanticIntent.REVISION, "chat"),
+        (SemanticIntent.CONTROL, "chat"),
+        (SemanticIntent.SCREEN_QUESTION, "perception_qa"),
+        (SemanticIntent.TEACHING, None),
+        (None, None),
+    ],
+)
+def test_semantic_routing_is_read_only(
+    tmp_path: Path, intent: SemanticIntent | None, route: str | None
+) -> None:
+    service = AgentService(
+        agent_socket=tmp_path / "agent.sock",
+        daemon_socket=tmp_path / "daemon.sock",
+        audit=AgentAudit(path=tmp_path / "audit.jsonl", journal_dir=tmp_path / "journal"),
+    )
+    classify = AsyncMock(return_value=intent)
+    if intent is None:
+        classify.side_effect = ModelResponseError("malformed result")
+    conn = Mock()
+    reader, writer = socket.socketpair()
+    with (
+        reader,
+        writer,
+        patch.object(service, "_make_vlm_client", return_value=Mock(classify_intent=classify)),
+        patch.object(service, "_handle_submit") as submit,
+        patch.object(service, "_serve_conversation") as conversation,
+        patch.object(service, "_perception", Mock(mode="disabled")) as perception,
+    ):
+        service._serve_send(
+            reader,
+            conn,
+            "semantic",
+            {
+                "text": "What about the second item?",
+                "conversation": [{"user": "There are two files", "assistant": "Open one"}],
+                "prepare_action": True,
+            },
+        )
+        assert classify.await_args.args[:2] == (
+            "What about the second item?",
+            ["There are two files"],
+        )
+        submit.assert_not_called()
+        perception.snapshot.assert_not_called()
+        if route is None:
+            conversation.assert_called_once()
+            assert conversation.call_args.kwargs["route"] == "chat"
+        else:
+            conversation.assert_not_called()
+            assert conn.send_frame.call_args.args[0]["result"] == {"route": route}
+            assert conn.send_frame.call_args_list[0].args[0]["text"]
+
+
+def test_read_only_send_cannot_start_known_action(tmp_path: Path) -> None:
+    service = AgentService(
+        agent_socket=tmp_path / "agent.sock",
+        daemon_socket=tmp_path / "daemon.sock",
+        audit=AgentAudit(path=tmp_path / "audit.jsonl", journal_dir=tmp_path / "journal"),
+    )
+    conn = Mock()
+    with (
+        patch.object(service, "_handle_submit") as submit,
+        patch.object(service, "_handle_background") as background,
+        patch.object(service, "_make_vlm_client") as model,
+    ):
+        for text in ("/do click Save", "check system resources"):
+            service._serve_send(Mock(), conn, "ask", {"text": text, "read_only": True})
+            assert conn.send_frame.call_args.args[0]["result"] == {"route": "chat"}
+        service._serve_send(Mock(), conn, "ask", {"text": "Close the other window"})
+        assert conn.send_frame.call_args_list[-2].args[0]["text"].startswith("Please name")
+        submit.assert_not_called()
+        background.assert_not_called()
+        model.assert_not_called()
+
+
+@pytest.mark.parametrize("error_type", [TimeoutError, RuntimeError, OSError, ModelResponseError])
+def test_semantic_fallback_logs_reason_without_request_content(tmp_path: Path, caplog, error_type):
+    service = AgentService(
+        agent_socket=tmp_path / "agent.sock",
+        daemon_socket=tmp_path / "daemon.sock",
+        audit=AgentAudit(path=tmp_path / "audit.jsonl", journal_dir=tmp_path / "journal"),
+    )
+    reader, writer = socket.socketpair()
+    with (
+        reader,
+        writer,
+        patch.object(service, "_make_vlm_client", side_effect=error_type("private detail")),
+        patch.object(service, "_serve_conversation") as conversation,
+    ):
+        service._serve_send(reader, Mock(), "fallback", {"text": "Explain a private topic"})
+        conversation.assert_called_once()
+    assert f"semantic_intent_fallback reason={error_type.__name__}" in caplog.text
+    assert "private detail" not in caplog.text and "private topic" not in caplog.text
 
 
 def test_status_counts_live_clients_and_does_not_start_a_session(tmp_path: Path) -> None:

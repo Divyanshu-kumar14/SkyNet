@@ -13,17 +13,19 @@ import base64
 import binascii
 import inspect
 import json
+import logging
 import os
 import queue
+import re
 import select
 import socket
 import sqlite3
 import stat
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import nullcontext
+from contextlib import asynccontextmanager, nullcontext
 from dataclasses import asdict, replace
 from pathlib import Path
 from typing import Any
@@ -31,7 +33,7 @@ from typing import Any
 from skynet_agent.action import ActionProposal
 from skynet_agent.audit import AgentAudit, AuditError
 from skynet_agent.contextual_memory import MemoryStore
-from skynet_agent.intents import match_intent
+from skynet_agent.intents import TASK_ID_PREFIX_PATTERN, SemanticIntent, TaskFollowup, match_intent
 from skynet_agent.loop import HEARTBEAT_INTERVAL_S
 from skynet_agent.memory import conversation_history
 from skynet_agent.models.admission import ModelAdmission
@@ -74,6 +76,8 @@ from skynet_agent.session import (
 from skynet_agent.transport import JsonlConnection, verify_same_uid
 from skynet_agent.verify import Expect, expects_from_payload
 from skynet_agent.voice.asr import validate_transcript_text
+
+LOG = logging.getLogger(__name__)
 
 AGENT_SOCKET_FILE = "agent.sock"
 DAEMON_SOCKET_FILE = "daemon.sock"
@@ -1219,6 +1223,104 @@ class AgentService:
             self._send_error(client, req_id, "invalid_request", "text must be a non-empty string")
             return
         decision = self._router.classify_input(raw_text)
+        notice = None
+        followup, task_id = decision.followup or (None, None)
+        if decision.reason == "ambiguous_target":
+            notice = "Please name the window, file, or other target."
+        elif decision.reason == "default_chat":
+            try:
+                text = validate_transcript_text(decision.text)
+                prior = conversation_history(payload.get("conversation", []))
+            except ValueError as exc:
+                self._send_error(client, req_id, "invalid_request", str(exc))
+                return
+
+            async def classify() -> SemanticIntent:
+                async with self._model_cancellation(client) as cancel, asyncio.timeout(5):
+                    return await self._make_vlm_client().classify_intent(
+                        text, [turn["user"] for turn in prior], cancel
+                    )
+
+            try:
+                intent = asyncio.run(classify())
+            except ModelCancelledError as exc:
+                self._send_error(client, req_id, exc.code, str(exc))
+                return
+            except (RuntimeError, OSError) as exc:
+                # Classification failure can only fall back to text chat.
+                LOG.warning("semantic_intent_fallback reason=%s", type(exc).__name__)
+                intent = SemanticIntent.CONVERSATION
+            match intent:
+                case SemanticIntent.SCREEN_QUESTION:
+                    decision = replace(decision, route="perception_qa", reason="semantic_intent")
+                case SemanticIntent.DESKTOP_ACTION | SemanticIntent.COMPOUND_TASK:
+                    notice = "Use /do in the desktop panel or skynet do to start that task."
+                case SemanticIntent.REVISION:
+                    followup = TaskFollowup.REVISION
+                case SemanticIntent.CONTROL:
+                    followup = TaskFollowup.CONTROL
+                case SemanticIntent.CLARIFICATION:
+                    notice = "What would you like me to explain or do? Please name the target."
+
+        if followup is not None:
+            try:
+                text = validate_transcript_text(decision.text)
+                references = set(
+                    re.findall(rf"\btask ({TASK_ID_PREFIX_PATTERN})\b", text.casefold())
+                )
+                if len(references) > 1:
+                    raise ValueError("Specify one task ID.")
+                if task_id is None and references:
+                    task_id = references.pop()
+                plan = self._supervisor.inspect_plan(
+                    task_id, repeat=followup is TaskFollowup.REPEAT
+                )
+            except ValueError as exc:
+                notice = str(exc)
+            else:
+                if plan is None:
+                    notice = "Specify a planned desktop task."
+                elif followup in {TaskFollowup.REVISION, TaskFollowup.CONTROL} and plan[
+                    "state"
+                ] not in {"queued", "running", "paused"}:
+                    notice = "That task is no longer active. Specify an active task."
+                else:
+                    task_id = plan["task_id"]
+                    reference = (
+                        f"Task {task_id[:8]}, revision {plan['plan_revision']} ({plan['state']}). "
+                        f"Objective — {plan['objective'][:160]}."
+                    )
+                    guidance = {
+                        TaskFollowup.STATUS: f"{len(plan['remaining_steps'])} remaining steps.",
+                        TaskFollowup.REVISION: "Use Revise to enter replacement instructions.",
+                        TaskFollowup.CONTROL: "Use this task's pause, resume or cancel controls.",
+                        TaskFollowup.REPEAT: "Review the objective before submitting it again.",
+                    }[followup]
+                    conn.send_frame(
+                        {"id": req_id, "route": "chat", "text": f"{reference} {guidance}"}
+                    )
+                    conn.send_frame(
+                        {
+                            "id": req_id,
+                            "ok": True,
+                            "result": {
+                                "route": "chat",
+                                "task_reference": {
+                                    "task_id": task_id,
+                                    "plan_revision": plan["plan_revision"],
+                                    "state": plan["state"],
+                                    "followup": followup.value,
+                                },
+                            },
+                        }
+                    )
+                    return
+        if payload.get("read_only") is True and decision.route not in {"chat", "perception_qa"}:
+            notice = "Use a desktop command to start that task."
+        if notice is not None:
+            conn.send_frame({"id": req_id, "route": "chat", "text": notice})
+            conn.send_frame({"id": req_id, "ok": True, "result": {"route": "chat"}})
+            return
         if decision.route == "chat":
             self._serve_conversation(
                 client,
@@ -1304,6 +1406,32 @@ class AgentService:
             reply["result"]["needs_unmap"] = decision.route == "visual_task"
         conn.send_frame(reply)
 
+    @asynccontextmanager
+    async def _model_cancellation(self, client: socket.socket) -> AsyncIterator[asyncio.Event]:
+        cancel = asyncio.Event()
+
+        async def watch() -> None:
+            while not cancel.is_set():
+                if select.select([client], [], [], 0)[0] or self._stopped_flag.is_set():
+                    cancel.set()
+                else:
+                    await asyncio.sleep(0.05)
+
+        entry = (asyncio.get_running_loop(), cancel)
+        with self._control_lock:
+            if self._stopped_flag.is_set() or self._shutdown_event.is_set():
+                raise ModelCancelledError("session is stopped")
+            with self._model_lock:
+                self._active_model_cancels.add(entry)
+        watcher = asyncio.create_task(watch())
+        try:
+            yield cancel
+        finally:
+            with self._model_lock:
+                self._active_model_cancels.discard(entry)
+            watcher.cancel()
+            await asyncio.gather(watcher, return_exceptions=True)
+
     def _serve_conversation(
         self,
         client: socket.socket,
@@ -1317,38 +1445,18 @@ class AgentService:
         async def run() -> None:
             text = validate_transcript_text(payload.get("text"))
             prior = conversation_history(payload.get("conversation", []))
-            cancel = asyncio.Event()
-
-            async def watch() -> None:
-                while not cancel.is_set():
-                    if select.select([client], [], [], 0)[0] or self._stopped_flag.is_set():
-                        cancel.set()
-                    else:
-                        await asyncio.sleep(0.05)
-
-            def emit(delta: str) -> None:
-                try:
-                    conn.send_frame({"id": req_id, "text": delta, "route": route})
-                except OSError:
-                    loop.call_soon_threadsafe(cancel.set)
-
             loop = asyncio.get_running_loop()
-            entry = (loop, cancel)
-            with self._control_lock:
-                if self._stopped_flag.is_set() or self._shutdown_event.is_set():
-                    raise ModelCancelledError("session is stopped")
-                with self._model_lock:
-                    self._active_model_cancels.add(entry)
-            watcher = asyncio.create_task(watch())
-            try:
+            async with self._model_cancellation(client) as cancel:
+
+                def emit(delta: str) -> None:
+                    try:
+                        conn.send_frame({"id": req_id, "text": delta, "route": route})
+                    except OSError:
+                        loop.call_soon_threadsafe(cancel.set)
+
                 await self._make_vlm_client().converse(
                     text, emit, cancel, history=prior, screen_context=screen_context
                 )
-            finally:
-                with self._model_lock:
-                    self._active_model_cancels.discard(entry)
-                watcher.cancel()
-                await asyncio.gather(watcher, return_exceptions=True)
 
         client.settimeout(min(0.05, self._request_timeout))
         try:
@@ -1434,7 +1542,14 @@ class AgentService:
             return {"id": req_id, "ok": True, "result": result}
         if op == "agent.plan":
             task_id = payload.get("task_id")
-            plan = self._supervisor.inspect_plan(task_id) if isinstance(task_id, str) else None
+            if set(payload) - {"task_id"} or (
+                task_id is not None and (not isinstance(task_id, str) or not task_id)
+            ):
+                return self._model_error(req_id, "invalid_request", "invalid task ID")
+            try:
+                plan = self._supervisor.inspect_plan(task_id)
+            except ValueError as exc:
+                return self._model_error(req_id, "task_unavailable", str(exc))
             if plan is None:
                 return self._model_error(req_id, "task_not_found", "unknown planned task")
             return {"id": req_id, "ok": True, "result": plan}
@@ -2448,7 +2563,11 @@ class AgentService:
                 )
             if isinstance(outcome.value, dict):
                 result = outcome.value.get("result")
-                plan = self._supervisor.inspect_plan(handle.task_id)
+                try:
+                    plan = self._supervisor.inspect_plan(handle.task_id)
+                except ValueError:
+                    # A completed task can be evicted before optional plan enrichment.
+                    plan = None
                 if isinstance(result, dict) and plan is not None:
                     done, left = plan["completed_steps"], plan["remaining_steps"]
                     if "steps" in payload or len(done) + len(left) > 1:

@@ -1,0 +1,58 @@
+{
+  "conversation": [
+    "Why do vector graphics stay sharp when enlarged?",
+    "Draft a polite note asking a neighbor to return a book.",
+    "What is the purpose of a docking station?",
+    "Suggest a naming convention for weekly journal entries.",
+    "Is a wired mouse usually more reliable for travel?"
+  ],
+  "screen_question": [
+    "Does the Preferences dialog in front of me have the animations checkbox selected?",
+    "Read the filename in the title bar of my editor.",
+    "What icon is next to the battery indicator on my desktop?",
+    "Can you tell whether the current webpage has loaded fully?",
+    "Which row number is highlighted in the table I have open?"
+  ],
+  "desktop_action": [
+    "Disable automatic spell checking in the editor, please.",
+    "Change the zoom level in the browser to 125 percent.",
+    "Focus the window titled Shopping List.",
+    "Set the power profile to balanced.",
+    "Please create an empty file called ideas.md in Documents."
+  ],
+  "compound_task": [
+    "Duplicate planning.txt and move the duplicate into the folder named Drafts.",
+    "Open the resume document, change the heading size, and save the result as resume-new.pdf.",
+    "Locate the log named build.log, read its final timestamp, and record it in a new note.",
+    "Create a directory called Autumn, then copy the three selected photos into it and open it.",
+    "Open Mail, find the message titled Workshop Schedule, and copy its start time to the calendar."
+  ],
+  "teaching": [
+    "Teach me how to insert a footnote in a word processor.",
+    "Guide me through configuring a touchpad's tap-to-click option myself.",
+    "How do I add a custom dictionary to my editor?",
+    "Give me instructions for making a bootable USB drive from an ISO file.",
+    "Walk me through enabling high contrast using the accessibility settings."
+  ],
+  "revision": [
+    ["Actually, group the rows by category first.", "Make a table sorted by purchase date."],
+    ["Keep the last page in the output too.", "Export the first three pages of the draft."],
+    ["Change the destination to the folder named Shared.", "Copy the project notes into Archive."],
+    ["Leave the date from the original filename intact.", "Rename every screenshot with a short description."],
+    ["Use the medium quality preset instead.", "Export the clip with the high quality preset."]
+  ],
+  "control": [
+    "Temporarily suspend the job you are doing.",
+    "Please continue the agent's interrupted task.",
+    "Cancel the operation we started a moment ago.",
+    "Put the active work on hold for now.",
+    "Resume processing the plan from its checkpoint."
+  ],
+  "clarification": [
+    "Put that over there, please.",
+    "Remove whichever document needs removing.",
+    "Can you set it to the value I want?",
+    "Open the appropriate one now.",
+    "Take care of this as we discussed."
+  ]
+}

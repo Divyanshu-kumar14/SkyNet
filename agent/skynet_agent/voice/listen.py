@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from queue import Empty, SimpleQueue
 from typing import Any, Literal
 
+from skynet_agent.intents import TASK_ID_PREFIX_PATTERN
 from skynet_agent.perception import VISIBLE_QUESTIONS
 from skynet_agent.protocol import ProtocolError
 from skynet_agent.router import Router
@@ -91,7 +92,8 @@ def _route_transcript(text: str, wake_phrase: str | None, *, router: Router | No
     if task_id := re.fullmatch(r"cancel task ([0-9a-f]{32})", command):
         return Intent("cancel", task_id[1])
     if change := re.fullmatch(
-        r"modify (?:task ([0-9a-f]{32})|(?:the )?(?:current |running )?task) to (.+)",
+        rf"(?:modify|change|revise) (?:task ({TASK_ID_PREFIX_PATTERN})|"
+        r"(?:the |my )?(?:current |running |active )?(?:task|plan)) to (.+)",
         text,
         re.IGNORECASE,
     ):
@@ -108,7 +110,9 @@ def _route_transcript(text: str, wake_phrase: str | None, *, router: Router | No
         return Intent("modify", f"current remove_step {removal[1]}")
     if priority := re.fullmatch(r"(?:change|set) task priority to (high|normal)", command):
         return Intent("modify", f"current priority {priority[1]}")
-    if plan := re.fullmatch(r"(?:show|inspect) (?:task )?plan(?: ([0-9a-f]{32}))?", command):
+    if plan := re.fullmatch(
+        rf"(?:show|inspect) (?:task )?plan(?: ({TASK_ID_PREFIX_PATTERN}))?", command
+    ):
         return Intent("plan", plan[1] or "")
 
     task = re.fullmatch(r"(?:start|new) task[ :]+(.+)", text, re.IGNORECASE)
@@ -247,14 +251,10 @@ def terminal_session(
                         )
                     elif intent.kind in {"modify", "plan"}:
                         target, _, instruction = intent.value.partition(" ")
-                        if target in {"current", ""}:
-                            task_reply = request("agent.tasks", {"limit": 20})
-                            tasks, running, queued = _describe_tasks(task_reply)
-                            active = [tid for tid, state in tasks if state in {"running", "queued"}]
-                            if running + queued != 1 or len(active) != 1:
-                                raise ValueError("Specify a task ID to resolve the active task")
-                            target = active[0]
-                        op, payload = "agent.plan", {"task_id": target}
+                        op, payload = (
+                            "agent.plan",
+                            ({} if target in {"current", ""} else {"task_id": target}),
+                        )
                     elif intent.kind == "visible":
                         op, payload = "agent.visible", {}
                     elif intent.kind == "result":
@@ -275,8 +275,9 @@ def terminal_session(
                             message = f"Focused window: {window or 'none'}. {details}"
                     elif op == "agent.plan":
                         result = reply["result"]
+                        target = result["task_id"]
                         if intent.kind == "modify":
-                            if result["state"] not in {"running", "queued"}:
+                            if result["state"] not in {"running", "queued", "paused"}:
                                 raise ValueError("Specify an active planned task")
                             followup = Intent(
                                 "modify", f"{target} {result['plan_revision']} {instruction}"

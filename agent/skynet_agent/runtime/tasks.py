@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import threading
 import time
 import uuid
@@ -13,6 +14,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any
 
+from skynet_agent.intents import TASK_ID_PREFIX_PATTERN
 from skynet_agent.runtime.plans import TaskPlan
 
 
@@ -625,6 +627,19 @@ class TaskRegistry:
                 snapshot["result"] = json.loads(record.result_json)
             return snapshot
 
+    def resolve_task_id(self, prefix: str) -> str:
+        """Resolve a hexadecimal prefix across all retained task records."""
+        prefix = prefix.casefold()
+        if not re.fullmatch(TASK_ID_PREFIX_PATTERN, prefix):
+            raise ValueError("Task ID must contain 8–32 hexadecimal characters.")
+        with self._lock:
+            matches = [task_id for task_id in self._records if task_id.startswith(prefix)]
+        if not matches:
+            raise ValueError(f"No task matches ID prefix {prefix}.")
+        if len(matches) > 1:
+            raise ValueError(f"Multiple tasks match ID prefix {prefix}. Specify a longer ID.")
+        return matches[0]
+
     def list_tasks(
         self, *, limit: int = 50, before_generation: int | None = None
     ) -> list[dict[str, Any]]:
@@ -639,12 +654,14 @@ class TaskRegistry:
             ]
             return [rec.snapshot() for rec in items[:capped]]
 
-    def desktop_snapshot(self) -> list[dict[str, Any]]:
+    def desktop_snapshot(self, *, desktop_only: bool = False) -> list[dict[str, Any]]:
         """Retain every live task and the eight most recent terminal tasks on the panel."""
         with self._lock:
             active: list[dict[str, Any]] = []
             recent: list[dict[str, Any]] = []
             for record in reversed(self._records.values()):
+                if desktop_only and record.execution_class is not ExecutionClass.DESKTOP_MUTATION:
+                    continue
                 if record.state not in TERMINAL_TASK_STATES:
                     snapshot = record.snapshot()
                     if (

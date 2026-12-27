@@ -9,7 +9,13 @@ from typing import Any, Literal
 
 from skynet_agent.action import SCHEMA_VERSION, ActionProposal, Target, action_capabilities
 from skynet_agent.adapters.builders import VM_FIXTURE_PROGRAMS, build_intent_proposal
-from skynet_agent.intents import IntentSpec, load_intents, match_intent
+from skynet_agent.intents import (
+    IntentSpec,
+    TaskFollowup,
+    load_intents,
+    match_intent,
+    match_task_followup,
+)
 
 
 @dataclass(frozen=True)
@@ -21,6 +27,7 @@ class InputClassification:
     intent_id: str | None = None
     background_op: str | None = None
     reason: str = ""
+    followup: tuple[TaskFollowup, str | None] | None = None
 
 
 _BG_RESOURCE_RE = re.compile(
@@ -40,6 +47,11 @@ _VISUAL_REQUEST_RE = re.compile(
     r"navigate|switch|focus|rename|save|close|copy|paste|move|delete|search for|"
     r"open|launch)\s+\S",
     re.I,
+)
+_UNNAMED_TARGET_RE = re.compile(
+    r"\b(?:(?:the|this|that) other (?:one|file|tab|window)|(?:this|that) (?:one|file|tab|window)|"
+    r"it|them)\b(?:\s+(?:to|into|from|on|in)\s+.+)?(?:\s+(?:again|instead|for me))*[?.!]*$",
+    re.IGNORECASE,
 )
 _NON_APP_LAUNCH_WORDS = frozenset(
     {
@@ -211,6 +223,14 @@ class Router:
             instruction = polite[1].removesuffix("?").strip()
         if explicit_task := re.fullmatch(r"(?:start|new) task[ :]+(.+)", instruction, re.I):
             return InputClassification("visual_task", explicit_task[1], reason="explicit_task")
+        visual_request = _VISUAL_REQUEST_RE.match(instruction)
+        if _UNNAMED_TARGET_RE.search(instruction) and (
+            visual_request
+            or instruction.partition(" ")[0].casefold() in {"choose", "fix", "replace", "use"}
+        ):
+            return InputClassification("chat", text, reason="ambiguous_target")
+        if followup := match_task_followup(instruction):
+            return InputClassification("chat", text, reason="task_followup", followup=followup)
         if self.decompose(instruction):
             return InputClassification("structured", instruction, reason="decomposed_intents")
         matched = match_intent(instruction, self._intents)
@@ -233,7 +253,7 @@ class Router:
             return InputClassification(
                 "structured", instruction, intent_id=spec.id, reason="matched_intent"
             )
-        if _VISUAL_REQUEST_RE.match(instruction):
+        if visual_request:
             return InputClassification("visual_task", instruction, reason="desktop_request")
         return InputClassification("chat", text, reason="default_chat")
 

@@ -117,6 +117,26 @@ def _cmd_perception(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_ask(args: argparse.Namespace) -> int:
+    agent_socket, _ = _resolve_agent_socket(args.agent_socket)
+    try:
+        reply = send_agent_request(
+            agent_socket,
+            "agent.send",
+            {"text": " ".join(args.question), "read_only": True},
+            timeout=args.timeout,
+            on_text=lambda delta: print(delta, end="", flush=True),
+        )
+    except (OSError, ValueError, RuntimeError) as exc:
+        _report_failure(str(exc))
+        return 1
+    print()
+    if reply.get("ok") is not True:
+        _report_failure(reply.get("error", {}).get("message", "Request failed"))
+        return 1
+    return 0
+
+
 def _cmd_do(args: argparse.Namespace) -> int:
     instruction = " ".join(args.instruction).strip()
     if not instruction:
@@ -615,8 +635,8 @@ def _cmd_listen(args: argparse.Namespace) -> int:
 
                     reply = send_agent_request(
                         agent_socket,
-                        "agent.converse",
-                        {"text": text, "conversation": prior},
+                        "agent.send",
+                        {"text": text, "conversation": prior, "read_only": True},
                         timeout=45,
                         on_text=receive,
                         cancelled=cancel,
@@ -833,6 +853,12 @@ def build_parser() -> argparse.ArgumentParser:
     )
     do_parser.add_argument("--json", action="store_true", help="Emit JSON output")
     do_parser.set_defaults(func=_cmd_do)
+
+    ask_parser = subparsers.add_parser("ask", help="Ask a local question without executing actions")
+    ask_parser.add_argument("question", nargs="+")
+    ask_parser.add_argument("--agent-socket", help="Override agent.sock path")
+    ask_parser.add_argument("--timeout", type=float, default=DEFAULT_REQUEST_TIMEOUT_S)
+    ask_parser.set_defaults(func=_cmd_ask)
 
     memory = subparsers.add_parser("memory", help="Manage opt-in local contextual memory")
     memory_actions = memory.add_subparsers(dest="memory_action", required=True)

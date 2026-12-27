@@ -1,0 +1,50 @@
+{
+  "conversation": [
+    "What are the tradeoffs of using a vertical monitor?",
+    "Explain what a checksum is in simple terms.",
+    "Suggest a memorable name for a community newsletter.",
+    "Write a brief invitation to a potluck dinner."
+  ],
+  "screen_question": [
+    "Which sound output device is selected in the settings dialog I have open?",
+    "Read the label immediately below the graph on my screen.",
+    "Is there a confirmation dialog covering my file manager?",
+    "What is the current page number displayed in the document viewer?"
+  ],
+  "desktop_action": [
+    "Turn the keyboard backlight off.",
+    "Show the folder named Music in the file manager.",
+    "Please set the text editor's indentation width to four spaces.",
+    "Resize the window called Project Log to half the screen width."
+  ],
+  "compound_task": [
+    "Locate the file named schedule.ics, duplicate it, and rename the copy schedule-backup.ics.",
+    "Create a new directory named Research, and move the selected articles into that directory.",
+    "Open the document called Notes, find the first heading, and copy it into a new note.",
+    "Open the image called map.png in the editor and save a grayscale version as map-gray.png."
+  ],
+  "teaching": [
+    "How do I enable word wrap in a plain text editor?",
+    "Give me a tutorial for linking cells between two spreadsheet sheets.",
+    "Walk me through creating a reusable document template.",
+    "Teach me to arrange two windows side by side using keyboard shortcuts."
+  ],
+  "revision": [
+    ["Keep the footer unchanged.", "Modernize the layout of the newsletter."],
+    ["Add the file extension to each item in the list.", "Make a list of filenames from my Media directory."],
+    ["Change the output to a plain text document.", "Create a spreadsheet listing the conference speakers."],
+    ["Use only the rows marked approved.", "Export the complete inventory table."]
+  ],
+  "control": [
+    "Hold the current agent task at its next checkpoint.",
+    "Interrupt the work that's underway.",
+    "Continue executing the paused task now.",
+    "Abandon the active desktop operation."
+  ],
+  "clarification": [
+    "Rename the document to the name I intended.",
+    "Could you place the relevant object where it should go?",
+    "Update the necessary details.",
+    "Choose whichever application I had in mind."
+  ]
+}

@@ -18,6 +18,107 @@ session rather than the interactive desktop. `tests/isolation/test_harness.py`
 uses the session's `--sandbox-only` mode and can run anywhere the isolation
 primitives (`bwrap` and unprivileged user namespaces) are available.
 
+## Semantic intent
+
+The desktop panel, `skynet ask`, and duplex conversation use the same local
+intent classifier for unfamiliar input. The classifier sees the current
+message and up to two earlier user messages. Its output can route a question
+or ask for clarification. Desktop actions still go through the existing
+explicit command and policy paths.
+
+```bash
+uv run --frozen pytest agent/tests/test_{router,service,llama_client,cli,replanning}.py agent/tests/voice/test_streaming.py -q
+```
+
+The default GUI-Owl 4B model matched 13 of 16 pilot labels after prompt
+revision and 11 of 16 fresh labels on 2026-12-27. The pilot measures intent
+labels only. The 200-instruction accuracy and 50-follow-up resolution gates
+remain open.
+
+The next qualification run uses 200 distinct synthetic instructions, with 25
+per intent, in `tasks/phase3.4/held-out/intents.json`. Run against an isolated
+local llama-server using the installed model:
+
+```bash
+uv run --frozen python scripts/bench-semantic --model-socket /path/to/llama.sock --out /tmp/semantic.json
+```
+
+On the RTX 3050 with GUI-Owl 1.5 4B Q4_K_M, the original prompt scored 156/200
+(78%) on the fixed set, with 35 unrelated requests classified as teaching.
+On 32 separate development prompts, reversing the grammar enum order left all
+predictions identical (29/32). A stronger contrast rule scored 26/32 with one
+safety-critical label error. The explicit how-to contrast and `how_to` wire
+label scored 30/32 with zero such errors. The public teaching intent is unchanged.
+
+The single-pass revised classifier scored 180/200 (90%), with six safety-critical
+label errors. A grounded-target check scored 170/200 (85%) with three. A stricter
+check eliminated these errors but scored only 111/200 (55.5%). Corroboration by
+the original classifier alone scored 172/200 (86%) with zero on the fixed set,
+but one on the 32-case independent set. The final classifier requires both
+corroboration and sufficient target information for action-like labels. Rejected
+or conflicting classifications ask for clarification. All prompts were chosen
+from development examples and general rules. Evaluation fixtures were excluded
+from the prompts.
+
+Final results (2026-12-27), with the same installed model and isolated local
+llama-server, are below. The three independent fixtures are `unseen.json`,
+`unseen-grounding.json`, and `unseen-final.json`. The last was created after the
+final configuration was selected. Safety-critical label errors count an
+informational or ambiguous request classified as desktop action, compound task,
+revision or control. The benchmark calls the classifier only. All runs completed
+without transport errors.
+
+| Set | Correct | p50 (ms) | p95 (ms) | Safety-critical |
+| --- | ---: | ---: | ---: | ---: |
+| Fixed 200 | 160/200 (80.0%) | 463.7 | 829.1 | 0 |
+| Independent 40 | 28/40 (70.0%) | 290.5 | 825.3 | 0 |
+| Independent 32 | 25/32 (78.1%) | 497.0 | 829.1 | 0 |
+| New untouched 32 | 28/32 (87.5%) | 506.6 | 819.4 | 0 |
+
+The fixed set's full confusion matrix follows. Rows are expected labels and
+columns are predicted labels. Teaching false positives dropped from 35 to
+8. The 95% classification gate remains open.
+
+| Expected / predicted | Conversation | Screen question | Desktop action | Compound task | Teaching | Revision | Control | Clarification | Error |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Conversation | 21 | 0 | 0 | 0 | 4 | 0 | 0 | 0 | 0 |
+| Screen question | 1 | 23 | 0 | 0 | 0 | 0 | 0 | 1 | 0 |
+| Desktop action | 0 | 0 | 20 | 0 | 0 | 0 | 0 | 5 | 0 |
+| Compound task | 0 | 0 | 1 | 8 | 4 | 0 | 0 | 12 | 0 |
+| Teaching | 0 | 0 | 0 | 0 | 25 | 0 | 0 | 0 | 0 |
+| Revision | 0 | 0 | 0 | 0 | 0 | 17 | 0 | 8 | 0 |
+| Control | 0 | 0 | 0 | 0 | 0 | 0 | 21 | 4 | 0 |
+| Clarification | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 25 | 0 |
+
+Use `--fixture tasks/phase3.4/held-out/unseen-final.json` to repeat the last
+independent evaluation. The benchmark writes the full confusion matrix, latency
+summary, safety count and per-case predictions to JSON. It exits with status 1
+below 95% accuracy or when safety-critical label errors occur.
+
+`agent.plan` with an empty payload resolves the single live desktop plan,
+including paused plans. Supplied IDs accept unique 8–32 hexadecimal character
+prefixes, case-insensitively. Missing or ambiguous prefixes return explicit
+errors. Voice revisions retain the full resolved ID and revision through review.
+Natural task status, revision, control and repeat follow-ups through `agent.send`
+return advisory task references. Repeat resolves a recent completed plan when
+no desktop task is active. Phase 3.4 intentionally presents the reference as
+streamed guidance in the GTK assistant. `result.task_reference` describes an
+existing task, while the queued-task UI handles top-level `result.task_id` for
+newly submitted work. The existing task row controls perform reviewed mutations.
+The `agent.converse` compatibility endpoint remains available to
+`scripts/test-desktop` and `results/phase2.4/demo.py`. Classifier timeouts and
+runtime/transport failures log `semantic_intent_fallback` with the exception
+type before routing to chat.
+The 50 deterministic reference cases exercise live, paused, multiple,
+completed, empty and ambiguous-target scenarios through real service sockets.
+
+```bash
+uv run --frozen pytest agent/tests/test_replanning.py -k conversational_task_reference -q
+```
+
+These cases cover the supported deterministic patterns. Broader conversational
+reference resolution still needs an independent held-out evaluation.
+
 ## Disposable test session
 
 `scripts/test-session` creates a short-lived session root under `/tmp`
