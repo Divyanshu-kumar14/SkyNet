@@ -2654,7 +2654,10 @@ class AgentService:
             if outcome is None:
                 self._supervisor.cancel_task(handle.task_id, reason="request_timeout")
                 return self._model_error(req_id, "request_timeout", "agent request timed out")
-            if outcome.error_code == "plan_budget_exhausted" and outcome.value is None:
+            if outcome.value is None and outcome.error_code in {
+                "plan_budget_exhausted",
+                "plan_repeated_step",
+            }:
                 outcome = replace(
                     outcome,
                     value={

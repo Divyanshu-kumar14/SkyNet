@@ -133,6 +133,12 @@ def test_pause_preserves_verified_steps_and_releases_desktop() -> None:
         assert not contexts[0].is_execution_allowed()
         assert [step["instruction"] for step in plan.completed] == ["first"]
 
+        for operation, replacement in (
+            ("replace_remaining", [" First "]),
+            ("append_steps", [{"instruction": "FIRST", "expect": {"workspace": 2}}]),
+        ):
+            with pytest.raises(ValueError, match="already ran"):
+                supervisor.modify_plan(handle.task_id, operation, replacement)
         supervisor.modify_plan(handle.task_id, "replace_remaining", ["revised second"])
         assert supervisor.set_task_paused(handle.task_id, paused=False) == {"state": "queued"}
         assert handle.wait(2).ok
@@ -222,6 +228,50 @@ def test_plan_expansion_cannot_conflict_with_objective_or_exceed_context_limit()
                 plan.propose("append_steps", steps)
     assert len(plan.remaining) == 17
     assert plan.completion_expects == (Workspace(2),)
+
+
+@pytest.mark.parametrize("verified, executed", [(True, 0), (False, 1), (False, 0)])
+def test_revision_rechecks_repeated_step_after_old_worker_settles(
+    verified: bool, executed: int
+) -> None:
+    entered = threading.Event()
+    release = threading.Event()
+    calls: list[str] = []
+    supervisor = AgentSupervisor(on_active_cancel=lambda *_: True)
+    plan = TaskPlan.create("desktop", "desktop", "verified", ["open editor", "old follow-up"])
+
+    def run(ctx, current, step):
+        calls.append(step.instruction)
+        if current.revision == 1:
+            entered.set()
+            assert release.wait(2)
+            return TaskOutcome(
+                None, verified, None if verified else "task_cancelled", executed_actions=executed
+            )
+        return TaskOutcome(None, True)
+
+    supervisor.start()
+    try:
+        handle = supervisor.submit_plan(plan, run, correlation_id="repeat")
+        assert entered.wait(2)
+        supervisor.modify_plan(handle.task_id, "replace_remaining", ["OPEN EDITOR"])
+        release.set()
+        result = handle.wait(2)
+        if verified or executed:
+            assert result.error_code == "plan_repeated_step"
+            assert calls == ["open editor"]
+            assert len(plan.effects) == 1
+        else:
+            assert result.ok
+            assert calls == ["open editor", "OPEN EDITOR"]
+    finally:
+        release.set()
+        supervisor.shutdown()
+
+
+def test_initial_plan_rejects_repeated_instruction() -> None:
+    with pytest.raises(ValueError, match="repeats a step"):
+        TaskPlan.create("desktop", "desktop", "verified", ["Open editor", " open editor "])
 
 
 def test_initial_multisegment_plan_validation():

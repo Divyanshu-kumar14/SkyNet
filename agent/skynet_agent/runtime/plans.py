@@ -49,6 +49,7 @@ class TaskPlan:
     executed_actions: int = 0
     paused_seconds: float = 0.0
     completion_expects: tuple[Expect, ...] = ()
+    attempted_instructions: set[str] = field(default_factory=set)
 
     @classmethod
     def create(
@@ -71,13 +72,10 @@ class TaskPlan:
             segment = plan.new_steps(values[start : start + MAX_STEPS])
             plan.remaining.extend(segment)
             plan.next_id += len(segment)
-        if len(values) > MAX_STEPS:
-            if any(not step.expects for step in plan.remaining):
-                raise ValueError("multi-segment plans require deterministic checkpoints")
-            if len({step.instruction.casefold() for step in plan.remaining}) != len(values):
-                raise ValueError("multi-segment plan repeats a step")
+        if len(values) > MAX_STEPS and any(not step.expects for step in plan.remaining):
+            raise ValueError("multi-segment plans require deterministic checkpoints")
         plan.constraints = plan.validate_constraints([] if constraints is None else constraints)
-        plan.validate_size(plan.remaining, plan.constraints)
+        plan.validate_remaining(plan.remaining, plan.constraints)
         return plan
 
     def new_steps(self, values: Any) -> list[PlanStep]:
@@ -102,7 +100,12 @@ class TaskPlan:
             raise ValueError("constraints must be a list of at most 8 requirements")
         return tuple(_text(value) for value in values)
 
-    def validate_size(self, steps: list[PlanStep], constraints: tuple[str, ...]) -> None:
+    def validate_remaining(self, steps: list[PlanStep], constraints: tuple[str, ...]) -> None:
+        instructions = {step.instruction.casefold() for step in steps}
+        if len(instructions) != len(steps) or not instructions.isdisjoint(
+            self.attempted_instructions
+        ):
+            raise ValueError("plan repeats a step or reuses an instruction that already ran")
         texts = [
             self.objective,
             *constraints,
@@ -134,15 +137,8 @@ class TaskPlan:
             steps = self.new_steps(value)
         elif operation == "append_steps":
             appended = self.new_steps(value)
-            seen = {entry["instruction"].casefold() for entry in self.completed}
-            seen.update(step.instruction.casefold() for step in steps)
-            for step in appended:
-                if not step.expects:
-                    raise ValueError("appended steps require deterministic checkpoints")
-                key = step.instruction.casefold()
-                if key in seen:
-                    raise ValueError("appended plan repeats a remaining or completed step")
-                seen.add(key)
+            if any(not step.expects for step in appended):
+                raise ValueError("appended steps require deterministic checkpoints")
             steps.extend(appended)
         elif operation == "remove_step":
             if not any(step.id == value for step in steps):
@@ -156,7 +152,7 @@ class TaskPlan:
             constraints = self.validate_constraints([*constraints, value])
         else:
             raise ValueError("unknown plan modification")
-        self.validate_size(steps, constraints)
+        self.validate_remaining(steps, constraints)
         if operation in {"replace_remaining", "append_steps"}:
             self.next_id += len(value)
         return steps, constraints, self.revision + 1

@@ -189,9 +189,14 @@ skynet modify --task-id "$task_id" --revision "$revision" append_steps '[{"instr
 skynet resume-task "$task_id"
 ```
 
-Appending preserves existing step IDs and verified progress. It rejects repeated
-instructions and unverified steps, enforces the 24-step context limit and retains
-the original action, model-call and time budgets. Expansion requires user review.
+Appending preserves step IDs and verified progress, requires deterministic
+checkpoints and user review, and retains the 24-step context limit and the
+original action, model-call and time budgets. Initial plans and revisions
+reject duplicate instruction text regardless of case.
+The runtime rechecks an instruction before running it because a superseded step
+can finish or dispatch an action while a revision is being fenced. If that happened
+and the revision would replay the instruction, the plan ends with
+`plan_repeated_step` and retains the verified progress and action counts.
 
 ```bash
 uv run --frozen python scripts/bench-task-plans --model-socket /path/to/llama.sock --out /tmp/planning.json
