@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any, Literal
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
 from skynet_agent.action import ActionProposal
 from skynet_agent.intents import TaskFollowup, default_intents_path, load_intents
+from skynet_agent.models.base import ModelCancelledError
 from skynet_agent.policy import (
     AllowReason,
     BudgetSnapshot,
@@ -598,6 +601,27 @@ def test_generated_plan_derives_checkpoints_from_capabilities(monkeypatch):
 def test_generated_plan_rejects_unsupported_or_repeated_steps(instructions):
     with pytest.raises(ValueError):
         Router().checkpoint_steps(instructions, {"firefox"})
+
+
+@pytest.mark.asyncio
+async def test_plan_expansion_observes_cancellation_between_segments():
+    cancel = asyncio.Event()
+
+    async def generate(*args, **kwargs):
+        cancel.set()
+        return [f"switch to workspace {i}" for i in range(1, 9)]
+
+    proposal = AsyncMock(side_effect=generate)
+    continuation = AsyncMock()
+    with pytest.raises(ModelCancelledError):
+        await Router().generate_checkpoint_plan(
+            Mock(generate_task_steps=proposal, continue_task_steps=continuation),
+            "Tour the workspaces",
+            set(),
+            cancel,
+        )
+    proposal.assert_awaited_once()
+    continuation.assert_not_awaited()
 
 
 def test_classify_input_routes_without_mislaunching_chat():

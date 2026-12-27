@@ -61,7 +61,7 @@ from skynet_agent.runtime import (
     TaskState,
 )
 from skynet_agent.runtime.events import EventType
-from skynet_agent.runtime.plans import PlanStep, TaskPlan
+from skynet_agent.runtime.plans import MAX_INITIAL_STEPS, PlanStep, TaskPlan
 from skynet_agent.runtime.proactive import LOG as PROACTIVE_LOG
 from skynet_agent.runtime.proactive import Proactive, default_profile_path
 from skynet_agent.runtime.proactive_sources import read_local_json, write_local_json
@@ -1434,32 +1434,24 @@ class AgentService:
                 self._send_error(client, req_id, "invalid_request", str(exc))
                 return
         apps = self._router.planning_apps()
-        instructions = self._router.decompose(objective)
         model_calls = 0
         try:
-            if instructions is None:
-                if match_intent(objective, list(self._router.intents)):
-                    instructions = [objective]
-                else:
+            instructions = self._router.decompose(
+                objective, max_steps=MAX_INITIAL_STEPS, strict=True
+            )
+            if instructions is None and match_intent(objective, list(self._router.intents)):
+                instructions = [objective]
+            if instructions is not None:
+                steps, capabilities = self._router.checkpoint_steps(instructions, apps)
+            else:
 
-                    def select_apps() -> list[str]:
-                        ordered = sorted(apps)
-                        if len(ordered) <= 128:
-                            return ordered
-                        words = set(re.findall(r"[a-z0-9][a-z0-9._+-]*", objective.casefold()))
-                        mentioned = [app for app in ordered if app.casefold() in words]
-                        seen = set(mentioned)
-                        return (mentioned + [app for app in ordered if app not in seen])[:128]
+                async def generate() -> tuple[list[dict[str, Any]], list[str], int]:
+                    async with self._model_cancellation(client) as cancel, asyncio.timeout(15):
+                        return await self._router.generate_checkpoint_plan(
+                            self._make_vlm_client(), objective, apps, cancel
+                        )
 
-                    async def generate() -> list[str]:
-                        async with self._model_cancellation(client) as cancel, asyncio.timeout(15):
-                            return await self._make_vlm_client().generate_task_steps(
-                                objective, select_apps(), cancel
-                            )
-
-                    instructions = asyncio.run(generate())
-                    model_calls = 1
-            steps, capabilities = self._router.checkpoint_steps(instructions, apps)
+                steps, capabilities, model_calls = asyncio.run(generate())
             TaskPlan.create(
                 objective,
                 "desktop",
@@ -1484,7 +1476,7 @@ class AgentService:
                     "submission": {
                         "instruction": objective,
                         "steps": steps,
-                        "max_steps": 12,
+                        "max_steps": MAX_INITIAL_STEPS,
                         "max_seconds": DEFAULT_MAX_SECONDS,
                         "wait_for_confirmation": True,
                         **({"expect": payload["expect"]} if completion_expects else {}),

@@ -710,7 +710,16 @@ class _CompactSchemaCompiler:
         minimum = node.get("minItems", 0)
         if not isinstance(minimum, int) or minimum < 0:
             raise ValueError("minItems must be a non-negative integer")
-        repeated = f"{item_expr} ( {_literal(',')} {item_expr} )*"
+        maximum = node.get("maxItems")
+        if maximum is not None:
+            if not isinstance(maximum, int) or maximum < minimum:
+                raise ValueError("maxItems must be an integer at least minItems")
+            if maximum == 0:
+                return f"{_literal('[')} {_literal(']')}"
+            count = f"{{{max(0, minimum - 1)},{maximum - 1}}}"
+        else:
+            count = "*" if minimum < 2 else f"{{{minimum - 1},}}"
+        repeated = f"{item_expr} ( {_literal(',')} {item_expr} ){count}"
         inner = repeated if minimum >= 1 else f"( {repeated} )?"
         return f"{_literal('[')} {inner} {_literal(']')}"
 

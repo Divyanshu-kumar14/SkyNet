@@ -230,6 +230,91 @@ def test_plan_preview_and_reviewed_checkpoint_execution(tmp_path: Path) -> None:
             service.stop_serving()
 
 
+def test_prepare_plan_expands_before_review_and_rejects_invalid_continuations(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "agent.sock"
+    service = AgentService(
+        agent_socket=path,
+        daemon_socket=tmp_path / "absent",
+        audit=AgentAudit(path=tmp_path / "audit.jsonl", journal_dir=tmp_path / "journal"),
+    )
+    first = [f"switch to workspace {i}" for i in range(1, 9)]
+    tail = [f"switch to workspace {i}" for i in range(9, 13)]
+    generate = AsyncMock(return_value=first)
+    continuation = AsyncMock(return_value=tail)
+
+    def run(req_id, instruction, **kwargs):
+        return TaskOutcome(
+            {"id": req_id, "ok": True, "result": {"ok": True}}, True, executed_actions=1
+        )
+
+    with (
+        patch.object(service._router, "planning_apps", return_value=set()),
+        patch.object(
+            service,
+            "_make_vlm_client",
+            return_value=Mock(generate_task_steps=generate, continue_task_steps=continuation),
+        ),
+        patch.object(service, "_run_do_task", side_effect=run) as execute,
+    ):
+        service.start()
+        try:
+            payload = {
+                "instruction": "Tour the first twelve workspaces",
+                "expect": {"workspace": 12},
+            }
+            preview = send_agent_request(path, "agent.prepare_plan", payload, timeout=2)
+            assert preview["ok"] and preview["result"]["requires_review"]
+            assert preview["result"]["model_calls"] == 2
+            assert continuation.call_args.args[2] == first
+            submission = preview["result"]["submission"]
+            assert [step["instruction"] for step in submission["steps"]] == first + tail
+            execute.assert_not_called()
+
+            for invalid in (
+                [],
+                ["go to workspace 1"],
+                tail + ["switch to workspace 13"],
+                None,
+                ["delete a file"],
+            ):
+                continuation.return_value = invalid
+                rejected = send_agent_request(path, "agent.prepare_plan", payload, timeout=2)
+                assert rejected["error"]["code"] == "unsupported_plan"
+            continuation.return_value = []
+            complete = send_agent_request(
+                path,
+                "agent.prepare_plan",
+                {"instruction": "Tour the first eight workspaces"},
+                timeout=2,
+            )
+            assert complete["ok"] and len(complete["result"]["submission"]["steps"]) == 8
+            execute.assert_not_called()
+            generate.reset_mock()
+            explicit = send_agent_request(
+                path, "agent.prepare_plan", {"instruction": "; then ".join(first + tail)}, timeout=2
+            )
+            assert explicit["ok"] and explicit["result"]["model_calls"] == 0
+            overlong = send_agent_request(
+                path,
+                "agent.prepare_plan",
+                {"instruction": "; then ".join(first + tail + ["switch to workspace 13"])},
+                timeout=2,
+            )
+            assert overlong["error"]["code"] == "unsupported_plan"
+            generate.assert_not_called()
+            result = send_agent_request(path, "agent.do", submission, timeout=2)
+            assert result["ok"] and result["result"]["ok"]
+            assert [call.args[1] for call in execute.call_args_list] == first + tail
+            assert [call.kwargs["max_steps"] for call in execute.call_args_list] == list(
+                range(12, 0, -1)
+            )
+            assert execute.call_args.kwargs["expects"] == (Workspace(12),)
+        finally:
+            service.stop_serving()
+
+
 def test_prepare_plan_prioritizes_mentioned_app_over_128_limit(tmp_path: Path) -> None:
     path = tmp_path / "agent.sock"
     service = AgentService(

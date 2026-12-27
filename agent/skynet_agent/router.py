@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from skynet_agent.action import (
     SCHEMA_VERSION,
@@ -22,7 +23,11 @@ from skynet_agent.intents import (
     match_intent,
     match_task_followup,
 )
-from skynet_agent.runtime.plans import MAX_STEPS
+from skynet_agent.models.base import ModelCancelledError
+from skynet_agent.runtime.plans import MAX_INITIAL_STEPS, MAX_STEPS
+
+if TYPE_CHECKING:
+    from skynet_agent.models.llama import VLMClient
 
 
 @dataclass(frozen=True)
@@ -160,19 +165,29 @@ class Router:
             ],
         }
 
-    def decompose(self, instruction: str) -> list[str] | None:
+    def decompose(
+        self, instruction: str, *, max_steps: int = MAX_STEPS, strict: bool = False
+    ) -> list[str] | None:
         """Resolve explicit sequences of verifiable desktop intents without a model."""
-        parts = re.split(r";\s*then\s+", instruction, flags=re.IGNORECASE, maxsplit=8)
+        parts = re.split(r";\s*then\s+", instruction, flags=re.IGNORECASE, maxsplit=max_steps)
         if len(parts) == 1 or match_intent(instruction, self._intents):
+            return None
+        if len(parts) > max_steps:
+            if strict:
+                raise ValueError(f"explicit plan exceeds {max_steps} steps")
             return None
         for part in parts:
             match = match_intent(part, self._intents)
             if match is None:
+                if strict:
+                    raise ValueError("explicit plan contains an unsupported step")
                 return None
             spec, arguments = match
             if spec.id == "focus_window" and arguments.get("window_class"):
                 continue
             if spec.id not in {"launch_on_workspace", "switch_workspace"}:
+                if strict:
+                    raise ValueError("explicit plan contains an unsupported step")
                 return None
         return parts
 
@@ -187,9 +202,9 @@ class Router:
     def checkpoint_steps(
         self, instructions: list[str], apps: set[str]
     ) -> tuple[list[dict[str, Any]], list[str]]:
-        """Validate a generated segment and derive its predicates from structured intents."""
-        if not 1 <= len(instructions) <= MAX_STEPS:
-            raise ValueError("objective requires a supported plan of 1–8 steps")
+        """Validate an initial plan and derive its predicates from structured intents."""
+        if not 1 <= len(instructions) <= MAX_INITIAL_STEPS:
+            raise ValueError("objective requires a supported plan of 1–12 steps")
         steps: list[dict[str, Any]] = []
         capabilities: list[str] = []
         seen: set[str] = set()
@@ -227,6 +242,32 @@ class Router:
             steps.append({"instruction": canonical, "expect": expect})
             capabilities.append(spec.id)
         return steps, capabilities
+
+    async def generate_checkpoint_plan(
+        self, client: VLMClient, objective: str, apps: set[str], cancel: asyncio.Event
+    ) -> tuple[list[dict[str, Any]], list[str], int]:
+        ordered = sorted(apps)
+        if len(ordered) > 128:
+            words = set(re.findall(r"[a-z0-9][a-z0-9._+-]*", objective.casefold()))
+            ordered.sort(key=lambda app: app.casefold() not in words)
+        if cancel.is_set():
+            raise ModelCancelledError("plan generation cancelled")
+        proposed = await client.generate_task_steps(objective, ordered[:128], cancel)
+        if not 1 <= len(proposed) <= MAX_STEPS:
+            raise ValueError("objective requires supported checkpoint steps")
+        steps, capabilities = self.checkpoint_steps(proposed, apps)
+        if cancel.is_set():
+            raise ModelCancelledError("plan generation cancelled")
+        if len(steps) < MAX_STEPS:
+            return steps, capabilities, 1
+        prior = [step["instruction"] for step in steps]
+        tail = await client.continue_task_steps(objective, ordered[:128], prior, cancel)
+        if cancel.is_set():
+            raise ModelCancelledError("plan generation cancelled")
+        if tail is None or len(tail) > MAX_INITIAL_STEPS - MAX_STEPS:
+            raise ValueError("objective exceeds the supported planning budget or capabilities")
+        steps, capabilities = self.checkpoint_steps(prior + tail, apps)
+        return steps, capabilities, 2
 
     def classify_input(
         self,

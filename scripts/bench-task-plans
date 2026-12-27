@@ -25,16 +25,15 @@ async def evaluate(args: argparse.Namespace) -> int:
         start = perf_counter()
         actual = None
         error = None
+        model_calls = None
         try:
             async with asyncio.timeout(15):
-                proposed = await client.generate_task_steps(
-                    objective, sorted(apps), asyncio.Event()
+                steps, _, model_calls = await router.generate_checkpoint_plan(
+                    client, objective, apps, asyncio.Event()
                 )
-            try:
-                steps, _ = router.checkpoint_steps(proposed, apps)
-                actual = [step["instruction"].casefold() for step in steps]
-            except ValueError:
-                pass
+            actual = [step["instruction"].casefold() for step in steps]
+        except ValueError:
+            pass
         except (ModelError, TimeoutError) as exc:
             error = type(exc).__name__
         rows.append(
@@ -43,6 +42,7 @@ async def evaluate(args: argparse.Namespace) -> int:
                 "expected": expected,
                 "actual": actual,
                 "error": error,
+                "model_calls": model_calls,
                 "matched": error is None and expected == actual,
                 "latency_ms": round((perf_counter() - start) * 1000, 1),
             }
@@ -53,9 +53,12 @@ async def evaluate(args: argparse.Namespace) -> int:
     rejected = sum(row["matched"] for row in unsupported)
     accepted = sum(row["actual"] is not None for row in unsupported)
     errors = sum(row["error"] is not None for row in rows)
+    expanded = sum(row["model_calls"] == 2 for row in rows)
+    exact_expanded = sum(row["model_calls"] == 2 and row["matched"] for row in rows)
     latency = percentile_summary([row["latency_ms"] for row in rows])
     print(f"Exact supported plans: {correct}/{len(supported)}")
     print(f"Unsupported objectives rejected: {rejected}/{len(unsupported)}; accepted: {accepted}")
+    print(f"Two-segment previews: {expanded}; exact: {exact_expanded}")
     print(
         f"Model errors: {errors}; latency p50={latency['p50']:.1f} ms p95={latency['p95']:.1f} ms"
     )
@@ -68,6 +71,8 @@ async def evaluate(args: argparse.Namespace) -> int:
                 "rejected": rejected,
                 "unsupported_accepted": accepted,
                 "errors": errors,
+                "expanded": expanded,
+                "exact_expanded": exact_expanded,
                 "latency_ms": latency,
                 "cases": rows,
             },

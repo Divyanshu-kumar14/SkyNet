@@ -138,6 +138,15 @@ segment to eight steps. The reviewed submission retains the original objective,
 existing 12-action/model-call and 300-second budgets, and applicable approvals.
 The supervisor handles generation fencing, checkpoints and revisions.
 
+Explicit structured sequences can contain up to 12 commands. For model-generated
+plans, a first segment of eight commands triggers one continuation request with
+the original objective and validated prefix. The continuation can supply up to
+four additional commands or indicate that the prefix is complete. Unsupported,
+invalid or cancelled continuations fail the preview. The combined plan is
+validated as a whole, including repeated instructions across segments. Both
+model calls share the preview's 15-second timeout. Review the entire sequence
+before submission, since a model can still omit requested actions.
+
 Supply an independent deterministic completion requirement with `--expect`.
 It is retained across revisions, checked against the final checkpoint for
 conflicting workspace or window-class requirements, and verified against fresh
@@ -165,6 +174,7 @@ the original action, model-call and time budgets. Expansion requires user review
 ```bash
 uv run --frozen python scripts/bench-task-plans --model-socket /path/to/llama.sock --out /tmp/planning.json
 uv run --frozen python scripts/bench-task-plans --model-socket /path/to/llama.sock --fixture tasks/phase3.5/planning-unseen.json --out /tmp/planning-unseen.json
+uv run --frozen python scripts/bench-task-plans --model-socket /path/to/llama.sock --fixture tasks/phase3.5/planning-expansion-unseen.json --out /tmp/planning-expansion-unseen.json
 ```
 
 On GUI-Owl 1.5 4B Q4_K_M (RTX 3050), the initial prompt exactly matched 1/16
@@ -175,13 +185,26 @@ zero model-response or transport errors. Pilot latency was p50 264.9 ms and
 p95 466.7 ms. Untouched latency was p50 163.6 ms and p95 479.4 ms. Exact matches
 require the complete ordered command sequence. The pilot performs no desktop
 actions, and its app catalog is synthetic. The general-purpose 100-instruction
-90% gate remains open. Broad visual planning and automatic plan expansion need
-further implementation and verification.
+90% gate remains open. Broad visual planning needs further implementation.
 
 The reviewed segment and completion-verification changes were retested on the
 same planning sets. Exact matches remained 11/16 and 3/8, all 12 unsupported
 objectives were rejected, and there were no model errors. Pilot p50/p95 was
 263.4/463.9 ms and untouched-set p50/p95 was 162.7/478.5 ms.
+
+Automatic continuation was evaluated against the same two sets and a fresh
+12-case fixture containing six supported long objectives and six unsupported
+objectives. The same local model produced these results:
+
+| Set | Exact supported | Unsupported rejected | Model errors | p50 / p95 (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| Fixed pilot | 11/16 | 8/8 | 0 | 266.0 / 467.5 |
+| Untouched short | 3/8 | 4/4 | 0 | 162.5 / 476.9 |
+| Fresh long | 2/6 | 6/6 | 1 | 205.3 / 2806.0 |
+
+Both successful two-segment previews matched their expected complete sequences.
+The fresh fixture was excluded from prompt tuning. Accuracy remains below the
+90% gate, and live desktop execution of these fixtures remains unverified.
 
 ## Disposable test session
 

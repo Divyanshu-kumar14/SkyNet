@@ -224,6 +224,19 @@ def test_plan_expansion_cannot_conflict_with_objective_or_exceed_context_limit()
     assert plan.completion_expects == (Workspace(2),)
 
 
+def test_initial_multisegment_plan_validation():
+    steps = [
+        {"instruction": f"switch to workspace {i}", "expect": {"workspace": i}}
+        for i in range(1, 13)
+    ]
+    plan = TaskPlan.create("tour", "desktop", "verified", steps)
+    assert [step.id for step in plan.remaining] == [f"s{i}" for i in range(1, 13)]
+    assert plan.next_id == 13
+    for invalid in (steps + [steps[0]], steps[:8] + ["unverified"], steps[:8] + [steps[0]]):
+        with pytest.raises(ValueError):
+            TaskPlan.create("tour", "desktop", "verified", invalid)
+
+
 def test_queued_modifications_priority_ambiguity_and_cancel() -> None:
     started = threading.Event()
     release = threading.Event()

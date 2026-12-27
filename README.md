@@ -161,7 +161,7 @@ skynet stop
 |---|---|
 | `skynet do "<instruction>"` | Run an instruction through the agent service |
 | `skynet ask "<question>"` | Ask the local agent a question without running desktop actions |
-| `skynet prepare-plan "<objective>"` | Preview a bounded checkpoint plan for launch, workspace and window-focus capabilities |
+| `skynet prepare-plan "<objective>"` | Preview up to 12 checkpoint steps for launch, workspace and window-focus capabilities |
 | `skynet submit-plan <preview.json>` | Queue a reviewed plan using the existing task runtime |
 | `skynet pause-task <id>` / `skynet resume-task <id>` | Pause at a checkpoint or resume a planned task |
 | `skynet modify --task-id <id> append_steps <json>` | Append a reviewed checkpoint segment while the task is paused or queued |

@@ -10,6 +10,7 @@ from skynet_agent.redact import redact_text
 from skynet_agent.verify import Expect, FrameStable, WindowClass, Workspace, expects_from_payload
 
 MAX_STEPS = 8
+MAX_INITIAL_STEPS = 12
 MAX_REVISIONS = 8
 MAX_TEXT = 2000
 MAX_PLAN_CHARS = 6000
@@ -63,8 +64,18 @@ class TaskPlan:
         plan = cls(
             _text(objective), resource, verification, [], completion_expects=completion_expects
         )
-        plan.remaining = plan.new_steps([objective] if steps is None else steps)
-        plan.next_id += len(plan.remaining)
+        values = [objective] if steps is None else steps
+        if not isinstance(values, list) or not 1 <= len(values) <= MAX_INITIAL_STEPS:
+            raise ValueError("initial plan must contain 1–12 steps")
+        for start in range(0, len(values), MAX_STEPS):
+            segment = plan.new_steps(values[start : start + MAX_STEPS])
+            plan.remaining.extend(segment)
+            plan.next_id += len(segment)
+        if len(values) > MAX_STEPS:
+            if any(not step.expects for step in plan.remaining):
+                raise ValueError("multi-segment plans require deterministic checkpoints")
+            if len({step.instruction.casefold() for step in plan.remaining}) != len(values):
+                raise ValueError("multi-segment plan repeats a step")
         plan.constraints = plan.validate_constraints([] if constraints is None else constraints)
         plan.validate_size(plan.remaining, plan.constraints)
         return plan

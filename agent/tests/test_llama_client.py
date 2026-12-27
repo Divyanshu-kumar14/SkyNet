@@ -2893,6 +2893,40 @@ async def test_task_plan_model_returns_only_step_instructions(content, expected)
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("content", "expected"),
+    [
+        ('{"steps":["switch to workspace 9"],"status":"complete"}', ["switch to workspace 9"]),
+        ('{"steps":[],"status":"complete"}', []),
+        ('{"steps":[],"status":"unsupported"}', None),
+        ('{"steps":["focus firefox"],"status":"unsupported"}', "invalid"),
+        ('{"steps":[],"status":"continue"}', "invalid"),
+        ('{"steps":[],"steps":[]}', "invalid"),
+        (json.dumps({"steps": ["focus firefox"] * 5, "status": "complete"}), "invalid"),
+    ],
+)
+async def test_task_continuation_requires_bounded_complete_response(content, expected):
+    prior = [f"switch to workspace {i}" for i in range(1, 9)]
+
+    def handler(method, path, headers, body):
+        payload = json.loads(body)
+        assert "grammar" in payload and "tools" not in payload
+        assert json.dumps(prior) in payload["messages"][-1]["content"]
+        return 200, json.dumps({"choices": [{"message": {"content": content}}]}).encode()
+
+    with SyncUnixHTTPServer(handler) as server:
+        client = VLMClient(server.path)
+        if expected == "invalid":
+            with pytest.raises(ModelResponseError, match="invalid task continuation response"):
+                await client.continue_task_steps("Tour", ["firefox"], prior, asyncio.Event())
+        else:
+            assert (
+                await client.continue_task_steps("Tour", ["firefox"], prior, asyncio.Event())
+                == expected
+            )
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("intent", ["desktop_action", "compound_task", "revision", "control"])
 @pytest.mark.parametrize(
     ("confirmation", "target"),

@@ -160,6 +160,16 @@ def test_compact_json_schema_gbnf_enforces_patterns() -> None:
     assert any(r'[^\x00-\x1f"\\\x7f]' in body for body in rules.values())
 
 
+def test_compact_json_schema_gbnf_bounds_array_items() -> None:
+    schema = {"type": "array", "items": {"type": "string"}, "maxItems": 8}
+    assert "{0,7}" in _rules(compact_json_schema_grammar(schema))["root"]
+    schema["minItems"] = 3
+    assert "{2,7}" in _rules(compact_json_schema_grammar(schema))["root"]
+    schema["maxItems"] = 2
+    with pytest.raises(ValueError, match="maxItems"):
+        compact_json_schema_grammar(schema)
+
+
 def test_compact_json_schema_gbnf_supports_scalar_primitives() -> None:
     grammar = compact_json_schema_grammar(
         {
