@@ -172,13 +172,18 @@ def test_plan_preview_and_reviewed_checkpoint_execution(tmp_path: Path) -> None:
         audit=AgentAudit(path=tmp_path / "audit.jsonl", journal_dir=tmp_path / "journal"),
     )
     generate = AsyncMock(return_value=["launch firefox on workspace 2", "switch to workspace 3"])
+    completion = AsyncMock(return_value={"workspace": 3})
 
     def run(req_id, instruction, **kwargs):
         return TaskOutcome({"id": req_id, "ok": True, "result": {"ok": True}}, True)
 
     with (
         patch.object(service._router, "planning_apps", return_value={"firefox"}),
-        patch.object(service, "_make_vlm_client", return_value=Mock(generate_task_steps=generate)),
+        patch.object(
+            service,
+            "_make_vlm_client",
+            return_value=Mock(generate_task_steps=generate, generate_task_completion=completion),
+        ),
         patch.object(service, "_run_do_task", side_effect=run) as execute,
     ):
         service.start()
@@ -188,6 +193,15 @@ def test_plan_preview_and_reviewed_checkpoint_execution(tmp_path: Path) -> None:
             )
             assert deterministic["result"]["model_calls"] == 0
             generate.assert_not_awaited()
+            explicit = send_agent_request(
+                path,
+                "agent.prepare_plan",
+                {"instruction": "switch to workspace 2", "derive_expect": True},
+                timeout=2,
+            )
+            assert explicit["result"]["model_calls"] == 0
+            assert explicit["result"]["submission"]["expect"] == {"workspace": 2}
+            completion.assert_not_awaited()
             contradiction = send_agent_request(
                 path,
                 "agent.prepare_plan",
@@ -209,6 +223,24 @@ def test_plan_preview_and_reviewed_checkpoint_execution(tmp_path: Path) -> None:
             assert submission["instruction"] == "Put Firefox on two and go to three"
             assert submission["wait_for_confirmation"] is True
             assert submission["expect"] == {"workspace": 3}
+            completion.assert_not_awaited()
+            objective = "Put Firefox on two and go to three"
+            ordinary = send_agent_request(
+                path, "agent.prepare_plan", {"instruction": objective}, timeout=2
+            )
+            assert ordinary["result"]["model_calls"] == 1
+            assert "expect" not in ordinary["result"]["submission"]
+            completion.assert_not_awaited()
+            automatic = {"instruction": objective, "derive_expect": True}
+            derived = send_agent_request(path, "agent.prepare_plan", automatic, timeout=2)
+            assert derived["ok"] and derived["result"]["model_calls"] == 2
+            assert derived["result"]["submission"] == submission
+            assert completion.call_args.args[0] == objective
+            for invalid in ({"workspace": 4}, {}):
+                completion.return_value = invalid
+                rejected = send_agent_request(path, "agent.prepare_plan", automatic, timeout=2)
+                assert rejected["error"]["code"] == "unsupported_plan"
+            submission = derived["result"]["submission"]
             generate.return_value = ["delete the file"]
             rejected = send_agent_request(
                 path, "agent.prepare_plan", {"instruction": "Remove the old file"}, timeout=2
@@ -254,7 +286,11 @@ def test_prepare_plan_expands_before_review_and_rejects_invalid_continuations(
         patch.object(
             service,
             "_make_vlm_client",
-            return_value=Mock(generate_task_steps=generate, continue_task_steps=continuation),
+            return_value=Mock(
+                generate_task_steps=generate,
+                continue_task_steps=continuation,
+                generate_task_completion=AsyncMock(return_value={"workspace": 8}),
+            ),
         ),
         patch.object(service, "_run_do_task", side_effect=run) as execute,
     ):
@@ -286,10 +322,12 @@ def test_prepare_plan_expands_before_review_and_rejects_invalid_continuations(
             complete = send_agent_request(
                 path,
                 "agent.prepare_plan",
-                {"instruction": "Tour the first eight workspaces"},
+                {"instruction": "Tour the first eight workspaces", "derive_expect": True},
                 timeout=2,
             )
             assert complete["ok"] and len(complete["result"]["submission"]["steps"]) == 8
+            assert complete["result"]["model_calls"] == 3
+            assert complete["result"]["submission"]["expect"] == {"workspace": 8}
             execute.assert_not_called()
             generate.reset_mock()
             explicit = send_agent_request(
@@ -326,7 +364,11 @@ def test_prepare_plan_prioritizes_mentioned_app_over_128_limit(tmp_path: Path) -
     generate = AsyncMock(return_value=["launch zed on workspace 2"])
     with (
         patch.object(service._router, "planning_apps", return_value=apps),
-        patch.object(service, "_make_vlm_client", return_value=Mock(generate_task_steps=generate)),
+        patch.object(
+            service,
+            "_make_vlm_client",
+            return_value=Mock(generate_task_steps=generate),
+        ),
     ):
         service.start()
         try:

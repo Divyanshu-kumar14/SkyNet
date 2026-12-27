@@ -2927,6 +2927,43 @@ async def test_task_continuation_requires_bounded_complete_response(content, exp
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("content", "expected"),
+    [
+        (
+            '{"workspace":3,"active_window_class":"firefox"}',
+            {"workspace": 3, "active_window_class": "firefox"},
+        ),
+        ('{"workspace":3}', {"workspace": 3}),
+        ("{}", {}),
+        ('{"workspace":0}', None),
+        ('{"workspace":true}', None),
+        ('{"workspace":3,"workspace":4}', None),
+        ('{"workspace":3,"active_window_class":null}', None),
+        ('{"active_window_class":" "}', None),
+        ('{"fixture_state":"done"}', None),
+        ("[]", None),
+    ],
+)
+async def test_task_completion_extracts_only_supported_final_predicates(content, expected):
+    objective = "Return to workspace three with Firefox focused"
+
+    def handler(method, path, headers, body):
+        payload = json.loads(body)
+        assert "grammar" in payload and "tools" not in payload
+        assert payload["messages"][-1]["content"] == objective
+        return 200, json.dumps({"choices": [{"message": {"content": content}}]}).encode()
+
+    with SyncUnixHTTPServer(handler) as server:
+        client = VLMClient(server.path)
+        if expected is None:
+            with pytest.raises(ModelResponseError, match="invalid task completion response"):
+                await client.generate_task_completion(objective, asyncio.Event())
+        else:
+            assert await client.generate_task_completion(objective, asyncio.Event()) == expected
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("intent", ["desktop_action", "compound_task", "revision", "control"])
 @pytest.mark.parametrize(
     ("confirmation", "target"),

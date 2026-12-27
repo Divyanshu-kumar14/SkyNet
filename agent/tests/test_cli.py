@@ -55,10 +55,11 @@ def test_prepare_and_submit_reviewed_plan(tmp_path, capsys, monkeypatch):
     def request(path, op, payload, **kwargs):
         assert path == socket_path
         if op == "agent.prepare_plan":
-            assert payload == {
-                "instruction": submission["instruction"],
-                "expect": submission["expect"],
-            }
+            assert payload["instruction"] == submission["instruction"]
+            if "derive_expect" in payload:
+                assert payload == {"instruction": submission["instruction"], "derive_expect": True}
+            else:
+                assert payload["expect"] == submission["expect"]
             return {"ok": True, "result": {"submission": submission}}
         assert op == "agent.submit" and payload == submission
         return {"ok": True, "result": {"task_id": "test"}}
@@ -73,6 +74,8 @@ def test_prepare_and_submit_reviewed_plan(tmp_path, capsys, monkeypatch):
     preview.write_text(capsys.readouterr().out)
     assert main(["submit-plan", *args, str(preview)]) == 0
     assert json.loads(capsys.readouterr().out)["result"]["task_id"] == "test"
+    assert main(["prepare-plan", *args, submission["instruction"], "--derive-expect"]) == 0
+    assert json.loads(capsys.readouterr().out)["result"]["submission"] == submission
 
 
 def test_append_reviewed_checkpoint_segment(tmp_path, monkeypatch):

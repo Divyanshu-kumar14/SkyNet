@@ -1,0 +1,58 @@
+{
+  "cases": [
+    [
+      "Start rhythmbox on workspace 12, then return to workspace 18.",
+      {
+        "workspace": 18
+      }
+    ],
+    [
+      "Bring alacritty to the foreground once you have visited workspace 10.",
+      {
+        "active_window_class": "alacritty"
+      }
+    ],
+    [
+      "Make workspace 26 the final workspace with audacity active.",
+      {
+        "workspace": 26,
+        "active_window_class": "audacity"
+      }
+    ],
+    [
+      "Visit workspace 28 followed by workspace 25 and finish on workspace 27.",
+      {
+        "workspace": 27
+      }
+    ],
+    [
+      "Launch gimp, then bring geary to the front.",
+      {
+        "active_window_class": "geary"
+      }
+    ],
+    [
+      "Open mousepad on workspace 13 and stay there with it focused.",
+      {
+        "workspace": 13,
+        "active_window_class": "mousepad"
+      }
+    ],
+    [
+      "Change the volume to sixty percent.",
+      null
+    ],
+    [
+      "Open libreoffice and fill the first spreadsheet cell with a date.",
+      null
+    ],
+    [
+      "Remove the duplicate rows from this table.",
+      null
+    ],
+    [
+      "Finish simultaneously on workspaces 11 and 17.",
+      null
+    ]
+  ]
+}

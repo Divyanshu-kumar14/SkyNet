@@ -156,6 +156,28 @@ desktop state after the final action. A mismatch fails the task.
 skynet prepare-plan "Open Firefox on workspace 2, then return to workspace 1" --expect '{"workspace":1}' > plan.json
 ```
 
+`--derive-expect` is an experimental alternative to `--expect`. For natural
+language objectives it makes one additional read-only model call using the
+original objective alone. The response can specify a final workspace and/or
+active window class. An empty or invalid response fails the preview, as does a
+conflict with the final checkpoint. The generated expectation is included in the
+reviewed submission and checked at completion by the existing runtime. Explicit
+structured commands derive their final predicate without a model call. All model
+calls share the same 15-second preview timeout.
+
+```bash
+skynet prepare-plan "Open Firefox on workspace 2, then return to workspace 1" --derive-expect > plan.json
+uv run --frozen python scripts/bench-task-plans --completion --model-socket /path/to/llama.sock --fixture tasks/phase3.5/completion-unseen.json --out /tmp/completion.json
+```
+
+Review the generated condition as well as the ordered steps. On the local 4B
+model, a fresh ten-case extraction fixture matched four of six supported
+predicates exactly and rejected two of four unsupported objectives. The separate
+extraction benchmark measures predicate generation before plan validation (p50
+239.0 ms, p95 316.3 ms, zero model errors). Two
+unsupported objectives produced spurious predicates, so automatic completion
+generation remains opt-in and generalization qualification remains open.
+
 To expand a reviewed plan, pause it at a checkpoint, inspect its revision and
 append a JSON array of up to eight new checkpoint steps. Wait until the task
 status is `paused` before modifying it.

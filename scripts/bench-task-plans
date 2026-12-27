@@ -1,10 +1,11 @@
-"""Evaluate exact checkpoint sequences and unsupported-objective rejection."""
+"""Evaluate checkpoint sequences or independent completion predicate extraction."""
 
 import argparse
 import asyncio
 import json
 from pathlib import Path
 from time import perf_counter
+from typing import Any
 
 from skynet_agent.eval.metrics import percentile_summary
 from skynet_agent.models.base import ModelError
@@ -12,26 +13,34 @@ from skynet_agent.models.llama import VLMClient
 from skynet_agent.router import Router
 
 DEFAULT_FIXTURE = Path(__file__).resolve().parents[1] / "tasks/phase3.5/planning-pilot.json"
+DEFAULT_COMPLETION_FIXTURE = DEFAULT_FIXTURE.with_name("completion-unseen.json")
 
 
 async def evaluate(args: argparse.Namespace) -> int:
-    fixture = json.loads(args.fixture.read_text())
-    apps = set(fixture["apps"])
+    path = args.fixture or (DEFAULT_COMPLETION_FIXTURE if args.completion else DEFAULT_FIXTURE)
+    fixture = json.loads(path.read_text())
+    apps = set() if args.completion else set(fixture["apps"])
     router = Router()
     client = VLMClient(args.model_socket)
     await client.health()
     rows = []
     for objective, expected in fixture["cases"]:
         start = perf_counter()
-        actual = None
+        actual: list[str] | dict[str, Any] | None = None
         error = None
         model_calls = None
         try:
             async with asyncio.timeout(15):
-                steps, _, model_calls = await router.generate_checkpoint_plan(
-                    client, objective, apps, asyncio.Event()
-                )
-            actual = [step["instruction"].casefold() for step in steps]
+                if args.completion:
+                    actual = (
+                        await client.generate_task_completion(objective, asyncio.Event()) or None
+                    )
+                    model_calls = 1
+                else:
+                    steps, _, model_calls = await router.generate_checkpoint_plan(
+                        client, objective, apps, asyncio.Event()
+                    )
+                    actual = [step["instruction"].casefold() for step in steps]
         except ValueError:
             pass
         except (ModelError, TimeoutError) as exc:
@@ -56,9 +65,11 @@ async def evaluate(args: argparse.Namespace) -> int:
     expanded = sum(row["model_calls"] == 2 for row in rows)
     exact_expanded = sum(row["model_calls"] == 2 and row["matched"] for row in rows)
     latency = percentile_summary([row["latency_ms"] for row in rows])
-    print(f"Exact supported plans: {correct}/{len(supported)}")
+    label = "completion predicates" if args.completion else "plans"
+    print(f"Exact supported {label}: {correct}/{len(supported)}")
     print(f"Unsupported objectives rejected: {rejected}/{len(unsupported)}; accepted: {accepted}")
-    print(f"Two-segment previews: {expanded}; exact: {exact_expanded}")
+    if not args.completion:
+        print(f"Two-segment previews: {expanded}; exact: {exact_expanded}")
     print(
         f"Model errors: {errors}; latency p50={latency['p50']:.1f} ms p95={latency['p95']:.1f} ms"
     )
@@ -86,6 +97,7 @@ async def evaluate(args: argparse.Namespace) -> int:
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--model-socket", type=Path, required=True)
-    parser.add_argument("--fixture", type=Path, default=DEFAULT_FIXTURE)
+    parser.add_argument("--fixture", type=Path)
+    parser.add_argument("--completion", action="store_true", help="Evaluate final-state extraction")
     parser.add_argument("--out", type=Path, required=True)
     raise SystemExit(asyncio.run(evaluate(parser.parse_args())))

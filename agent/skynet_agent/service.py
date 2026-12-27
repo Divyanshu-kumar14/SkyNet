@@ -1413,8 +1413,11 @@ class AgentService:
         self, client: socket.socket, conn: JsonlConnection, req_id: str, payload: dict[str, Any]
     ) -> None:
         objective = payload.get("instruction")
+        derive_expect = payload.get("derive_expect", False)
         if (
-            set(payload) - {"instruction", "expect"}
+            set(payload) - {"instruction", "expect", "derive_expect"}
+            or type(derive_expect) is not bool
+            or (derive_expect and "expect" in payload)
             or not isinstance(objective, str)
             or not objective.strip()
             or len(objective) > MAX_INSTRUCTION_CHARS
@@ -1423,6 +1426,7 @@ class AgentService:
             return
         objective = objective.strip()
         completion_expects: tuple[Expect, ...] = ()
+        expect_payload = payload.get("expect")
         if "expect" in payload:
             try:
                 completion_expects = expects_from_payload(payload["expect"])
@@ -1443,15 +1447,28 @@ class AgentService:
                 instructions = [objective]
             if instructions is not None:
                 steps, capabilities = self._router.checkpoint_steps(instructions, apps)
+                if derive_expect:
+                    expect_payload = steps[-1]["expect"]
+                    completion_expects = expects_from_payload(expect_payload)
             else:
 
-                async def generate() -> tuple[list[dict[str, Any]], list[str], int]:
+                async def generate() -> tuple[list[dict[str, Any]], list[str], int, Any]:
                     async with self._model_cancellation(client) as cancel, asyncio.timeout(15):
-                        return await self._router.generate_checkpoint_plan(
-                            self._make_vlm_client(), objective, apps, cancel
+                        model = self._make_vlm_client()
+                        steps, capabilities, calls = await self._router.generate_checkpoint_plan(
+                            model, objective, apps, cancel
                         )
+                        if not derive_expect:
+                            return steps, capabilities, calls, expect_payload
+                        completion = await model.generate_task_completion(objective, cancel)
+                        if cancel.is_set():
+                            raise ModelCancelledError("plan generation cancelled")
+                        if not completion:
+                            raise ValueError("objective has no supported final state predicate")
+                        return steps, capabilities, calls + 1, completion
 
-                steps, capabilities, model_calls = asyncio.run(generate())
+                steps, capabilities, model_calls, expect_payload = asyncio.run(generate())
+                completion_expects = expects_from_payload(expect_payload)
             TaskPlan.create(
                 objective,
                 "desktop",
@@ -1479,7 +1496,7 @@ class AgentService:
                         "max_steps": MAX_INITIAL_STEPS,
                         "max_seconds": DEFAULT_MAX_SECONDS,
                         "wait_for_confirmation": True,
-                        **({"expect": payload["expect"]} if completion_expects else {}),
+                        **({"expect": expect_payload} if completion_expects else {}),
                     },
                     "required_capabilities": capabilities,
                     "model_calls": model_calls,

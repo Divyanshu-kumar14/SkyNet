@@ -323,6 +323,8 @@ def _cmd_plan(args: argparse.Namespace) -> int:
             except ValueError as exc:
                 _report_failure(f"invalid completion expectation: {exc}")
                 return 2
+        elif args.derive_expect:
+            payload["derive_expect"] = True
     elif args.command == "submit-plan":
         op = "agent.submit"
         try:
@@ -999,7 +1001,11 @@ def build_parser() -> argparse.ArgumentParser:
     plan_parser.set_defaults(func=_cmd_plan, command="plan")
     prepare_parser = subparsers.add_parser("prepare-plan", help="Preview an executable task plan")
     prepare_parser.add_argument("instruction", nargs="+")
-    prepare_parser.add_argument("--expect", help="Deterministic objective completion as JSON")
+    completion_group = prepare_parser.add_mutually_exclusive_group()
+    completion_group.add_argument("--expect", help="Deterministic objective completion as JSON")
+    completion_group.add_argument(
+        "--derive-expect", action="store_true", help="Experimental model-generated completion check"
+    )
     prepare_parser.add_argument("--agent-socket")
     prepare_parser.add_argument("--timeout", type=float, default=20.0)
     prepare_parser.set_defaults(func=_cmd_plan)
