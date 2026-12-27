@@ -110,27 +110,63 @@ pub struct UserConfig {
     allowed_commands: BTreeMap<String, PathBuf>,
     denied_commands: Vec<String>,
     pub capture: CaptureConfig,
+    input: InputConfig,
+    model: ModelConfig,
     pub policy: PolicyMode,
     privacy: PrivacyMode,
+    voice: VoiceConfig,
 }
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct CaptureConfig {
+    target: Option<String>,
     pub max_fps: Option<u32>,
     pub max_width: Option<u32>,
+    transport: Option<String>,
+    pause_when_idle: Option<bool>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct InputConfig {
+    backend: Option<String>,
+    animate_pointer: Option<bool>,
+    terminal_mode: Option<String>,
+    restore_focus: Option<bool>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct ModelConfig {
+    provider: Option<String>,
+    socket: Option<String>,
+    name: Option<String>,
+    context: Option<u32>,
 }
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct PolicyMode {
     pub mode: Option<SessionMode>,
+    max_steps: Option<u32>,
+    max_seconds: Option<u32>,
+    max_cloud_calls: Option<u32>,
+    unknown_raw_input: Option<String>,
 }
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 struct PrivacyMode {
     mode: Option<String>,
+    debug_recording: Option<bool>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct VoiceConfig {
+    enabled: Option<bool>,
+    backend: Option<String>,
 }
 
 fn open_regular(path: &Path, owner: OwnerPolicy) -> io::Result<File> {
@@ -173,6 +209,70 @@ impl UserConfig {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "capture limits must be positive",
+            ));
+        }
+        if config
+            .capture
+            .target
+            .as_deref()
+            .is_some_and(|v| v != "focused-window")
+            || config
+                .capture
+                .transport
+                .as_deref()
+                .is_some_and(|v| v != "memfd")
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "unsupported capture configuration",
+            ));
+        }
+        if config
+            .input
+            .backend
+            .as_deref()
+            .is_some_and(|v| v != "native")
+            || config.input.animate_pointer == Some(true)
+            || config
+                .input
+                .terminal_mode
+                .as_deref()
+                .is_some_and(|v| v != "disabled")
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "unsupported input configuration",
+            ));
+        }
+        if config
+            .model
+            .provider
+            .as_deref()
+            .is_some_and(|v| v != "llama.cpp")
+            || config.model.context == Some(0)
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "unsupported model configuration",
+            ));
+        }
+        if config.policy.max_steps == Some(0)
+            || config.policy.max_seconds == Some(0)
+            || config
+                .policy
+                .unknown_raw_input
+                .as_deref()
+                .is_some_and(|v| v != "confirm_or_deny")
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "unsupported policy configuration",
+            ));
+        }
+        if config.privacy.debug_recording == Some(true) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "privacy.debug_recording cannot be enabled via config.yaml",
             ));
         }
         if config
@@ -498,6 +598,38 @@ mod tests {
         let mut config = AdapterConfig::default();
         config.discover_desktop_apps(&dir);
         assert!(config.allowed_commands.is_empty());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn user_config_accepts_shipped_example_yaml_and_rejects_unsafe_overrides() {
+        let dir = temp_dir("example-yaml");
+        let path = dir.join("config.yaml");
+        let example = include_str!("../../../../config/example.yaml");
+        fs::write(&path, example).expect("write example config");
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).expect("chmod config");
+        let loaded = UserConfig::load(&path)
+            .expect("shipped example.yaml must load cleanly")
+            .expect("config must be present");
+        assert_eq!(loaded.capture.max_fps, Some(12));
+        assert_eq!(loaded.capture.max_width, Some(1280));
+        assert_eq!(loaded.policy.mode, Some(SessionMode::Balanced));
+        assert_eq!(loaded.network_policy(), Some(NetworkPolicy::LocalOnly));
+
+        for invalid in [
+            "unknown_key: true\n",
+            "capture:\n  target: invalid\n",
+            "input:\n  terminal_mode: enabled\n",
+            "privacy:\n  mode: cloud\n",
+            "privacy:\n  debug_recording: true\n",
+            "policy:\n  unknown_raw_input: allow\n",
+        ] {
+            fs::write(&path, invalid).expect("write invalid config");
+            assert!(
+                UserConfig::load(&path).is_err(),
+                "expected error for {invalid:?}"
+            );
+        }
         fs::remove_dir_all(dir).unwrap();
     }
 

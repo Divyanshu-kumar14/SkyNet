@@ -185,7 +185,9 @@ impl Panel {
             window.set_anchor(Edge::Right, true);
             window.set_margin(Edge::Top, 18);
             window.set_margin(Edge::Right, 18);
-            window.set_keyboard_mode(KeyboardMode::Exclusive);
+            // Use OnDemand rather than Exclusive so the overlay never locks keyboard
+            // input away from the rest of the desktop or stalls focus recovery.
+            window.set_keyboard_mode(KeyboardMode::OnDemand);
             window.set_exclusive_zone(0);
             window.add_css_class("background");
         }
