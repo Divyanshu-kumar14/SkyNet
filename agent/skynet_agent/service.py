@@ -28,7 +28,7 @@ from pathlib import Path
 from typing import Any
 
 from skynet_agent.action import ActionProposal
-from skynet_agent.audit import AgentAudit, AuditError
+from skynet_agent.audit import AgentAudit, AuditError, resolve_audit_path
 from skynet_agent.contextual_memory import MemoryStore
 from skynet_agent.intents import match_intent
 from skynet_agent.loop import HEARTBEAT_INTERVAL_S
@@ -58,6 +58,8 @@ from skynet_agent.runtime import (
     TaskState,
 )
 from skynet_agent.runtime.plans import PlanStep, TaskPlan
+from skynet_agent.runtime.proactive import LOG as PROACTIVE_LOG
+from skynet_agent.runtime.proactive import Proactive, default_profile_path
 from skynet_agent.runtime.tasks import ExecutionClass
 from skynet_agent.session import (
     AgentSession,
@@ -401,6 +403,7 @@ class AgentService:
         router: Router | None = None,
         audit: AgentAudit | None = None,
         ready_file: Path | None = None,
+        proactive_config: Path | None = None,
         request_timeout: float = DEFAULT_REQUEST_TIMEOUT_S,
     ) -> None:
         self._agent_socket = agent_socket or default_agent_socket_path()
@@ -446,6 +449,12 @@ class AgentService:
         self._clients: set[socket.socket] = set()
         self._stopped_flag = threading.Event()
         self._shutdown_event = threading.Event()
+        self._proactive = Proactive(
+            proactive_config if proactive_config is not None else default_profile_path(),
+            resolve_audit_path().with_name("proactive-feedback.json"),
+            paused=lambda: self._stopped_flag.is_set() or self._shutdown_event.is_set(),
+            busy=self._do_lock.locked,
+        )
         self._started = False
         self._daemon_health: dict[str, Any] | None = None
         self._last_service_shutdown: dict[str, Any] | None = None
@@ -682,6 +691,10 @@ class AgentService:
         self._control_thread = threading.Thread(
             target=self._accept_loop, args=(control_listener, True), daemon=True
         )
+        try:
+            self._proactive.start()
+        except ValueError as exc:
+            PROACTIVE_LOG.warning("%s", exc)
         self._accept_thread.start()
         self._control_thread.start()
         if self._ready_file is not None:
@@ -706,6 +719,7 @@ class AgentService:
         """Close the listener socket, remove `agent.sock`, and release daemon resources."""
 
         self._shutdown_event.set()
+        self._proactive.close()
         self._perception.close()
         self._model_admission.pause()
         _notify_systemd("STOPPING=1\n")
@@ -1094,6 +1108,15 @@ class AgentService:
             return self._handle_status(req_id)
         if op == "agent.perception":
             return self._handle_perception(req_id, payload)
+        if op == "agent.proactive":
+            try:
+                result = self._proactive.request(payload)
+            except (OSError, ValueError) as exc:
+                reason = (
+                    str(exc) if isinstance(exc, ValueError) else "local proactive file unavailable"
+                )
+                return self._model_error(req_id, "proactive_unavailable", reason)
+            return {"id": req_id, "ok": True, "result": result}
         if op == "agent.visible":
             return self._perception_reply(req_id, visible=True)
         if op == "agent.runtime_status":
@@ -1920,14 +1943,25 @@ class AgentService:
     def _handle_background(self, req_id: str, payload: dict[str, Any]) -> dict[str, Any]:
         if self._stopped_flag.is_set():
             return self._model_error(req_id, "runtime_unavailable", "session is stopped")
+        notify = payload.get("notify", False)
+        profile = self._proactive.profile
+        if type(notify) is not bool:
+            return self._model_error(req_id, "invalid_request", "notify must be a boolean")
+        if notify and profile.tasks is None:
+            return self._model_error(req_id, "proactive_unavailable", "task monitoring is disabled")
         try:
-            handle = self._supervisor.submit_background(payload, correlation_id=req_id)
+            handle = self._supervisor.submit_background(
+                {key: value for key, value in payload.items() if key != "notify"},
+                correlation_id=req_id,
+            )
         except ValueError as exc:
             return self._model_error(req_id, "invalid_request", str(exc))
         except TaskQueueFullError as exc:
             return self._model_error(req_id, "service_busy", str(exc))
         except RuntimeError as exc:
             return self._model_error(req_id, "runtime_unavailable", str(exc))
+        if notify:
+            handle.on_success(lambda task_id: self._proactive.task_completed(profile, task_id))
         return {
             "id": req_id,
             "ok": True,

@@ -182,6 +182,8 @@ def _cmd_do(args: argparse.Namespace) -> int:
 def _cmd_background(args: argparse.Namespace) -> int:
     agent_socket, _ = _resolve_agent_socket(args.agent_socket)
     payload: dict[str, Any] = {"operation": args.operation, "priority": args.priority}
+    if args.notify:
+        payload["notify"] = True
     if args.port is not None:
         payload["port"] = args.port
     if args.directory is not None:
@@ -723,6 +725,7 @@ def _cmd_serve(args: argparse.Namespace) -> int:
         control_socket=Path(args.control_socket) if args.control_socket else None,
         stop_socket=Path(args.stop_socket) if args.stop_socket else None,
         ready_file=Path(args.ready_file) if args.ready_file else None,
+        proactive_config=Path(args.proactive_config) if args.proactive_config else None,
         request_timeout=args.timeout,
     )
     stop_event = threading.Event()
@@ -735,6 +738,24 @@ def _cmd_serve(args: argparse.Namespace) -> int:
         signal.signal(signal.SIGINT, _on_signal)
     service.serve_forever(stop_event=stop_event)
     return 0
+
+
+def _cmd_proactive(args: argparse.Namespace) -> int:
+    payload = {"operation": args.proactive_operation}
+    for field in ("id", "app", "kind", "event_id"):
+        if hasattr(args, field):
+            payload[field] = getattr(args, field)
+    try:
+        socket_path, _ = _resolve_agent_socket(args.agent_socket)
+        reply = send_agent_request(socket_path, "agent.proactive", payload, timeout=5)
+    except (OSError, RuntimeError) as exc:
+        _report_failure(str(exc))
+        return 1
+    if reply.get("ok"):
+        _print_json(reply["result"])
+        return 0
+    _report_failure(reply.get("error"))
+    return 1
 
 
 def _cmd_memory(args: argparse.Namespace) -> int:
@@ -850,10 +871,30 @@ def build_parser() -> argparse.ArgumentParser:
     background.add_argument("--directory", help="Absolute path to the project directory")
     background.add_argument("--stdin", action="store_true", help="Authorize analysis of stdin text")
     background.add_argument("--priority", choices=("normal", "high"), default="normal")
+    background.add_argument("--notify", action="store_true", help="Monitor successful completion")
     background.add_argument("--agent-socket", help="Override agent.sock path")
     background.add_argument("--timeout", type=float, default=5.0, help="IPC timeout in seconds")
     background.add_argument("--json", action="store_true", help="Emit JSON output")
     background.set_defaults(func=_cmd_background)
+
+    proactive = subparsers.add_parser("proactive", help="Manage opt-in local proactive notices")
+    proactive.add_argument("--agent-socket", help="Override agent.sock path")
+    operations = proactive.add_subparsers(dest="proactive_operation", required=True)
+    for name, help_text in (
+        ("inbox", "Show recent local notices"),
+        ("reload", "Apply the proactive preference file"),
+        ("dismiss", "Dismiss a notice and suppress repeats"),
+        ("inspect", "Approve one bounded inspection for a service notice"),
+        ("event", "Submit a configured application's structured event"),
+    ):
+        operation_parser = operations.add_parser(name, help=help_text)
+        operation_parser.set_defaults(func=_cmd_proactive)
+        if name in ("dismiss", "inspect"):
+            operation_parser.add_argument("id", help="Notice ID from the proactive inbox")
+        if name == "event":
+            operation_parser.add_argument("app")
+            operation_parser.add_argument("kind", choices=("error", "changed"))
+            operation_parser.add_argument("event_id", help="Stable identifier for deduplication")
 
     cancel_parser = subparsers.add_parser("cancel", help="Cancel a queued or running task by ID")
     cancel_parser.add_argument("task_id", help="Task ID returned by skynet do --async or tasks")
@@ -994,6 +1035,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--ready-file",
         help="Write readiness marker once agent.sock listens",
     )
+    serve_parser.add_argument("--proactive-config", help="Override the proactive preference file")
     serve_parser.add_argument(
         "--timeout",
         type=float,

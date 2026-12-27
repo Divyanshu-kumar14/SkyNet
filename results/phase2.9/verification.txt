@@ -1,0 +1,8 @@
+UV_CACHE_DIR=/tmp/skynet-phase29-uv ./scripts/check
+Exit 0. Lockfiles, cargo format/build/clippy, 345 Rust tests, Ruff, mypy, and 938 Python tests passed.
+
+UV_CACHE_DIR=/tmp/skynet-phase29-uv SKYNET_PHASE29_EVIDENCE=results/phase2.9/demonstrations.json uv run --frozen --no-sync pytest agent/tests/test_proactive.py -q --tb=short
+Exit 0. Four tests passed in 46.02 s using the production five-second probe cadence.
+
+Live user systemd check
+A temporary unit transitioned from active to failed. The passive inbox reported the failure, one explicitly approved inspection summarized the fixture log, and the transient unit was reset. See live-systemd.json.

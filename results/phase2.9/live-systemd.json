@@ -1,0 +1,18 @@
+{
+  "approved_log_summary": {
+    "bytes_scanned": 21,
+    "error_lines": 1
+  },
+  "delivery": "inbox",
+  "failure_to_inbox_ms": 3983.391,
+  "log_inspection_before_approval": null,
+  "method": "real transient systemd user service, local AgentService and same-UID IPC",
+  "model_and_desktop_sessions_opened": 0,
+  "notification_count": 1,
+  "observed_states": [
+    "active",
+    "failed"
+  ],
+  "temporary_unit_reset": true,
+  "unit": "skynet-phase29-fixture-f825c6650d51.service"
+}

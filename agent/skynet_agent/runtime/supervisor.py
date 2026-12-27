@@ -86,7 +86,7 @@ TaskRunner = Callable[[TaskExecutionContext], TaskOutcome]
 class SubmittedTask:
     """Handle returned immediately by ``AgentSupervisor.submit()``."""
 
-    __slots__ = ("task_id", "correlation_id", "generation", "_done", "_lock", "_outcome")
+    __slots__ = ("task_id", "correlation_id", "generation", "_done", "_lock", "_outcome", "_notify")
 
     def __init__(self, task_id: str, correlation_id: str, generation: int) -> None:
         self.task_id = task_id
@@ -95,6 +95,17 @@ class SubmittedTask:
         self._done = threading.Event()
         self._lock = threading.Lock()
         self._outcome: TaskOutcome | None = None
+        self._notify: Callable[[str], None] | None = None
+
+    def on_success(self, notify: Callable[[str], None]) -> None:
+        """Register a nonblocking observer, including for already-finished work."""
+        with self._lock:
+            outcome = self._outcome
+            if outcome is None:
+                self._notify = notify
+                return
+        if outcome.ok:
+            notify(self.task_id)
 
     def _resolve(self, outcome: TaskOutcome) -> None:
         with self._lock:
@@ -102,6 +113,9 @@ class SubmittedTask:
                 return
             self._outcome = outcome
             self._done.set()
+            notify, self._notify = self._notify, None
+        if notify is not None and outcome.ok:
+            notify(self.task_id)
 
     @property
     def done(self) -> bool:

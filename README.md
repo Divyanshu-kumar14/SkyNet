@@ -274,6 +274,7 @@ and benchmark reproduction commands.
 | [docs/install.md](docs/install.md) | Arch Linux installation and user services |
 | [docs/models.md](docs/models.md) | Model supply chain, pinned artifacts, `llama.cpp` isolation |
 | [docs/testing.md](docs/testing.md) | Test commands and disposable session isolation |
+| [docs/phase-2.9-report.md](docs/phase-2.9-report.md) | Opt-in proactive monitoring, permissions, and evaluation |
 | [docs/security.md](docs/security.md) | Trust boundaries, hardening, verification evidence |
 | [docs/compatibility.md](docs/compatibility.md) | Supported compositor profiles and status |
 | [docs/threat-test-matrix.md](docs/threat-test-matrix.md) | Red-team test matrix and VM runbook |

@@ -400,6 +400,8 @@ Outcomes · `pass` (15)
 | `results/phase2.7/workflows-release-candidate/suite.json` | 17232 | cde31989fd4f9b1f37de2a223ee2a1194407261f2426cf6b200b28e526769f37 |
 | `results/phase2.7/workflows-simulation.json` | 6303 | 2b715cc85b44bdad50d2894ea91d0a06b79bc0ece289e5ef37346fff5f314607 |
 | `results/phase2.8/memory-benchmark.json` | 3456 | 3e9a0cd65116fe27c8e400bdd854e6c123808d7cb8b2ec6f74be43bd96d2cdea |
+| `results/phase2.9/demonstrations.json` | 2832 | 7fbdfeeb4749b74626880326bbbf03e7f659b582152a4c7ef9746a3497e395bb |
+| `results/phase2.9/live-systemd.json` | 483 | e09f9a5dba660addeccf7d63deaddee10d9734e7c7edc8302702bfe1215c6dff |
 | `results/vram-soak-30min.json` | 803 | 10aabe1acd593be208f06fbead838e2299514d2c5cd12c93475b1fbfd609b53e |
 | `results/vram-soak-gui-owl-1.5-4b-30m.json` | 16252 | 4ffd6744e610716fb99e7bc8d31078dba6faa8c17b2092888023ac706b70574e |
 

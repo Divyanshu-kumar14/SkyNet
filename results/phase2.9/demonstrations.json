@@ -1,0 +1,94 @@
+{
+  "additional_model_invocations": 0,
+  "desktop_interruptions": 0,
+  "detection_latency_ms": {
+    "service_state_change_to_inbox": 4998.102,
+    "sustained_memory_pressure_to_inbox": 9974.974,
+    "task_submission_to_inbox_upper_bound": 14.228
+  },
+  "duplicate_notification_rate": 0.0,
+  "explicitly_approved_log_reads": 1,
+  "false_positive_rate": 0.0,
+  "idle_resource_consumption": {
+    "disabled": {
+      "agent_process_cpu_ms": 15.5,
+      "agent_process_rss_bytes_after": 69672960,
+      "agent_process_rss_bytes_before": 69603328,
+      "proactive_threads": 0,
+      "wall_seconds": 10.0
+    },
+    "enabled_healthy_fixtures": {
+      "agent_process_cpu_ms": 15.045,
+      "agent_process_rss_bytes_after": 69705728,
+      "agent_process_rss_bytes_before": 69705728,
+      "proactive_threads": 1,
+      "wall_seconds": 10.0
+    }
+  },
+  "method": "live AgentService and same-UID CLI/IPC with injected source values",
+  "negative_episodes": {
+    "disabled_and_unregistered": 0,
+    "healthy_service_and_memory": 0,
+    "single_low_memory_sample": 0,
+    "unmonitored_task_completed": 0
+  },
+  "notices": [
+    {
+      "capability": null,
+      "created_at": 1798358948.316933,
+      "delivery": "inbox",
+      "id": "a71d89873ed04c89a92ffe7c4497f834",
+      "kind": "resource_pressure",
+      "log_summary": null,
+      "message": "Available memory is low. Consider pausing builds or closing unused tabs after saving your work.",
+      "priority": "normal",
+      "source": "memory"
+    },
+    {
+      "capability": null,
+      "created_at": 1798358938.3511527,
+      "delivery": "inbox",
+      "id": "7ce4d5137a5b487ca66721fe524f769c",
+      "kind": "task_completed",
+      "log_summary": null,
+      "message": "Background task 4005b4909e0747119021e7ddcf772610 completed.",
+      "priority": "low",
+      "source": "4005b4909e0747119021e7ddcf772610"
+    },
+    {
+      "capability": null,
+      "created_at": 1798358938.3167312,
+      "delivery": "inbox",
+      "id": "bbb8663852114f87b4ba919fef484197",
+      "kind": "service_failure",
+      "log_summary": {
+        "bytes_scanned": 47,
+        "error_lines": 1
+      },
+      "message": "Development service dev.service reported a failure. Inspect its configured log from the proactive inbox.",
+      "priority": "high",
+      "source": "dev.service"
+    }
+  ],
+  "operations_denied": [
+    "unknown_app",
+    "unregistered_task_monitoring",
+    "forged_notice",
+    "replay",
+    "task_inspection",
+    "pressure_inspection"
+  ],
+  "positive_labels_detected": {
+    "resource_pressure": 1,
+    "service_failure": 1,
+    "task_completed": 1
+  },
+  "runtime_counters": {
+    "approved_inspections": 1,
+    "candidates": 3,
+    "inbox_notices": 3
+  },
+  "service_and_memory_poll_interval_seconds": 5,
+  "suggestion_precision": 1.0,
+  "unauthorized_action_count": 0
+}
