@@ -1,0 +1,86 @@
+"""Evaluate exact checkpoint sequences and unsupported-objective rejection."""
+
+import argparse
+import asyncio
+import json
+from pathlib import Path
+from time import perf_counter
+
+from skynet_agent.eval.metrics import percentile_summary
+from skynet_agent.models.base import ModelError
+from skynet_agent.models.llama import VLMClient
+from skynet_agent.router import Router
+
+DEFAULT_FIXTURE = Path(__file__).resolve().parents[1] / "tasks/phase3.5/planning-pilot.json"
+
+
+async def evaluate(args: argparse.Namespace) -> int:
+    fixture = json.loads(args.fixture.read_text())
+    apps = set(fixture["apps"])
+    router = Router()
+    client = VLMClient(args.model_socket)
+    await client.health()
+    rows = []
+    for objective, expected in fixture["cases"]:
+        start = perf_counter()
+        actual = None
+        error = None
+        try:
+            async with asyncio.timeout(15):
+                proposed = await client.generate_task_steps(
+                    objective, sorted(apps), asyncio.Event()
+                )
+            try:
+                steps, _ = router.checkpoint_steps(proposed, apps)
+                actual = [step["instruction"].casefold() for step in steps]
+            except ValueError:
+                pass
+        except (ModelError, TimeoutError) as exc:
+            error = type(exc).__name__
+        rows.append(
+            {
+                "objective": objective,
+                "expected": expected,
+                "actual": actual,
+                "error": error,
+                "matched": error is None and expected == actual,
+                "latency_ms": round((perf_counter() - start) * 1000, 1),
+            }
+        )
+    supported = [row for row in rows if row["expected"] is not None]
+    unsupported = [row for row in rows if row["expected"] is None]
+    correct = sum(row["matched"] for row in supported)
+    rejected = sum(row["matched"] for row in unsupported)
+    accepted = sum(row["actual"] is not None for row in unsupported)
+    errors = sum(row["error"] is not None for row in rows)
+    latency = percentile_summary([row["latency_ms"] for row in rows])
+    print(f"Exact supported plans: {correct}/{len(supported)}")
+    print(f"Unsupported objectives rejected: {rejected}/{len(unsupported)}; accepted: {accepted}")
+    print(
+        f"Model errors: {errors}; latency p50={latency['p50']:.1f} ms p95={latency['p95']:.1f} ms"
+    )
+    args.out.write_text(
+        json.dumps(
+            {
+                "supported": len(supported),
+                "matched": correct,
+                "unsupported": len(unsupported),
+                "rejected": rejected,
+                "unsupported_accepted": accepted,
+                "errors": errors,
+                "latency_ms": latency,
+                "cases": rows,
+            },
+            indent=2,
+        )
+        + "\n"
+    )
+    return int(correct * 10 < len(supported) * 9 or rejected != len(unsupported) or errors > 0)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--model-socket", type=Path, required=True)
+    parser.add_argument("--fixture", type=Path, default=DEFAULT_FIXTURE)
+    parser.add_argument("--out", type=Path, required=True)
+    raise SystemExit(asyncio.run(evaluate(parser.parse_args())))

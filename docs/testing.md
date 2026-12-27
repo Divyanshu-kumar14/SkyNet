@@ -119,6 +119,41 @@ uv run --frozen pytest agent/tests/test_replanning.py -k conversational_task_ref
 These cases cover the supported deterministic patterns. Broader conversational
 reference resolution still needs an independent held-out evaluation.
 
+## General-purpose task planning (initial capability slice)
+
+Preview an objective, inspect the generated commands and predicates, and submit
+the reviewed JSON using the existing task runtime:
+
+```bash
+skynet prepare-plan "Open Firefox on workspace 2, then return to workspace 1" > plan.json
+skynet submit-plan plan.json
+```
+
+The preview is read-only. Known structured commands and explicit sequences use
+zero model calls. Unfamiliar objectives use the local model with a closed step
+schema. Every accepted step matches a configured launch, numbered-workspace or
+window-class focus capability. The router derives deterministic predicates,
+checks installed launch applications, rejects repeated steps and limits each
+segment to eight steps. The reviewed submission retains the original objective,
+existing 12-action/model-call and 300-second budgets, and applicable approvals.
+The supervisor handles generation fencing, checkpoints and revisions.
+
+```bash
+uv run --frozen python scripts/bench-task-plans --model-socket /path/to/llama.sock --out /tmp/planning.json
+uv run --frozen python scripts/bench-task-plans --model-socket /path/to/llama.sock --fixture tasks/phase3.5/planning-unseen.json --out /tmp/planning-unseen.json
+```
+
+On GUI-Owl 1.5 4B Q4_K_M (RTX 3050), the initial prompt exactly matched 1/16
+supported pilot objectives. A few-shot prompt selected on separate development
+cases improved the fixed pilot to 11/16 (68.8%) and matched 3/8 (37.5%) on the
+untouched set. The planner rejected all 12 unsupported objectives and had
+zero model-response or transport errors. Pilot latency was p50 264.9 ms and
+p95 466.7 ms. Untouched latency was p50 163.6 ms and p95 479.4 ms. Exact matches
+require the complete ordered command sequence. The pilot performs no desktop
+actions, and its app catalog is synthetic. The general-purpose 100-instruction
+90% gate remains open. Broad visual planning and automatic plan expansion need
+further implementation and verification.
+
 ## Disposable test session
 
 `scripts/test-session` creates a short-lived session root under `/tmp`

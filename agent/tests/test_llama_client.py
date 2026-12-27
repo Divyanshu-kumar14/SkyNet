@@ -2853,6 +2853,46 @@ async def test_semantic_intent_completion_validates_closed_schema(content: str) 
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("content", "expected"),
+    [
+        (
+            '{"steps":["switch to workspace 2","focus firefox"]}',
+            ["switch to workspace 2", "focus firefox"],
+        ),
+        ('{"steps":[]}', []),
+        ('{"steps":[{"instruction":"focus firefox"}]}', None),
+        ('{"steps":["focus firefox"],"steps":[]}', None),
+        ('{"steps":[],"action":"click"}', None),
+        (json.dumps({"steps": ["focus firefox"] * 9}), None),
+    ],
+)
+async def test_task_plan_model_returns_only_step_instructions(content, expected):
+    def handler(method, path, headers, body):
+        payload = json.loads(body)
+        assert "grammar" in payload and "tools" not in payload
+        assert payload["messages"][-1]["content"] == (
+            "Available apps: firefox\nObjective: Go to workspace two and focus Firefox"
+        )
+        return 200, json.dumps({"choices": [{"message": {"content": content}}]}).encode()
+
+    with SyncUnixHTTPServer(handler) as server:
+        client = VLMClient(server.path)
+        if expected is None:
+            with pytest.raises(ModelResponseError, match="invalid task plan response"):
+                await client.generate_task_steps(
+                    "Go to workspace two and focus Firefox", ["firefox"], asyncio.Event()
+                )
+        else:
+            assert (
+                await client.generate_task_steps(
+                    "Go to workspace two and focus Firefox", ["firefox"], asyncio.Event()
+                )
+                == expected
+            )
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("intent", ["desktop_action", "compound_task", "revision", "control"])
 @pytest.mark.parametrize(
     ("confirmation", "target"),

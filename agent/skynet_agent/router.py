@@ -7,7 +7,13 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
 
-from skynet_agent.action import SCHEMA_VERSION, ActionProposal, Target, action_capabilities
+from skynet_agent.action import (
+    SCHEMA_VERSION,
+    ActionProposal,
+    Expectation,
+    Target,
+    action_capabilities,
+)
 from skynet_agent.adapters.builders import VM_FIXTURE_PROGRAMS, build_intent_proposal
 from skynet_agent.intents import (
     IntentSpec,
@@ -16,6 +22,7 @@ from skynet_agent.intents import (
     match_intent,
     match_task_followup,
 )
+from skynet_agent.runtime.plans import MAX_STEPS
 
 
 @dataclass(frozen=True)
@@ -168,6 +175,58 @@ class Router:
             if spec.id not in {"launch_on_workspace", "switch_workspace"}:
                 return None
         return parts
+
+    def planning_apps(self) -> set[str]:
+        """Installed launch capabilities, intersected with any configured allowlist."""
+        for spec in self._intents:
+            if spec.id == "launch_on_workspace":
+                apps = _known_desktop_commands()
+                return apps & set(spec.allowlisted_commands) if spec.allowlisted_commands else apps
+        return set()
+
+    def checkpoint_steps(
+        self, instructions: list[str], apps: set[str]
+    ) -> tuple[list[dict[str, Any]], list[str]]:
+        """Validate a generated segment and derive its predicates from structured intents."""
+        if not 1 <= len(instructions) <= MAX_STEPS:
+            raise ValueError("objective requires a supported plan of 1–8 steps")
+        steps: list[dict[str, Any]] = []
+        capabilities: list[str] = []
+        seen: set[str] = set()
+        for instruction in instructions:
+            matched = match_intent(instruction, self._intents)
+            if matched is None:
+                raise ValueError("plan contains an unsupported step")
+            spec, groups = matched
+            expect: dict[str, Any] = {}
+            if spec.id == "launch_on_workspace" and groups.get("command"):
+                command = groups["command"].casefold()
+                if command not in apps:
+                    raise ValueError("plan requires an unavailable application")
+                canonical = f"launch {command}"
+                expect["active_window_class"] = command
+                if groups.get("workspace"):
+                    expect["workspace"] = int(groups["workspace"])
+                    canonical += f" on workspace {expect['workspace']}"
+            elif spec.id == "switch_workspace" and groups.get("workspace"):
+                expect["workspace"] = int(groups["workspace"])
+                canonical = f"switch to workspace {expect['workspace']}"
+            elif spec.id == "focus_window" and groups.get("window_class"):
+                expect["active_window_class"] = groups["window_class"]
+                canonical = f"focus {groups['window_class']}"
+            else:
+                raise ValueError("plan step has no supported deterministic checkpoint")
+            Expectation.model_validate(expect)
+            routed = match_intent(canonical, self._intents)
+            if routed is None or routed[0].id != spec.id:
+                raise ValueError("plan step is unavailable in the configured intent router")
+            key = canonical.casefold()
+            if key in seen:
+                raise ValueError("plan repeats a step")
+            seen.add(key)
+            steps.append({"instruction": canonical, "expect": expect})
+            capabilities.append(spec.id)
+        return steps, capabilities
 
     def classify_input(
         self,

@@ -163,6 +163,88 @@ def test_status_counts_live_clients_and_does_not_start_a_session(tmp_path: Path)
     assert result["active_connections"] == 0
 
 
+def test_plan_preview_and_reviewed_checkpoint_execution(tmp_path: Path) -> None:
+    path = tmp_path / "agent.sock"
+    service = AgentService(
+        agent_socket=path,
+        daemon_socket=tmp_path / "absent",
+        audit=AgentAudit(path=tmp_path / "audit.jsonl", journal_dir=tmp_path / "journal"),
+    )
+    generate = AsyncMock(return_value=["launch firefox on workspace 2", "switch to workspace 3"])
+
+    def run(req_id, instruction, **kwargs):
+        return TaskOutcome({"id": req_id, "ok": True, "result": {"ok": True}}, True)
+
+    with (
+        patch.object(service._router, "planning_apps", return_value={"firefox"}),
+        patch.object(service, "_make_vlm_client", return_value=Mock(generate_task_steps=generate)),
+        patch.object(service, "_run_do_task", side_effect=run) as execute,
+    ):
+        service.start()
+        try:
+            deterministic = send_agent_request(
+                path, "agent.prepare_plan", {"instruction": "switch to workspace 2"}, timeout=2
+            )
+            assert deterministic["result"]["model_calls"] == 0
+            generate.assert_not_awaited()
+            preview = send_agent_request(
+                path,
+                "agent.prepare_plan",
+                {"instruction": "Put Firefox on two and go to three"},
+                timeout=2,
+            )
+            assert preview["ok"] is True and preview["result"]["requires_review"]
+            assert preview["result"]["model_calls"] == 1
+            execute.assert_not_called()
+            submission = preview["result"]["submission"]
+            assert submission["instruction"] == "Put Firefox on two and go to three"
+            assert submission["wait_for_confirmation"] is True
+            generate.return_value = ["delete the file"]
+            rejected = send_agent_request(
+                path, "agent.prepare_plan", {"instruction": "Remove the old file"}, timeout=2
+            )
+            assert rejected["error"]["code"] == "unsupported_plan"
+            execute.assert_not_called()
+            result = send_agent_request(path, "agent.do", submission, timeout=2)
+            assert result["ok"] is True and result["result"]["ok"] is True
+            assert [call.args[1] for call in execute.call_args_list] == [
+                "launch firefox on workspace 2",
+                "switch to workspace 3",
+            ]
+            assert [len(call.kwargs["checkpoints"]) for call in execute.call_args_list] == [2, 1]
+        finally:
+            service.stop_serving()
+
+
+def test_prepare_plan_prioritizes_mentioned_app_over_128_limit(tmp_path: Path) -> None:
+    path = tmp_path / "agent.sock"
+    service = AgentService(
+        agent_socket=path,
+        daemon_socket=tmp_path / "absent",
+        audit=AgentAudit(path=tmp_path / "audit.jsonl", journal_dir=tmp_path / "journal"),
+    )
+    apps = {f"app-{index:03d}" for index in range(140)} | {"zed"}
+    generate = AsyncMock(return_value=["launch zed on workspace 2"])
+    with (
+        patch.object(service._router, "planning_apps", return_value=apps),
+        patch.object(service, "_make_vlm_client", return_value=Mock(generate_task_steps=generate)),
+    ):
+        service.start()
+        try:
+            preview = send_agent_request(
+                path,
+                "agent.prepare_plan",
+                {"instruction": "Put zed on two"},
+                timeout=2,
+            )
+            assert preview["ok"] is True
+            sent_apps = generate.call_args.args[1]
+            assert len(sent_apps) == 128
+            assert "zed" in sent_apps
+        finally:
+            service.stop_serving()
+
+
 def test_desktop_preferences_persist(tmp_path: Path) -> None:
     def agent() -> AgentService:
         return AgentService(

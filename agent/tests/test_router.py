@@ -564,6 +564,42 @@ def test_capability_discovery_and_deterministic_decomposition():
     assert router.decompose("Go to workspace 2; then delete the draft") is None
 
 
+def test_generated_plan_derives_checkpoints_from_capabilities(monkeypatch):
+    monkeypatch.setattr("skynet_agent.router._known_desktop_commands", lambda: {"firefox"})
+    router = Router()
+    assert router.planning_apps() == {"firefox"}
+    steps, capabilities = router.checkpoint_steps(
+        ["Open firefox on workspace 2", "go to workspace 3", "focus Firefox"],
+        router.planning_apps(),
+    )
+    assert steps == [
+        {
+            "instruction": "launch firefox on workspace 2",
+            "expect": {"active_window_class": "firefox", "workspace": 2},
+        },
+        {"instruction": "switch to workspace 3", "expect": {"workspace": 3}},
+        {"instruction": "focus Firefox", "expect": {"active_window_class": "Firefox"}},
+    ]
+    assert capabilities == ["launch_on_workspace", "switch_workspace", "focus_window"]
+
+
+@pytest.mark.parametrize(
+    "instructions",
+    [
+        [],
+        ["focus firefox"] * 9,
+        ["open missing"],
+        ["switch to workspace 4294967296"],
+        ["focus window 0x123"],
+        ["switch to workspace 2", "go to workspace 2"],
+        ["switch to workspace 2", "delete the report"],
+    ],
+)
+def test_generated_plan_rejects_unsupported_or_repeated_steps(instructions):
+    with pytest.raises(ValueError):
+        Router().checkpoint_steps(instructions, {"firefox"})
+
+
 def test_classify_input_routes_without_mislaunching_chat():
     router = Router()
     catalog = {"firefox", "nautilus"}

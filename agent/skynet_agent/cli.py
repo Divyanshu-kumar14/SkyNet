@@ -314,7 +314,30 @@ def _cmd_plan(args: argparse.Namespace) -> int:
     task_id = getattr(args, "task_id", None)
     payload = {"task_id": task_id} if task_id else {}
     op = f"agent.{args.command}"
-    if args.command == "modify":
+    if args.command == "prepare-plan":
+        op = "agent.prepare_plan"
+        payload = {"instruction": " ".join(args.instruction)}
+    elif args.command == "submit-plan":
+        op = "agent.submit"
+        try:
+            with Path(args.file).open(encoding="utf-8") as source:
+                content = source.read(64 * 1024 + 1)
+            if len(content) > 64 * 1024:
+                raise ValueError("plan preview exceeds the size limit")
+            preview = json.loads(content)
+            submission = preview["result"]["submission"]
+            if (
+                preview["ok"] is not True
+                or not isinstance(submission, dict)
+                or not isinstance(submission.get("steps"), list)
+                or not submission["steps"]
+            ):
+                raise ValueError("expected a successful plan preview")
+            payload = {**submission, "wait_for_confirmation": True}
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            _report_failure(f"invalid plan preview: {exc}")
+            return 2
+    elif args.command == "modify":
         op = "agent.modify"
         value = (
             args.value
@@ -961,6 +984,16 @@ def build_parser() -> argparse.ArgumentParser:
     plan_parser = subparsers.add_parser("plan", help="Inspect a task execution plan")
     plan_parser.add_argument("task_id")
     plan_parser.set_defaults(func=_cmd_plan, command="plan")
+    prepare_parser = subparsers.add_parser("prepare-plan", help="Preview an executable task plan")
+    prepare_parser.add_argument("instruction", nargs="+")
+    prepare_parser.add_argument("--agent-socket")
+    prepare_parser.add_argument("--timeout", type=float, default=20.0)
+    prepare_parser.set_defaults(func=_cmd_plan)
+    submit_parser = subparsers.add_parser("submit-plan", help="Queue a reviewed plan preview JSON")
+    submit_parser.add_argument("file")
+    submit_parser.add_argument("--agent-socket")
+    submit_parser.add_argument("--timeout", type=float, default=5.0)
+    submit_parser.set_defaults(func=_cmd_plan)
     capabilities_parser = subparsers.add_parser(
         "capabilities", help="List desktop capabilities as JSON"
     )

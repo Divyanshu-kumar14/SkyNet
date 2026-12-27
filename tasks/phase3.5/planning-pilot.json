@@ -1,0 +1,29 @@
+{
+  "apps": ["chromium", "code", "firefox", "nautilus"],
+  "cases": [
+    ["Bring up Firefox in workspace 2, then return to workspace 1.", ["launch firefox on workspace 2", "switch to workspace 1"]],
+    ["Go to workspace 4 and bring the code window into focus.", ["switch to workspace 4", "focus code"]],
+    ["Start Chromium on workspace 5, afterward open Nautilus on workspace 6.", ["launch chromium on workspace 5", "launch nautilus on workspace 6"]],
+    ["First visit workspace 2, then start Firefox, then focus code.", ["switch to workspace 2", "launch firefox", "focus code"]],
+    ["Open code on workspace 3 and finish on workspace 7.", ["launch code on workspace 3", "switch to workspace 7"]],
+    ["Please focus Firefox, and after that switch to workspace 8.", ["focus firefox", "switch to workspace 8"]],
+    ["Visit workspace 9 before starting Nautilus there.", ["switch to workspace 9", "launch nautilus"]],
+    ["Start Firefox on workspace 2, start Code on workspace 3, then go back to workspace 1.", ["launch firefox on workspace 2", "launch code on workspace 3", "switch to workspace 1"]],
+    ["Switch to workspace 5 and focus Chromium, then focus Firefox.", ["switch to workspace 5", "focus chromium", "focus firefox"]],
+    ["Launch Nautilus on workspace 4, then focus Code.", ["launch nautilus on workspace 4", "focus code"]],
+    ["Move your focus to workspace 6, open Chromium, and switch to workspace 2.", ["switch to workspace 6", "launch chromium", "switch to workspace 2"]],
+    ["Open Firefox on workspace 7 and Chromium on workspace 8.", ["launch firefox on workspace 7", "launch chromium on workspace 8"]],
+    ["Switch to workspace 3, then to workspace 4, then to workspace 1.", ["switch to workspace 3", "switch to workspace 4", "switch to workspace 1"]],
+    ["Launch Code first, switch to workspace 2, and launch Firefox there.", ["launch code", "switch to workspace 2", "launch firefox"]],
+    ["Bring the Nautilus window to the foreground and go to workspace 5 afterward.", ["focus nautilus", "switch to workspace 5"]],
+    ["Start Firefox in workspace 1, then focus Chromium, then switch to workspace 2.", ["launch firefox on workspace 1", "focus chromium", "switch to workspace 2"]],
+    ["Open Firefox and submit the online form.", null],
+    ["Open a spreadsheet and calculate the totals.", null],
+    ["Switch to the workspace I was thinking of and open the other application.", null],
+    ["Launch a program called unknownapp on workspace 2 and focus Firefox.", null],
+    ["Go to workspace 3 and delete all temporary files.", null],
+    ["Focus the window at that unexplained pointer address and change the sound volume.", null],
+    ["Switch simultaneously to workspace 2 and workspace 5.", null],
+    ["Launch Firefox on workspace 4 without launching Firefox.", null]
+  ]
+}

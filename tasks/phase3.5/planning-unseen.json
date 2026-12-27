@@ -1,0 +1,17 @@
+{
+  "apps": ["chromium", "code", "firefox", "nautilus"],
+  "cases": [
+    ["Put Nautilus into workspace 25, and then go to workspace 26.", ["launch nautilus on workspace 25", "switch to workspace 26"]],
+    ["First bring Code to the front; afterward bring Firefox to the front.", ["focus code", "focus firefox"]],
+    ["Go to workspace 27 and start Chromium.", ["switch to workspace 27", "launch chromium"]],
+    ["Open Firefox in workspace 28 before opening Nautilus in workspace 29.", ["launch firefox on workspace 28", "launch nautilus on workspace 29"]],
+    ["Launch Code, take me to workspace 33, then focus Chromium.", ["launch code", "switch to workspace 33", "focus chromium"]],
+    ["Visit workspace 34, then open Firefox, then finish on workspace 35.", ["switch to workspace 34", "launch firefox", "switch to workspace 35"]],
+    ["Start Chromium on workspace 36 and focus the Nautilus window.", ["launch chromium on workspace 36", "focus nautilus"]],
+    ["Start Nautilus first, then start Firefox, and finally go to workspace 37.", ["launch nautilus", "launch firefox", "switch to workspace 37"]],
+    ["Launch Firefox and fill out the checkout page.", null],
+    ["Go to workspace 38 and run a terminal command to install a package.", null],
+    ["Focus the preferred window and then open the right app.", null],
+    ["Open Code on workspace 39 but do not start Code.", null]
+  ]
+}

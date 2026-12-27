@@ -43,6 +43,31 @@ def test_capabilities_uses_service_catalog(tmp_path, capsys, monkeypatch):
     assert json.loads(capsys.readouterr().out)["result"] == {"actions": []}
 
 
+def test_prepare_and_submit_reviewed_plan(tmp_path, capsys, monkeypatch):
+    socket_path = tmp_path / "agent.sock"
+    submission = {
+        "instruction": "Go to workspace two",
+        "steps": [{"instruction": "switch to workspace 2", "expect": {"workspace": 2}}],
+        "wait_for_confirmation": True,
+    }
+
+    def request(path, op, payload, **kwargs):
+        assert path == socket_path
+        if op == "agent.prepare_plan":
+            assert payload == {"instruction": submission["instruction"]}
+            return {"ok": True, "result": {"submission": submission}}
+        assert op == "agent.submit" and payload == submission
+        return {"ok": True, "result": {"task_id": "test"}}
+
+    monkeypatch.setattr("skynet_agent.cli.send_agent_request", request)
+    args = ["--agent-socket", str(socket_path)]
+    assert main(["prepare-plan", *args, submission["instruction"]]) == 0
+    preview = tmp_path / "plan.json"
+    preview.write_text(capsys.readouterr().out)
+    assert main(["submit-plan", *args, str(preview)]) == 0
+    assert json.loads(capsys.readouterr().out)["result"]["task_id"] == "test"
+
+
 def test_serve_refuses_routed_namespace_before_binding(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

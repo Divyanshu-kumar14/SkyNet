@@ -161,6 +161,8 @@ skynet stop
 |---|---|
 | `skynet do "<instruction>"` | Run an instruction through the agent service |
 | `skynet ask "<question>"` | Ask the local agent a question without running desktop actions |
+| `skynet prepare-plan "<objective>"` | Preview a bounded checkpoint plan for launch, workspace and window-focus capabilities |
+| `skynet submit-plan <preview.json>` | Queue a reviewed plan using the existing task runtime |
 | `skynet voice` | Record a short clip in the terminal and print a local transcript |
 | `skynet status` | Query agent service state |
 | `skynet stop` | Stop the agent and daemon actions, with fallback stop sockets |

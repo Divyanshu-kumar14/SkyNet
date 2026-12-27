@@ -1075,6 +1075,9 @@ class AgentService:
                 if op == "agent.send":
                     self._serve_send(client, conn, req_id, payload)
                     return
+                if op == "agent.prepare_plan":
+                    self._serve_prepare_plan(client, conn, req_id, payload)
+                    return
                 if op == "agent.desktop_watch":
                     self._serve_desktop_watch(client, conn, req_id, payload)
                     return
@@ -1405,6 +1408,75 @@ class AgentService:
             reply["result"]["route"] = decision.route
             reply["result"]["needs_unmap"] = decision.route == "visual_task"
         conn.send_frame(reply)
+
+    def _serve_prepare_plan(
+        self, client: socket.socket, conn: JsonlConnection, req_id: str, payload: dict[str, Any]
+    ) -> None:
+        objective = payload.get("instruction")
+        if (
+            set(payload) != {"instruction"}
+            or not isinstance(objective, str)
+            or not objective.strip()
+            or len(objective) > MAX_INSTRUCTION_CHARS
+        ):
+            self._send_error(client, req_id, "invalid_request", "invalid planning objective")
+            return
+        objective = objective.strip()
+        apps = self._router.planning_apps()
+        instructions = self._router.decompose(objective)
+        model_calls = 0
+        try:
+            if instructions is None:
+                if match_intent(objective, list(self._router.intents)):
+                    instructions = [objective]
+                else:
+
+                    def select_apps() -> list[str]:
+                        ordered = sorted(apps)
+                        if len(ordered) <= 128:
+                            return ordered
+                        words = set(re.findall(r"[a-z0-9][a-z0-9._+-]*", objective.casefold()))
+                        mentioned = [app for app in ordered if app.casefold() in words]
+                        seen = set(mentioned)
+                        return (mentioned + [app for app in ordered if app not in seen])[:128]
+
+                    async def generate() -> list[str]:
+                        async with self._model_cancellation(client) as cancel, asyncio.timeout(15):
+                            return await self._make_vlm_client().generate_task_steps(
+                                objective, select_apps(), cancel
+                            )
+
+                    instructions = asyncio.run(generate())
+                    model_calls = 1
+            steps, capabilities = self._router.checkpoint_steps(instructions, apps)
+            TaskPlan.create(objective, "desktop", "deterministic checkpoints", steps=list(steps))
+        except ModelError as exc:
+            self._send_error(client, req_id, exc.code, str(exc))
+            return
+        except TimeoutError:
+            self._send_error(client, req_id, "model_timeout", "plan generation timed out")
+            return
+        except ValueError as exc:
+            self._send_error(client, req_id, "unsupported_plan", str(exc))
+            return
+        conn.send_frame(
+            {
+                "id": req_id,
+                "ok": True,
+                "result": {
+                    "submission": {
+                        "instruction": objective,
+                        "steps": steps,
+                        "max_steps": 12,
+                        "max_seconds": DEFAULT_MAX_SECONDS,
+                        "wait_for_confirmation": True,
+                    },
+                    "required_capabilities": capabilities,
+                    "model_calls": model_calls,
+                    "requires_review": True,
+                },
+            }
+        )
 
     @asynccontextmanager
     async def _model_cancellation(self, client: socket.socket) -> AsyncIterator[asyncio.Event]:
