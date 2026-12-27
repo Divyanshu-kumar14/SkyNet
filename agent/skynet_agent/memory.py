@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import threading
 from collections.abc import Mapping, Sequence
 from typing import Any
 
 from skynet_agent.action import ActionProposal
 from skynet_agent.observe import MAX_OBSERVATION_HISTORY_ITEMS
+from skynet_agent.redact import SecretDetector
 
 # Only comparable spatial gestures are eligible for pre-dispatch suppression.
 # Text, shortcuts, waits and adapter payloads may be distinct despite having
@@ -90,3 +92,56 @@ class TaskMemory:
         if len(recent) == 3 and recent[0] == recent[2] and recent[1] == signature:
             return 3
         return 0
+
+
+def conversation_history(value: Any) -> list[dict[str, str]]:
+    """Validate text-only context from the currently connected listener."""
+    if not isinstance(value, list) or len(value) > 2:
+        raise ValueError("conversation context allows at most two completed turns")
+    result = []
+    for turn in value:
+        if not isinstance(turn, dict) or set(turn) != {"user", "assistant"}:
+            raise ValueError("invalid conversation turn")
+        if any(
+            not isinstance(text, str)
+            or not text
+            or len(text) > 512
+            or not text.isprintable()
+            or SecretDetector().classify(text, target=text) != "allow"
+            for text in turn.values()
+        ):
+            raise ValueError("unsafe or oversized conversation context")
+        result.append(dict(turn))
+    return result
+
+
+class ConversationContext:
+    """Bounded RAM-only turns scoped to one live listener generation."""
+
+    def __init__(self) -> None:
+        self._turns: list[dict[str, str]] = []
+        self._generation = 0
+        self._lock = threading.Lock()
+
+    def begin(self) -> tuple[int, list[dict[str, str]]]:
+        with self._lock:
+            self._generation += 1
+            return self._generation, [dict(turn) for turn in self._turns]
+
+    def finish(self, generation: int, user: str, assistant: str) -> None:
+        if len(user) > 512 or len(assistant) > 512:
+            return
+        try:
+            turn = conversation_history(
+                [
+                    {
+                        "user": " ".join(user.split()),
+                        "assistant": " ".join(assistant.split()),
+                    }
+                ]
+            )[0]
+        except ValueError:
+            return
+        with self._lock:
+            if generation == self._generation:
+                self._turns = [*self._turns, turn][-2:]

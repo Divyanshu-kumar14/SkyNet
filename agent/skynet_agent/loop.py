@@ -8,6 +8,7 @@ import io
 import json
 import math
 import re
+import sqlite3
 import threading
 import time
 import unicodedata
@@ -25,6 +26,13 @@ from skynet_agent.context import (
     for_local_model,
     needs_handoff,
     sanitize_nodes,
+)
+from skynet_agent.contextual_memory import (
+    SHORTCUTS,
+    MemoryStore,
+    active_pid,
+    application,
+    workflow_identity,
 )
 from skynet_agent.controls import (
     align_slider,
@@ -199,6 +207,7 @@ class VisualLoop:
         metrics: SpanRecorder | None = None,
         execution_guard: Callable[[], bool] | None = None,
         register_model_cancel: Callable[[Any, Any], Callable[[], None]] | None = None,
+        contextual_memory: MemoryStore | None = None,
     ) -> None:
         if type(max_retries) is not int or max_retries < 0:
             raise ValueError("max_retries must be a non-negative integer")
@@ -222,6 +231,7 @@ class VisualLoop:
         self._stop_event = stop_event if stop_event is not None else threading.Event()
         self._execution_guard = execution_guard
         self._register_model_cancel = register_model_cancel
+        self._contextual_memory = contextual_memory
         self._confirmation_timeout_s = max(0.1, float(confirmation_timeout_s))
         self._pre_dispatch_probe: Callable[[], dict[str, Any]] | None = None
         self._decider = ModelDecider(model)
@@ -414,7 +424,29 @@ class VisualLoop:
         budget_started = time.monotonic()
         frame = str(packet.target.observation_seq)
         with self.metrics.span("preprocess", frame_id=frame):
-            prepared = self._decider.prepare(packet, instruction=instruction, history=history)
+            recall: list[dict[str, Any]] = []
+            if self._contextual_memory is not None:
+                try:
+                    recall = [
+                        {
+                            "local_memory": {
+                                key: record[key] for key in ("category", "status", "text")
+                            }
+                        }
+                        for record in self._contextual_memory.retrieve(
+                            instruction, application(packet)
+                        )
+                    ]
+                except OSError, sqlite3.Error, ValueError:
+                    pass
+            try:
+                prepared = self._decider.prepare(
+                    packet, instruction=instruction, history=[*recall, *history]
+                )
+            except InvalidModelProposal:
+                if not recall:
+                    raise
+                prepared = self._decider.prepare(packet, instruction=instruction, history=history)
         started = time.monotonic()
         heartbeat = self._start_heartbeat()
 
@@ -875,6 +907,12 @@ class VisualLoop:
                 "stale_target: proposal target sequence does not match observation"
             )
         fresh_context = probe()
+        if decision_meta.get("controller") == "memory_workflow" and (
+            fresh_context.get("active") != packet.context.get("active")
+            or fresh_context.get("monitors") != packet.context.get("monitors")
+            or active_pid(fresh_context) != active_pid(packet.context)
+        ):
+            raise StaleObservationError("remembered workflow environment changed")
         if isinstance(self._observer, DaemonObserver):
             if self._active_identity(packet.context) != self._active_identity(fresh_context):
                 raise StaleObservationError("stale_target: focused window or class changed")
@@ -1682,6 +1720,7 @@ class VisualLoop:
             )
 
         plan_limit = 1 if continuation else _PLAN_MAX_ACTIONS
+        workflow_attempted = False
         for step in range(step_budget):
             attempt = error_retries
             if executed_actions >= step_budget:
@@ -1899,6 +1938,37 @@ class VisualLoop:
                         "controller": "atspi_scroll_fallback",
                         "effect": "unknown",
                     }
+            workflow = None
+            if (
+                not plan
+                and not workflow_attempted
+                and not continuation
+                and not executed_actions
+                and not model_calls
+                and self._contextual_memory is not None
+            ):
+                workflow_attempted = True
+                try:
+                    if self._contextual_memory.enabled():
+                        workflow = workflow_identity(packet, instruction, expected_list)
+                        keys = self._contextual_memory.workflow(*workflow) if workflow else None
+                        if keys:
+                            plan = [
+                                ActionProposal.model_validate(
+                                    {
+                                        "v": 1,
+                                        "id": f"act-{self._action_seq + 1}",
+                                        "action": "key",
+                                        "target": packet.target,
+                                        "keys": list(keys),
+                                        "effect": "unknown",
+                                        "timeout_ms": 1500,
+                                    }
+                                )
+                            ]
+                            decision_meta = {"controller": "memory_workflow"}
+                except OSError, sqlite3.Error, ValueError:
+                    workflow = None
             if not plan:
                 try:
                     model_calls += 1
@@ -2095,6 +2165,20 @@ class VisualLoop:
                         != proposal
                     ):
                         raise StaleObservationError("accessible control changed")
+                    if decision_meta.get("controller") == "memory_workflow":
+                        try:
+                            current = workflow_identity(packet, instruction, expected_list)
+                            valid = (
+                                current is not None
+                                and current == workflow
+                                and self._contextual_memory is not None
+                                and self._contextual_memory.workflow(*current)
+                                == tuple(proposal.keys or ())
+                            )
+                        except OSError, sqlite3.Error, ValueError:
+                            valid = False
+                        if not valid:
+                            raise StaleObservationError("remembered workflow changed")
                     decision_meta["reval_ms"] = round(
                         (time.monotonic() - t_reval_start) * 1000.0, 3
                     )
@@ -2812,6 +2896,35 @@ class VisualLoop:
                 repeated_approval = memory.record_outcome(
                     proposal, stalled=no_progress, approved=approved_this_action
                 )
+                if (
+                    workflow is not None
+                    and self._contextual_memory is not None
+                    and decision_meta.get("controller") == "memory_workflow"
+                    and not isinstance(verification, Verified)
+                ):
+                    try:
+                        self._contextual_memory.invalidate_workflow(*workflow)
+                    except OSError, sqlite3.Error, ValueError:
+                        pass
+                if (
+                    workflow is not None
+                    and self._contextual_memory is not None
+                    and isinstance(verification, Verified)
+                    and not verification.manual_rescue
+                    and executed_actions == 1
+                    and model_calls == 1
+                    and len(plan) == 1
+                    and attempt == 0
+                    and proposal.action == "key"
+                    and tuple(proposal.keys or ()) in SHORTCUTS
+                    and workflow_identity(packet, instruction, expected_list) == workflow
+                ):
+                    try:
+                        self._contextual_memory.learn_workflow(
+                            *workflow, tuple(proposal.keys or ())
+                        )
+                    except OSError, sqlite3.Error, ValueError:
+                        pass
                 if scene_changed:
                     forget_scene()
                 self._release(packet)

@@ -13,6 +13,7 @@ import os
 import select
 import shutil
 import signal
+import sqlite3
 import subprocess
 import sys
 import threading
@@ -23,7 +24,9 @@ from typing import Any, NoReturn
 
 from skynet_agent import __version__
 from skynet_agent.audit import AgentAudit, AuditError
+from skynet_agent.contextual_memory import MemoryStore
 from skynet_agent.doctor import check_voice, run_doctor
+from skynet_agent.memory import ConversationContext
 from skynet_agent.models.runtime import network_namespace_isolated
 from skynet_agent.protocol import ProtocolError
 from skynet_agent.runtime.background import MAX_BACKGROUND_TEXT_CHARS
@@ -122,6 +125,8 @@ def _cmd_do(args: argparse.Namespace) -> int:
     agent_socket, _ = _resolve_agent_socket(args.agent_socket)
     op = "agent.submit" if args.run_async else "agent.do"
     payload: dict[str, Any] = {"instruction": instruction, "wait_for_confirmation": False}
+    if getattr(args, "expect_title", None):
+        payload["expect"] = {"title_contains": args.expect_title}
     if getattr(args, "step", None) or getattr(args, "constraint", None):
         if not args.run_async:
             _report_failure("Plan steps and constraints require --async")
@@ -590,19 +595,31 @@ def _cmd_listen(args: argparse.Namespace) -> int:
                 source, sink = cleanup.enter_context(echo_route(args.device, args.speaker))
                 command = pipewire_capture_command(executable, target=source, stream=True)
 
+                conversation = ConversationContext()
+
                 def respond(text: str, emit: Any, cancel: threading.Event) -> None:
+                    generation, prior = conversation.begin()
+                    answer = ""
+
+                    def receive(delta: str) -> None:
+                        nonlocal answer
+                        answer = (answer + delta)[:513]
+                        emit(delta)
+
                     reply = send_agent_request(
                         agent_socket,
                         "agent.converse",
-                        {"text": text},
+                        {"text": text, "conversation": prior},
                         timeout=45,
-                        on_text=emit,
+                        on_text=receive,
                         cancelled=cancel,
                     )
                     if reply.get("ok") is not True:
                         raise RuntimeError(
                             reply.get("error", {}).get("message", "Model unavailable")
                         )
+                    if not cancel.is_set():
+                        conversation.finish(generation, text, answer)
 
                 duplex = Duplex(sink, args.tts_voice, respond)
                 cleanup.callback(duplex.close)
@@ -720,6 +737,38 @@ def _cmd_serve(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_memory(args: argparse.Namespace) -> int:
+    store = MemoryStore()
+    try:
+        action = args.memory_action
+        if action in {"enable", "disable", "retention"}:
+            result = store.configure(
+                enabled=(action == "enable") if action != "retention" else None,
+                retention_days=getattr(args, "days", None),
+            )
+        elif action == "remember":
+            result = {
+                "id": store.remember(
+                    args.category, args.key, args.text, app=args.app, task=args.task
+                )
+            }
+        elif action == "correct":
+            store.correct(args.id, args.text)
+            result = {"corrected": args.id}
+        elif action == "delete":
+            result = {"deleted": store.delete(args.id)}
+            if not result["deleted"]:
+                _print_json(result)
+                return 1
+        else:
+            result = {**store.settings(), "records": store.inspect()}
+        _print_json(result)
+        return 0
+    except (OSError, sqlite3.Error, ValueError) as exc:
+        _report_failure(str(exc))
+        return 1
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="skynet",
@@ -745,8 +794,33 @@ def build_parser() -> argparse.ArgumentParser:
     )
     do_parser.add_argument("--step", action="append", help="Ordered plan step (repeatable)")
     do_parser.add_argument("--constraint", action="append", help="User constraint (repeatable)")
+    do_parser.add_argument(
+        "--expect-title", help="Require this substring in the final window title"
+    )
     do_parser.add_argument("--json", action="store_true", help="Emit JSON output")
     do_parser.set_defaults(func=_cmd_do)
+
+    memory = subparsers.add_parser("memory", help="Manage opt-in local contextual memory")
+    memory_actions = memory.add_subparsers(dest="memory_action", required=True)
+    for operation in ("enable", "disable", "inspect", "export"):
+        memory_actions.add_parser(operation).set_defaults(func=_cmd_memory)
+    retention = memory_actions.add_parser("retention")
+    retention.add_argument("days", type=int)
+    retention.set_defaults(func=_cmd_memory)
+    remember = memory_actions.add_parser("remember")
+    remember.add_argument("category", choices=("preference", "knowledge"))
+    remember.add_argument("key")
+    remember.add_argument("text")
+    remember.add_argument("--app", default="")
+    remember.add_argument("--task", default="")
+    remember.set_defaults(func=_cmd_memory)
+    correct = memory_actions.add_parser("correct")
+    correct.add_argument("id")
+    correct.add_argument("text")
+    correct.set_defaults(func=_cmd_memory)
+    delete = memory_actions.add_parser("delete")
+    delete.add_argument("id")
+    delete.set_defaults(func=_cmd_memory)
 
     perception = subparsers.add_parser("perception", help="Control local desktop observation")
     perception.add_argument(

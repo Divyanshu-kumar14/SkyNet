@@ -20,6 +20,7 @@ from typing import Any, Literal, Protocol
 
 from skynet_agent.action import ActionProposal, Expectation
 from skynet_agent.audit import AgentAudit, AuditError
+from skynet_agent.contextual_memory import MemoryStore
 from skynet_agent.eval.metrics import (
     SpanRecorder,
     percentile_summary,
@@ -822,6 +823,7 @@ class AgentSession:
         model_factory: Callable[[], Any] | None = None,
         visual_observer: Any | None = None,
         fixture_state_provider: Callable[[], Any] | None = None,
+        contextual_memory: MemoryStore | None = None,
     ) -> None:
         self._daemon = daemon
         self._router = router if router is not None else Router()
@@ -834,6 +836,7 @@ class AgentSession:
         self._model_factory = model_factory
         self._visual_observer = visual_observer
         self._fixture_state_provider = fixture_state_provider
+        self._contextual_memory = contextual_memory
         self._state_lock = threading.RLock()
         self._state: SessionState = "idle"
         self._stop_event = threading.Event()
@@ -1158,6 +1161,7 @@ class AgentSession:
             metrics=self.metrics,
             execution_guard=execution_guard,
             register_model_cancel=register_model_cancel,
+            contextual_memory=self._contextual_memory,
         )
         loop_result = visual_loop.run_instruction(
             instruction,

@@ -1,0 +1,27 @@
+Python agent regression suite (Unix socket permissions available)
+  uv run --frozen pytest agent/tests -q --tb=short
+  823 passed in 73.10s
+
+Final memory/history-bound and workflow parsing changes, targeted verification
+  uv run --frozen pytest agent/tests/test_contextual_memory.py agent/tests/test_memory.py agent/tests/test_loop.py -q --tb=short
+  166 passed in 32.68s
+
+Final benchmark and generated results manifest
+  uv run --frozen python -m agent.tests.test_contextual_memory --out results/phase2.8/memory-benchmark.json
+  Exit 0
+  uv run --frozen python -m skynet_agent.eval.report --results results --out RESULTS.md
+  Exit 0
+  uv run --frozen pytest agent/tests/eval/test_report.py -q --tb=short
+  4 passed in 0.39s
+
+Static verification
+  uv run --frozen ruff check agent/skynet_agent agent/tests/test_contextual_memory.py
+  All checks passed
+  uv run --frozen ruff format --check agent/skynet_agent agent/tests/test_contextual_memory.py
+  64 files already formatted
+  uv run --frozen mypy agent/skynet_agent
+  Success: no issues found in 63 source files
+  git diff --check
+  Exit 0
+
+The repeated-task benchmark uses deterministic CPU model/daemon doubles. Live GUI, GPU and real-editor replay qualification remain unverified.

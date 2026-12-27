@@ -29,8 +29,10 @@ from typing import Any
 
 from skynet_agent.action import ActionProposal
 from skynet_agent.audit import AgentAudit, AuditError
+from skynet_agent.contextual_memory import MemoryStore
 from skynet_agent.intents import match_intent
 from skynet_agent.loop import HEARTBEAT_INTERVAL_S
+from skynet_agent.memory import conversation_history
 from skynet_agent.models.admission import ModelAdmission
 from skynet_agent.models.base import (
     MAX_IMAGE_BYTES,
@@ -631,6 +633,9 @@ class AgentService:
                 if isinstance(daemon, SocketDaemonPeer)
                 else None,
                 fixture_state_provider=self._read_fixture_state,
+                contextual_memory=MemoryStore(
+                    self._audit.path.parent / "memory" / "memory.sqlite3"
+                ),
             )
             if self._stopped_flag.is_set() or self._shutdown_event.is_set():
                 session.request_stop("cli")
@@ -1022,6 +1027,7 @@ class AgentService:
     ) -> None:
         async def run() -> None:
             text = validate_transcript_text(payload.get("text"))
+            prior = conversation_history(payload.get("conversation", []))
             cancel = asyncio.Event()
 
             async def watch() -> None:
@@ -1046,7 +1052,7 @@ class AgentService:
                     self._active_model_cancels.add(entry)
             watcher = asyncio.create_task(watch())
             try:
-                await self._make_vlm_client().converse(text, emit, cancel)
+                await self._make_vlm_client().converse(text, emit, cancel, history=prior)
             finally:
                 with self._model_lock:
                     self._active_model_cancels.discard(entry)

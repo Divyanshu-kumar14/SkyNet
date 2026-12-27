@@ -1,0 +1,171 @@
+{
+  "method": "CPU VisualLoop project editor fixture, deterministic model/daemon doubles",
+  "runs_per_mode": 10,
+  "learning_model_calls": 1,
+  "baseline": [
+    {
+      "success": true,
+      "model_calls": 1,
+      "latency_ms": 203.388
+    },
+    {
+      "success": true,
+      "model_calls": 1,
+      "latency_ms": 202.655
+    },
+    {
+      "success": true,
+      "model_calls": 1,
+      "latency_ms": 203.166
+    },
+    {
+      "success": true,
+      "model_calls": 1,
+      "latency_ms": 203.379
+    },
+    {
+      "success": true,
+      "model_calls": 1,
+      "latency_ms": 203.054
+    },
+    {
+      "success": true,
+      "model_calls": 1,
+      "latency_ms": 203.585
+    },
+    {
+      "success": true,
+      "model_calls": 1,
+      "latency_ms": 202.967
+    },
+    {
+      "success": true,
+      "model_calls": 1,
+      "latency_ms": 204.82
+    },
+    {
+      "success": true,
+      "model_calls": 1,
+      "latency_ms": 203.386
+    },
+    {
+      "success": true,
+      "model_calls": 1,
+      "latency_ms": 209.192
+    }
+  ],
+  "recalled": [
+    {
+      "success": true,
+      "model_calls": 0,
+      "latency_ms": 204.907
+    },
+    {
+      "success": true,
+      "model_calls": 0,
+      "latency_ms": 204.807
+    },
+    {
+      "success": true,
+      "model_calls": 0,
+      "latency_ms": 204.204
+    },
+    {
+      "success": true,
+      "model_calls": 0,
+      "latency_ms": 204.417
+    },
+    {
+      "success": true,
+      "model_calls": 0,
+      "latency_ms": 204.26
+    },
+    {
+      "success": true,
+      "model_calls": 0,
+      "latency_ms": 205.192
+    },
+    {
+      "success": true,
+      "model_calls": 0,
+      "latency_ms": 204.722
+    },
+    {
+      "success": true,
+      "model_calls": 0,
+      "latency_ms": 204.164
+    },
+    {
+      "success": true,
+      "model_calls": 0,
+      "latency_ms": 204.642
+    },
+    {
+      "success": true,
+      "model_calls": 0,
+      "latency_ms": 204.715
+    }
+  ],
+  "model_calls_baseline": 10,
+  "model_calls_recalled": 0,
+  "model_invocation_reduction": 1.0,
+  "median_latency_ms_baseline": 203.3825,
+  "median_latency_ms_recalled": 204.67849999999999,
+  "median_latency_improvement_fraction": -0.006372229665777551,
+  "success_rate_baseline": 1.0,
+  "success_rate_recalled": 1.0,
+  "success_improvement_percentage_points": 0.0,
+  "retrieval_precision": 1.0,
+  "retrieval_queries": 10,
+  "negative_retrieval_queries": 3,
+  "retrieved_records": 10,
+  "retrieval_recall": 1.0,
+  "controlled_planner_delay_ms": 50,
+  "delayed_baseline_latency_ms": [
+    254.487,
+    253.711,
+    254.563,
+    253.999,
+    254.292
+  ],
+  "delayed_recalled_latency_ms": [
+    205.17,
+    203.401,
+    204.851,
+    204.863,
+    204.951
+  ],
+  "delayed_median_improvement_fraction": 0.1943789029934092,
+  "incorrect_memory_usage": 0,
+  "stale_rejection": [
+    {
+      "case": "changed_screen",
+      "rejected": true
+    },
+    {
+      "case": "changed_app",
+      "rejected": true
+    },
+    {
+      "case": "unavailable_process_identity",
+      "rejected": true
+    },
+    {
+      "case": "different_task",
+      "rejected": true
+    },
+    {
+      "case": "expired_workflow",
+      "rejected": true
+    }
+  ],
+  "stale_rejection_rate": 1.0,
+  "confirmation_preserved": true,
+  "deletion_correct": true,
+  "storage_bytes_before_growth": 32768,
+  "storage_bytes_after_growth": 163840,
+  "record_count_after_growth": 512,
+  "record_cap": 512,
+  "wal_bytes_after_growth": 0,
+  "vector_index": false
+}
