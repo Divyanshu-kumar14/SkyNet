@@ -13,6 +13,8 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any
 
+from skynet_agent.runtime.plans import TaskPlan
+
 
 class ExecutionClass(StrEnum):
     FOREGROUND_CONTROL = "foreground_control"
@@ -194,6 +196,7 @@ class TaskRecord:
     result_json: str | None = None
     queued_ns: int | None = None
     started_ns: int | None = None
+    first_started_ns: int | None = None
     cancel_requested_ns: int | None = None
     cancel_acknowledged_ns: int | None = None
     quiesced_ns: int | None = None
@@ -209,6 +212,7 @@ class TaskRecord:
     executed_actions: int = 0
     model_calls: int = 0
     route_kind: str | None = None
+    plan: TaskPlan | None = None
 
     def snapshot(self) -> dict[str, Any]:
         """Return a sanitized dict view containing no instruction/screen/secret data."""
@@ -219,8 +223,8 @@ class TaskRecord:
             else None
         )
         run_ms = (
-            round((self.completed_ns - self.started_ns) / 1_000_000.0, 3)
-            if self.completed_ns is not None and self.started_ns is not None
+            round((self.completed_ns - self.first_started_ns) / 1_000_000.0, 3)
+            if self.completed_ns is not None and self.first_started_ns is not None
             else None
         )
         cancel_ack_ms = (
@@ -297,6 +301,7 @@ class TaskRegistry:
         task_id: str | None = None,
         execution_class: ExecutionClass = ExecutionClass.DESKTOP_MUTATION,
         high_priority: bool = False,
+        plan: TaskPlan | None = None,
     ) -> tuple[TaskRecord, CancellationToken]:
         """Create a new task in ``CREATED`` state with a unique monotonic generation."""
 
@@ -325,6 +330,7 @@ class TaskRegistry:
                 created_ns=now_ns,
                 execution_class=execution_class,
                 high_priority=high_priority,
+                plan=plan,
             )
             self._records[tid] = record
             self._evict_locked()
@@ -352,6 +358,39 @@ class TaskRegistry:
         record.revision += 1
         return previous
 
+    def get_plan(self, task_id: str) -> TaskPlan | None:
+        with self._lock:
+            record = self._records.get(task_id)
+            return record.plan if record is not None else None
+
+    def refresh_generation(self, task_id: str) -> int:
+        with self._lock:
+            record = self._records[task_id]
+            record.generation = self._next_generation
+            self._next_generation += 1
+            record.revision += 1
+            return record.generation
+
+    def requeue_plan(self, task_id: str) -> CancellationToken:
+        with self._lock:
+            record = self._records[task_id]
+            if record.state is not TaskState.RUNNING:
+                raise IllegalTaskTransitionError("only running plans can requeue")
+            record.state = TaskState.QUEUED
+            record.phase = "queued"
+            record.waiting_for = TASK_RESOURCES[record.execution_class]
+            record.queued_ns = time.monotonic_ns()
+            record.revision += 1
+            record.token = CancellationToken()
+            record.action_fence_confirmed = None
+            return record.token
+
+    def set_priority(self, task_id: str, high: bool) -> None:
+        with self._lock:
+            record = self._records[task_id]
+            record.high_priority = high
+            record.revision += 1
+
     def mark_queued(self, task_id: str) -> dict[str, Any]:
         now_ns = time.monotonic_ns()
         with self._lock:
@@ -376,6 +415,8 @@ class TaskRegistry:
                 return None
             prev = self._transition_locked(record, TaskState.RUNNING)
             record.started_ns = now_ns
+            if record.first_started_ns is None:
+                record.first_started_ns = now_ns
             record.phase = "running"
             return {"previous": prev.value, **record.snapshot()}
 
@@ -553,7 +594,9 @@ class TaskRegistry:
         with self._lock:
             items = [
                 rec
-                for rec in reversed(self._records.values())
+                for rec in sorted(
+                    self._records.values(), key=lambda rec: rec.generation, reverse=True
+                )
                 if before_generation is None or rec.generation < before_generation
             ]
             return [rec.snapshot() for rec in items[:capped]]

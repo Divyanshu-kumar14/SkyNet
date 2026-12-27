@@ -244,6 +244,13 @@ def test_terminal_reviews_exact_task_and_mute_discards_review(capsys: Any) -> No
                     "counts": {"active": 1, "queued": 0},
                 },
             }
+        if op == "agent.plan":
+            return {
+                "ok": True,
+                "result": {"task_id": task_id, "state": "running", "plan_revision": 4},
+            }
+        if op == "agent.modify":
+            return {"ok": True, "result": {"task_id": task_id, "plan_revision": 5}}
         return {"ok": True, "result": {"task_id": task_id, "state": "cancelling"}}
 
     def run() -> None:
@@ -285,6 +292,22 @@ def test_terminal_reviews_exact_task_and_mute_discards_review(capsys: Any) -> No
         assert calls.get(timeout=1) == (
             "agent.cancel",
             {"task_id": task_id, "reason": "user_voice_confirmed"},
+        )
+        wait_message("cancelling")
+        listener.events.put(Speech("final", "restrict the results to official documentation"))
+        assert calls.get(timeout=1)[0] == "agent.tasks"
+        assert calls.get(timeout=1) == ("agent.plan", {"task_id": task_id})
+        wait_message("confirm 3")
+        assert calls.empty()
+        os.write(write_fd, b"confirm 3\n")
+        assert calls.get(timeout=1) == (
+            "agent.modify",
+            {
+                "task_id": task_id,
+                "expected_revision": 4,
+                "operation": "add_requirement",
+                "value": "restrict the results to official documentation",
+            },
         )
     finally:
         with contextlib.suppress(OSError):

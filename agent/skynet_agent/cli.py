@@ -122,6 +122,14 @@ def _cmd_do(args: argparse.Namespace) -> int:
     agent_socket, _ = _resolve_agent_socket(args.agent_socket)
     op = "agent.submit" if args.run_async else "agent.do"
     payload: dict[str, Any] = {"instruction": instruction, "wait_for_confirmation": False}
+    if getattr(args, "step", None) or getattr(args, "constraint", None):
+        if not args.run_async:
+            _report_failure("Plan steps and constraints require --async")
+            return 2
+        if args.step:
+            payload["steps"] = args.step
+        if args.constraint:
+            payload["constraints"] = args.constraint
     try:
         response = send_agent_request(
             agent_socket,
@@ -271,6 +279,29 @@ def _cmd_task_status(args: argparse.Namespace) -> int:
         if res.get("result_available"):
             _print_json(res["result"])
     return 0 if response.get("ok") else 1
+
+
+def _cmd_plan(args: argparse.Namespace) -> int:
+    agent_socket, _ = _resolve_agent_socket(args.agent_socket)
+    payload = {"task_id": args.task_id} if args.task_id else {}
+    op = "agent.plan"
+    if args.command == "modify":
+        op = "agent.modify"
+        value = (
+            args.value
+            if args.operation in {"replace_remaining", "change_constraints"}
+            else " ".join(args.value)
+        )
+        payload.update(operation=args.operation, value=value)
+        if args.revision is not None:
+            payload["expected_revision"] = args.revision
+    try:
+        reply = send_agent_request(agent_socket, op, payload, timeout=args.timeout)
+    except Exception as exc:
+        _report_failure(str(exc))
+        return 1
+    _print_json(reply)
+    return 0 if reply.get("ok") else 1
 
 
 def _cmd_stop(args: argparse.Namespace) -> int:
@@ -712,6 +743,8 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Queue the instruction via agent.submit and return immediately",
     )
+    do_parser.add_argument("--step", action="append", help="Ordered plan step (repeatable)")
+    do_parser.add_argument("--constraint", action="append", help="User constraint (repeatable)")
     do_parser.add_argument("--json", action="store_true", help="Emit JSON output")
     do_parser.set_defaults(func=_cmd_do)
 
@@ -770,6 +803,28 @@ def build_parser() -> argparse.ArgumentParser:
     tstatus_parser.add_argument("--timeout", type=float, default=5.0, help="IPC timeout in seconds")
     tstatus_parser.add_argument("--json", action="store_true", help="Emit JSON output")
     tstatus_parser.set_defaults(func=_cmd_task_status)
+
+    plan_parser = subparsers.add_parser("plan", help="Inspect a task execution plan")
+    plan_parser.add_argument("task_id")
+    plan_parser.set_defaults(func=_cmd_plan, command="plan")
+    modify_parser = subparsers.add_parser("modify", help="Modify an active task plan")
+    modify_parser.add_argument("--task-id", help="Required when multiple tasks are active")
+    modify_parser.add_argument("--revision", type=int, help="Expected plan revision")
+    modify_parser.add_argument(
+        "operation",
+        choices=(
+            "add_requirement",
+            "change_constraints",
+            "replace_remaining",
+            "remove_step",
+            "priority",
+        ),
+    )
+    modify_parser.add_argument("value", nargs="+")
+    modify_parser.set_defaults(func=_cmd_plan, command="modify")
+    for plan_command in (plan_parser, modify_parser):
+        plan_command.add_argument("--agent-socket")
+        plan_command.add_argument("--timeout", type=float, default=5.0)
 
     stop_parser = subparsers.add_parser("stop", help="Immediately stop agent and daemon actions")
     stop_parser.add_argument("--agent-socket", help="Override agent.sock path")

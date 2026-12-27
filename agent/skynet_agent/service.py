@@ -23,12 +23,13 @@ import time
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from pathlib import Path
 from typing import Any
 
 from skynet_agent.action import ActionProposal
 from skynet_agent.audit import AgentAudit, AuditError
+from skynet_agent.intents import match_intent
 from skynet_agent.loop import HEARTBEAT_INTERVAL_S
 from skynet_agent.models.admission import ModelAdmission
 from skynet_agent.models.base import (
@@ -54,6 +55,7 @@ from skynet_agent.runtime import (
     TaskQueueFullError,
     TaskState,
 )
+from skynet_agent.runtime.plans import PlanStep, TaskPlan
 from skynet_agent.runtime.tasks import ExecutionClass
 from skynet_agent.session import (
     AgentSession,
@@ -77,6 +79,8 @@ CONTROL_MAX_FRAME_BYTES = 64 * 1024
 REQUEST_READ_TIMEOUT_S = 5.0
 _CONTROL_CLASSES = {
     "agent.cancel": ExecutionClass.FOREGROUND_CONTROL,
+    "agent.modify": ExecutionClass.FOREGROUND_CONTROL,
+    "agent.plan": ExecutionClass.FOREGROUND_CONTROL,
     "agent.status": ExecutionClass.FOREGROUND_CONTROL,
     "agent.perception": ExecutionClass.FOREGROUND_CONTROL,
     "agent.runtime_status": ExecutionClass.FOREGROUND_CONTROL,
@@ -1097,6 +1101,14 @@ class AgentService:
             return self._handle_submit(req_id, payload)
         if op == "agent.background":
             return self._handle_background(req_id, payload)
+        if op == "agent.modify":
+            return self._handle_modify(req_id, payload)
+        if op == "agent.plan":
+            task_id = payload.get("task_id")
+            plan = self._supervisor.inspect_plan(task_id) if isinstance(task_id, str) else None
+            if plan is None:
+                return self._model_error(req_id, "task_not_found", "unknown planned task")
+            return {"id": req_id, "ok": True, "result": plan}
         if op == "agent.cancel":
             return self._handle_cancel(req_id, payload)
         if op == "agent.task_status":
@@ -1232,6 +1244,30 @@ class AgentService:
                 "daemon_health": self._daemon_health,
             },
         }
+
+    def _handle_modify(self, req_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        task_id = payload.get("task_id")
+        revision = payload.get("expected_revision")
+        operation = payload.get("operation")
+        if (
+            (task_id is not None and (not isinstance(task_id, str) or not task_id))
+            or (revision is not None and (type(revision) is not int or revision < 1))
+            or not isinstance(operation, str)
+            or set(payload) - {"task_id", "expected_revision", "operation", "value"}
+        ):
+            return self._model_error(req_id, "invalid_request", "invalid plan modification")
+        try:
+            result = self._supervisor.modify_plan(
+                task_id,
+                operation,
+                payload.get("value"),
+                expected_revision=revision,
+            )
+        except ValueError as exc:
+            return self._model_error(req_id, "invalid_modification", str(exc))
+        except RuntimeError as exc:
+            return self._model_error(req_id, "runtime_unavailable", str(exc))
+        return {"id": req_id, "ok": True, "result": result}
 
     def _handle_cancel(self, req_id: str, payload: dict[str, Any]) -> dict[str, Any]:
         task_id = payload.get("task_id")
@@ -1826,6 +1862,7 @@ class AgentService:
                 err = self._model_error(req_id, "daemon_unavailable", str(exc))
                 return TaskOutcome(value=err, ok=False, error_code="daemon_unavailable")
 
+            before_calls = getattr(session, "model_calls", 0)
             try:
                 phase_cb = ctx.report_phase if ctx is not None else on_phase
                 self._model_phase.callback = phase_cb
@@ -1868,7 +1905,7 @@ class AgentService:
                 error_code=result.error if not result.ok else None,
                 cancelled=cancelled and not result.ok,
                 executed_actions=result.executed_actions,
-                model_calls=result.model_calls,
+                model_calls=max(0, result.model_calls - before_calls),
                 route_kind=result.route_kind,
             )
 
@@ -1895,6 +1932,72 @@ class AgentService:
             },
         }
 
+    def _submit_do_plan(
+        self,
+        req_id: str,
+        payload: dict[str, Any],
+        instruction: str,
+        max_steps: int,
+        max_seconds: int,
+        expects: tuple[Expect, ...] | None,
+        wait_for_confirmation: bool,
+        on_phase: Callable[[str], None] | None,
+    ) -> SubmittedTask:
+        plan = TaskPlan.create(
+            instruction,
+            "desktop",
+            repr(expects)[:2000] if expects else "session verification",
+            steps=payload.get("steps"),
+            constraints=payload.get("constraints"),
+        )
+        plan.limits = {
+            "max_steps": max_steps,
+            "max_seconds": max_seconds,
+            "wait_for_confirmation": wait_for_confirmation,
+        }
+        deadline: float | None = None
+
+        def run(ctx: TaskExecutionContext, current: TaskPlan, step: PlanStep) -> TaskOutcome:
+            nonlocal deadline
+            remaining_seconds = max_seconds
+            if deadline is None:
+                deadline = time.monotonic() + max_seconds
+            else:
+                remaining_seconds = int(deadline - time.monotonic())
+            remaining_steps = max_steps - max(current.executed_actions, current.model_calls)
+            if remaining_steps < 1 or remaining_seconds < 1:
+                return TaskOutcome(None, False, "plan_budget_exhausted")
+            step_instruction = current.instruction(step)
+            # A fresh, explicit structured step can use its deterministic adapter.
+            if (
+                not current.constraints
+                and not any(e["step_id"] == step.id for e in current.effects)
+                and match_intent(step.instruction, list(self._router.intents))
+            ):
+                step_instruction = step.instruction
+            outcome = self._run_do_task(
+                req_id,
+                step_instruction,
+                max_steps=remaining_steps,
+                max_seconds=remaining_seconds,
+                expects=expects if len(current.remaining) == 1 else None,
+                wait_for_confirmation=wait_for_confirmation,
+                on_phase=on_phase,
+                ctx=ctx,
+            )
+            if ctx.token.reason == "plan_superseded":
+                # Reconcile only after the independent daemon fence has settled.
+                ctx.wait_for_fence()
+                with self._do_lock:
+                    if error := self._audit_gate(req_id):
+                        return replace(
+                            outcome, value=error, ok=False, error_code="in_doubt", cancelled=True
+                        )
+                outcome = replace(outcome, effects_reconciled=True)
+            return outcome
+
+        return self._supervisor.submit_plan(plan, run, correlation_id=req_id, on_phase=on_phase)
+
     def _handle_submit(self, req_id: str, payload: dict[str, Any]) -> dict[str, Any]:
         parsed = self._parse_do_payload(req_id, payload)
         if isinstance(parsed, dict):
@@ -1907,24 +2010,18 @@ class AgentService:
                 req_id, "runtime_unavailable", "async supervisor is not running"
             )
         try:
-            handle = self._supervisor.submit(
-                lambda ctx: self._run_do_task(
-                    req_id,
-                    instruction,
-                    max_steps=max_steps,
-                    max_seconds=max_seconds,
-                    expects=expects,
-                    wait_for_confirmation=wait_for_confirmation,
-                    on_phase=None,
-                    ctx=ctx,
-                ),
-                source="ipc",
-                correlation_id=req_id,
-                instruction_chars=len(instruction),
-                has_expects=expects is not None,
-                max_steps=max_steps,
-                max_seconds=max_seconds,
+            handle = self._submit_do_plan(
+                req_id,
+                payload,
+                instruction,
+                max_steps,
+                max_seconds,
+                expects,
+                wait_for_confirmation,
+                on_phase=None,
             )
+        except ValueError as exc:
+            return self._model_error(req_id, "invalid_request", str(exc))
         except TaskQueueFullError as exc:
             return self._model_error(req_id, "service_busy", str(exc))
         except RuntimeError as exc:
@@ -1969,25 +2066,18 @@ class AgentService:
 
         if self._supervisor.is_running:
             try:
-                handle = self._supervisor.submit(
-                    lambda ctx: self._run_do_task(
-                        req_id,
-                        instruction,
-                        max_steps=max_steps,
-                        max_seconds=max_seconds,
-                        expects=expects,
-                        wait_for_confirmation=wait_for_confirmation,
-                        on_phase=on_phase,
-                        ctx=ctx,
-                    ),
-                    source="ipc",
-                    correlation_id=req_id,
-                    instruction_chars=len(instruction),
-                    has_expects=expects is not None,
-                    max_steps=max_steps,
-                    max_seconds=max_seconds,
-                    on_phase=on_phase,
+                handle = self._submit_do_plan(
+                    req_id,
+                    payload,
+                    instruction,
+                    max_steps,
+                    max_seconds,
+                    expects,
+                    wait_for_confirmation,
+                    on_phase,
                 )
+            except ValueError as exc:
+                return self._model_error(req_id, "invalid_request", str(exc))
             except TaskQueueFullError as exc:
                 return self._model_error(req_id, "service_busy", str(exc))
             except RuntimeError as exc:

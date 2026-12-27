@@ -33,6 +33,7 @@ IntentKind = Literal[
     "system",
     "result",
     "modify",
+    "plan",
 ]
 ACTIVE_STATES = {"queued", "running", "cancelling"}
 CONFIRM_SECONDS = 15
@@ -75,8 +76,27 @@ def route_final(event: Speech, wake_phrase: str | None) -> Intent | None:
         return Intent("cancel", "running" if command == "cancel running task" else "")
     if task_id := re.fullmatch(r"cancel task ([0-9a-f]{32})", command):
         return Intent("cancel", task_id[1])
-    if change := re.fullmatch(r"modify task ([0-9a-f]{32}) to (.+)", text, re.IGNORECASE):
-        return Intent("modify", f"{change[1].casefold()} {change[2]}")
+    if change := re.fullmatch(
+        r"modify (?:task ([0-9a-f]{32})|(?:the )?(?:current |running )?task) to (.+)",
+        text,
+        re.IGNORECASE,
+    ):
+        return Intent(
+            "modify", f"{(change[1] or 'current').casefold()} replace_remaining {change[2]}"
+        )
+    if re.match(r"^(?:please )?(?:restrict|limit) (?:the )?(?:results|task) to ", text, re.I):
+        return Intent("modify", f"current add_requirement {text}")
+    if requirement := re.fullmatch(r"add requirement (.+)", text, re.I):
+        return Intent("modify", f"current add_requirement {requirement[1]}")
+    if constraints := re.fullmatch(r"(?:change|set) task constraints to (.+)", text, re.I):
+        return Intent("modify", f"current change_constraints {constraints[1]}")
+    if removal := re.fullmatch(r"remove step (s[0-9]+)", command):
+        return Intent("modify", f"current remove_step {removal[1]}")
+    if priority := re.fullmatch(r"(?:change|set) task priority to (high|normal)", command):
+        return Intent("modify", f"current priority {priority[1]}")
+    if plan := re.fullmatch(r"(?:show|inspect) (?:task )?plan(?: ([0-9a-f]{32}))?", command):
+        return Intent("plan", plan[1] or "")
+
     task = re.fullmatch(r"(?:start|new) task[ :]+(.+)", text, re.IGNORECASE)
     if task:
         return Intent("task", task[1])
@@ -144,7 +164,7 @@ def terminal_session(
             "cancel": f"Cancel task {intent.value}",
             "stop": "Emergency stop all tasks",
             "system": "Check system resources in the background",
-            "modify": f"Cancel and replace desktop task {intent.value!r}",
+            "modify": f"Modify active task {intent.value!r}",
         }[intent.kind]
         show(f"{label}. Type confirm {sequence} within {CONFIRM_SECONDS}s or type decline.")
 
@@ -176,28 +196,17 @@ def terminal_session(
                     elif confirmed and intent.kind == "system":
                         op, payload = "agent.background", {"operation": "system_resources"}
                     elif confirmed and intent.kind == "modify":
-                        task_id, instruction = intent.value.split(" ", 1)
-                        record = request("agent.task_status", {"task_id": task_id}).get(
-                            "result", {}
-                        )
-                        if record.get("execution_class") != "desktop_mutation" or record.get(
-                            "state"
-                        ) not in {"queued", "running"}:
-                            raise ValueError("Specify an active desktop task ID to replace")
-                        ack = request(
-                            "agent.cancel", {"task_id": task_id, "reason": "user_voice_confirmed"}
-                        )
-                        cancelled = ack.get("result", {})
-                        if not cancelled.get("newly_requested") or (
-                            cancelled.get("state") != "cancelled"
-                            and not cancelled.get("action_fence_confirmed")
-                        ):
-                            raise RuntimeError(
-                                "Task replacement requires acknowledged cancellation"
-                            )
+                        task_id, revision, operation, instruction = intent.value.split(" ", 3)
                         op, payload = (
-                            "agent.submit",
-                            {"instruction": instruction, "wait_for_confirmation": False},
+                            "agent.modify",
+                            {
+                                "task_id": task_id,
+                                "expected_revision": int(revision),
+                                "operation": operation,
+                                "value": [instruction]
+                                if operation in {"replace_remaining", "change_constraints"}
+                                else instruction,
+                            },
                         )
                     elif confirmed and intent.kind == "cancel":
                         op, payload = (
@@ -207,6 +216,16 @@ def terminal_session(
                                 "reason": "user_voice_confirmed",
                             },
                         )
+                    elif intent.kind in {"modify", "plan"}:
+                        target, _, instruction = intent.value.partition(" ")
+                        if target in {"current", ""}:
+                            task_reply = request("agent.tasks", {"limit": 20})
+                            tasks, running, queued = _describe_tasks(task_reply)
+                            active = [tid for tid, state in tasks if state in {"running", "queued"}]
+                            if running + queued != 1 or len(active) != 1:
+                                raise ValueError("Specify a task ID to resolve the active task")
+                            target = active[0]
+                        op, payload = "agent.plan", {"task_id": target}
                     elif intent.kind == "visible":
                         op, payload = "agent.visible", {}
                     elif intent.kind == "result":
@@ -225,6 +244,29 @@ def terminal_session(
                             names = [name for _, name, _ in view["untrusted_ui"][:5] if name]
                             details = view.get("untrusted_visual_description") or ", ".join(names)
                             message = f"Focused window: {window or 'none'}. {details}"
+                    elif op == "agent.plan":
+                        result = reply["result"]
+                        if intent.kind == "modify":
+                            if result["state"] not in {"running", "queued"}:
+                                raise ValueError("Specify an active planned task")
+                            followup = Intent(
+                                "modify", f"{target} {result['plan_revision']} {instruction}"
+                            )
+                            message = ""
+                        else:
+                            remaining = ", ".join(
+                                f"{step['step_id']}: {step['instruction']}"
+                                for step in result["remaining_steps"]
+                            )
+                            message = (
+                                f"Task {target}, revision {result['plan_revision']}. "
+                                f"Remaining steps: {remaining}"
+                            )
+                    elif op == "agent.modify":
+                        result = reply["result"]
+                        message = (
+                            f"Task {result['task_id']} revision {result['plan_revision']} accepted."
+                        )
                     elif op == "agent.tasks":
                         tasks, running, queued = _describe_tasks(reply)
                         states = {"running"} if intent.value == "running" else ACTIVE_STATES
@@ -351,11 +393,11 @@ def terminal_session(
             show(f"Final  {validate_transcript_text(event.text)}")
             if intent.kind == "system" and system_task is not None:
                 show("A system check is pending.")
-            elif intent.kind in {"task", "stop", "system", "modify"} or (
+            elif intent.kind in {"task", "stop", "system"} or (
                 intent.kind == "cancel" and len(intent.value) == 32
             ):
                 propose(intent, event_epoch)
-            elif intent.kind in {"status", "cancel", "visible"}:
+            elif intent.kind in {"status", "cancel", "visible", "modify", "plan"}:
                 dispatch(intent, event_epoch)
             elif intent.kind == "result":
                 if duplex is not None and system_result:

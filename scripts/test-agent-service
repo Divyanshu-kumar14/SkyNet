@@ -563,7 +563,7 @@ def main() -> int:
         mock.__enter__()
         p1_env = {**env, "SKYNET_LLAMA_SOCKET": str(mock.path)}
         try:
-            if "--phase22" in sys.argv[2:]:
+            if {"--phase22", "--phase26-demo"}.intersection(sys.argv[2:]):
                 life = runpy.run_path(str(ROOT / "scripts/test-lifecycle"))
                 launch_fixture, _, _, address = life["spawn_fixture"](
                     ROOT / "target/debug/fixture-gui", temp_root
@@ -576,6 +576,11 @@ def main() -> int:
             mock.__exit__()
             raise
         try:
+            if "--phase26-demo" in sys.argv[2:]:
+                demo = runpy.run_path(str(ROOT / "results/phase2.6/desktop-demo.py"))
+                result = demo["run"](paths1, env, entered, release, wait_until, hyprctl_json)
+                print(json.dumps(result))
+                return 0
             firefox_args = [
                 "do", "open firefox on workspace 2", "--agent-socket",
                 str(paths1["agent_sock"]), "--json",

@@ -1,0 +1,180 @@
+{
+  "evidence_kind": "live public HTTP research, controlled search-admission gate",
+  "before": {
+    "task_id": "355c56ea158343cc88104c7130a51f19",
+    "plan_revision": 1,
+    "objective": "Research Rust learning resources",
+    "constraints": [],
+    "limits": {},
+    "remaining_steps": [
+      {
+        "step_id": "s2",
+        "instruction": "Research additional sources",
+        "dependencies": [
+          "s1"
+        ],
+        "required_capabilities": [
+          "read_only"
+        ],
+        "resource_requirements": [
+          "background_worker"
+        ],
+        "verification": "session verification"
+      },
+      {
+        "step_id": "s3",
+        "instruction": "Compile the recommendations",
+        "dependencies": [
+          "s2"
+        ],
+        "required_capabilities": [
+          "read_only"
+        ],
+        "resource_requirements": [
+          "background_worker"
+        ],
+        "verification": "HTTP success, official domain, introductory runnable example"
+      }
+    ],
+    "completed_steps": [
+      {
+        "step_id": "s1",
+        "instruction": "Read the Rust Book first-program chapter",
+        "revision": 1,
+        "verified": true,
+        "result_json": "{\"url\": \"https://doc.rust-lang.org/book/ch01-02-hello-world.html\", \"title\": \"The Rust Programming Language \\u2014 Hello, World!\", \"description\": \"Write, compile and run a first Rust program.\", \"http_verified\": true, \"beginner_example\": true}"
+      }
+    ],
+    "external_effects": [],
+    "modifications": [],
+    "replanning": false,
+    "executed_actions": 0,
+    "model_calls": 0,
+    "state": "running",
+    "priority": "normal",
+    "generation": 2
+  },
+  "ack": {
+    "task_id": "355c56ea158343cc88104c7130a51f19",
+    "plan_revision": 2,
+    "replanning": true,
+    "revision": 2,
+    "operation": "add_requirement",
+    "accepted_ms": 0.07,
+    "ack_ms": 0.116,
+    "fence_ms": 0.116,
+    "fence_confirmed": true,
+    "interrupted_active_step": true,
+    "superseded_step_ids": [],
+    "status": "pending",
+    "received_ns": 54152656506184,
+    "replan_ms": null
+  },
+  "after": {
+    "task_id": "355c56ea158343cc88104c7130a51f19",
+    "plan_revision": 2,
+    "objective": "Research Rust learning resources",
+    "constraints": [
+      "Restrict results to official documentation and beginner-friendly examples."
+    ],
+    "limits": {},
+    "remaining_steps": [],
+    "completed_steps": [
+      {
+        "step_id": "s1",
+        "instruction": "Read the Rust Book first-program chapter",
+        "revision": 1,
+        "verified": true,
+        "result_json": "{\"url\": \"https://doc.rust-lang.org/book/ch01-02-hello-world.html\", \"title\": \"The Rust Programming Language \\u2014 Hello, World!\", \"description\": \"Write, compile and run a first Rust program.\", \"http_verified\": true, \"beginner_example\": true}"
+      },
+      {
+        "step_id": "s2",
+        "instruction": "Research additional sources",
+        "revision": 2,
+        "verified": true,
+        "result_json": "{\"url\": \"https://doc.rust-lang.org/rust-by-example/hello.html\", \"title\": \"Rust by Example \\u2014 Hello World\", \"description\": \"Edit and run an introductory example.\", \"http_verified\": true, \"beginner_example\": true}"
+      },
+      {
+        "step_id": "s3",
+        "instruction": "Compile the recommendations",
+        "revision": 2,
+        "verified": true,
+        "result_json": "[{\"url\": \"https://doc.rust-lang.org/book/ch01-02-hello-world.html\", \"title\": \"The Rust Programming Language \\u2014 Hello, World!\", \"description\": \"Write, compile and run a first Rust program.\", \"http_verified\": true, \"beginner_example\": true}, {\"url\": \"https://doc.rust-lang.org/rust-by-example/hello.html\", \"title\": \"Rust by Example \\u2014 Hello World\", \"description\": \"Edit and run an introductory example.\", \"http_verified\": true, \"beginner_example\": true}]"
+      }
+    ],
+    "external_effects": [],
+    "modifications": [
+      {
+        "revision": 2,
+        "operation": "add_requirement",
+        "accepted_ms": 0.07,
+        "ack_ms": 0.116,
+        "fence_ms": 0.116,
+        "fence_confirmed": true,
+        "interrupted_active_step": true,
+        "superseded_step_ids": [],
+        "status": "applied",
+        "received_ns": 54152656506184,
+        "replan_ms": 0.288
+      }
+    ],
+    "replanning": false,
+    "executed_actions": 0,
+    "model_calls": 0,
+    "state": "completed",
+    "priority": "normal",
+    "generation": 4
+  },
+  "step_attempts": [
+    {
+      "step_id": "s1",
+      "revision": 1,
+      "instruction": "Read the Rust Book first-program chapter"
+    },
+    {
+      "step_id": "s2",
+      "revision": 1,
+      "instruction": "Research additional sources"
+    },
+    {
+      "step_id": "s2",
+      "revision": 2,
+      "instruction": "Research additional sources"
+    },
+    {
+      "step_id": "s3",
+      "revision": 2,
+      "instruction": "Compile the recommendations"
+    }
+  ],
+  "recommendations": [
+    {
+      "url": "https://doc.rust-lang.org/book/ch01-02-hello-world.html",
+      "title": "The Rust Programming Language \u2014 Hello, World!",
+      "description": "Write, compile and run a first Rust program.",
+      "http_verified": true,
+      "beginner_example": true
+    },
+    {
+      "url": "https://doc.rust-lang.org/rust-by-example/hello.html",
+      "title": "Rust by Example \u2014 Hello World",
+      "description": "Edit and run an introductory example.",
+      "http_verified": true,
+      "beginner_example": true
+    }
+  ],
+  "http_requests": [
+    "https://doc.rust-lang.org/book/ch01-02-hello-world.html",
+    "https://doc.rust-lang.org/rust-by-example/hello.html"
+  ],
+  "metrics": {
+    "acknowledgement_ms": 0.167,
+    "fencing_ms": 0.116,
+    "replanning_ms": 0.288,
+    "verified_completed_steps_reused": 1,
+    "unnecessary_repeated_http_requests": 0,
+    "obsolete_search_requests_dispatched": 0,
+    "task_completion_rate": 1.0,
+    "constraint_adherence": 1.0
+  }
+}

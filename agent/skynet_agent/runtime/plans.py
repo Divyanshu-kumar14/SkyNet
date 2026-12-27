@@ -1,0 +1,187 @@
+"""Bounded, user-authorized sequential plans. Workers never edit objectives."""
+
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass, field
+from typing import Any
+
+from skynet_agent.redact import redact_text
+
+MAX_STEPS = 8
+MAX_REVISIONS = 8
+MAX_TEXT = 2000
+MAX_PLAN_CHARS = 6000
+MAX_COMPLETED_STEPS = 24
+
+
+def _text(value: Any) -> str:
+    if not isinstance(value, str) or not value.strip() or len(value) > MAX_TEXT:
+        raise ValueError("plan text must contain 1–2000 characters")
+    return value.strip()
+
+
+@dataclass(frozen=True, slots=True)
+class PlanStep:
+    id: str
+    instruction: str
+
+
+@dataclass(slots=True)
+class TaskPlan:
+    objective: str
+    resource: str
+    verification: str
+    remaining: list[PlanStep]
+    constraints: tuple[str, ...] = ()
+    revision: int = 1
+    next_id: int = 1
+    completed: list[dict[str, Any]] = field(default_factory=list)
+    effects: list[dict[str, Any]] = field(default_factory=list)
+    modifications: list[dict[str, Any]] = field(default_factory=list)
+    pending: tuple[list[PlanStep], tuple[str, ...], int] | None = None
+    terminal: bool = False
+    limits: dict[str, Any] = field(default_factory=dict)
+    model_calls: int = 0
+    executed_actions: int = 0
+
+    @classmethod
+    def create(
+        cls,
+        objective: str,
+        resource: str,
+        verification: str,
+        steps: list[str] | None = None,
+        constraints: list[str] | None = None,
+    ) -> TaskPlan:
+        plan = cls(_text(objective), resource, verification, [])
+        plan.remaining = plan.new_steps([objective] if steps is None else steps)
+        plan.constraints = plan.validate_constraints([] if constraints is None else constraints)
+        plan.validate_size(plan.remaining, plan.constraints)
+        return plan
+
+    def new_steps(self, values: Any) -> list[PlanStep]:
+        if not isinstance(values, list) or not 1 <= len(values) <= MAX_STEPS:
+            raise ValueError("steps must be a list of 1–8 instructions")
+        texts = [_text(value) for value in values]
+        steps = [PlanStep(f"s{self.next_id + index}", value) for index, value in enumerate(texts)]
+        self.next_id += len(steps)
+        return steps
+
+    @staticmethod
+    def validate_constraints(values: Any) -> tuple[str, ...]:
+        if not isinstance(values, list) or len(values) > MAX_STEPS:
+            raise ValueError("constraints must be a list of at most 8 requirements")
+        return tuple(_text(value) for value in values)
+
+    def validate_size(self, steps: list[PlanStep], constraints: tuple[str, ...]) -> None:
+        texts = [
+            self.objective,
+            *constraints,
+            *(step.instruction for step in steps),
+            *(entry["instruction"] for entry in self.completed),
+        ]
+        size = len(json.dumps(texts, ensure_ascii=True))
+        if size > MAX_PLAN_CHARS or len(steps) + len(self.completed) > MAX_COMPLETED_STEPS:
+            raise ValueError("plan context limit reached")
+
+    def propose(self, operation: str, value: Any) -> tuple[list[PlanStep], tuple[str, ...], int]:
+        if self.terminal or self.pending is not None:
+            raise ValueError("task is terminal or already replanning")
+        if self.revision >= MAX_REVISIONS:
+            raise ValueError("plan revision limit reached")
+        steps = list(self.remaining)
+        constraints = self.constraints
+        if operation == "replace_remaining":
+            steps = self.new_steps(value)
+        elif operation == "remove_step":
+            if not any(step.id == value for step in steps):
+                raise ValueError("step must be uncompleted")
+            steps = [step for step in steps if step.id != value]
+            if not steps:
+                raise ValueError("cancel the task to remove its final step")
+        elif operation == "change_constraints":
+            constraints = self.validate_constraints(value)
+        elif operation == "add_requirement":
+            constraints = self.validate_constraints([*constraints, value])
+        else:
+            raise ValueError("unknown plan modification")
+        self.validate_size(steps, constraints)
+        return steps, constraints, self.revision + 1
+
+    def apply(self, candidate: tuple[list[PlanStep], tuple[str, ...], int]) -> None:
+        steps, self.constraints, self.revision = candidate
+        completed = {entry["step_id"] for entry in self.completed}
+        self.remaining = [step for step in steps if step.id not in completed]
+        if not self.remaining:
+            self.remaining = self.new_steps(
+                ["Verify the objective under the current user constraints."]
+            )
+        self.pending = None
+
+    def snapshot(self, task_id: str) -> dict[str, Any]:
+        previous = [entry["step_id"] for entry in self.completed][-1:]
+        steps = []
+        for step in self.remaining:
+            steps.append(
+                {
+                    "step_id": step.id,
+                    "instruction": redact_text(step.instruction),
+                    "dependencies": previous,
+                    "required_capabilities": (
+                        ["desktop_observation", "desktop_action"]
+                        if self.resource == "desktop"
+                        else ["read_only"]
+                    ),
+                    "resource_requirements": [self.resource],
+                    "verification": (
+                        redact_text(self.verification)
+                        if step == self.remaining[-1]
+                        else "session verification"
+                    ),
+                }
+            )
+            previous = [step.id]
+        return {
+            "task_id": task_id,
+            "plan_revision": self.revision,
+            "objective": redact_text(self.objective),
+            "constraints": [redact_text(value) for value in self.constraints],
+            "limits": dict(self.limits),
+            "remaining_steps": steps,
+            "completed_steps": [
+                {**entry, "instruction": redact_text(entry["instruction"])}
+                for entry in self.completed
+            ],
+            "external_effects": [dict(entry) for entry in self.effects],
+            "modifications": [dict(entry) for entry in self.modifications],
+            "replanning": self.pending is not None,
+            "executed_actions": self.executed_actions,
+            "model_calls": self.model_calls,
+        }
+
+    def instruction(self, step: PlanStep) -> str:
+        if (
+            not self.constraints
+            and not self.completed
+            and not self.effects
+            and step.instruction == self.objective
+        ):
+            return step.instruction
+        context = [
+            f"User objective: {self.objective}",
+            f"Current step: {step.instruction}",
+            "User constraints: " + "; ".join(self.constraints),
+        ]
+        if self.completed:
+            context.append(
+                "Verified completed steps (reuse their work where relevant): "
+                + "; ".join(redact_text(entry["instruction"]) for entry in self.completed)
+            )
+        if any(effect["status"] != "verified" for effect in self.effects):
+            context.append(
+                "Previous desktop attempts may have committed effects. Inspect current state, "
+                "preserve committed effects and do not repeat completed actions. "
+                "If uncertain, ask the user before proceeding."
+            )
+        return "\n".join(context)

@@ -1,0 +1,42 @@
+Phase 2.6 verification
+
+Python agent suite (normal local socket behavior, after evidence manifest regeneration)
+  .venv/bin/pytest agent/tests -q --tb=short
+  814 passed in 71.29s
+
+Final focused rerun after extending the voice phrases
+  .venv/bin/pytest agent/tests/test_replanning.py agent/tests/voice/test_streaming.py -q --tb=short
+  29 passed in 1.60s
+  Four gated obsolete contexts (inference/proposal, confirmation, acting, verification):
+  4/4 rejected execution authority both before and after revised work started.
+  Queued/resource waiting, priority, cancellation, ambiguity, stale revised control
+  request, revision cap, failed fence, service IPC, pending-step removal, voice
+  intent and keyboard-review checks passed.
+
+Rust daemon lifecycle
+  cargo test --locked -p skynetd --test lifecycle task_fence_and_health_are_independent_of_blocked_execution
+  1 passed; 0 failed. Stale and missing generations rejected; fresh generation admitted.
+  cargo test --locked -p skynetd --test confirmation task_fence_revokes_pending_confirmation_and_preserves_policy
+  1 passed; 0 failed. Pending confirmation revoked and policy preserved.
+
+Static verification (final changes)
+  .venv/bin/ruff check agent results/phase2.6
+  All checks passed.
+  .venv/bin/ruff format --check agent results/phase2.6
+  111 files already formatted.
+  .venv/bin/mypy agent/skynet_agent
+  Success: no issues found in 62 source files.
+  git diff --check
+  Passed.
+
+Demonstrations
+  .venv/bin/python results/phase2.6/research-demo.py
+  Completed with two verified public HTTP requests; see research.json.
+  ./scripts/test-session --timeout 600 -- ./scripts/test-agent-service --phase26-demo
+  Completed in a disposable nested Wayland session; see desktop.json.
+  A concurrent native attempt timed out at capture preflight; isolated reruns passed.
+  Both revised tasks completed (2/2), both met the demonstrated constraints (2/2),
+  both retained one verified completed step and neither dispatched obsolete or
+  unnecessarily repeated external actions.
+
+Scope: the full Rust workspace suite and complete release check were not run.

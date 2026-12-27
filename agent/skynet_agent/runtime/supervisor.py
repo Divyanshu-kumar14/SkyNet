@@ -27,6 +27,7 @@ from skynet_agent.runtime.events import (
     make_event,
 )
 from skynet_agent.runtime.observability import RuntimeMetrics
+from skynet_agent.runtime.plans import MAX_REVISIONS, PlanStep, TaskPlan
 from skynet_agent.runtime.tasks import (
     MAX_TASK_RESULT_BYTES,
     CancelAck,
@@ -58,6 +59,7 @@ class TaskExecutionContext:
     is_execution_allowed: Callable[[], bool]
     register_model_cancel: Callable[[asyncio.AbstractEventLoop, asyncio.Event], Callable[[], None]]
     report_phase: Callable[[str], None]
+    wait_for_fence: Callable[[], None] = lambda: None
 
     @property
     def cancel_event(self) -> threading.Event:
@@ -75,6 +77,7 @@ class TaskOutcome:
     executed_actions: int = 0
     model_calls: int = 0
     route_kind: str | None = None
+    effects_reconciled: bool = False
 
 
 TaskRunner = Callable[[TaskExecutionContext], TaskOutcome]
@@ -125,6 +128,10 @@ class _QueuedItem:
     on_phase: Callable[[str], None] | None
     execution_class: ExecutionClass
     high_priority: bool
+    plan: TaskPlan | None = None
+    attempt_revision: int = 1
+    replan_fencing: bool = False
+    plan_runner: Callable[[TaskExecutionContext, TaskPlan, PlanStep], TaskOutcome] | None = None
 
 
 class AgentSupervisor:
@@ -183,6 +190,7 @@ class AgentSupervisor:
         self._can_run_heartbeat = can_run_heartbeat
 
         self._state_lock = threading.Lock()
+        self._last_desktop_generation = 0
         self._workers_changed = threading.Condition(self._state_lock)
         self._lifecycle_lock = threading.Lock()
         self._pending: list[_QueuedItem] = []
@@ -468,6 +476,165 @@ class AgentSupervisor:
             on_phase=on_phase,
         )
 
+    def submit_plan(
+        self,
+        plan: TaskPlan,
+        runner: Callable[[TaskExecutionContext, TaskPlan, PlanStep], TaskOutcome],
+        *,
+        correlation_id: str,
+        execution_class: ExecutionClass = ExecutionClass.DESKTOP_MUTATION,
+        on_phase: Callable[[str], None] | None = None,
+    ) -> SubmittedTask:
+        return self._submit(
+            lambda ctx: runner(ctx, plan, plan.remaining[0]),
+            execution_class=execution_class,
+            correlation_id=correlation_id,
+            instruction_chars=len(plan.objective),
+            plan=plan,
+            plan_runner=runner,
+            on_phase=on_phase,
+        )
+
+    def inspect_plan(self, task_id: str) -> dict[str, Any] | None:
+        with self._state_lock:
+            plan = self.registry.get_plan(task_id)
+            record = self.registry.get(task_id)
+            return (
+                {
+                    **plan.snapshot(task_id),
+                    "state": record["state"],
+                    "priority": record["priority"],
+                    "generation": record["generation"],
+                }
+                if plan and record
+                else None
+            )
+
+    def modify_plan(
+        self,
+        task_id: str | None,
+        operation: str,
+        value: Any,
+        *,
+        expected_revision: int | None = None,
+    ) -> dict[str, Any]:
+        received = time.monotonic_ns()
+        with self._state_lock:
+            candidates = [*self._pending, *self._active.values()]
+            if task_id is None:
+                if len(candidates) != 1:
+                    raise ValueError("specify a task ID; active task reference is ambiguous")
+                task_id = candidates[0].task_id
+            item = next((entry for entry in candidates if entry.task_id == task_id), None)
+            if item is None or item.plan is None:
+                raise ValueError("specify an active planned task")
+            plan = item.plan
+            record = self.registry.get(task_id)
+            if (
+                self._stopped
+                or self._shutting_down
+                or item.token.is_cancelled
+                or plan.terminal
+                or plan.pending is not None
+                or record is None
+                or record["state"] not in {"queued", "running"}
+            ):
+                raise ValueError("task is unavailable for modification")
+            if expected_revision is not None and expected_revision != plan.revision:
+                raise ValueError("stale plan revision")
+            if operation == "priority":
+                if value not in ("high", "normal") or plan.revision >= MAX_REVISIONS:
+                    raise ValueError("invalid priority or revision limit reached")
+                item.high_priority = value == "high"
+                self.registry.set_priority(task_id, item.high_priority)
+                plan.revision += 1
+                elapsed = round((time.monotonic_ns() - received) / 1e6, 3)
+                modification = {
+                    "revision": plan.revision,
+                    "operation": operation,
+                    "ack_ms": elapsed,
+                    "fence_ms": 0.0,
+                    "replan_ms": elapsed,
+                    "interrupted_active_step": False,
+                    "status": "applied",
+                }
+                plan.modifications.append(modification)
+                return {"task_id": task_id, "plan_revision": plan.revision, **modification}
+            if (
+                operation == "remove_step"
+                and task_id in self._active
+                and plan.remaining
+                and value == plan.remaining[0].id
+            ):
+                raise ValueError("running step may have executed; replace remaining steps instead")
+            candidate = plan.propose(operation, value)
+            obsolete = [step.id for step in plan.remaining if step not in candidate[0]]
+            ack_ns = time.monotonic_ns()
+            active = task_id in self._active
+            interrupt = active and operation != "remove_step"
+            if active:
+                plan.pending = candidate
+                item.replan_fencing = True
+                if interrupt:
+                    item.token.cancel("plan_superseded")
+                    self.registry.update_phase(task_id, "replanning")
+            else:
+                plan.pending = candidate
+            confirmed: bool | None = True
+            # Keep the admission lock available for stop and cancel during daemon RPC.
+            if interrupt and item.execution_class is ExecutionClass.DESKTOP_MUTATION:
+                confirmed = None
+        if interrupt and item.execution_class is ExecutionClass.DESKTOP_MUTATION:
+            try:
+                confirmed = (
+                    self._on_active_cancel(item.generation, 0.5) if self._on_active_cancel else None
+                )
+            except Exception:
+                confirmed = False
+        with self._workers_changed:
+            if not active:
+                record = self.registry.get(task_id)
+                if record is None or record["state"] != "queued" or self._stopped:
+                    plan.pending = None
+                    self._workers_changed.notify_all()
+                    raise ValueError("task cancelled during modification")
+                plan.apply(candidate)
+            if interrupt and confirmed is not None:
+                self.registry.record_action_fence(task_id, confirmed)
+            fence_failed = confirmed is False
+            fenced_ns = time.monotonic_ns()
+            plan.modifications.append(
+                {
+                    "revision": candidate[2],
+                    "operation": operation,
+                    "accepted_ms": round((ack_ns - received) / 1e6, 3),
+                    "ack_ms": round((fenced_ns - received) / 1e6, 3),
+                    "fence_ms": round((fenced_ns - received) / 1e6, 3),
+                    "fence_confirmed": confirmed,
+                    "interrupted_active_step": interrupt,
+                    "superseded_step_ids": obsolete,
+                    "status": "aborted" if fence_failed else "pending" if active else "applied",
+                    "received_ns": received,
+                    "replan_ms": None if active else round((fenced_ns - received) / 1e6, 3),
+                }
+            )
+            if fence_failed:
+                plan.pending = None
+                self._stopped = True
+            item.replan_fencing = False
+            self._workers_changed.notify_all()
+            response = {
+                "task_id": task_id,
+                "plan_revision": candidate[2],
+                "replanning": active and not fence_failed,
+                **plan.modifications[-1],
+            }
+        if fence_failed:
+            self._fail_runtime("task_fence_failed")
+            raise RuntimeError("desktop fencing failed")
+        self._wake_scheduler()
+        return response
+
     def submit_background(self, payload: dict[str, Any], *, correlation_id: str) -> SubmittedTask:
         request = BackgroundRequest.parse(payload)
 
@@ -501,6 +668,9 @@ class AgentSupervisor:
         max_steps: int = 12,
         max_seconds: int = 300,
         on_phase: Callable[[str], None] | None = None,
+        plan: TaskPlan | None = None,
+        plan_runner: Callable[[TaskExecutionContext, TaskPlan, PlanStep], TaskOutcome]
+        | None = None,
     ) -> SubmittedTask:
         """Accept and queue a task without blocking behind active execution."""
 
@@ -518,6 +688,7 @@ class AgentSupervisor:
                 source=source,
                 execution_class=execution_class,
                 high_priority=high_priority,
+                plan=plan,
             )
             task_id = record.task_id
             generation = record.generation
@@ -534,6 +705,8 @@ class AgentSupervisor:
                     on_phase=on_phase,
                     execution_class=execution_class,
                     high_priority=high_priority,
+                    plan=plan,
+                    plan_runner=plan_runner,
                 )
             )
 
@@ -674,6 +847,8 @@ class AgentSupervisor:
 
     def _next_ready_locked(self) -> _QueuedItem | None:
         for first in self._pending:
+            if first.plan is not None and first.plan.pending is not None:
+                continue
             lane = first.execution_class
             active = sum(item.execution_class == lane for item in self._active.values())
             if active >= _WORKER_LIMITS[lane]:
@@ -684,7 +859,11 @@ class AgentSupervisor:
                     (
                         other
                         for other in self._pending
-                        if other.execution_class == lane and other.high_priority
+                        if (
+                            other.execution_class == lane
+                            and other.high_priority
+                            and (other.plan is None or other.plan.pending is None)
+                        )
                     ),
                     first,
                 )
@@ -703,6 +882,12 @@ class AgentSupervisor:
                     return
                 item = None if self._stopped else self._next_ready_locked()
                 if item is not None:
+                    if item.execution_class is ExecutionClass.DESKTOP_MUTATION:
+                        if item.generation <= self._last_desktop_generation:
+                            item.generation = self.registry.refresh_generation(item.task_id)
+                        self._last_desktop_generation = item.generation
+                    if item.plan is not None:
+                        item.attempt_revision = item.plan.revision
                     started_snap = self.registry.mark_running(item.task_id)
                     if started_snap is not None:
                         self._active[item.task_id] = item
@@ -752,13 +937,96 @@ class AgentSupervisor:
                 outcome = TaskOutcome(None, False, type(exc).__name__, item.token.is_cancelled)
                 if item.execution_class is ExecutionClass.DESKTOP_MUTATION:
                     self._fail_runtime("execution_worker_failed")
+            if item.plan is not None:
+                outcome, requeued = self._advance_plan(item, outcome)
+                if requeued:
+                    return
             outcome = self._finish_item(item, outcome)
         finally:
             with self._workers_changed:
-                self._active.pop(item.task_id, None)
-                item.handle._resolve(outcome)
+                if self._active.get(item.task_id) is item:
+                    self._active.pop(item.task_id, None)
+                    item.handle._resolve(outcome)
                 self._workers_changed.notify_all()
             self._wake_scheduler()
+
+    def _advance_plan(self, item: _QueuedItem, outcome: TaskOutcome) -> tuple[TaskOutcome, bool]:
+        plan = item.plan
+        assert plan is not None
+        with self._workers_changed:
+            self._workers_changed.wait_for(lambda: not item.replan_fencing)
+            plan.executed_actions += outcome.executed_actions
+            plan.model_calls += outcome.model_calls
+            step = plan.remaining[0] if plan.remaining else None
+            if step is not None:
+                if item.execution_class is ExecutionClass.DESKTOP_MUTATION:
+                    plan.effects.append(
+                        {
+                            "step_id": step.id,
+                            "revision": item.attempt_revision,
+                            "generation": item.generation,
+                            "executed_actions": outcome.executed_actions,
+                            "status": "verified" if outcome.ok else "possibly_committed",
+                            "audit_reconciled": outcome.effects_reconciled,
+                        }
+                    )
+                if outcome.ok and (
+                    not item.token.is_cancelled
+                    or item.execution_class is ExecutionClass.DESKTOP_MUTATION
+                ):
+                    plan.completed.append(
+                        {
+                            "step_id": step.id,
+                            "instruction": step.instruction,
+                            "revision": item.attempt_revision,
+                            "verified": True,
+                        }
+                    )
+                    if item.execution_class is ExecutionClass.BACKGROUND_READ_ONLY:
+                        try:
+                            encoded = json.dumps(outcome.value, ensure_ascii=True)
+                            if len(encoded) <= 1024:
+                                plan.completed[-1]["result_json"] = encoded
+                        except TypeError, ValueError, RecursionError:
+                            pass
+                    plan.remaining.pop(0)
+            record = self.registry.get(item.task_id)
+            assert record is not None
+            if record["state"] == "running" and not self._stopped and not self._shutting_down:
+                if (
+                    plan.pending is not None
+                    and (outcome.ok or item.token.reason == "plan_superseded")
+                    and outcome.error_code
+                    not in {
+                        "in_doubt",
+                        "execution_failed",
+                        "daemon_unavailable",
+                        "plan_budget_exhausted",
+                    }
+                ):
+                    plan.apply(plan.pending)
+                    modification = plan.modifications[-1]
+                    modification["status"] = "applied"
+                    modification["replan_ms"] = round(
+                        (time.monotonic_ns() - modification["received_ns"]) / 1e6, 3
+                    )
+                    # A revised plan may continue only after the old worker quiesces.
+                    outcome = TaskOutcome(None, True)
+                if outcome.ok and plan.remaining:
+                    token = self.registry.requeue_plan(item.task_id)
+                    generation = self.registry.refresh_generation(item.task_id)
+                    self._active.pop(item.task_id, None)
+                    self._pending.append(replace(item, generation=generation, token=token))
+                    return outcome, True
+            plan.terminal = True
+            if plan.pending is not None:
+                plan.modifications[-1]["status"] = "aborted"
+            plan.pending = None
+            if item.token.is_cancelled and not outcome.ok:
+                outcome = replace(outcome, cancelled=True)
+            return replace(
+                outcome, executed_actions=plan.executed_actions, model_calls=plan.model_calls
+            ), False
 
     def _execute_item(self, item: _QueuedItem) -> TaskOutcome:
         lease: DesktopLease | None = None
@@ -773,8 +1041,10 @@ class AgentSupervisor:
                 )
 
         def may_run() -> bool:
+            if item.token.is_cancelled:
+                return False
             with self._state_lock:
-                return item.task_id in self._active and not (
+                return self._active.get(item.task_id) is item and not (
                     self._stopped or self._shutting_down or item.token.is_cancelled
                 )
 
@@ -808,6 +1078,10 @@ class AgentSupervisor:
                 except Exception:
                     self.metrics.record_service_failure()
 
+        def wait_for_fence() -> None:
+            with self._workers_changed:
+                self._workers_changed.wait_for(lambda: not item.replan_fencing)
+
         ctx = TaskExecutionContext(
             task_id=item.task_id,
             correlation_id=item.correlation_id,
@@ -816,10 +1090,15 @@ class AgentSupervisor:
             is_execution_allowed=is_allowed,
             register_model_cancel=item.token.register_async_event,
             report_phase=report_phase,
+            wait_for_fence=wait_for_fence,
         )
         try:
             if not (may_run() if lease is None else is_allowed()):
                 return TaskOutcome(None, False, item.token.reason or "task_cancelled", True)
+            if item.plan is not None and item.plan_runner is not None:
+                if not item.plan.remaining:
+                    return TaskOutcome(None, True)
+                return item.plan_runner(ctx, item.plan, item.plan.remaining[0])
             return item.runner(ctx)
         except Exception as exc:
             self.metrics.record_service_failure()

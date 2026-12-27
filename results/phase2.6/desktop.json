@@ -1,0 +1,206 @@
+{
+  "evidence_kind": "live nested Wayland, verified journal and workspace, controlled model",
+  "before": {
+    "task_id": "fa98921916b44bc2aad5586243624d8b",
+    "plan_revision": 1,
+    "objective": "Prepare the workspace and interact with the fixture",
+    "constraints": [],
+    "limits": {
+      "max_steps": 12,
+      "max_seconds": 300,
+      "wait_for_confirmation": true
+    },
+    "remaining_steps": [
+      {
+        "step_id": "s2",
+        "instruction": "click the filter button",
+        "dependencies": [
+          "s1"
+        ],
+        "required_capabilities": [
+          "desktop_observation",
+          "desktop_action"
+        ],
+        "resource_requirements": [
+          "desktop"
+        ],
+        "verification": "session verification"
+      },
+      {
+        "step_id": "s3",
+        "instruction": "switch to workspace 3",
+        "dependencies": [
+          "s2"
+        ],
+        "required_capabilities": [
+          "desktop_observation",
+          "desktop_action"
+        ],
+        "resource_requirements": [
+          "desktop"
+        ],
+        "verification": "session verification"
+      }
+    ],
+    "completed_steps": [
+      {
+        "step_id": "s1",
+        "instruction": "switch to workspace 1",
+        "revision": 1,
+        "verified": true
+      }
+    ],
+    "external_effects": [
+      {
+        "step_id": "s1",
+        "revision": 1,
+        "generation": 1,
+        "executed_actions": 1,
+        "status": "verified",
+        "audit_reconciled": false
+      }
+    ],
+    "modifications": [],
+    "replanning": false,
+    "executed_actions": 1,
+    "model_calls": 0,
+    "state": "running",
+    "priority": "normal",
+    "generation": 2
+  },
+  "ack": {
+    "task_id": "fa98921916b44bc2aad5586243624d8b",
+    "plan_revision": 2,
+    "replanning": true,
+    "revision": 2,
+    "operation": "replace_remaining",
+    "accepted_ms": 0.1,
+    "ack_ms": 1.114,
+    "fence_ms": 1.114,
+    "fence_confirmed": true,
+    "interrupted_active_step": true,
+    "superseded_step_ids": [
+      "s2",
+      "s3"
+    ],
+    "status": "pending",
+    "received_ns": 54177516740772,
+    "replan_ms": null
+  },
+  "after": {
+    "task_id": "fa98921916b44bc2aad5586243624d8b",
+    "plan_revision": 2,
+    "objective": "Prepare the workspace and interact with the fixture",
+    "constraints": [],
+    "limits": {
+      "max_steps": 12,
+      "max_seconds": 300,
+      "wait_for_confirmation": true
+    },
+    "remaining_steps": [],
+    "completed_steps": [
+      {
+        "step_id": "s1",
+        "instruction": "switch to workspace 1",
+        "revision": 1,
+        "verified": true
+      },
+      {
+        "step_id": "s4",
+        "instruction": "switch to workspace 2",
+        "revision": 2,
+        "verified": true
+      }
+    ],
+    "external_effects": [
+      {
+        "step_id": "s1",
+        "revision": 1,
+        "generation": 1,
+        "executed_actions": 1,
+        "status": "verified",
+        "audit_reconciled": false
+      },
+      {
+        "step_id": "s2",
+        "revision": 1,
+        "generation": 2,
+        "executed_actions": 0,
+        "status": "possibly_committed",
+        "audit_reconciled": true
+      },
+      {
+        "step_id": "s4",
+        "revision": 2,
+        "generation": 3,
+        "executed_actions": 1,
+        "status": "verified",
+        "audit_reconciled": false
+      }
+    ],
+    "modifications": [
+      {
+        "revision": 2,
+        "operation": "replace_remaining",
+        "accepted_ms": 0.1,
+        "ack_ms": 1.114,
+        "fence_ms": 1.114,
+        "fence_confirmed": true,
+        "interrupted_active_step": true,
+        "superseded_step_ids": [
+          "s2",
+          "s3"
+        ],
+        "status": "applied",
+        "received_ns": 54177516740772,
+        "replan_ms": 4.671
+      }
+    ],
+    "replanning": false,
+    "executed_actions": 2,
+    "model_calls": 1,
+    "state": "completed",
+    "priority": "normal",
+    "generation": 3
+  },
+  "task_status": {
+    "task_id": "fa98921916b44bc2aad5586243624d8b",
+    "correlation_id": "cli-54177315262575",
+    "generation": 3,
+    "source": "ipc",
+    "state": "completed",
+    "phase": "completed",
+    "execution_class": "desktop_mutation",
+    "required_resources": [
+      "desktop"
+    ],
+    "waiting_for": null,
+    "priority": "normal",
+    "result_available": false,
+    "revision": 24,
+    "ok": true,
+    "error_code": null,
+    "cancel_reason": null,
+    "cancel_outcome": null,
+    "in_flight_at_cancel": false,
+    "action_fence_confirmed": null,
+    "executed_actions": 2,
+    "model_calls": 1,
+    "route_kind": "structured",
+    "queue_wait_ms": 0.188,
+    "execution_ms": 1095.532,
+    "cancel_ack_ms": null,
+    "cancel_complete_ms": null
+  },
+  "metrics": {
+    "acknowledgement_ms": 1.865,
+    "fencing_ms": 1.114,
+    "replanning_ms": 4.671,
+    "verified_completed_steps_reused": 1,
+    "unnecessary_repeated_actions": 0,
+    "obsolete_actions_dispatched": 0,
+    "actual_daemon_dispatches": 2,
+    "task_completion_rate": 1.0,
+    "constraint_adherence": 1.0
+  }
+}
