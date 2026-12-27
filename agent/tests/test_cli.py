@@ -14,6 +14,18 @@ def test_status_has_no_local_fallback(tmp_path: Path, capsys: pytest.CaptureFixt
     assert not missing.exists()
 
 
+def test_capabilities_uses_service_catalog(tmp_path, capsys, monkeypatch):
+    def request(path, op, payload, **kwargs):
+        assert path == tmp_path / "agent.sock"
+        assert op == "agent.capabilities"
+        assert payload == {}
+        return {"ok": True, "result": {"actions": []}}
+
+    monkeypatch.setattr("skynet_agent.cli.send_agent_request", request)
+    assert main(["capabilities", "--agent-socket", str(tmp_path / "agent.sock")]) == 0
+    assert json.loads(capsys.readouterr().out)["result"] == {"actions": []}
+
+
 def test_serve_refuses_routed_namespace_before_binding(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

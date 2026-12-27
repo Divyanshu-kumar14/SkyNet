@@ -750,18 +750,22 @@ class VisualLoop:
         return ActionProposal.model_validate(payload)
 
     @classmethod
-    def _same_scene_context(cls, before: ObservationPacket, after: ObservationPacket) -> bool:
-        if not cls._same_target_identity(before.target, after.target) or cls._active_identity(
-            before.context
-        ) != cls._active_identity(after.context):
+    def _same_window_context(cls, before: Mapping[str, Any], after: Mapping[str, Any]) -> bool:
+        if cls._active_identity(before) != cls._active_identity(after):
             return False
-        old, new = before.context.get("active"), after.context.get("active")
+        old, new = before.get("active"), after.get("active")
         if isinstance(old, Mapping) != isinstance(new, Mapping):
             return False
         if isinstance(old, Mapping) and isinstance(new, Mapping):
             if any(old.get(k) != new.get(k) for k in ("rect", "title", "monitor", "workspace")):
                 return False
-        return before.context.get("monitors") == after.context.get("monitors")
+        return before.get("monitors") == after.get("monitors")
+
+    @classmethod
+    def _same_scene_context(cls, before: ObservationPacket, after: ObservationPacket) -> bool:
+        return cls._same_target_identity(before.target, after.target) and cls._same_window_context(
+            before.context, after.context
+        )
 
     @classmethod
     def _same_plan_context(cls, before: ObservationPacket, after: ObservationPacket) -> bool:
@@ -917,6 +921,10 @@ class VisualLoop:
             if self._active_identity(packet.context) != self._active_identity(fresh_context):
                 raise StaleObservationError("stale_target: focused window or class changed")
             if proposal.action in {"click", "move", "scroll", "drag", "type", "key"}:
+                if not self._same_window_context(packet.context, fresh_context):
+                    raise StaleObservationError(
+                        "stale_target: window scene changed before dispatch"
+                    )
                 latest = extract_observation_target(fresh_context)
                 if latest is None or latest[1] < packet.target.observation_seq:
                     raise StaleObservationError("stale_target: observation is no longer available")
@@ -1129,6 +1137,18 @@ class VisualLoop:
                 if nodes:
                     return nodes
         return ()
+
+    @classmethod
+    def _blocking_dialogs(cls, packet: ObservationPacket) -> frozenset[tuple[str | None, str]]:
+        if packet.target.kind != "window":
+            return frozenset()
+        return frozenset(
+            (packet.target.address, node.name)
+            for node in cls._atspi_nodes(packet, screen_only=True)
+            if node.role == "dialog"
+            and {"showing", "visible"}.issubset(node.state)
+            and {"modal", "active", "focused"}.intersection(node.state)
+        )
 
     @classmethod
     def _atspi_click_control(
@@ -1536,6 +1556,24 @@ class VisualLoop:
         control_fields_started = False
         recovery_used = False
         recovery_scene_changed = False
+        known_dialogs: frozenset[tuple[str | None, str]] | None = None
+
+        def dialog_handoff(packet: ObservationPacket) -> LoopResult:
+            self._release(packet)
+            self._call_state("idle")
+            return LoopResult(
+                ok=False,
+                model_calls=model_calls,
+                executed_actions=executed_actions,
+                retries=error_retries,
+                route_kind=route_kind,
+                error="ask_user: unexpected dialog requires review",
+                needs_user=True,
+                ask_user=True,
+                approvals=approvals,
+                latency_ms=self._elapsed_ms(started),
+                details={"failure_category": "unexpected_dialog"},
+            )
 
         def audit_failed(packet: ObservationPacket) -> LoopResult:
             self._release(packet)
@@ -1801,6 +1839,10 @@ class VisualLoop:
             )
             if handoff_result is not None:
                 return handoff_result
+            dialogs = self._blocking_dialogs(packet)
+            if known_dialogs is not None and dialogs - known_dialogs:
+                return dialog_handoff(packet)
+            known_dialogs = dialogs
             route_kind = "visual"
             recovered_stale = False
             decision_meta: dict[str, Any] = {}
@@ -2695,6 +2737,11 @@ class VisualLoop:
                 settle_started = time.monotonic()
                 fresh_observation = self._settle_observation(fresh_observation, proposal.action)
                 settle_poll_ms = self._elapsed_ms(settle_started)
+                dialogs = self._blocking_dialogs(fresh_observation)
+                if dialogs - known_dialogs:
+                    self._release(packet)
+                    return dialog_handoff(fresh_observation)
+                known_dialogs = dialogs
 
                 if decision_meta.get("controller") == "atspi_step":
                     if proposal.action == "type":

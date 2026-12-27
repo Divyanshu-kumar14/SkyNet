@@ -402,6 +402,11 @@ Outcomes · `pass` (15)
 | `results/phase2.8/memory-benchmark.json` | 3456 | 3e9a0cd65116fe27c8e400bdd854e6c123808d7cb8b2ec6f74be43bd96d2cdea |
 | `results/phase2.9/demonstrations.json` | 2832 | 7fbdfeeb4749b74626880326bbbf03e7f659b582152a4c7ef9746a3497e395bb |
 | `results/phase2.9/live-systemd.json` | 483 | e09f9a5dba660addeccf7d63deaddee10d9734e7c7edc8302702bfe1215c6dff |
+| `results/phase3.0/contract.json` | 5876 | 232ab5d6f850f968f493b948103c0a9f7776a70084b6bfdb9c8837ca05bd6044 |
+| `results/phase3.0/development.json` | 6303 | 2b715cc85b44bdad50d2894ea91d0a06b79bc0ece289e5ef37346fff5f314607 |
+| `results/phase3.0/native-model-unavailable.json` | 9197 | 45b9140666ec64b183f8af0928f01d00472e06a8c7898345ada1f44eada50bce |
+| `results/phase3.0/native-workflows.json` | 19108 | e2c0918d3c07c21698385bda4fd2ba69fe4f84a790c2df7ece4b5af7d62f5368 |
+| `results/phase3.0/native.json` | 77255 | 00398a862d8b2fa3936a3a98815dbd2e95fff5c973a2fa2b59c3f36c2d557afd |
 | `results/vram-soak-30min.json` | 803 | 10aabe1acd593be208f06fbead838e2299514d2c5cd12c93475b1fbfd609b53e |
 | `results/vram-soak-gui-owl-1.5-4b-30m.json` | 16252 | 4ffd6744e610716fb99e7bc8d31078dba6faa8c17b2092888023ac706b70574e |
 

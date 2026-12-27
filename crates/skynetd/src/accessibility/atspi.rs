@@ -660,7 +660,7 @@ fn needs_label_relation(role: &str) -> bool {
 
 fn decode_states(words: &[u32]) -> Vec<String> {
     // Exact bit positions from `/usr/include/at-spi-2.0/atspi/atspi-constants.h`.
-    const BITS: [(usize, u32, &str); 12] = [
+    const BITS: [(usize, u32, &str); 13] = [
         (0, 1 << 1, "active"),
         (0, 1 << 4, "checked"),
         (0, 1 << 7, "editable"),
@@ -668,6 +668,7 @@ fn decode_states(words: &[u32]) -> Vec<String> {
         (0, 1 << 11, "focusable"),
         (0, 1 << 12, "focused"),
         (0, 1 << 14, "horizontal"),
+        (0, 1 << 16, "modal"),
         (0, 1 << 23, "selected"),
         (0, 1 << 24, "sensitive"),
         (0, 1 << 25, "showing"),
@@ -1597,7 +1598,10 @@ mod tests {
             decode_states(&[(1 << 11) | (1 << 14) | (1 << 24) | (1 << 25) | (1 << 30)]),
             ["focusable", "horizontal", "sensitive", "showing", "visible"]
         );
-        assert_eq!(decode_states(&[1 << 29]), ["vertical"]);
+        assert_eq!(
+            decode_states(&[(1 << 16) | (1 << 29)]),
+            ["modal", "vertical"]
+        );
         assert!(decode_states(&[]).is_empty());
     }
 

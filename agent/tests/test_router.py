@@ -545,3 +545,20 @@ def test_policy_hardening_double_slash_bearer_and_rm_uppercase_r() -> None:
     assert engine.evaluate_proposal(bearer_type, policy_context("permissive")).kind is (
         DecisionKind.DENY
     )
+
+
+def test_capability_discovery_and_deterministic_decomposition():
+    router = Router()
+    catalog = router.capabilities()
+    click = next(item for item in catalog["actions"] if item["action"] == "click")
+    assert click["required"] == ["button", "count", "x", "y"]
+    assert click["requires"] == ["fresh_target", "grounded_region"]
+    launch = next(
+        item for item in catalog["structured_intents"] if item["action"] == "adapter.launch"
+    )
+    assert launch["side_effect"] == "launch"
+    assert router.decompose("Go to workspace 2; then focus Firefox") == [
+        "Go to workspace 2",
+        "focus Firefox",
+    ]
+    assert router.decompose("Go to workspace 2; then delete the draft") is None

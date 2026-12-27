@@ -994,6 +994,15 @@ class AgentSupervisor:
                             "instruction": step.instruction,
                             "revision": item.attempt_revision,
                             "verified": True,
+                            **(
+                                {
+                                    "predicates": [
+                                        type(predicate).__name__ for predicate in step.expects
+                                    ]
+                                }
+                                if step.expects
+                                else {}
+                            ),
                         }
                     )
                     if item.execution_class is ExecutionClass.BACKGROUND_READ_ONLY:

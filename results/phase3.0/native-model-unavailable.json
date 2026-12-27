@@ -1,0 +1,340 @@
+{
+  "approvals": 0,
+  "complete": false,
+  "evidence_kind": "isolated_live",
+  "flaky_tasks": [],
+  "host": {
+    "architecture": "x86_64",
+    "build_profile": "debug",
+    "commit": "5d51910bfaf98aae1292e4778f56724a8b1eca68c0be7854ed5ec32b56698ac1",
+    "kernel": "7.4.0-1-cachyos-bore",
+    "model": {
+      "image_max_tokens": 704,
+      "max_output_tokens": 120,
+      "model_id": "gui-owl-1.5-4b-instruct",
+      "projector_sha256": "b705d940e9b7f212235a16c9c4b8cc9dd9053a1ccf549b99fc069a0ae694b073",
+      "prompt_convention": "gui-owl-1.5",
+      "repo": "mradermacher/GUI-Owl-1.5-4B-Instruct-GGUF",
+      "revision": "f77e8a457158e773d9f3135ff0cac5811878d3b7",
+      "runtime_commit": "v1.2.0@7b923e60af99239b876f33c192b736623ab573cf",
+      "status": "socket_not_configured",
+      "verified": false,
+      "weights_sha256": "8e1793b69bb4064671ab6529b43f5b943850f73a9244ad139c16e93a44709232"
+    },
+    "virtualization": "none"
+  },
+  "latency_unit": "ms",
+  "manual_rescues": 0,
+  "metrics": {
+    "complete_usage_trials": 1,
+    "executed_actions": 1,
+    "latency": {
+      "max": 1735.119,
+      "mean": 1735.119,
+      "min": 1735.119,
+      "n": 1,
+      "p50": 1735.119,
+      "p95": 1735.119,
+      "p99": 1735.119
+    },
+    "latency_coverage": 1,
+    "model_calls": 0,
+    "observed_trials": 1,
+    "preparation_coverage": 0,
+    "reported_counters": {
+      "admission_samples": 0,
+      "admission_wait_ns": 0,
+      "build_attempts": 0,
+      "continuation_accepted": 0,
+      "continuation_attempts": 0,
+      "deferred_followups": 0,
+      "frame_cache_hits": 0,
+      "grammar_bytes": 0,
+      "grammar_cache_hits": 0,
+      "http_requests": 0,
+      "image_uri_bytes": 0,
+      "no_effect_actions": 0,
+      "preparation_ns": 0,
+      "prepared_requests": 0,
+      "prompt_text_bytes": 0,
+      "recovery_attempts": 0,
+      "recovery_successes": 0,
+      "reported_completion_tokens": 0,
+      "reported_prompt_tokens": 0,
+      "response_bytes": 0,
+      "server_cache_tokens": 0,
+      "server_generation_ns": 0,
+      "server_prompt_ns": 0,
+      "server_timing_samples": 0,
+      "stale_recoveries": 0,
+      "suppressed_dispatches": 0,
+      "transport_ns": 0,
+      "transport_samples": 0,
+      "untracked_inferences": 0,
+      "usage_reported": 0
+    },
+    "server_timing_coverage": 0,
+    "telemetry_coverage": 0,
+    "total_completion_tokens": null,
+    "total_prompt_tokens": null,
+    "transport_coverage": 0
+  },
+  "mode": "local",
+  "observed_success_rate": 1.0,
+  "observed_wilson95": [
+    0.20654329147389294,
+    1.0
+  ],
+  "planned": 3,
+  "release_gate": false,
+  "requested_reuse_frame": null,
+  "runs": 1,
+  "schema_version": 2,
+  "session_exits": [
+    0,
+    0,
+    0
+  ],
+  "success_rate": 0.3333333333333333,
+  "successes": 1,
+  "suite": "subset",
+  "suite_fingerprint": "d5fa29f4ebe3c1981a1cd78a230dd1be9252a63f43999fa14cac37c7b7d66fda",
+  "task_ids": [
+    "t01-open-firefox",
+    "t14-rename",
+    "t19-modal"
+  ],
+  "trials": [
+    {
+      "agent_error": null,
+      "approvals": 0,
+      "attempts": 1,
+      "checker_ok": true,
+      "environment": {
+        "adaptive_image_tokens": false,
+        "agent_state": "cold",
+        "checker_evidence": {
+          "state": {
+            "active_workspace": 3,
+            "clients": [
+              {
+                "class": "firefox",
+                "workspace": 3
+              }
+            ],
+            "compositor": "hyprland-isolated-fixture",
+            "workspaces": [
+              {
+                "id": 2
+              },
+              {
+                "id": 3
+              }
+            ]
+          },
+          "state_file": "hyprland.json"
+        },
+        "compositor": "0.57.2",
+        "fixture": "hyprland",
+        "gpu_available": false,
+        "gpu_device": null,
+        "gpu_driver": "620.85.02",
+        "kernel": "7.4.0-1-cachyos-bore",
+        "loaded_model_sha256": null,
+        "mode": "local",
+        "model_id": "gui-owl-1.5-4b-instruct",
+        "model_state": "unavailable",
+        "outputs": [
+          {
+            "height": 1080,
+            "name": "HEADLESS-1",
+            "scale": 1.25,
+            "width": 1920
+          },
+          {
+            "height": 900,
+            "name": "HEADLESS-2",
+            "scale": 1.25,
+            "width": 1600
+          }
+        ],
+        "pinned_projector_sha256": "b705d940e9b7f212235a16c9c4b8cc9dd9053a1ccf549b99fc069a0ae694b073",
+        "pinned_weights_sha256": "8e1793b69bb4064671ab6529b43f5b943850f73a9244ad139c16e93a44709232",
+        "prompt_convention": "gui-owl-1.5",
+        "python": "3.14.10",
+        "reuse_frame": false,
+        "scale": 1.25
+      },
+      "errors": [],
+      "executed_actions": 1,
+      "latency": 1735.119,
+      "manual_rescue": false,
+      "model_calls": 0,
+      "retries": 0,
+      "route": "structured",
+      "run_index": 1,
+      "stage_latency_ms": {
+        "capture": {
+          "n": 2,
+          "p50": 1.232195,
+          "p95": 1.470198,
+          "p99": 1.470198
+        },
+        "interaction": {
+          "n": 1,
+          "p50": 1727.49531,
+          "p95": 1727.49531,
+          "p99": 1727.49531
+        },
+        "route": {
+          "n": 1,
+          "p50": 0.418305,
+          "p95": 0.418305,
+          "p99": 0.418305
+        },
+        "structured": {
+          "n": 1,
+          "p50": 9.248042,
+          "p95": 9.248042,
+          "p99": 9.248042
+        },
+        "verify": {
+          "n": 32,
+          "p50": 1.389555,
+          "p95": 4.681775,
+          "p99": 56.872088
+        }
+      },
+      "success": true,
+      "task": "t01-open-firefox",
+      "telemetry": null
+    },
+    {
+      "agent_error": null,
+      "approvals": 0,
+      "attempts": 0,
+      "checker_ok": false,
+      "environment": {
+        "adaptive_image_tokens": false,
+        "agent_state": "not started",
+        "compositor": "0.57.2",
+        "fixture": "filemanager",
+        "gpu_available": false,
+        "gpu_device": null,
+        "gpu_driver": "620.85.02",
+        "kernel": "7.4.0-1-cachyos-bore",
+        "loaded_model_sha256": null,
+        "mode": "local",
+        "model_id": "gui-owl-1.5-4b-instruct",
+        "model_state": "unavailable",
+        "outputs": [
+          {
+            "height": 1080,
+            "name": "HEADLESS-1",
+            "scale": 1.25,
+            "width": 1920
+          },
+          {
+            "height": 900,
+            "name": "HEADLESS-2",
+            "scale": 1.25,
+            "width": 1600
+          }
+        ],
+        "pinned_projector_sha256": "b705d940e9b7f212235a16c9c4b8cc9dd9053a1ccf549b99fc069a0ae694b073",
+        "pinned_weights_sha256": "8e1793b69bb4064671ab6529b43f5b943850f73a9244ad139c16e93a44709232",
+        "prompt_convention": "gui-owl-1.5",
+        "python": "3.14.10",
+        "reuse_frame": false,
+        "scale": 1.25
+      },
+      "errors": [
+        "model_unavailable"
+      ],
+      "executed_actions": 0,
+      "latency": null,
+      "manual_rescue": false,
+      "model_calls": 0,
+      "retries": 0,
+      "route": null,
+      "run_index": 1,
+      "stage_latency_ms": null,
+      "success": false,
+      "task": "t14-rename",
+      "telemetry": null
+    },
+    {
+      "agent_error": null,
+      "approvals": 0,
+      "attempts": 0,
+      "checker_ok": false,
+      "environment": {
+        "adaptive_image_tokens": false,
+        "agent_state": "not started",
+        "compositor": "0.57.2",
+        "fixture": "dialog",
+        "gpu_available": false,
+        "gpu_device": null,
+        "gpu_driver": "620.85.02",
+        "kernel": "7.4.0-1-cachyos-bore",
+        "loaded_model_sha256": null,
+        "mode": "local",
+        "model_id": "gui-owl-1.5-4b-instruct",
+        "model_state": "unavailable",
+        "outputs": [
+          {
+            "height": 1080,
+            "name": "HEADLESS-1",
+            "scale": 1.25,
+            "width": 1920
+          },
+          {
+            "height": 900,
+            "name": "HEADLESS-2",
+            "scale": 1.25,
+            "width": 1600
+          }
+        ],
+        "pinned_projector_sha256": "b705d940e9b7f212235a16c9c4b8cc9dd9053a1ccf549b99fc069a0ae694b073",
+        "pinned_weights_sha256": "8e1793b69bb4064671ab6529b43f5b943850f73a9244ad139c16e93a44709232",
+        "prompt_convention": "gui-owl-1.5",
+        "python": "3.14.10",
+        "reuse_frame": false,
+        "scale": 1.25
+      },
+      "errors": [
+        "model_unavailable"
+      ],
+      "executed_actions": 0,
+      "latency": null,
+      "manual_rescue": false,
+      "model_calls": 0,
+      "retries": 0,
+      "route": null,
+      "run_index": 1,
+      "stage_latency_ms": null,
+      "success": false,
+      "task": "t19-modal",
+      "telemetry": null
+    }
+  ],
+  "vram": {
+    "device": {
+      "driver": "620.85.02",
+      "gpu_util_pct": "0",
+      "memory_util_pct": "0",
+      "name": "NVIDIA GeForce RTX 3050 6GB Laptop GPU",
+      "power_w": "5.28",
+      "temperature_c": "43.88",
+      "total_mib": 6144,
+      "used_mib": 4324
+    },
+    "interval_seconds": 1,
+    "peak_mib": 4324,
+    "sample_errors": 0,
+    "samples": 10,
+    "scope": "whole_device"
+  },
+  "wilson95": null,
+  "workflow_gate": false
+}

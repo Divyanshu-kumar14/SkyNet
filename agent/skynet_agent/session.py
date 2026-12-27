@@ -33,7 +33,7 @@ from skynet_agent.protocol import ProtocolError, parse_response
 from skynet_agent.recovery import VisualCheckpoint
 from skynet_agent.router import Router
 from skynet_agent.transport import JsonlConnection, verify_same_uid
-from skynet_agent.verify import Expect
+from skynet_agent.verify import ActionReceipt, Expect, Verified, Verifier
 
 # Linux UAPI (linux/fcntl.h). Some standalone CPython builds omit these names.
 _GET_SEALS = getattr(fcntl, "F_GET_SEALS", 1034)
@@ -1010,6 +1010,7 @@ class AgentSession:
         instruction: str,
         *,
         expects: tuple[Expect, ...] | None = None,
+        checkpoints: tuple[Expect, ...] = (),
         max_steps: int = 12,
         max_seconds: int = 300,
         wait_for_confirmation: bool = True,
@@ -1030,6 +1031,7 @@ class AgentSession:
                 result = self._run_instruction(
                     instruction,
                     expects=expects,
+                    checkpoints=checkpoints,
                     max_steps=max_steps,
                     max_seconds=max_seconds,
                     wait_for_confirmation=wait_for_confirmation,
@@ -1235,6 +1237,7 @@ class AgentSession:
         instruction: str,
         *,
         expects: tuple[Expect, ...] | None,
+        checkpoints: tuple[Expect, ...],
         max_steps: int,
         max_seconds: int,
         wait_for_confirmation: bool,
@@ -1386,7 +1389,7 @@ class AgentSession:
         if decision.kind == "fallback_vision" or decision.proposal is None:
             return self._run_visual(
                 instruction,
-                expects=expects,
+                expects=(*checkpoints, *(expects or ())) or None,
                 max_steps=max_steps,
                 max_seconds=max_seconds,
                 wait_for_confirmation=wait_for_confirmation,
@@ -1522,6 +1525,34 @@ class AgentSession:
                 latency_ms=elapsed_ms(),
                 details=result_map,
             )
+
+        if checkpoints:
+            fixture_state = self._fixture_state_provider() if self._fixture_state_provider else None
+            checkpoint = Verifier().check(
+                ActionReceipt(
+                    proposal.id,
+                    proposal.action,
+                    proposal.effect,
+                    proposal.target.observation_seq,
+                    proposal.target,
+                    daemon_result=result_map,
+                    expects=checkpoints,
+                ),
+                verify_ctx,
+                fixture_state,
+            )
+            if not isinstance(checkpoint, Verified):
+                self._transition_unless_stopped("idle")
+                return SessionResult(
+                    ok=False,
+                    state=self.state,
+                    model_calls=self.model_calls,
+                    executed_actions=executed,
+                    route_kind="structured",
+                    error="ask_user: structured checkpoint was not verified",
+                    latency_ms=elapsed_ms(),
+                    details={"ask_user": True, "predicates": list(checkpoint.predicates)},
+                )
 
         self._transition_unless_stopped("idle")
         return SessionResult(

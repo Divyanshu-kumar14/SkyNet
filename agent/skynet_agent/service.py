@@ -83,6 +83,7 @@ CONTROL_MAX_FRAME_BYTES = 64 * 1024
 REQUEST_READ_TIMEOUT_S = 5.0
 _CONTROL_CLASSES = {
     "agent.cancel": ExecutionClass.FOREGROUND_CONTROL,
+    "agent.capabilities": ExecutionClass.FOREGROUND_CONTROL,
     "agent.modify": ExecutionClass.FOREGROUND_CONTROL,
     "agent.plan": ExecutionClass.FOREGROUND_CONTROL,
     "agent.status": ExecutionClass.FOREGROUND_CONTROL,
@@ -1106,6 +1107,12 @@ class AgentService:
             return self._handle_stop(req_id, payload)
         if op == "agent.status":
             return self._handle_status(req_id)
+        if op == "agent.capabilities":
+            if payload:
+                return self._model_error(
+                    req_id, "invalid_request", "capabilities takes no arguments"
+                )
+            return {"id": req_id, "ok": True, "result": self._router.capabilities()}
         if op == "agent.perception":
             return self._handle_perception(req_id, payload)
         if op == "agent.proactive":
@@ -1843,6 +1850,7 @@ class AgentService:
         wait_for_confirmation: bool,
         on_phase: Callable[[str], None] | None,
         ctx: TaskExecutionContext | None,
+        checkpoints: tuple[Expect, ...] = (),
     ) -> TaskOutcome:
         if ctx is not None and not ctx.is_execution_allowed():
             return TaskOutcome(
@@ -1905,6 +1913,9 @@ class AgentService:
                     else nullcontext()
                 )
                 with scope:
+                    runtime_kwargs = self._runtime_kwargs(session.run_instruction, ctx)
+                    if checkpoints:
+                        runtime_kwargs["checkpoints"] = checkpoints
                     result = session.run_instruction(
                         instruction,
                         expects=expects,
@@ -1912,7 +1923,7 @@ class AgentService:
                         max_seconds=max_seconds,
                         wait_for_confirmation=wait_for_confirmation,
                         on_phase=phase_cb,
-                        **self._runtime_kwargs(session.run_instruction, ctx),
+                        **runtime_kwargs,
                     )
             except Exception as exc:
                 self._close_daemon_locked(end_session=False)
@@ -1985,11 +1996,14 @@ class AgentService:
         wait_for_confirmation: bool,
         on_phase: Callable[[str], None] | None,
     ) -> SubmittedTask:
+        steps = payload.get("steps")
+        if "steps" not in payload and not payload.get("constraints"):
+            steps = self._router.decompose(instruction)
         plan = TaskPlan.create(
             instruction,
             "desktop",
             repr(expects)[:2000] if expects else "session verification",
-            steps=payload.get("steps"),
+            steps=steps,
             constraints=payload.get("constraints"),
         )
         plan.limits = {
@@ -2010,11 +2024,13 @@ class AgentService:
             if remaining_steps < 1 or remaining_seconds < 1:
                 return TaskOutcome(None, False, "plan_budget_exhausted")
             step_instruction = current.instruction(step)
-            # A fresh, explicit structured step can use its deterministic adapter.
+            # A checkpoint step is self-contained. Keep the objective and revision context
+            # when there are constraints or earlier actions with unresolved effects.
             if (
                 not current.constraints
                 and not any(e["step_id"] == step.id for e in current.effects)
-                and match_intent(step.instruction, list(self._router.intents))
+                and all(e["status"] == "verified" for e in current.effects)
+                and (match_intent(step.instruction, list(self._router.intents)) or step.expects)
             ):
                 step_instruction = step.instruction
             outcome = self._run_do_task(
@@ -2023,6 +2039,7 @@ class AgentService:
                 max_steps=remaining_steps,
                 max_seconds=remaining_seconds,
                 expects=expects if len(current.remaining) == 1 else None,
+                checkpoints=step.expects,
                 wait_for_confirmation=wait_for_confirmation,
                 on_phase=on_phase,
                 ctx=ctx,
@@ -2128,7 +2145,37 @@ class AgentService:
             if outcome is None:
                 self._supervisor.cancel_task(handle.task_id, reason="request_timeout")
                 return self._model_error(req_id, "request_timeout", "agent request timed out")
+            if outcome.error_code == "plan_budget_exhausted" and outcome.value is None:
+                outcome = replace(
+                    outcome,
+                    value={
+                        "id": req_id,
+                        "ok": True,
+                        "result": asdict(SessionResult(False, "idle", error=outcome.error_code)),
+                    },
+                )
             if isinstance(outcome.value, dict):
+                result = outcome.value.get("result")
+                plan = self._supervisor.inspect_plan(handle.task_id)
+                if isinstance(result, dict) and plan is not None:
+                    done, left = plan["completed_steps"], plan["remaining_steps"]
+                    if "steps" in payload or len(done) + len(left) > 1:
+                        return {
+                            **outcome.value,
+                            "result": {
+                                **result,
+                                "executed_actions": outcome.executed_actions,
+                                "model_calls": outcome.model_calls,
+                                "details": {
+                                    **result.get("details", {}),
+                                    "plan": {
+                                        "task_id": handle.task_id,
+                                        "verified_steps": len(done),
+                                        "remaining_steps": len(left),
+                                    },
+                                },
+                            },
+                        }
                 return outcome.value
             return self._model_error(
                 req_id,

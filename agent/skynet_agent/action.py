@@ -92,6 +92,36 @@ _ACTION_SPECS: dict[str, tuple[frozenset[str], frozenset[str]]] = {
 }
 
 
+def action_capabilities() -> list[dict[str, Any]]:
+    """Publish the same argument contract that validates the wire proposal."""
+    capabilities = []
+    for action, (allowed, required) in _ACTION_SPECS.items():
+        spatial = action in {"move", "click", "scroll", "drag"}
+        if action == "wait":
+            impact = "none"
+        elif action.startswith("overlay."):
+            impact = "overlay_state"
+        elif action == "stop":
+            impact = "session_state"
+        elif action in {"move", "focus_window"}:
+            impact = "desktop_state"
+        else:
+            impact = "unknown"
+        capabilities.append(
+            {
+                "action": action,
+                "arguments": sorted(allowed),
+                "required": sorted(required),
+                "exactly_one": ["address", "class"] if action == "focus_window" else [],
+                "requires": ["fresh_target", "grounded_region"] if spatial else ["fresh_target"],
+                "effect": "unknown",
+                "side_effect": impact,
+                "authority": "daemon_policy",
+            }
+        )
+    return capabilities
+
+
 class _StrictModel(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, allow_inf_nan=False)
 

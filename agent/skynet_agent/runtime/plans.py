@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from skynet_agent.redact import redact_text
+from skynet_agent.verify import Expect, FrameStable, expects_from_payload
 
 MAX_STEPS = 8
 MAX_REVISIONS = 8
@@ -25,6 +26,7 @@ def _text(value: Any) -> str:
 class PlanStep:
     id: str
     instruction: str
+    expects: tuple[Expect, ...] = ()
 
 
 @dataclass(slots=True)
@@ -51,7 +53,7 @@ class TaskPlan:
         objective: str,
         resource: str,
         verification: str,
-        steps: list[str] | None = None,
+        steps: list[str | dict[str, Any]] | None = None,
         constraints: list[str] | None = None,
     ) -> TaskPlan:
         plan = cls(_text(objective), resource, verification, [])
@@ -63,8 +65,17 @@ class TaskPlan:
     def new_steps(self, values: Any) -> list[PlanStep]:
         if not isinstance(values, list) or not 1 <= len(values) <= MAX_STEPS:
             raise ValueError("steps must be a list of 1–8 instructions")
-        texts = [_text(value) for value in values]
-        steps = [PlanStep(f"s{self.next_id + index}", value) for index, value in enumerate(texts)]
+        steps = []
+        for index, value in enumerate(values):
+            expects: tuple[Expect, ...] = ()
+            if isinstance(value, dict):
+                if set(value) != {"instruction", "expect"}:
+                    raise ValueError("a checkpoint step requires instruction and expect")
+                expects = expects_from_payload(value["expect"])
+                if not expects or any(isinstance(item, FrameStable) for item in expects):
+                    raise ValueError("a checkpoint requires deterministic state predicates")
+                value = value["instruction"]
+            steps.append(PlanStep(f"s{self.next_id + index}", _text(value), expects))
         self.next_id += len(steps)
         return steps
 
@@ -79,6 +90,7 @@ class TaskPlan:
             self.objective,
             *constraints,
             *(step.instruction for step in steps),
+            *(repr(step.expects) for step in steps if step.expects),
             *(entry["instruction"] for entry in self.completed),
         ]
         size = len(json.dumps(texts, ensure_ascii=True))
@@ -135,7 +147,9 @@ class TaskPlan:
                     ),
                     "resource_requirements": [self.resource],
                     "verification": (
-                        redact_text(self.verification)
+                        [type(predicate).__name__ for predicate in step.expects]
+                        if step.expects
+                        else redact_text(self.verification)
                         if step == self.remaining[-1]
                         else "session verification"
                     ),

@@ -127,12 +127,13 @@ def _cmd_do(args: argparse.Namespace) -> int:
     payload: dict[str, Any] = {"instruction": instruction, "wait_for_confirmation": False}
     if getattr(args, "expect_title", None):
         payload["expect"] = {"title_contains": args.expect_title}
-    if getattr(args, "step", None) or getattr(args, "constraint", None):
+    steps = getattr(args, "step", None) or getattr(args, "step_json", None)
+    if steps or getattr(args, "constraint", None):
         if not args.run_async:
             _report_failure("Plan steps and constraints require --async")
             return 2
-        if args.step:
-            payload["steps"] = args.step
+        if steps:
+            payload["steps"] = steps
         if args.constraint:
             payload["constraints"] = args.constraint
     try:
@@ -290,8 +291,9 @@ def _cmd_task_status(args: argparse.Namespace) -> int:
 
 def _cmd_plan(args: argparse.Namespace) -> int:
     agent_socket, _ = _resolve_agent_socket(args.agent_socket)
-    payload = {"task_id": args.task_id} if args.task_id else {}
-    op = "agent.plan"
+    task_id = getattr(args, "task_id", None)
+    payload = {"task_id": task_id} if task_id else {}
+    op = f"agent.{args.command}"
     if args.command == "modify":
         op = "agent.modify"
         value = (
@@ -813,7 +815,14 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Queue the instruction via agent.submit and return immediately",
     )
-    do_parser.add_argument("--step", action="append", help="Ordered plan step (repeatable)")
+    step_input = do_parser.add_mutually_exclusive_group()
+    step_input.add_argument("--step", action="append", help="Ordered plan step (repeatable)")
+    step_input.add_argument(
+        "--step-json",
+        action="append",
+        type=json.loads,
+        help="Ordered checkpoint with instruction and expect fields (repeatable)",
+    )
     do_parser.add_argument("--constraint", action="append", help="User constraint (repeatable)")
     do_parser.add_argument(
         "--expect-title", help="Require this substring in the final window title"
@@ -922,6 +931,10 @@ def build_parser() -> argparse.ArgumentParser:
     plan_parser = subparsers.add_parser("plan", help="Inspect a task execution plan")
     plan_parser.add_argument("task_id")
     plan_parser.set_defaults(func=_cmd_plan, command="plan")
+    capabilities_parser = subparsers.add_parser(
+        "capabilities", help="List desktop capabilities as JSON"
+    )
+    capabilities_parser.set_defaults(func=_cmd_plan, command="capabilities")
     modify_parser = subparsers.add_parser("modify", help="Modify an active task plan")
     modify_parser.add_argument("--task-id", help="Required when multiple tasks are active")
     modify_parser.add_argument("--revision", type=int, help="Expected plan revision")
@@ -937,7 +950,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     modify_parser.add_argument("value", nargs="+")
     modify_parser.set_defaults(func=_cmd_plan, command="modify")
-    for plan_command in (plan_parser, modify_parser):
+    for plan_command in (plan_parser, modify_parser, capabilities_parser):
         plan_command.add_argument("--agent-socket")
         plan_command.add_argument("--timeout", type=float, default=5.0)
 

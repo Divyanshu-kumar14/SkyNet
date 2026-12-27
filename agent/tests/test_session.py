@@ -99,6 +99,43 @@ def make_audit(tmp_path: Path) -> AgentAudit:
     return AgentAudit(path=audit_path, journal_dir=journal_dir)
 
 
+@pytest.mark.parametrize("expected_title", ["Workspace window", "Unavailable title"])
+def test_supervised_checkpoint_gates_dependency(tmp_path: Path, expected_title: str) -> None:
+    daemon = FakeDaemonTransport()
+    service = AgentService(
+        agent_socket=tmp_path / "agent.sock",
+        daemon_socket=tmp_path / "unused.sock",
+        daemon_factory=lambda: (daemon, "fixture"),
+        audit=make_audit(tmp_path),
+    )
+    service.supervisor.start()
+    try:
+        answer = service.dispatch(
+            "phase3",
+            "agent.do",
+            {
+                "instruction": "Switch workspaces and return",
+                "steps": [
+                    {
+                        "instruction": "Switch to workspace 2",
+                        "expect": {"title_contains": expected_title},
+                    },
+                    {"instruction": "Switch to workspace 1", "expect": {"workspace": 1}},
+                ],
+            },
+        )["result"]
+        success = expected_title == "Workspace window"
+        assert answer["ok"] is success
+        assert answer["model_calls"] == 0
+        assert answer["executed_actions"] == 1 + success
+        assert daemon.workspace == (1 if success else 2)
+        progress = answer["details"]["plan"]
+        assert progress["verified_steps"] == (2 if success else 0)
+        assert progress["remaining_steps"] == (0 if success else 2)
+    finally:
+        service.supervisor.shutdown()
+
+
 def test_session_runs_structured_firefox_workspace_with_zero_model_calls(tmp_path: Path) -> None:
     daemon = FakeDaemonTransport()
     transitions: list[str] = []

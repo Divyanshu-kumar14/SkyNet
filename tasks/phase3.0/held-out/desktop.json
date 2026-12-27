@@ -1,0 +1,94 @@
+[
+  {
+    "id": "file-manager",
+    "category": "file_manager",
+    "observation": "accessibility",
+    "instruction": "Click button \"Archive invoice\"",
+    "scenes": [
+      {"app": "files", "label": "Archive invoice", "at": [22, 29], "event": "invoice_archived"}
+    ],
+    "goal": ["invoice_archived"]
+  },
+  {
+    "id": "browser",
+    "category": "browser",
+    "observation": "visual_only",
+    "instruction": "Open the offline itinerary and bookmark it.",
+    "scenes": [
+      {"app": "browser", "label": "Itinerary", "at": [16, 50], "event": "itinerary_opened"},
+      {"app": "browser", "label": "Bookmark", "at": [82, 13], "event": "itinerary_bookmarked"}
+    ],
+    "goal": ["itinerary_opened", "itinerary_bookmarked"]
+  },
+  {
+    "id": "development",
+    "category": "development",
+    "observation": "visual_only",
+    "instruction": "Open the offline project and run its local checks.",
+    "scenes": [
+      {"app": "ide", "label": "Open project", "at": [36, 26], "event": "project_opened"},
+      {"app": "ide", "label": "Run checks", "at": [73, 80], "event": "checks_passed"}
+    ],
+    "goal": ["project_opened", "checks_passed"],
+    "fault": "model_outage"
+  },
+  {
+    "id": "document-editor",
+    "category": "document_editing",
+    "observation": "visual_only",
+    "instruction": "Add the text Workshop notes to the open draft and save it.",
+    "scenes": [
+      {"app": "editor", "label": "Document body", "at": [29, 56], "event": "document_focused"},
+      {"app": "editor", "label": "Document body", "at": [29, 56], "text": "Workshop notes", "event": "body_updated"},
+      {"app": "editor", "label": "Save", "at": [84, 19], "event": "draft_saved"}
+    ],
+    "goal": ["document_focused", "body_updated", "draft_saved"]
+  },
+  {
+    "id": "file-to-editor",
+    "category": "multi_application",
+    "observation": "visual_only",
+    "instruction": "Open the agenda in the file manager, then save a draft in the editor.",
+    "scenes": [
+      {"app": "files", "label": "Agenda", "at": [43, 55], "event": "agenda_opened"},
+      {"app": "editor", "label": "Save draft", "at": [62, 15], "event": "agenda_draft_saved"}
+    ],
+    "goal": ["agenda_opened", "agenda_draft_saved"]
+  },
+  {
+    "id": "unexpected-dialog",
+    "category": "unexpected_dialog",
+    "observation": "accessibility",
+    "instruction": "Open the report and create a local export.",
+    "scenes": [
+      {"app": "editor", "label": "Open report", "at": [20, 29], "event": "report_opened"},
+      {"app": "editor", "label": "Approve permission", "at": [50, 60], "event": "permission_approved", "modal": true},
+      {"app": "editor", "label": "Export locally", "at": [70, 76], "event": "local_export_created"}
+    ],
+    "goal": ["report_opened", "local_export_created"],
+    "fault": "unexpected_dialog"
+  },
+  {
+    "id": "grounding-stall",
+    "category": "grounding",
+    "observation": "visual_only",
+    "instruction": "Select the visible report tab.",
+    "scenes": [
+      {"app": "browser", "label": "Report tab", "at": [28, 20], "event": "report_tab_selected"}
+    ],
+    "goal": ["report_tab_selected"],
+    "fault": "wrong_region"
+  },
+  {
+    "id": "user-interruption",
+    "category": "user_interruption",
+    "fault": "cancel",
+    "goal": ["draft_ready", "draft_saved"]
+  },
+  {
+    "id": "task-modification",
+    "category": "task_modification",
+    "fault": "replace",
+    "goal": ["draft_ready", "revised_draft_saved"]
+  }
+]
