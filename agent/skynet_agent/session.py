@@ -20,7 +20,12 @@ from typing import Any, Literal, Protocol
 
 from skynet_agent.action import ActionProposal, Expectation
 from skynet_agent.audit import AgentAudit, AuditError
-from skynet_agent.eval.metrics import SpanRecorder
+from skynet_agent.eval.metrics import (
+    SpanRecorder,
+    percentile_summary,
+    perception_to_action_ms,
+    span_latency_summary,
+)
 from skynet_agent.loop import VisualLoop
 from skynet_agent.observe import DaemonObserver
 from skynet_agent.protocol import ProtocolError, parse_response
@@ -956,30 +961,34 @@ class AgentSession:
                         error="task_cancelled",
                         details={"cancelled": True},
                     )
+        self.metrics.clear()
+        before_calls = self.model_calls
         started = time.monotonic()
         try:
-            self._audit.replay()
-            self._audit.ensure_actionable()
-            if not self._transition_unless_stopped("observing"):
-                return SessionResult(
-                    ok=False, state=self.state, error="stopped before continuation"
-                )
-            return self._run_visual(
-                task.instruction,
-                expects=task.expects,
-                max_steps=task.checkpoint.remaining_steps,
-                max_seconds=300,
-                wait_for_confirmation=task.wait_for_confirmation,
-                on_phase=on_phase,
-                elapsed_ms=lambda: round((time.monotonic() - started) * 1000.0, 3),
-                continuation=task.checkpoint,
-                cancel_event=cancel_event,
-                execution_guard=execution_guard,
-                register_model_cancel=register_model_cancel,
-            )
+            with self.metrics.span("interaction", scope="continuation"):
+                self._audit.replay()
+                self._audit.ensure_actionable()
+                if not self._transition_unless_stopped("observing"):
+                    result = SessionResult(
+                        ok=False, state=self.state, error="stopped before continuation"
+                    )
+                else:
+                    result = self._run_visual(
+                        task.instruction,
+                        expects=task.expects,
+                        max_steps=task.checkpoint.remaining_steps,
+                        max_seconds=300,
+                        wait_for_confirmation=task.wait_for_confirmation,
+                        on_phase=on_phase,
+                        elapsed_ms=lambda: round((time.monotonic() - started) * 1000.0, 3),
+                        continuation=task.checkpoint,
+                        cancel_event=cancel_event,
+                        execution_guard=execution_guard,
+                        register_model_cancel=register_model_cancel,
+                    )
         except (AuditError, OSError, ProtocolError, EOFError) as exc:
             self._transition_unless_stopped("paused")
-            return SessionResult(
+            result = SessionResult(
                 ok=False,
                 state=self.state,
                 model_calls=self.model_calls,
@@ -991,6 +1000,7 @@ class AgentSession:
                 with self._state_lock:
                     if self._active_task_stop is cancel_event:
                         self._active_task_stop = None
+        return self._profiled_result(result, before_calls)
 
     def run_instruction(
         self,
@@ -1005,26 +1015,29 @@ class AgentSession:
         execution_guard: Callable[[], bool] | None = None,
         register_model_cancel: Callable[[Any, Any], Callable[[], None]] | None = None,
     ) -> SessionResult:
+        self.metrics.clear()
+        before_calls = self.model_calls
         if cancel_event is not None:
             with self._state_lock:
                 self._active_task_stop = cancel_event
                 if self._stop_event.is_set() or self._state in {"paused", "stopped"}:
                     cancel_event.set()
         try:
-            return self._run_instruction(
-                instruction,
-                expects=expects,
-                max_steps=max_steps,
-                max_seconds=max_seconds,
-                wait_for_confirmation=wait_for_confirmation,
-                on_phase=on_phase,
-                cancel_event=cancel_event,
-                execution_guard=execution_guard,
-                register_model_cancel=register_model_cancel,
-            )
+            with self.metrics.span("interaction"):
+                result = self._run_instruction(
+                    instruction,
+                    expects=expects,
+                    max_steps=max_steps,
+                    max_seconds=max_seconds,
+                    wait_for_confirmation=wait_for_confirmation,
+                    on_phase=on_phase,
+                    cancel_event=cancel_event,
+                    execution_guard=execution_guard,
+                    register_model_cancel=register_model_cancel,
+                )
         except (AuditError, OSError, ProtocolError, EOFError) as exc:
             self._transition_unless_stopped("paused")
-            return SessionResult(
+            result = SessionResult(
                 ok=False,
                 state=self.state,
                 model_calls=self.model_calls,
@@ -1035,6 +1048,21 @@ class AgentSession:
                 with self._state_lock:
                     if self._active_task_stop is cancel_event:
                         self._active_task_stop = None
+        return self._profiled_result(result, before_calls)
+
+    def _profiled_result(self, result: SessionResult, before_calls: int) -> SessionResult:
+        stages = span_latency_summary(self.metrics.spans)
+        perception_latency = perception_to_action_ms(self.metrics.spans)
+        if perception_latency:
+            stages["perception_to_action"] = percentile_summary(perception_latency)
+        return replace(
+            result,
+            details={
+                **result.details,
+                "stage_latency_ms": stages,
+                "model_invocations": max(0, self.model_calls - before_calls),
+            },
+        )
 
     def _run_visual(
         self,
@@ -1136,6 +1164,7 @@ class AgentSession:
             expects=expects,
             wait_for_confirmation=wait_for_confirmation,
             continuation=continuation,
+            reset_metrics=False,
         )
         self.model_calls += loop_result.model_calls
         task_cancelled = (
@@ -1181,7 +1210,7 @@ class AgentSession:
         route_kind = "fallback_vision"
         if loop_result.route_kind == "structured":
             route_kind = "structured"
-        elif loop_result.route_kind == "atspi" and self.model_calls == 0:
+        elif loop_result.route_kind == "atspi" and loop_result.model_calls == 0:
             route_kind = "atspi"
         return SessionResult(
             ok=False if task_cancelled and not loop_result.ok else loop_result.ok,
@@ -1244,7 +1273,6 @@ class AgentSession:
                     error="session is paused or stopped",
                     latency_ms=elapsed_ms(),
                 )
-        self.metrics.clear()
         try:
             self._audit.ensure_actionable()
         except (AuditError, OSError) as exc:
@@ -1268,7 +1296,8 @@ class AgentSession:
 
         if on_phase is not None:
             on_phase("observing")
-        context = self._daemon.get_context()
+        with self.metrics.span("capture", scope="structured_context"):
+            context = self._daemon.get_context()
         if isinstance(self._daemon, SocketDaemonPeer) and context.get("observation") is None:
             obs_deadline = time.monotonic() + 2.0
             while context.get("observation") is None and time.monotonic() < obs_deadline:
@@ -1293,7 +1322,8 @@ class AgentSession:
                         error="stopped during observe",
                         latency_ms=elapsed_ms(),
                     )
-                context = self._daemon.get_context()
+                with self.metrics.span("capture", scope="structured_context"):
+                    context = self._daemon.get_context()
             if context.get("observation") is None:
                 self._transition_unless_stopped("idle")
                 return SessionResult(
@@ -1325,12 +1355,14 @@ class AgentSession:
         if on_phase is not None:
             on_phase("proposing")
         self._action_seq += 1
-        decision = self._router.route(
-            instruction,
-            target=target,
-            context=context,
-            action_id_prefix=f"act-{self._action_seq}",
-        )
+        with self.metrics.span("route", frame_id=str(target["observation_seq"])) as span:
+            decision = self._router.route(
+                instruction,
+                target=target,
+                context=context,
+                action_id_prefix=f"act-{self._action_seq}",
+            )
+            span.attributes["kind"] = decision.kind
         if decision.kind == "rejected":
             self._audit.append_event(
                 "route.rejected",
@@ -1386,27 +1418,29 @@ class AgentSession:
         if on_phase is not None:
             on_phase("verifying")
         while True:
-            verify_ctx = self._daemon.get_context()
-            client = None
-            inferred = False
-            if (
-                launch
-                and expect
-                and expect.workspace is not None
-                and expect.active_window_class
-                and isinstance(detail, dict)
-            ):
-                client = _launch_client(verify_ctx, expect.active_window_class, detail)
-                if client is None and handoff and placed_address is None:
-                    client = handoff.match(
-                        verify_ctx, detail, expect.workspace, expect.active_window_class
-                    )
-                    inferred = client is not None
-                if placed_address and client and client["address"] != placed_address:
-                    client = None
-            verified, mismatch = _verify_expectation(
-                expect, fresh_context=verify_ctx, daemon_result=result_map, launched=client
-            )
+            with self.metrics.span("verify", action_id=proposal.id, scope="structured") as span:
+                verify_ctx = self._daemon.get_context()
+                client = None
+                inferred = False
+                if (
+                    launch
+                    and expect
+                    and expect.workspace is not None
+                    and expect.active_window_class
+                    and isinstance(detail, dict)
+                ):
+                    client = _launch_client(verify_ctx, expect.active_window_class, detail)
+                    if client is None and handoff and placed_address is None:
+                        client = handoff.match(
+                            verify_ctx, detail, expect.workspace, expect.active_window_class
+                        )
+                        inferred = client is not None
+                    if placed_address and client and client["address"] != placed_address:
+                        client = None
+                verified, mismatch = _verify_expectation(
+                    expect, fresh_context=verify_ctx, daemon_result=result_map, launched=client
+                )
+                span.attributes["verified"] = verified
             if verified or not launch or time.monotonic() >= deadline:
                 break
             if client and expect and placed_address is None and not inferred:

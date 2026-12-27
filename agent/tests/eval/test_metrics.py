@@ -76,6 +76,9 @@ def test_span_names_match_task18_interface() -> None:
         "verify",
         "preempt",
         "structured",
+        "route",
+        "dispatch",
+        "interaction",
     )
 
 
@@ -147,6 +150,17 @@ def test_click_loop_requires_capture_and_inject_and_excludes_verify() -> None:
     assert metrics.model_only_latency_ms(spans) == [1.0]
     assert metrics.click_loop_latency_ms(spans) == [3.0]
     assert metrics.spans_by_name(spans)["inject"][0].duration_ms == 1.0
+
+
+def test_perception_to_action_only_matches_prior_successful_dispatch():
+    spans = [
+        metrics.Span("capture", 0, 1_000_000, frame_id="1"),
+        metrics.Span("dispatch", 2_000_000, 3_000_000, frame_id="1", attributes={"ok": True}),
+        metrics.Span("dispatch", 4_000_000, 5_000_000, frame_id="1", attributes={"ok": False}),
+        metrics.Span("dispatch", 6_000_000, 7_000_000, frame_id="2", attributes={"ok": True}),
+        metrics.Span("capture", 8_000_000, 9_000_000, frame_id="2"),
+    ]
+    assert metrics.perception_to_action_ms(spans) == [3.0]
 
 
 def test_click_loop_rejects_unrelated_and_failed_dispatches() -> None:

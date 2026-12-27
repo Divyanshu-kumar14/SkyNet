@@ -1,0 +1,316 @@
+{
+  "cases": {
+    "desktop/gui-owl-1.5/reuse=False/changing=True": {
+      "frame_cache_hits": 0,
+      "grammar_cache_hits": 0,
+      "image_uri_bytes": {
+        "n": 12,
+        "p50": 151954.0,
+        "p95": 153122.0,
+        "p99": 153122.0
+      },
+      "latency_ms": {
+        "n": 12,
+        "p50": 45.591745,
+        "p95": 45.996228,
+        "p99": 45.996228
+      },
+      "semantic_sha256": "7c29182bf603b60ee5a368959917793cd108246eb257835dd8be7ca160b6761e"
+    },
+    "desktop/gui-owl-1.5/reuse=True/changing=False": {
+      "frame_cache_hits": 12,
+      "grammar_cache_hits": 0,
+      "image_uri_bytes": {
+        "n": 12,
+        "p50": 151954.0,
+        "p95": 151954.0,
+        "p99": 151954.0
+      },
+      "latency_ms": {
+        "n": 12,
+        "p50": 0.363691,
+        "p95": 0.416004,
+        "p99": 0.416004
+      },
+      "semantic_sha256": "53f0991e1df73dc9644599d0a97f838c91792bf12df44e23baf3b9ae20c710ca"
+    },
+    "desktop/gui-owl-1.5/reuse=True/changing=True": {
+      "frame_cache_hits": 0,
+      "grammar_cache_hits": 0,
+      "image_uri_bytes": {
+        "n": 12,
+        "p50": 151954.0,
+        "p95": 153122.0,
+        "p99": 153122.0
+      },
+      "latency_ms": {
+        "n": 12,
+        "p50": 45.513807,
+        "p95": 46.151332,
+        "p99": 46.151332
+      },
+      "semantic_sha256": "7c29182bf603b60ee5a368959917793cd108246eb257835dd8be7ca160b6761e"
+    },
+    "desktop/jedi-3b-1080p/reuse=False/changing=True": {
+      "frame_cache_hits": 0,
+      "grammar_cache_hits": 0,
+      "image_uri_bytes": {
+        "n": 12,
+        "p50": 151954.0,
+        "p95": 153122.0,
+        "p99": 153122.0
+      },
+      "latency_ms": {
+        "n": 12,
+        "p50": 45.357231,
+        "p95": 48.324802,
+        "p99": 48.324802
+      },
+      "semantic_sha256": "fa8d6812fa129987793172fc72e72185fbc5d1984fe98592175e3e1b96c849a3"
+    },
+    "desktop/jedi-3b-1080p/reuse=True/changing=False": {
+      "frame_cache_hits": 12,
+      "grammar_cache_hits": 0,
+      "image_uri_bytes": {
+        "n": 12,
+        "p50": 151954.0,
+        "p95": 151954.0,
+        "p99": 151954.0
+      },
+      "latency_ms": {
+        "n": 12,
+        "p50": 0.379857,
+        "p95": 0.4094,
+        "p99": 0.4094
+      },
+      "semantic_sha256": "8f4f4b17d9fa49a6be74696aeef9d70078e5e6de23556d96accb354529e46011"
+    },
+    "desktop/jedi-3b-1080p/reuse=True/changing=True": {
+      "frame_cache_hits": 0,
+      "grammar_cache_hits": 0,
+      "image_uri_bytes": {
+        "n": 12,
+        "p50": 151954.0,
+        "p95": 153122.0,
+        "p99": 153122.0
+      },
+      "latency_ms": {
+        "n": 12,
+        "p50": 45.523872,
+        "p95": 45.951642,
+        "p99": 45.951642
+      },
+      "semantic_sha256": "fa8d6812fa129987793172fc72e72185fbc5d1984fe98592175e3e1b96c849a3"
+    },
+    "desktop/qwen3-vl/reuse=False/changing=True": {
+      "frame_cache_hits": 0,
+      "grammar_cache_hits": 12,
+      "image_uri_bytes": {
+        "n": 12,
+        "p50": 120434.0,
+        "p95": 120530.0,
+        "p99": 120530.0
+      },
+      "latency_ms": {
+        "n": 12,
+        "p50": 36.747703,
+        "p95": 37.166074,
+        "p99": 37.166074
+      },
+      "semantic_sha256": "38e46b905b2861fa217c7cf05d70f50e0e8d19247b1e15ae63c8e233c4d23e30"
+    },
+    "desktop/qwen3-vl/reuse=True/changing=False": {
+      "frame_cache_hits": 12,
+      "grammar_cache_hits": 12,
+      "image_uri_bytes": {
+        "n": 12,
+        "p50": 120434.0,
+        "p95": 120434.0,
+        "p99": 120434.0
+      },
+      "latency_ms": {
+        "n": 12,
+        "p50": 0.692787,
+        "p95": 0.715417,
+        "p99": 0.715417
+      },
+      "semantic_sha256": "48ac25d1f9ea244e9629114900838de9cebbe45587640c27c4e2930fa8793b04"
+    },
+    "desktop/qwen3-vl/reuse=True/changing=True": {
+      "frame_cache_hits": 0,
+      "grammar_cache_hits": 12,
+      "image_uri_bytes": {
+        "n": 12,
+        "p50": 120434.0,
+        "p95": 120530.0,
+        "p99": 120530.0
+      },
+      "latency_ms": {
+        "n": 12,
+        "p50": 36.799801,
+        "p95": 37.286073,
+        "p99": 37.286073
+      },
+      "semantic_sha256": "38e46b905b2861fa217c7cf05d70f50e0e8d19247b1e15ae63c8e233c4d23e30"
+    },
+    "textured/gui-owl-1.5/reuse=False/changing=True": {
+      "frame_cache_hits": 0,
+      "grammar_cache_hits": 0,
+      "image_uri_bytes": {
+        "n": 12,
+        "p50": 488362.0,
+        "p95": 489294.0,
+        "p99": 489294.0
+      },
+      "latency_ms": {
+        "n": 12,
+        "p50": 54.248182,
+        "p95": 54.801634,
+        "p99": 54.801634
+      },
+      "semantic_sha256": "4995dfb42827cb7e6c3be0e3c08a9304cd247c57b5102236589f422e0b24e37d"
+    },
+    "textured/gui-owl-1.5/reuse=True/changing=False": {
+      "frame_cache_hits": 12,
+      "grammar_cache_hits": 0,
+      "image_uri_bytes": {
+        "n": 12,
+        "p50": 488362.0,
+        "p95": 488362.0,
+        "p99": 488362.0
+      },
+      "latency_ms": {
+        "n": 12,
+        "p50": 0.407883,
+        "p95": 0.459197,
+        "p99": 0.459197
+      },
+      "semantic_sha256": "85bc265aab8d5146949881ba310f3e3da34b72a81b01d6ad50e14879a1e92ea4"
+    },
+    "textured/gui-owl-1.5/reuse=True/changing=True": {
+      "frame_cache_hits": 0,
+      "grammar_cache_hits": 0,
+      "image_uri_bytes": {
+        "n": 12,
+        "p50": 488362.0,
+        "p95": 489294.0,
+        "p99": 489294.0
+      },
+      "latency_ms": {
+        "n": 12,
+        "p50": 54.255377,
+        "p95": 54.525369,
+        "p99": 54.525369
+      },
+      "semantic_sha256": "4995dfb42827cb7e6c3be0e3c08a9304cd247c57b5102236589f422e0b24e37d"
+    },
+    "textured/jedi-3b-1080p/reuse=False/changing=True": {
+      "frame_cache_hits": 0,
+      "grammar_cache_hits": 0,
+      "image_uri_bytes": {
+        "n": 12,
+        "p50": 488362.0,
+        "p95": 489294.0,
+        "p99": 489294.0
+      },
+      "latency_ms": {
+        "n": 12,
+        "p50": 54.245964,
+        "p95": 54.473441,
+        "p99": 54.473441
+      },
+      "semantic_sha256": "f7ac665fd23f1d2441f7b102126a94c37cbc974842dc4ac1092976cbf6d9247f"
+    },
+    "textured/jedi-3b-1080p/reuse=True/changing=False": {
+      "frame_cache_hits": 12,
+      "grammar_cache_hits": 0,
+      "image_uri_bytes": {
+        "n": 12,
+        "p50": 488362.0,
+        "p95": 488362.0,
+        "p99": 488362.0
+      },
+      "latency_ms": {
+        "n": 12,
+        "p50": 0.439291,
+        "p95": 0.46227,
+        "p99": 0.46227
+      },
+      "semantic_sha256": "296cf1a292ffe1e3fa2dea20309c8401a3d53a6a2767ad60e408636d402d7359"
+    },
+    "textured/jedi-3b-1080p/reuse=True/changing=True": {
+      "frame_cache_hits": 0,
+      "grammar_cache_hits": 0,
+      "image_uri_bytes": {
+        "n": 12,
+        "p50": 488362.0,
+        "p95": 489294.0,
+        "p99": 489294.0
+      },
+      "latency_ms": {
+        "n": 12,
+        "p50": 54.504933,
+        "p95": 55.256154,
+        "p99": 55.256154
+      },
+      "semantic_sha256": "f7ac665fd23f1d2441f7b102126a94c37cbc974842dc4ac1092976cbf6d9247f"
+    },
+    "textured/qwen3-vl/reuse=False/changing=True": {
+      "frame_cache_hits": 0,
+      "grammar_cache_hits": 12,
+      "image_uri_bytes": {
+        "n": 12,
+        "p50": 1541250.0,
+        "p95": 1541494.0,
+        "p99": 1541494.0
+      },
+      "latency_ms": {
+        "n": 12,
+        "p50": 87.712509,
+        "p95": 88.674648,
+        "p99": 88.674648
+      },
+      "semantic_sha256": "ee0fd66ade4bedd521f5cd0102d689cae9785a4afebf08a12f646ec8229183d1"
+    },
+    "textured/qwen3-vl/reuse=True/changing=False": {
+      "frame_cache_hits": 12,
+      "grammar_cache_hits": 12,
+      "image_uri_bytes": {
+        "n": 12,
+        "p50": 1541250.0,
+        "p95": 1541250.0,
+        "p99": 1541250.0
+      },
+      "latency_ms": {
+        "n": 12,
+        "p50": 0.863115,
+        "p95": 0.9339,
+        "p99": 0.9339
+      },
+      "semantic_sha256": "dbbfb63bb4676ce96fb3ad139a221f76eeaa6887a3aae6b029bc18e6445b4275"
+    },
+    "textured/qwen3-vl/reuse=True/changing=True": {
+      "frame_cache_hits": 0,
+      "grammar_cache_hits": 12,
+      "image_uri_bytes": {
+        "n": 12,
+        "p50": 1541250.0,
+        "p95": 1541494.0,
+        "p99": 1541494.0
+      },
+      "latency_ms": {
+        "n": 12,
+        "p50": 87.844195,
+        "p95": 88.3256,
+        "p99": 88.3256
+      },
+      "semantic_sha256": "ee0fd66ade4bedd521f5cd0102d689cae9785a4afebf08a12f646ec8229183d1"
+    }
+  },
+  "evidence_kind": "synthetic_cpu_request_preparation",
+  "machine": "x86_64",
+  "note": "No real model, HTTP transport, capture, or GPU measurements.",
+  "pillow": "13.0.0",
+  "python": "3.14.7",
+  "samples_per_case": 12
+}

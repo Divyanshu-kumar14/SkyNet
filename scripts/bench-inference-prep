@@ -84,6 +84,8 @@ def measure(convention, budget, images, schema, *, reuse, changing, samples):
     profile = client.usage_snapshot()
     return {
         "latency_ms": percentile_summary(timings),
+        "latency_samples_ms": timings,
+        "image_uri_samples_bytes": sizes,
         "image_uri_bytes": percentile_summary(sizes),
         "semantic_sha256": hashlib.sha256("".join(digests).encode()).hexdigest(),
         "frame_cache_hits": getattr(profile, "frame_cache_hits", None),

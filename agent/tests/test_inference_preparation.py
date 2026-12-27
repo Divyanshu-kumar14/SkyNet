@@ -1,7 +1,9 @@
 """Lossless local request preparation, bounded caches, and numeric profiling."""
 
+import asyncio
 import base64
 import io
+import threading
 from copy import deepcopy
 
 import pytest
@@ -9,9 +11,10 @@ from PIL import Image
 
 from skynet_agent.eval.telemetry import TaskTelemetry
 from skynet_agent.loop import VisualLoop
+from skynet_agent.models.admission import ModelAdmission
 from skynet_agent.models.base import ModelRequestError, load_action_schema
 from skynet_agent.models.gbnf import compact_json_schema_grammar
-from skynet_agent.models.llama import VLMClient
+from skynet_agent.models.llama import VLMClient, _BuiltRequest
 from skynet_agent.observe import ImageBuffer
 
 
@@ -55,7 +58,7 @@ def test_qwen_frame_cache_reuses_only_exact_raw_data_and_current_prompt():
     before = client.usage_snapshot()
     first = client._build_request(_observation(image), "First", [], schema)
     second = client._build_request(
-        _observation(ImageBuffer.from_rgb(image.data, 64, 48), 2),
+        _observation(ImageBuffer.from_rgb(memoryview(image.data).tobytes(), 64, 48), 2),
         "Second",
         [{"verification": "mismatch"}],
         schema,
@@ -156,3 +159,41 @@ def test_lossless_compression_level_validation():
     for bad in (True, -1, 10):
         with pytest.raises(ObservationError):
             image.encode_for_http("PNG", png_compress_level=bad)
+
+
+@pytest.mark.asyncio
+async def test_admission_wait_telemetry_distinguishes_queued_time(monkeypatch):
+    gate = ModelAdmission()
+    entered, release = threading.Event(), threading.Event()
+
+    async def hold():
+        entered.set()
+        while not release.is_set():
+            await asyncio.sleep(0.001)
+        return 200, b""
+
+    async def respond(payload):
+        return 200, b'{"choices":[{"message":{"content":"ok"}}]}'
+
+    first = asyncio.create_task(gate.run(hold, cancel=None, foreground=True))
+    waiting = asyncio.Event()
+    client = VLMClient(
+        "/tmp/unused.sock",
+        admission=gate,
+        on_phase=lambda phase: waiting.set() if phase == "waiting_for_resources" else None,
+    )
+    monkeypatch.setattr(client, "_request_bounded", respond)
+    try:
+        assert await asyncio.to_thread(entered.wait, 2)
+        second = asyncio.create_task(client._complete_content(_BuiltRequest({}), None))
+        await asyncio.wait_for(waiting.wait(), 2)
+        await asyncio.sleep(0.01)
+        release.set()
+        assert await asyncio.wait_for(second, 2) == "ok"
+        usage = client.usage_snapshot()
+        assert usage.admission_samples == 1
+        assert 10_000_000 <= usage.admission_wait_ns <= usage.transport_ns
+    finally:
+        release.set()
+        await asyncio.wait_for(first, 2)
+        assert await asyncio.to_thread(gate.wait, 2)

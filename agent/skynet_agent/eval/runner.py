@@ -17,7 +17,7 @@ import yaml
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from skynet_agent.eval.environment import VramSampler, command, model_evidence
-from skynet_agent.eval.metrics import latency_summary
+from skynet_agent.eval.metrics import SPAN_NAMES, latency_summary
 from skynet_agent.eval.stats import wilson_interval
 from skynet_agent.eval.telemetry import TaskTelemetry
 from skynet_agent.verify import expects_from_payload
@@ -59,6 +59,7 @@ class RunResult(BaseModel):
     attempts: int = Field(default=0, ge=0, le=1)
     run_index: int | None = Field(default=None, ge=1)
     telemetry: TaskTelemetry | None = None
+    stage_latency_ms: dict[str, dict[str, int | float]] | None = None
     latency: float | None = Field(
         default=None, ge=0
     )  # milliseconds, agent request through response
@@ -159,6 +160,25 @@ def score(task: Task, response: dict[str, Any], *, checker_ok: bool, latency: fl
         except ValidationError, ValueError:
             errors.append("invalid_telemetry")
             telemetry = None
+    stage_latency = details.get("stage_latency_ms")
+    if stage_latency is not None and (
+        not isinstance(stage_latency, dict)
+        or any(
+            name not in (*SPAN_NAMES, "perception_to_action")
+            or not isinstance(values, dict)
+            or set(values) != {"n", "p50", "p95", "p99"}
+            or type(values["n"]) is not int
+            or values["n"] < 1
+            or any(
+                type(values[key]) not in (int, float) or not 0 <= values[key] <= 86_400_000
+                for key in ("p50", "p95", "p99")
+            )
+            or not values["p50"] <= values["p95"] <= values["p99"]
+            for name, values in stage_latency.items()
+        )
+    ):
+        stage_latency = None
+        errors.append("invalid_stage_latency")
     if type(latency) not in (int, float) or not math.isfinite(latency) or latency < 0:
         errors.append("invalid_latency")
         latency_value = None
@@ -189,6 +209,7 @@ def score(task: Task, response: dict[str, Any], *, checker_ok: bool, latency: fl
         latency=latency_value,
         route=route,
         telemetry=telemetry,
+        stage_latency_ms=stage_latency,
         model_calls=counts["model_calls"],
         executed_actions=counts["executed_actions"],
         retries=counts["retries"],

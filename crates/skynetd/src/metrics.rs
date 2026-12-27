@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize, Serializer};
 use serde_json::{Map, Value, json};
 
 /// Task 18 span names, in canonical order.
-pub const SPAN_NAMES: [&str; 9] = [
+pub const SPAN_NAMES: [&str; 12] = [
     "capture",
     "preprocess",
     "model",
@@ -24,6 +24,9 @@ pub const SPAN_NAMES: [&str; 9] = [
     "verify",
     "preempt",
     "structured",
+    "route",
+    "dispatch",
+    "interaction",
 ];
 
 /// One instrumented phase of an action loop.
@@ -39,6 +42,9 @@ pub enum SpanName {
     Verify,
     Preempt,
     Structured,
+    Route,
+    Dispatch,
+    Interaction,
 }
 
 impl SpanName {
@@ -53,6 +59,9 @@ impl SpanName {
             Self::Verify => "verify",
             Self::Preempt => "preempt",
             Self::Structured => "structured",
+            Self::Route => "route",
+            Self::Dispatch => "dispatch",
+            Self::Interaction => "interaction",
         }
     }
 
@@ -67,6 +76,9 @@ impl SpanName {
             "verify" => Some(Self::Verify),
             "preempt" => Some(Self::Preempt),
             "structured" => Some(Self::Structured),
+            "route" => Some(Self::Route),
+            "dispatch" => Some(Self::Dispatch),
+            "interaction" => Some(Self::Interaction),
             _ => None,
         }
     }
@@ -563,7 +575,10 @@ mod tests {
                 "inject",
                 "verify",
                 "preempt",
-                "structured"
+                "structured",
+                "route",
+                "dispatch",
+                "interaction"
             ]
         );
         for name in SPAN_NAMES {

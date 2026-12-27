@@ -1,0 +1,175 @@
+#!/usr/bin/env python3
+"""Measure the synthetic structured task path and supervisor overhead."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import platform
+import runpy
+import tempfile
+import time
+import tracemalloc
+from pathlib import Path
+
+from skynet_agent.audit import AgentAudit
+from skynet_agent.eval.metrics import percentile_summary
+from skynet_agent.runtime import AgentSupervisor, TaskOutcome
+from skynet_agent.service import AgentService, send_agent_request
+from skynet_agent.session import AgentSession
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--samples", type=int, default=40)
+    parser.add_argument("--revision", required=True)
+    parser.add_argument("--out", type=Path, required=True)
+    args = parser.parse_args()
+    if not 5 <= args.samples <= 100:
+        parser.error("--samples must be in 5..100")
+    daemon = runpy.run_path(str(Path(__file__).with_name("bench-runtime")))["_BenchDaemon"]
+    report = {
+        "scope": "synthetic_focus_firefox_in_process_no_model_or_desktop",
+        "revision": args.revision,
+        "python": platform.python_version(),
+        "kernel": platform.release(),
+        "samples_per_path": args.samples,
+    }
+    with tempfile.TemporaryDirectory(prefix="skynet-interaction-") as tmp:
+        root = Path(tmp)
+        supervisor = AgentSupervisor(max_queued_tasks=32)
+        supervisor.start()
+        try:
+            cpu = time.process_time()
+            start = time.monotonic()
+            time.sleep(0.5)
+            report["idle_cpu_pct_one_core"] = (
+                100 * (time.process_time() - cpu) / (time.monotonic() - start)
+            )
+            for path in ("direct", "supervised"):
+                session = AgentSession(
+                    daemon=daemon(),
+                    audit=AgentAudit(
+                        path=root / f"{path}.jsonl", journal_dir=root / f"{path}-journal"
+                    ),
+                    session_id=f"bench-{path}",
+                )
+                rows = []
+                for _ in range(args.samples):
+                    cpu = time.process_time_ns()
+                    started = time.perf_counter_ns()
+                    if path == "direct":
+                        result = session.run_instruction("focus firefox")
+                        queue_ms = None
+                    else:
+
+                        def run(ctx, session=session):
+                            result = session.run_instruction(
+                                "focus firefox",
+                                cancel_event=ctx.cancel_event,
+                                execution_guard=ctx.is_execution_allowed,
+                                register_model_cancel=ctx.register_model_cancel,
+                            )
+                            return TaskOutcome(
+                                value=result, ok=result.ok, executed_actions=result.executed_actions
+                            )
+
+                        handle = supervisor.submit(run, source="bench")
+                        outcome = handle.wait(timeout=5)
+                        assert outcome is not None
+                        result = outcome.value
+                        task = supervisor.registry.get(handle.task_id)
+                        assert task is not None
+                        queue_ms = task["queue_wait_ms"]
+                    rows.append(
+                        {
+                            "wall_ms": (time.perf_counter_ns() - started) / 1e6,
+                            "process_cpu_ms": (time.process_time_ns() - cpu) / 1e6,
+                            "queue_ms": queue_ms,
+                            "ok": result.ok,
+                            "model_calls": result.model_calls,
+                            "executed_actions": result.executed_actions,
+                            "spans": session.metrics.export(),
+                        }
+                    )
+                assert all(
+                    row["ok"] and row["model_calls"] == 0 and row["executed_actions"] == 1
+                    for row in rows
+                )
+                report[path] = {
+                    "samples": rows,
+                    "wall_ms": percentile_summary([row["wall_ms"] for row in rows]),
+                    "cpu_ms": percentile_summary([row["process_cpu_ms"] for row in rows]),
+                    "queue_ms": percentile_summary([row["queue_ms"] for row in rows])
+                    if path == "supervised"
+                    else None,
+                }
+            for line in Path("/proc/self/status").read_text().splitlines():
+                if line.startswith(("VmRSS:", "VmHWM:")):
+                    key, value, _unit = line.split()
+                    report[key.rstrip(":") + "_kib"] = int(value)
+        finally:
+            supervisor.shutdown()
+
+        service = AgentService(
+            agent_socket=root / "agent.sock",
+            daemon_socket=root / "dummy-daemon.sock",
+            model_socket=root / "dummy-model.sock",
+            daemon_factory=lambda: (daemon(), "bench-ipc"),
+            audit=AgentAudit(path=root / "ipc.jsonl", journal_dir=root / "ipc-journal"),
+        )
+        service.start()
+        try:
+            rows = []
+            for _ in range(args.samples):
+                cpu = time.process_time_ns()
+                started = time.perf_counter_ns()
+                response = send_agent_request(
+                    service.agent_socket, "agent.do", {"instruction": "focus firefox"}, timeout=5
+                )
+                elapsed = (time.perf_counter_ns() - started) / 1e6
+                assert response["ok"] and response["result"]["ok"]
+                result = response["result"]
+                assert result["model_calls"] == 0 and result["executed_actions"] == 1
+                assert service._session is not None
+                rows.append(
+                    {
+                        "wall_ms": elapsed,
+                        "process_cpu_ms": (time.process_time_ns() - cpu) / 1e6,
+                        "ok": result["ok"],
+                        "model_calls": result["model_calls"],
+                        "executed_actions": result["executed_actions"],
+                        "spans": service._session.metrics.export(),
+                    }
+                )
+            report["ipc"] = {
+                "samples": rows,
+                "wall_ms": percentile_summary([row["wall_ms"] for row in rows]),
+                "cpu_ms": percentile_summary([row["process_cpu_ms"] for row in rows]),
+            }
+        finally:
+            service.stop_serving()
+
+        # Allocation profiling is deliberately outside the timed runs.
+        tracemalloc.start()
+        try:
+            session = AgentSession(
+                daemon=daemon(),
+                audit=AgentAudit(path=root / "alloc.jsonl", journal_dir=root / "alloc-journal"),
+                session_id="bench-alloc",
+            )
+            for _ in range(5):
+                assert session.run_instruction("focus firefox").ok
+            current, peak = tracemalloc.get_traced_memory()
+            report["python_allocations_separate_probe"] = {
+                "current_bytes": current,
+                "peak_bytes": peak,
+            }
+        finally:
+            tracemalloc.stop()
+    args.out.parent.mkdir(parents=True, exist_ok=True)
+    args.out.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+
+
+if __name__ == "__main__":
+    main()

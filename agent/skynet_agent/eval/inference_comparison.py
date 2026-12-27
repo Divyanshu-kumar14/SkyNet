@@ -23,6 +23,7 @@ def compare(base: dict[str, Any], candidate: dict[str, Any]) -> dict[str, Any]:
             or report["resource_sampling_errors"]
             or report["vram_high_water_mib_sampled"] is None
             or "--log-verbosity" in report["command"]
+            or report.get("stream_diagnostic", False)
         ):
             raise ValueError("incomplete, over-budget or diagnostic report")
     for key in (

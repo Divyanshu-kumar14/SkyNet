@@ -1,0 +1,2789 @@
+{
+  "scope": "synthetic_focus_firefox_in_process_no_model_or_desktop",
+  "revision": "f9e0cc7147d115cb6c31314d4f004b766f51bff26683611c1507fc47f1dc951c",
+  "python": "3.14.7",
+  "kernel": "7.4.0-1-cachyos-bore",
+  "samples_per_path": 40,
+  "idle_cpu_pct_one_core": 0.10898457559528303,
+  "direct": {
+    "samples": [
+      {
+        "wall_ms": 1.616802,
+        "process_cpu_ms": 1.609398,
+        "queue_ms": null,
+        "ok": true,
+        "model_calls": 0,
+        "executed_actions": 1,
+        "spans": [
+          {
+            "span_id": "span-1",
+            "name": "structured",
+            "start_ns": 57142229172620,
+            "end_ns": 57142229189457,
+            "duration_ms": 0.016837,
+            "request_id": "b-1",
+            "action_id": "act-1-1",
+            "frame_id": "1",
+            "attributes": {
+              "ok": true
+            }
+          }
+        ]
+      },
+      {
+        "wall_ms": 1.103235,
+        "process_cpu_ms": 1.098743,
+        "queue_ms": null,
+        "ok": true,
+        "model_calls": 0,
+        "executed_actions": 1,
+        "spans": [
+          {
+            "span_id": "span-1",
+            "name": "structured",
+            "start_ns": 57142230414912,
+            "end_ns": 57142230426510,
+            "duration_ms": 0.011598,
+            "request_id": "b-1",
+            "action_id": "act-2-1",
+            "frame_id": "1",
+            "attributes": {
+              "ok": true
+            }
+          }
+        ]
+      },
+      {
+        "wall_ms": 0.885292,
+        "process_cpu_ms": 0.879372,
+        "queue_ms": null,
+        "ok": true,
+        "model_calls": 0,
+        "executed_actions": 1,
+        "spans": [
+          {
+            "span_id": "span-1",
+            "name": "structured",
+            "start_ns": 57142231360126,
+            "end_ns": 57142231367788,
+            "duration_ms": 0.007662,
+            "request_id": "b-1",
+            "action_id": "act-3-1",
+            "frame_id": "1",
+            "attributes": {
+              "ok": true
+            }
+          }
+        ]
+      },
+      {
+        "wall_ms": 0.821115,
+        "process_cpu_ms": 0.81363,
+        "queue_ms": null,
+        "ok": true,
+        "model_calls": 0,
+        "executed_actions": 1,
+        "spans": [
+          {
+            "span_id": "span-1",
+            "name": "structured",
+            "start_ns": 57142232193788,
+            "end_ns": 57142232201176,
+            "duration_ms": 0.007388,
+            "request_id": "b-1",
+            "action_id": "act-4-1",
+            "frame_id": "1",
+            "attributes": {
+              "ok": true
+            }
+          }
+        ]
+      },
+      {
+        "wall_ms": 0.708917,
+        "process_cpu_ms": 0.703552,
+        "queue_ms": null,
+        "ok": true,
+        "model_calls": 0,
+        "executed_actions": 1,
+        "spans": [
+          {
+            "span_id": "span-1",
+            "name": "structured",
+            "start_ns": 57142232933615,
+            "end_ns": 57142232939693,
+            "duration_ms": 0.006078,
+            "request_id": "b-1",
+            "action_id": "act-5-1",
+            "frame_id": "1",
+            "attributes": {
+              "ok": true
+            }
+          }
+        ]
+      },
+      {
+        "wall_ms": 0.650174,
+        "process_cpu_ms": 0.651336,
+        "queue_ms": null,
+        "ok": true,
+        "model_calls": 0,
+        "executed_actions": 1,
+        "spans": [
+          {
+            "span_id": "span-1",
+            "name": "structured",
+            "start_ns": 57142233602204,
+            "end_ns": 57142233607967,
+            "duration_ms": 0.005763,
+            "request_id": "b-1",
+            "action_id": "act-6-1",
+            "frame_id": "1",
+            "attributes": {
+              "ok": true
+            }
+          }
+        ]
+      },
+      {
+        "wall_ms": 0.666343,
+        "process_cpu_ms": 0.660751,
+        "queue_ms": null,
+        "ok": true,
+        "model_calls": 0,
+        "executed_actions": 1,
+        "spans": [
+          {
+            "span_id": "span-1",
+            "name": "structured",
+            "start_ns": 57142234269847,
+            "end_ns": 57142234275453,
+            "duration_ms": 0.005606,
+            "request_id": "b-1",
+            "action_id": "act-7-1",
+            "frame_id": "1",
+            "attributes": {
+              "ok": true
+            }
+          }
+        ]
+      },
+      {
+        "wall_ms": 0.721823,
+        "process_cpu_ms": 0.713479,
+        "queue_ms": null,
+        "ok": true,
+        "model_calls": 0,
+        "executed_actions": 1,
+        "spans": [
+          {
+            "span_id": "span-1",
+            "name": "structured",
+            "start_ns": 57142234982555,
+            "end_ns": 57142234987952,
+            "duration_ms": 0.005397,
+            "request_id": "b-1",
+            "action_id": "act-8-1",
+            "frame_id": "1",
+            "attributes": {
+              "ok": true
+            }
+          }
+        ]
+      },
+      {
+        "wall_ms": 0.70331,
+        "process_cpu_ms": 0.704467,
+        "queue_ms": null,
+        "ok": true,
+        "model_calls": 0,
+        "executed_actions": 1,
+        "spans": [
+          {
+            "span_id": "span-1",
+            "name": "structured",
+            "start_ns": 57142235709939,
+            "end_ns": 57142235715355,
+            "duration_ms": 0.005416,
+            "request_id": "b-1",
+            "action_id": "act-9-1",
+            "frame_id": "1",
+            "attributes": {
+              "ok": true
+            }
+          }
+        ]
+      },
+      {
+        "wall_ms": 0.705171,
+        "process_cpu_ms": 0.697937,
+        "queue_ms": null,
+        "ok": true,
+        "model_calls": 0,
+        "executed_actions": 1,
+        "spans": [
+          {
+            "span_id": "span-1",
+            "name": "structured",
+            "start_ns": 57142236418464,
+            "end_ns": 57142236423658,
+            "duration_ms": 0.005194,
+            "request_id": "b-1",
+            "action_id": "act-10-1",
+            "frame_id": "1",
+            "attributes": {
+              "ok": true
+            }
+          }
+        ]
+      },
+      {
+        "wall_ms": 0.731335,
+        "process_cpu_ms": 0.726615,
+        "queue_ms": null,
+        "ok": true,
+        "model_calls": 0,
+        "executed_actions": 1,
+        "spans": [
+          {
+            "span_id": "span-1",
+            "name": "structured",
+            "start_ns": 57142237151257,
+            "end_ns": 57142237156564,
+            "duration_ms": 0.005307,
+            "request_id": "b-1",
+            "action_id": "act-11-1",
+            "frame_id": "1",
+            "attributes": {
+              "ok": true
+            }
+          }
+        ]
+      },
+      {
+        "wall_ms": 0.775622,
+        "process_cpu_ms": 0.770287,
+        "queue_ms": null,
+        "ok": true,
+        "model_calls": 0,
+        "executed_actions": 1,
+        "spans": [
+          {
+            "span_id": "span-1",
+            "name": "structured",
+            "start_ns": 57142237920682,
+            "end_ns": 57142237926307,
+            "duration_ms": 0.005625,
+            "request_id": "b-1",
+            "action_id": "act-12-1",
+            "frame_id": "1",
+            "attributes": {
+              "ok": true
+            }
+          }
+        ]
+      },
+      {
+        "wall_ms": 0.750155,
+        "process_cpu_ms": 0.751488,
+        "queue_ms": null,
+        "ok": true,
+        "model_calls": 0,
+        "executed_actions": 1,
+        "spans": [
+          {
+            "span_id": "span-1",
+            "name": "structured",
+            "start_ns": 57142238687422,
+            "end_ns": 57142238692226,
+            "duration_ms": 0.004804,
+            "request_id": "b-1",
+            "action_id": "act-13-1",
+            "frame_id": "1",
+            "attributes": {
+              "ok": true
+            }
+          }
+        ]
+      },
+      {
+        "wall_ms": 0.831884,
+        "process_cpu_ms": 0.824324,
+        "queue_ms": null,
+        "ok": true,
+        "model_calls": 0,
+        "executed_actions": 1,
+        "spans": [
+          {
+            "span_id": "span-1",
+            "name": "structured",
+            "start_ns": 57142239525197,
+            "end_ns": 57142239531229,
+            "duration_ms": 0.006032,
+            "request_id": "b-1",
+            "action_id": "act-14-1",
+            "frame_id": "1",
+            "attributes": {
+              "ok": true
+            }
+          }
+        ]
+      },
+      {
+        "wall_ms": 0.805878,
+        "process_cpu_ms": 0.796795,
+        "queue_ms": null,
+        "ok": true,
+        "model_calls": 0,
+        "executed_actions": 1,
+        "spans": [
+          {
+            "span_id": "span-1",
+            "name": "structured",
+            "start_ns": 57142240340169,
+            "end_ns": 57142240345816,
+            "duration_ms": 0.005647,
+            "request_id": "b-1",
+            "action_id": "act-15-1",
+            "frame_id": "1",
+            "attributes": {
+              "ok": true
+            }
+          }
+        ]
+      },
+      {
+        "wall_ms": 0.828999,
+        "process_cpu_ms": 0.82345,
+        "queue_ms": null,
+        "ok": true,
+        "model_calls": 0,
+        "executed_actions": 1,
+        "spans": [
+          {
+            "span_id": "span-1",
+            "name": "structured",
+            "start_ns": 57142241168183,
+            "end_ns": 57142241174042,
+            "duration_ms": 0.005859,
+            "request_id": "b-1",
+            "action_id": "act-16-1",
+            "frame_id": "1",
+            "attributes": {
+              "ok": true
+            }
+          }
+        ]
+      },
+      {
+        "wall_ms": 0.840586,
+        "process_cpu_ms": 0.835648,
+        "queue_ms": null,
+        "ok": true,
+        "model_calls": 0,
+        "executed_actions": 1,
+        "spans": [
+          {
+            "span_id": "span-1",
+            "name": "structured",
+            "start_ns": 57142242017298,
+            "end_ns": 57142242022742,
+            "duration_ms": 0.005444,
+            "request_id": "b-1",
+            "action_id": "act-17-1",
+            "frame_id": "1",
+            "attributes": {
+              "ok": true
+            }
+          }
+        ]
+      },
+      {
+        "wall_ms": 0.843278,
+        "process_cpu_ms": 0.844518,
+        "queue_ms": null,
+        "ok": true,
+        "model_calls": 0,
+        "executed_actions": 1,
+        "spans": [
+          {
+            "span_id": "span-1",
+            "name": "structured",
+            "start_ns": 57142242867740,
+            "end_ns": 57142242873019,
+            "duration_ms": 0.005279,
+            "request_id": "b-1",
+            "action_id": "act-18-1",
+            "frame_id": "1",
+            "attributes": {
+              "ok": true
+            }
+          }
+        ]
+      },
+      {
+        "wall_ms": 0.858825,
+        "process_cpu_ms": 0.852099,
+        "queue_ms": null,
+        "ok": true,
+        "model_calls": 0,
+        "executed_actions": 1,
+        "spans": [
+          {
+            "span_id": "span-1",
+            "name": "structured",
+            "start_ns": 57142243735320,
+            "end_ns": 57142243739972,
+            "duration_ms": 0.004652,
+            "request_id": "b-1",
+            "action_id": "act-19-1",
+            "frame_id": "1",
+            "attributes": {
+              "ok": true
+            }
+          }
+        ]
+      },
+      {
+        "wall_ms": 0.934569,
+        "process_cpu_ms": 0.921196,
+        "queue_ms": null,
+        "ok": true,
+        "model_calls": 0,
+        "executed_actions": 1,
+        "spans": [
+          {
+            "span_id": "span-1",
+            "name": "structured",
+            "start_ns": 57142244661414,
+            "end_ns": 57142244667404,
+            "duration_ms": 0.00599,
+            "request_id": "b-1",
+            "action_id": "act-20-1",
+            "frame_id": "1",
+            "attributes": {
+              "ok": true
+            }
+          }
+        ]
+      },
+      {
+        "wall_ms": 0.938551,
+        "process_cpu_ms": 0.932194,
+        "queue_ms": null,
+        "ok": true,
+        "model_calls": 0,
+        "executed_actions": 1,
+        "spans": [
+          {
+            "span_id": "span-1",
+            "name": "structured",
+            "start_ns": 57142245613146,
+            "end_ns": 57142245618563,
+            "duration_ms": 0.005417,
+            "request_id": "b-1",
+            "action_id": "act-21-1",
+            "frame_id": "1",
+            "attributes": {
+              "ok": true
+            }
+          }
+        ]
+      },
+      {
+        "wall_ms": 0.919478,
+        "process_cpu_ms": 0.915323,
+        "queue_ms": null,
+        "ok": true,
+        "model_calls": 0,
+        "executed_actions": 1,
+        "spans": [
+          {
+            "span_id": "span-1",
+            "name": "structured",
+            "start_ns": 57142246542614,
+            "end_ns": 57142246547674,
+            "duration_ms": 0.00506,
+            "request_id": "b-1",
+            "action_id": "act-22-1",
+            "frame_id": "1",
+            "attributes": {
+              "ok": true
+            }
+          }
+        ]
+      },
+      {
+        "wall_ms": 0.955261,
+        "process_cpu_ms": 0.950862,
+        "queue_ms": null,
+        "ok": true,
+        "model_calls": 0,
+        "executed_actions": 1,
+        "spans": [
+          {
+            "span_id": "span-1",
+            "name": "structured",
+            "start_ns": 57142247478227,
+            "end_ns": 57142247483178,
+            "duration_ms": 0.004951,
+            "request_id": "b-1",
+            "action_id": "act-23-1",
+            "frame_id": "1",
+            "attributes": {
+              "ok": true
+            }
+          }
+        ]
+      },
+      {
+        "wall_ms": 1.057427,
+        "process_cpu_ms": 1.043474,
+        "queue_ms": null,
+        "ok": true,
+        "model_calls": 0,
+        "executed_actions": 1,
+        "spans": [
+          {
+            "span_id": "span-1",
+            "name": "structured",
+            "start_ns": 57142248555262,
+            "end_ns": 57142248561251,
+            "duration_ms": 0.005989,
+            "request_id": "b-1",
+            "action_id": "act-24-1",
+            "frame_id": "1",
+            "attributes": {
+              "ok": true
+            }
+          }
+        ]
+      },
+      {
+        "wall_ms": 1.044866,
+        "process_cpu_ms": 1.037456,
+        "queue_ms": null,
+        "ok": true,
+        "model_calls": 0,
+        "executed_actions": 1,
+        "spans": [
+          {
+            "span_id": "span-1",
+            "name": "structured",
+            "start_ns": 57142249613071,
+            "end_ns": 57142249618861,
+            "duration_ms": 0.00579,
+            "request_id": "b-1",
+            "action_id": "act-25-1",
+            "frame_id": "1",
+            "attributes": {
+              "ok": true
+            }
+          }
+        ]
+      },
+      {
+        "wall_ms": 1.033987,
+        "process_cpu_ms": 1.026463,
+        "queue_ms": null,
+        "ok": true,
+        "model_calls": 0,
+        "executed_actions": 1,
+        "spans": [
+          {
+            "span_id": "span-1",
+            "name": "structured",
+            "start_ns": 57142250654378,
+            "end_ns": 57142250660116,
+            "duration_ms": 0.005738,
+            "request_id": "b-1",
+            "action_id": "act-26-1",
+            "frame_id": "1",
+            "attributes": {
+              "ok": true
+            }
+          }
+        ]
+      },
+      {
+        "wall_ms": 1.26427,
+        "process_cpu_ms": 1.236123,
+        "queue_ms": null,
+        "ok": true,
+        "model_calls": 0,
+        "executed_actions": 1,
+        "spans": [
+          {
+            "span_id": "span-1",
+            "name": "structured",
+            "start_ns": 57142251886724,
+            "end_ns": 57142251894100,
+            "duration_ms": 0.007376,
+            "request_id": "b-1",
+            "action_id": "act-27-1",
+            "frame_id": "1",
+            "attributes": {
+              "ok": true
+            }
+          }
+        ]
+      },
+      {
+        "wall_ms": 1.10758,
+        "process_cpu_ms": 1.100166,
+        "queue_ms": null,
+        "ok": true,
+        "model_calls": 0,
+        "executed_actions": 1,
+        "spans": [
+          {
+            "span_id": "span-1",
+            "name": "structured",
+            "start_ns": 57142253027930,
+            "end_ns": 57142253034242,
+            "duration_ms": 0.006312,
+            "request_id": "b-1",
+            "action_id": "act-28-1",
+            "frame_id": "1",
+            "attributes": {
+              "ok": true
+            }
+          }
+        ]
+      },
+      {
+        "wall_ms": 1.132258,
+        "process_cpu_ms": 1.126544,
+        "queue_ms": null,
+        "ok": true,
+        "model_calls": 0,
+        "executed_actions": 1,
+        "spans": [
+          {
+            "span_id": "span-1",
+            "name": "structured",
+            "start_ns": 57142254171472,
+            "end_ns": 57142254176785,
+            "duration_ms": 0.005313,
+            "request_id": "b-1",
+            "action_id": "act-29-1",
+            "frame_id": "1",
+            "attributes": {
+              "ok": true
+            }
+          }
+        ]
+      },
+      {
+        "wall_ms": 1.163194,
+        "process_cpu_ms": 1.154382,
+        "queue_ms": null,
+        "ok": true,
+        "model_calls": 0,
+        "executed_actions": 1,
+        "spans": [
+          {
+            "span_id": "span-1",
+            "name": "structured",
+            "start_ns": 57142255336666,
+            "end_ns": 57142255342960,
+            "duration_ms": 0.006294,
+            "request_id": "b-1",
+            "action_id": "act-30-1",
+            "frame_id": "1",
+            "attributes": {
+              "ok": true
+            }
+          }
+        ]
+      },
+      {
+        "wall_ms": 1.134238,
+        "process_cpu_ms": 1.122475,
+        "queue_ms": null,
+        "ok": true,
+        "model_calls": 0,
+        "executed_actions": 1,
+        "spans": [
+          {
+            "span_id": "span-1",
+            "name": "structured",
+            "start_ns": 57142256482816,
+            "end_ns": 57142256488946,
+            "duration_ms": 0.00613,
+            "request_id": "b-1",
+            "action_id": "act-31-1",
+            "frame_id": "1",
+            "attributes": {
+              "ok": true
+            }
+          }
+        ]
+      },
+      {
+        "wall_ms": 1.116385,
+        "process_cpu_ms": 1.111711,
+        "queue_ms": null,
+        "ok": true,
+        "model_calls": 0,
+        "executed_actions": 1,
+        "spans": [
+          {
+            "span_id": "span-1",
+            "name": "structured",
+            "start_ns": 57142257609956,
+            "end_ns": 57142257615529,
+            "duration_ms": 0.005573,
+            "request_id": "b-1",
+            "action_id": "act-32-1",
+            "frame_id": "1",
+            "attributes": {
+              "ok": true
+            }
+          }
+        ]
+      },
+      {
+        "wall_ms": 1.160145,
+        "process_cpu_ms": 1.15537,
+        "queue_ms": null,
+        "ok": true,
+        "model_calls": 0,
+        "executed_actions": 1,
+        "spans": [
+          {
+            "span_id": "span-1",
+            "name": "structured",
+            "start_ns": 57142258760574,
+            "end_ns": 57142258766344,
+            "duration_ms": 0.00577,
+            "request_id": "b-1",
+            "action_id": "act-33-1",
+            "frame_id": "1",
+            "attributes": {
+              "ok": true
+            }
+          }
+        ]
+      },
+      {
+        "wall_ms": 1.205375,
+        "process_cpu_ms": 1.185615,
+        "queue_ms": null,
+        "ok": true,
+        "model_calls": 0,
+        "executed_actions": 1,
+        "spans": [
+          {
+            "span_id": "span-1",
+            "name": "structured",
+            "start_ns": 57142259959668,
+            "end_ns": 57142259965634,
+            "duration_ms": 0.005966,
+            "request_id": "b-1",
+            "action_id": "act-34-1",
+            "frame_id": "1",
+            "attributes": {
+              "ok": true
+            }
+          }
+        ]
+      },
+      {
+        "wall_ms": 1.224282,
+        "process_cpu_ms": 1.217119,
+        "queue_ms": null,
+        "ok": true,
+        "model_calls": 0,
+        "executed_actions": 1,
+        "spans": [
+          {
+            "span_id": "span-1",
+            "name": "structured",
+            "start_ns": 57142261210064,
+            "end_ns": 57142261215510,
+            "duration_ms": 0.005446,
+            "request_id": "b-1",
+            "action_id": "act-35-1",
+            "frame_id": "1",
+            "attributes": {
+              "ok": true
+            }
+          }
+        ]
+      },
+      {
+        "wall_ms": 1.20973,
+        "process_cpu_ms": 1.205046,
+        "queue_ms": null,
+        "ok": true,
+        "model_calls": 0,
+        "executed_actions": 1,
+        "spans": [
+          {
+            "span_id": "span-1",
+            "name": "structured",
+            "start_ns": 57142262421300,
+            "end_ns": 57142262427035,
+            "duration_ms": 0.005735,
+            "request_id": "b-1",
+            "action_id": "act-36-1",
+            "frame_id": "1",
+            "attributes": {
+              "ok": true
+            }
+          }
+        ]
+      },
+      {
+        "wall_ms": 1.278021,
+        "process_cpu_ms": 1.272918,
+        "queue_ms": null,
+        "ok": true,
+        "model_calls": 0,
+        "executed_actions": 1,
+        "spans": [
+          {
+            "span_id": "span-1",
+            "name": "structured",
+            "start_ns": 57142263711226,
+            "end_ns": 57142263716632,
+            "duration_ms": 0.005406,
+            "request_id": "b-1",
+            "action_id": "act-37-1",
+            "frame_id": "1",
+            "attributes": {
+              "ok": true
+            }
+          }
+        ]
+      },
+      {
+        "wall_ms": 1.27529,
+        "process_cpu_ms": 1.257099,
+        "queue_ms": null,
+        "ok": true,
+        "model_calls": 0,
+        "executed_actions": 1,
+        "spans": [
+          {
+            "span_id": "span-1",
+            "name": "structured",
+            "start_ns": 57142264982298,
+            "end_ns": 57142264988036,
+            "duration_ms": 0.005738,
+            "request_id": "b-1",
+            "action_id": "act-38-1",
+            "frame_id": "1",
+            "attributes": {
+              "ok": true
+            }
+          }
+        ]
+      },
+      {
+        "wall_ms": 1.367377,
+        "process_cpu_ms": 1.360772,
+        "queue_ms": null,
+        "ok": true,
+        "model_calls": 0,
+        "executed_actions": 1,
+        "spans": [
+          {
+            "span_id": "span-1",
+            "name": "structured",
+            "start_ns": 57142266356968,
+            "end_ns": 57142266363488,
+            "duration_ms": 0.00652,
+            "request_id": "b-1",
+            "action_id": "act-39-1",
+            "frame_id": "1",
+            "attributes": {
+              "ok": true
+            }
+          }
+        ]
+      },
+      {
+        "wall_ms": 1.298946,
+        "process_cpu_ms": 1.293279,
+        "queue_ms": null,
+        "ok": true,
+        "model_calls": 0,
+        "executed_actions": 1,
+        "spans": [
+          {
+            "span_id": "span-1",
+            "name": "structured",
+            "start_ns": 57142267673064,
+            "end_ns": 57142267678624,
+            "duration_ms": 0.00556,
+            "request_id": "b-1",
+            "action_id": "act-40-1",
+            "frame_id": "1",
+            "attributes": {
+              "ok": true
+            }
+          }
+        ]
+      }
+    ],
+    "wall_ms": {
+      "n": 40,
+      "p50": 0.938551,
+      "p95": 1.298946,
+      "p99": 1.616802
+    },
+    "cpu_ms": {
+      "n": 40,
+      "p50": 0.932194,
+      "p95": 1.293279,
+      "p99": 1.609398
+    },
+    "queue_ms": null
+  },
+  "supervised": {
+    "samples": [
+      {
+        "wall_ms": 3.009163,
+        "process_cpu_ms": 3.167304,
+        "queue_ms": 0.643,
+        "ok": true,
+        "model_calls": 0,
+        "executed_actions": 1,
+        "spans": [
+          {
+            "span_id": "span-1",
+            "name": "structured",
+            "start_ns": 57142276404232,
+            "end_ns": 57142276412942,
+            "duration_ms": 0.00871,
+            "request_id": "b-1",
+            "action_id": "act-1-1",
+            "frame_id": "1",
+            "attributes": {
+              "ok": true
+            }
+          }
+        ]
+      },
+      {
+        "wall_ms": 1.700363,
+        "process_cpu_ms": 1.842788,
+        "queue_ms": 0.114,
+        "ok": true,
+        "model_calls": 0,
+        "executed_actions": 1,
+        "spans": [
+          {
+            "span_id": "span-1",
+            "name": "structured",
+            "start_ns": 57142278179030,
+            "end_ns": 57142278185116,
+            "duration_ms": 0.006086,
+            "request_id": "b-1",
+            "action_id": "act-2-1",
+            "frame_id": "1",
+            "attributes": {
+              "ok": true
+            }
+          }
+        ]
+      },
+      {
+        "wall_ms": 1.355542,
+        "process_cpu_ms": 1.544866,
+        "queue_ms": 0.159,
+        "ok": true,
+        "model_calls": 0,
+        "executed_actions": 1,
+        "spans": [
+          {
+            "span_id": "span-1",
+            "name": "structured",
+            "start_ns": 57142279588844,
+            "end_ns": 57142279595490,
+            "duration_ms": 0.006646,
+            "request_id": "b-1",
+            "action_id": "act-3-1",
+            "frame_id": "1",
+            "attributes": {
+              "ok": true
+            }
+          }
+        ]
+      },
+      {
+        "wall_ms": 1.181868,
+        "process_cpu_ms": 1.301098,
+        "queue_ms": 0.122,
+        "ok": true,
+        "model_calls": 0,
+        "executed_actions": 1,
+        "spans": [
+          {
+            "span_id": "span-1",
+            "name": "structured",
+            "start_ns": 57142280787344,
+            "end_ns": 57142280793249,
+            "duration_ms": 0.005905,
+            "request_id": "b-1",
+            "action_id": "act-4-1",
+            "frame_id": "1",
+            "attributes": {
+              "ok": true
+            }
+          }
+        ]
+      },
+      {
+        "wall_ms": 1.143225,
+        "process_cpu_ms": 1.243518,
+        "queue_ms": 0.093,
+        "ok": true,
+        "model_calls": 0,
+        "executed_actions": 1,
+        "spans": [
+          {
+            "span_id": "span-1",
+            "name": "structured",
+            "start_ns": 57142281928556,
+            "end_ns": 57142281934604,
+            "duration_ms": 0.006048,
+            "request_id": "b-1",
+            "action_id": "act-5-1",
+            "frame_id": "1",
+            "attributes": {
+              "ok": true
+            }
+          }
+        ]
+      },
+      {
+        "wall_ms": 1.261276,
+        "process_cpu_ms": 1.390495,
+        "queue_ms": 0.167,
+        "ok": true,
+        "model_calls": 0,
+        "executed_actions": 1,
+        "spans": [
+          {
+            "span_id": "span-1",
+            "name": "structured",
+            "start_ns": 57142283168335,
+            "end_ns": 57142283174461,
+            "duration_ms": 0.006126,
+            "request_id": "b-1",
+            "action_id": "act-6-1",
+            "frame_id": "1",
+            "attributes": {
+              "ok": true
+            }
+          }
+        ]
+      },
+      {
+        "wall_ms": 1.261529,
+        "process_cpu_ms": 1.411449,
+        "queue_ms": 0.091,
+        "ok": true,
+        "model_calls": 0,
+        "executed_actions": 1,
+        "spans": [
+          {
+            "span_id": "span-1",
+            "name": "structured",
+            "start_ns": 57142284386002,
+            "end_ns": 57142284391578,
+            "duration_ms": 0.005576,
+            "request_id": "b-1",
+            "action_id": "act-7-1",
+            "frame_id": "1",
+            "attributes": {
+              "ok": true
+            }
+          }
+        ]
+      },
+      {
+        "wall_ms": 1.197323,
+        "process_cpu_ms": 1.288329,
+        "queue_ms": 0.066,
+        "ok": true,
+        "model_calls": 0,
+        "executed_actions": 1,
+        "spans": [
+          {
+            "span_id": "span-1",
+            "name": "structured",
+            "start_ns": 57142285677858,
+            "end_ns": 57142285684706,
+            "duration_ms": 0.006848,
+            "request_id": "b-1",
+            "action_id": "act-8-1",
+            "frame_id": "1",
+            "attributes": {
+              "ok": true
+            }
+          }
+        ]
+      },
+      {
+        "wall_ms": 1.436975,
+        "process_cpu_ms": 1.586023,
+        "queue_ms": 0.179,
+        "ok": true,
+        "model_calls": 0,
+        "executed_actions": 1,
+        "spans": [
+          {
+            "span_id": "span-1",
+            "name": "structured",
+            "start_ns": 57142287047782,
+            "end_ns": 57142287053529,
+            "duration_ms": 0.005747,
+            "request_id": "b-1",
+            "action_id": "act-9-1",
+            "frame_id": "1",
+            "attributes": {
+              "ok": true
+            }
+          }
+        ]
+      },
+      {
+        "wall_ms": 1.374335,
+        "process_cpu_ms": 1.495206,
+        "queue_ms": 0.09,
+        "ok": true,
+        "model_calls": 0,
+        "executed_actions": 1,
+        "spans": [
+          {
+            "span_id": "span-1",
+            "name": "structured",
+            "start_ns": 57142288494254,
+            "end_ns": 57142288500912,
+            "duration_ms": 0.006658,
+            "request_id": "b-1",
+            "action_id": "act-10-1",
+            "frame_id": "1",
+            "attributes": {
+              "ok": true
+            }
+          }
+        ]
+      },
+      {
+        "wall_ms": 1.479916,
+        "process_cpu_ms": 1.576667,
+        "queue_ms": 0.16,
+        "ok": true,
+        "model_calls": 0,
+        "executed_actions": 1,
+        "spans": [
+          {
+            "span_id": "span-1",
+            "name": "structured",
+            "start_ns": 57142289981846,
+            "end_ns": 57142289988141,
+            "duration_ms": 0.006295,
+            "request_id": "b-1",
+            "action_id": "act-11-1",
+            "frame_id": "1",
+            "attributes": {
+              "ok": true
+            }
+          }
+        ]
+      },
+      {
+        "wall_ms": 1.351151,
+        "process_cpu_ms": 1.444696,
+        "queue_ms": 0.169,
+        "ok": true,
+        "model_calls": 0,
+        "executed_actions": 1,
+        "spans": [
+          {
+            "span_id": "span-1",
+            "name": "structured",
+            "start_ns": 57142291355888,
+            "end_ns": 57142291361824,
+            "duration_ms": 0.005936,
+            "request_id": "b-1",
+            "action_id": "act-12-1",
+            "frame_id": "1",
+            "attributes": {
+              "ok": true
+            }
+          }
+        ]
+      },
+      {
+        "wall_ms": 1.295623,
+        "process_cpu_ms": 1.398739,
+        "queue_ms": 0.071,
+        "ok": true,
+        "model_calls": 0,
+        "executed_actions": 1,
+        "spans": [
+          {
+            "span_id": "span-1",
+            "name": "structured",
+            "start_ns": 57142292654811,
+            "end_ns": 57142292661303,
+            "duration_ms": 0.006492,
+            "request_id": "b-1",
+            "action_id": "act-13-1",
+            "frame_id": "1",
+            "attributes": {
+              "ok": true
+            }
+          }
+        ]
+      },
+      {
+        "wall_ms": 1.528488,
+        "process_cpu_ms": 1.673759,
+        "queue_ms": 0.083,
+        "ok": true,
+        "model_calls": 0,
+        "executed_actions": 1,
+        "spans": [
+          {
+            "span_id": "span-1",
+            "name": "structured",
+            "start_ns": 57142294086658,
+            "end_ns": 57142294092779,
+            "duration_ms": 0.006121,
+            "request_id": "b-1",
+            "action_id": "act-14-1",
+            "frame_id": "1",
+            "attributes": {
+              "ok": true
+            }
+          }
+        ]
+      },
+      {
+        "wall_ms": 1.373656,
+        "process_cpu_ms": 1.489061,
+        "queue_ms": 0.128,
+        "ok": true,
+        "model_calls": 0,
+        "executed_actions": 1,
+        "spans": [
+          {
+            "span_id": "span-1",
+            "name": "structured",
+            "start_ns": 57142295586585,
+            "end_ns": 57142295592789,
+            "duration_ms": 0.006204,
+            "request_id": "b-1",
+            "action_id": "act-15-1",
+            "frame_id": "1",
+            "attributes": {
+              "ok": true
+            }
+          }
+        ]
+      },
+      {
+        "wall_ms": 1.407245,
+        "process_cpu_ms": 1.509784,
+        "queue_ms": 0.104,
+        "ok": true,
+        "model_calls": 0,
+        "executed_actions": 1,
+        "spans": [
+          {
+            "span_id": "span-1",
+            "name": "structured",
+            "start_ns": 57142296995967,
+            "end_ns": 57142297008697,
+            "duration_ms": 0.01273,
+            "request_id": "b-1",
+            "action_id": "act-16-1",
+            "frame_id": "1",
+            "attributes": {
+              "ok": true
+            }
+          }
+        ]
+      },
+      {
+        "wall_ms": 1.602176,
+        "process_cpu_ms": 1.743369,
+        "queue_ms": 0.155,
+        "ok": true,
+        "model_calls": 0,
+        "executed_actions": 1,
+        "spans": [
+          {
+            "span_id": "span-1",
+            "name": "structured",
+            "start_ns": 57142298585634,
+            "end_ns": 57142298592181,
+            "duration_ms": 0.006547,
+            "request_id": "b-1",
+            "action_id": "act-17-1",
+            "frame_id": "1",
+            "attributes": {
+              "ok": true
+            }
+          }
+        ]
+      },
+      {
+        "wall_ms": 1.55955,
+        "process_cpu_ms": 1.649751,
+        "queue_ms": 0.113,
+        "ok": true,
+        "model_calls": 0,
+        "executed_actions": 1,
+        "spans": [
+          {
+            "span_id": "span-1",
+            "name": "structured",
+            "start_ns": 57142300174223,
+            "end_ns": 57142300180990,
+            "duration_ms": 0.006767,
+            "request_id": "b-1",
+            "action_id": "act-18-1",
+            "frame_id": "1",
+            "attributes": {
+              "ok": true
+            }
+          }
+        ]
+      },
+      {
+        "wall_ms": 1.445855,
+        "process_cpu_ms": 1.529265,
+        "queue_ms": 0.173,
+        "ok": true,
+        "model_calls": 0,
+        "executed_actions": 1,
+        "spans": [
+          {
+            "span_id": "span-1",
+            "name": "structured",
+            "start_ns": 57142301599999,
+            "end_ns": 57142301606064,
+            "duration_ms": 0.006065,
+            "request_id": "b-1",
+            "action_id": "act-19-1",
+            "frame_id": "1",
+            "attributes": {
+              "ok": true
+            }
+          }
+        ]
+      },
+      {
+        "wall_ms": 1.545118,
+        "process_cpu_ms": 1.671912,
+        "queue_ms": 0.148,
+        "ok": true,
+        "model_calls": 0,
+        "executed_actions": 1,
+        "spans": [
+          {
+            "span_id": "span-1",
+            "name": "structured",
+            "start_ns": 57142303181520,
+            "end_ns": 57142303187494,
+            "duration_ms": 0.005974,
+            "request_id": "b-1",
+            "action_id": "act-20-1",
+            "frame_id": "1",
+            "attributes": {
+              "ok": true
+            }
+          }
+        ]
+      },
+      {
+        "wall_ms": 1.457935,
+        "process_cpu_ms": 1.55743,
+        "queue_ms": 0.151,
+        "ok": true,
+        "model_calls": 0,
+        "executed_actions": 1,
+        "spans": [
+          {
+            "span_id": "span-1",
+            "name": "structured",
+            "start_ns": 57142304628819,
+            "end_ns": 57142304635073,
+            "duration_ms": 0.006254,
+            "request_id": "b-1",
+            "action_id": "act-21-1",
+            "frame_id": "1",
+            "attributes": {
+              "ok": true
+            }
+          }
+        ]
+      },
+      {
+        "wall_ms": 1.510018,
+        "process_cpu_ms": 1.613029,
+        "queue_ms": 0.13,
+        "ok": true,
+        "model_calls": 0,
+        "executed_actions": 1,
+        "spans": [
+          {
+            "span_id": "span-1",
+            "name": "structured",
+            "start_ns": 57142306160007,
+            "end_ns": 57142306165880,
+            "duration_ms": 0.005873,
+            "request_id": "b-1",
+            "action_id": "act-22-1",
+            "frame_id": "1",
+            "attributes": {
+              "ok": true
+            }
+          }
+        ]
+      },
+      {
+        "wall_ms": 1.513976,
+        "process_cpu_ms": 1.640999,
+        "queue_ms": 0.059,
+        "ok": true,
+        "model_calls": 0,
+        "executed_actions": 1,
+        "spans": [
+          {
+            "span_id": "span-1",
+            "name": "structured",
+            "start_ns": 57142307664166,
+            "end_ns": 57142307670395,
+            "duration_ms": 0.006229,
+            "request_id": "b-1",
+            "action_id": "act-23-1",
+            "frame_id": "1",
+            "attributes": {
+              "ok": true
+            }
+          }
+        ]
+      },
+      {
+        "wall_ms": 1.52605,
+        "process_cpu_ms": 1.641333,
+        "queue_ms": 0.082,
+        "ok": true,
+        "model_calls": 0,
+        "executed_actions": 1,
+        "spans": [
+          {
+            "span_id": "span-1",
+            "name": "structured",
+            "start_ns": 57142309216724,
+            "end_ns": 57142309222595,
+            "duration_ms": 0.005871,
+            "request_id": "b-1",
+            "action_id": "act-24-1",
+            "frame_id": "1",
+            "attributes": {
+              "ok": true
+            }
+          }
+        ]
+      },
+      {
+        "wall_ms": 1.646669,
+        "process_cpu_ms": 1.765604,
+        "queue_ms": 0.082,
+        "ok": true,
+        "model_calls": 0,
+        "executed_actions": 1,
+        "spans": [
+          {
+            "span_id": "span-1",
+            "name": "structured",
+            "start_ns": 57142310735731,
+            "end_ns": 57142310741899,
+            "duration_ms": 0.006168,
+            "request_id": "b-1",
+            "action_id": "act-25-1",
+            "frame_id": "1",
+            "attributes": {
+              "ok": true
+            }
+          }
+        ]
+      },
+      {
+        "wall_ms": 1.545735,
+        "process_cpu_ms": 1.634221,
+        "queue_ms": 0.086,
+        "ok": true,
+        "model_calls": 0,
+        "executed_actions": 1,
+        "spans": [
+          {
+            "span_id": "span-1",
+            "name": "structured",
+            "start_ns": 57142312431012,
+            "end_ns": 57142312436985,
+            "duration_ms": 0.005973,
+            "request_id": "b-1",
+            "action_id": "act-26-1",
+            "frame_id": "1",
+            "attributes": {
+              "ok": true
+            }
+          }
+        ]
+      },
+      {
+        "wall_ms": 1.77369,
+        "process_cpu_ms": 1.908283,
+        "queue_ms": 0.304,
+        "ok": true,
+        "model_calls": 0,
+        "executed_actions": 1,
+        "spans": [
+          {
+            "span_id": "span-1",
+            "name": "structured",
+            "start_ns": 57142314214251,
+            "end_ns": 57142314220188,
+            "duration_ms": 0.005937,
+            "request_id": "b-1",
+            "action_id": "act-27-1",
+            "frame_id": "1",
+            "attributes": {
+              "ok": true
+            }
+          }
+        ]
+      },
+      {
+        "wall_ms": 1.868452,
+        "process_cpu_ms": 2.045787,
+        "queue_ms": 0.016,
+        "ok": true,
+        "model_calls": 0,
+        "executed_actions": 1,
+        "spans": [
+          {
+            "span_id": "span-1",
+            "name": "structured",
+            "start_ns": 57142315968821,
+            "end_ns": 57142315974754,
+            "duration_ms": 0.005933,
+            "request_id": "b-1",
+            "action_id": "act-28-1",
+            "frame_id": "1",
+            "attributes": {
+              "ok": true
+            }
+          }
+        ]
+      },
+      {
+        "wall_ms": 1.561555,
+        "process_cpu_ms": 1.667557,
+        "queue_ms": 0.095,
+        "ok": true,
+        "model_calls": 0,
+        "executed_actions": 1,
+        "spans": [
+          {
+            "span_id": "span-1",
+            "name": "structured",
+            "start_ns": 57142317640210,
+            "end_ns": 57142317646568,
+            "duration_ms": 0.006358,
+            "request_id": "b-1",
+            "action_id": "act-29-1",
+            "frame_id": "1",
+            "attributes": {
+              "ok": true
+            }
+          }
+        ]
+      },
+      {
+        "wall_ms": 1.844534,
+        "process_cpu_ms": 1.965041,
+        "queue_ms": 0.167,
+        "ok": true,
+        "model_calls": 0,
+        "executed_actions": 1,
+        "spans": [
+          {
+            "span_id": "span-1",
+            "name": "structured",
+            "start_ns": 57142319452662,
+            "end_ns": 57142319459751,
+            "duration_ms": 0.007089,
+            "request_id": "b-1",
+            "action_id": "act-30-1",
+            "frame_id": "1",
+            "attributes": {
+              "ok": true
+            }
+          }
+        ]
+      },
+      {
+        "wall_ms": 1.713149,
+        "process_cpu_ms": 1.820136,
+        "queue_ms": 0.171,
+        "ok": true,
+        "model_calls": 0,
+        "executed_actions": 1,
+        "spans": [
+          {
+            "span_id": "span-1",
+            "name": "structured",
+            "start_ns": 57142321203679,
+            "end_ns": 57142321209826,
+            "duration_ms": 0.006147,
+            "request_id": "b-1",
+            "action_id": "act-31-1",
+            "frame_id": "1",
+            "attributes": {
+              "ok": true
+            }
+          }
+        ]
+      },
+      {
+        "wall_ms": 1.823318,
+        "process_cpu_ms": 1.938959,
+        "queue_ms": 0.162,
+        "ok": true,
+        "model_calls": 0,
+        "executed_actions": 1,
+        "spans": [
+          {
+            "span_id": "span-1",
+            "name": "structured",
+            "start_ns": 57142322918193,
+            "end_ns": 57142322924688,
+            "duration_ms": 0.006495,
+            "request_id": "b-1",
+            "action_id": "act-32-1",
+            "frame_id": "1",
+            "attributes": {
+              "ok": true
+            }
+          }
+        ]
+      },
+      {
+        "wall_ms": 1.786522,
+        "process_cpu_ms": 1.889168,
+        "queue_ms": 0.126,
+        "ok": true,
+        "model_calls": 0,
+        "executed_actions": 1,
+        "spans": [
+          {
+            "span_id": "span-1",
+            "name": "structured",
+            "start_ns": 57142324830556,
+            "end_ns": 57142324836634,
+            "duration_ms": 0.006078,
+            "request_id": "b-1",
+            "action_id": "act-33-1",
+            "frame_id": "1",
+            "attributes": {
+              "ok": true
+            }
+          }
+        ]
+      },
+      {
+        "wall_ms": 1.790352,
+        "process_cpu_ms": 1.936523,
+        "queue_ms": 0.06,
+        "ok": true,
+        "model_calls": 0,
+        "executed_actions": 1,
+        "spans": [
+          {
+            "span_id": "span-1",
+            "name": "structured",
+            "start_ns": 57142326570247,
+            "end_ns": 57142326577296,
+            "duration_ms": 0.007049,
+            "request_id": "b-1",
+            "action_id": "act-34-1",
+            "frame_id": "1",
+            "attributes": {
+              "ok": true
+            }
+          }
+        ]
+      },
+      {
+        "wall_ms": 2.265426,
+        "process_cpu_ms": 1.897096,
+        "queue_ms": 0.628,
+        "ok": true,
+        "model_calls": 0,
+        "executed_actions": 1,
+        "spans": [
+          {
+            "span_id": "span-1",
+            "name": "structured",
+            "start_ns": 57142328881165,
+            "end_ns": 57142328887651,
+            "duration_ms": 0.006486,
+            "request_id": "b-1",
+            "action_id": "act-35-1",
+            "frame_id": "1",
+            "attributes": {
+              "ok": true
+            }
+          }
+        ]
+      },
+      {
+        "wall_ms": 1.846577,
+        "process_cpu_ms": 1.958211,
+        "queue_ms": 0.167,
+        "ok": true,
+        "model_calls": 0,
+        "executed_actions": 1,
+        "spans": [
+          {
+            "span_id": "span-1",
+            "name": "structured",
+            "start_ns": 57142330723503,
+            "end_ns": 57142330730997,
+            "duration_ms": 0.007494,
+            "request_id": "b-1",
+            "action_id": "act-36-1",
+            "frame_id": "1",
+            "attributes": {
+              "ok": true
+            }
+          }
+        ]
+      },
+      {
+        "wall_ms": 1.973392,
+        "process_cpu_ms": 2.088514,
+        "queue_ms": 0.115,
+        "ok": true,
+        "model_calls": 0,
+        "executed_actions": 1,
+        "spans": [
+          {
+            "span_id": "span-1",
+            "name": "structured",
+            "start_ns": 57142332701042,
+            "end_ns": 57142332707809,
+            "duration_ms": 0.006767,
+            "request_id": "b-1",
+            "action_id": "act-37-1",
+            "frame_id": "1",
+            "attributes": {
+              "ok": true
+            }
+          }
+        ]
+      },
+      {
+        "wall_ms": 1.960638,
+        "process_cpu_ms": 2.048237,
+        "queue_ms": 0.164,
+        "ok": true,
+        "model_calls": 0,
+        "executed_actions": 1,
+        "spans": [
+          {
+            "span_id": "span-1",
+            "name": "structured",
+            "start_ns": 57142334676121,
+            "end_ns": 57142334682879,
+            "duration_ms": 0.006758,
+            "request_id": "b-1",
+            "action_id": "act-38-1",
+            "frame_id": "1",
+            "attributes": {
+              "ok": true
+            }
+          }
+        ]
+      },
+      {
+        "wall_ms": 1.827844,
+        "process_cpu_ms": 1.931388,
+        "queue_ms": 0.088,
+        "ok": true,
+        "model_calls": 0,
+        "executed_actions": 1,
+        "spans": [
+          {
+            "span_id": "span-1",
+            "name": "structured",
+            "start_ns": 57142336478432,
+            "end_ns": 57142336484647,
+            "duration_ms": 0.006215,
+            "request_id": "b-1",
+            "action_id": "act-39-1",
+            "frame_id": "1",
+            "attributes": {
+              "ok": true
+            }
+          }
+        ]
+      },
+      {
+        "wall_ms": 1.958896,
+        "process_cpu_ms": 2.060038,
+        "queue_ms": 0.156,
+        "ok": true,
+        "model_calls": 0,
+        "executed_actions": 1,
+        "spans": [
+          {
+            "span_id": "span-1",
+            "name": "structured",
+            "start_ns": 57142338464464,
+            "end_ns": 57142338471261,
+            "duration_ms": 0.006797,
+            "request_id": "b-1",
+            "action_id": "act-40-1",
+            "frame_id": "1",
+            "attributes": {
+              "ok": true
+            }
+          }
+        ]
+      }
+    ],
+    "wall_ms": {
+      "n": 40,
+      "p50": 1.545118,
+      "p95": 1.973392,
+      "p99": 3.009163
+    },
+    "cpu_ms": {
+      "n": 40,
+      "p50": 1.649751,
+      "p95": 2.060038,
+      "p99": 3.167304
+    },
+    "queue_ms": {
+      "n": 40,
+      "p50": 0.126,
+      "p95": 0.304,
+      "p99": 0.643
+    }
+  },
+  "VmHWM_kib": 54472,
+  "VmRSS_kib": 54472,
+  "ipc": {
+    "samples": [
+      {
+        "wall_ms": 6.199771,
+        "process_cpu_ms": 6.651681,
+        "ok": true,
+        "model_calls": 0,
+        "executed_actions": 1,
+        "spans": [
+          {
+            "span_id": "span-1",
+            "name": "structured",
+            "start_ns": 57142353881040,
+            "end_ns": 57142353893237,
+            "duration_ms": 0.012197,
+            "request_id": "b-1",
+            "action_id": "act-1-1",
+            "frame_id": "1",
+            "attributes": {
+              "ok": true
+            }
+          }
+        ]
+      },
+      {
+        "wall_ms": 5.520018,
+        "process_cpu_ms": 6.050024,
+        "ok": true,
+        "model_calls": 0,
+        "executed_actions": 1,
+        "spans": [
+          {
+            "span_id": "span-1",
+            "name": "structured",
+            "start_ns": 57142359114655,
+            "end_ns": 57142359127156,
+            "duration_ms": 0.012501,
+            "request_id": "b-1",
+            "action_id": "act-2-1",
+            "frame_id": "1",
+            "attributes": {
+              "ok": true
+            }
+          }
+        ]
+      },
+      {
+        "wall_ms": 6.22274,
+        "process_cpu_ms": 6.79223,
+        "ok": true,
+        "model_calls": 0,
+        "executed_actions": 1,
+        "spans": [
+          {
+            "span_id": "span-1",
+            "name": "structured",
+            "start_ns": 57142365409277,
+            "end_ns": 57142365423958,
+            "duration_ms": 0.014681,
+            "request_id": "b-1",
+            "action_id": "act-3-1",
+            "frame_id": "1",
+            "attributes": {
+              "ok": true
+            }
+          }
+        ]
+      },
+      {
+        "wall_ms": 6.395651,
+        "process_cpu_ms": 7.057156,
+        "ok": true,
+        "model_calls": 0,
+        "executed_actions": 1,
+        "spans": [
+          {
+            "span_id": "span-1",
+            "name": "structured",
+            "start_ns": 57142372170008,
+            "end_ns": 57142372180487,
+            "duration_ms": 0.010479,
+            "request_id": "b-1",
+            "action_id": "act-4-1",
+            "frame_id": "1",
+            "attributes": {
+              "ok": true
+            }
+          }
+        ]
+      },
+      {
+        "wall_ms": 3.872707,
+        "process_cpu_ms": 4.278562,
+        "ok": true,
+        "model_calls": 0,
+        "executed_actions": 1,
+        "spans": [
+          {
+            "span_id": "span-1",
+            "name": "structured",
+            "start_ns": 57142376648764,
+            "end_ns": 57142376656502,
+            "duration_ms": 0.007738,
+            "request_id": "b-1",
+            "action_id": "act-5-1",
+            "frame_id": "1",
+            "attributes": {
+              "ok": true
+            }
+          }
+        ]
+      },
+      {
+        "wall_ms": 3.237354,
+        "process_cpu_ms": 3.589786,
+        "ok": true,
+        "model_calls": 0,
+        "executed_actions": 1,
+        "spans": [
+          {
+            "span_id": "span-1",
+            "name": "structured",
+            "start_ns": 57142379941417,
+            "end_ns": 57142379948810,
+            "duration_ms": 0.007393,
+            "request_id": "b-1",
+            "action_id": "act-6-1",
+            "frame_id": "1",
+            "attributes": {
+              "ok": true
+            }
+          }
+        ]
+      },
+      {
+        "wall_ms": 3.606755,
+        "process_cpu_ms": 4.010677,
+        "ok": true,
+        "model_calls": 0,
+        "executed_actions": 1,
+        "spans": [
+          {
+            "span_id": "span-1",
+            "name": "structured",
+            "start_ns": 57142383381069,
+            "end_ns": 57142383387741,
+            "duration_ms": 0.006672,
+            "request_id": "b-1",
+            "action_id": "act-7-1",
+            "frame_id": "1",
+            "attributes": {
+              "ok": true
+            }
+          }
+        ]
+      },
+      {
+        "wall_ms": 3.924278,
+        "process_cpu_ms": 4.424097,
+        "ok": true,
+        "model_calls": 0,
+        "executed_actions": 1,
+        "spans": [
+          {
+            "span_id": "span-1",
+            "name": "structured",
+            "start_ns": 57142387229583,
+            "end_ns": 57142387236843,
+            "duration_ms": 0.00726,
+            "request_id": "b-1",
+            "action_id": "act-8-1",
+            "frame_id": "1",
+            "attributes": {
+              "ok": true
+            }
+          }
+        ]
+      },
+      {
+        "wall_ms": 4.301137,
+        "process_cpu_ms": 4.789849,
+        "ok": true,
+        "model_calls": 0,
+        "executed_actions": 1,
+        "spans": [
+          {
+            "span_id": "span-1",
+            "name": "structured",
+            "start_ns": 57142391537257,
+            "end_ns": 57142391547301,
+            "duration_ms": 0.010044,
+            "request_id": "b-1",
+            "action_id": "act-9-1",
+            "frame_id": "1",
+            "attributes": {
+              "ok": true
+            }
+          }
+        ]
+      },
+      {
+        "wall_ms": 5.178351,
+        "process_cpu_ms": 5.669126,
+        "ok": true,
+        "model_calls": 0,
+        "executed_actions": 1,
+        "spans": [
+          {
+            "span_id": "span-1",
+            "name": "structured",
+            "start_ns": 57142396559416,
+            "end_ns": 57142396569952,
+            "duration_ms": 0.010536,
+            "request_id": "b-1",
+            "action_id": "act-10-1",
+            "frame_id": "1",
+            "attributes": {
+              "ok": true
+            }
+          }
+        ]
+      },
+      {
+        "wall_ms": 5.657096,
+        "process_cpu_ms": 6.24769,
+        "ok": true,
+        "model_calls": 0,
+        "executed_actions": 1,
+        "spans": [
+          {
+            "span_id": "span-1",
+            "name": "structured",
+            "start_ns": 57142402208203,
+            "end_ns": 57142402219353,
+            "duration_ms": 0.01115,
+            "request_id": "b-1",
+            "action_id": "act-11-1",
+            "frame_id": "1",
+            "attributes": {
+              "ok": true
+            }
+          }
+        ]
+      },
+      {
+        "wall_ms": 4.646439,
+        "process_cpu_ms": 5.179524,
+        "ok": true,
+        "model_calls": 0,
+        "executed_actions": 1,
+        "spans": [
+          {
+            "span_id": "span-1",
+            "name": "structured",
+            "start_ns": 57142407227173,
+            "end_ns": 57142407235627,
+            "duration_ms": 0.008454,
+            "request_id": "b-1",
+            "action_id": "act-12-1",
+            "frame_id": "1",
+            "attributes": {
+              "ok": true
+            }
+          }
+        ]
+      },
+      {
+        "wall_ms": 4.034079,
+        "process_cpu_ms": 4.345552,
+        "ok": true,
+        "model_calls": 0,
+        "executed_actions": 1,
+        "spans": [
+          {
+            "span_id": "span-1",
+            "name": "structured",
+            "start_ns": 57142411236433,
+            "end_ns": 57142411243361,
+            "duration_ms": 0.006928,
+            "request_id": "b-1",
+            "action_id": "act-13-1",
+            "frame_id": "1",
+            "attributes": {
+              "ok": true
+            }
+          }
+        ]
+      },
+      {
+        "wall_ms": 3.989302,
+        "process_cpu_ms": 4.368034,
+        "ok": true,
+        "model_calls": 0,
+        "executed_actions": 1,
+        "spans": [
+          {
+            "span_id": "span-1",
+            "name": "structured",
+            "start_ns": 57142415317925,
+            "end_ns": 57142415324767,
+            "duration_ms": 0.006842,
+            "request_id": "b-1",
+            "action_id": "act-14-1",
+            "frame_id": "1",
+            "attributes": {
+              "ok": true
+            }
+          }
+        ]
+      },
+      {
+        "wall_ms": 3.311466,
+        "process_cpu_ms": 3.719587,
+        "ok": true,
+        "model_calls": 0,
+        "executed_actions": 1,
+        "spans": [
+          {
+            "span_id": "span-1",
+            "name": "structured",
+            "start_ns": 57142418795173,
+            "end_ns": 57142418802139,
+            "duration_ms": 0.006966,
+            "request_id": "b-1",
+            "action_id": "act-15-1",
+            "frame_id": "1",
+            "attributes": {
+              "ok": true
+            }
+          }
+        ]
+      },
+      {
+        "wall_ms": 4.218317,
+        "process_cpu_ms": 4.554827,
+        "ok": true,
+        "model_calls": 0,
+        "executed_actions": 1,
+        "spans": [
+          {
+            "span_id": "span-1",
+            "name": "structured",
+            "start_ns": 57142422775277,
+            "end_ns": 57142422783587,
+            "duration_ms": 0.00831,
+            "request_id": "b-1",
+            "action_id": "act-16-1",
+            "frame_id": "1",
+            "attributes": {
+              "ok": true
+            }
+          }
+        ]
+      },
+      {
+        "wall_ms": 5.287347,
+        "process_cpu_ms": 5.88573,
+        "ok": true,
+        "model_calls": 0,
+        "executed_actions": 1,
+        "spans": [
+          {
+            "span_id": "span-1",
+            "name": "structured",
+            "start_ns": 57142427706292,
+            "end_ns": 57142427717059,
+            "duration_ms": 0.010767,
+            "request_id": "b-1",
+            "action_id": "act-17-1",
+            "frame_id": "1",
+            "attributes": {
+              "ok": true
+            }
+          }
+        ]
+      },
+      {
+        "wall_ms": 5.47516,
+        "process_cpu_ms": 6.024271,
+        "ok": true,
+        "model_calls": 0,
+        "executed_actions": 1,
+        "spans": [
+          {
+            "span_id": "span-1",
+            "name": "structured",
+            "start_ns": 57142433614231,
+            "end_ns": 57142433622473,
+            "duration_ms": 0.008242,
+            "request_id": "b-1",
+            "action_id": "act-18-1",
+            "frame_id": "1",
+            "attributes": {
+              "ok": true
+            }
+          }
+        ]
+      },
+      {
+        "wall_ms": 4.788257,
+        "process_cpu_ms": 5.351668,
+        "ok": true,
+        "model_calls": 0,
+        "executed_actions": 1,
+        "spans": [
+          {
+            "span_id": "span-1",
+            "name": "structured",
+            "start_ns": 57142438315541,
+            "end_ns": 57142438324613,
+            "duration_ms": 0.009072,
+            "request_id": "b-1",
+            "action_id": "act-19-1",
+            "frame_id": "1",
+            "attributes": {
+              "ok": true
+            }
+          }
+        ]
+      },
+      {
+        "wall_ms": 5.470852,
+        "process_cpu_ms": 5.93612,
+        "ok": true,
+        "model_calls": 0,
+        "executed_actions": 1,
+        "spans": [
+          {
+            "span_id": "span-1",
+            "name": "structured",
+            "start_ns": 57142443809057,
+            "end_ns": 57142443817652,
+            "duration_ms": 0.008595,
+            "request_id": "b-1",
+            "action_id": "act-20-1",
+            "frame_id": "1",
+            "attributes": {
+              "ok": true
+            }
+          }
+        ]
+      },
+      {
+        "wall_ms": 5.496797,
+        "process_cpu_ms": 6.056209,
+        "ok": true,
+        "model_calls": 0,
+        "executed_actions": 1,
+        "spans": [
+          {
+            "span_id": "span-1",
+            "name": "structured",
+            "start_ns": 57142449409769,
+            "end_ns": 57142449417943,
+            "duration_ms": 0.008174,
+            "request_id": "b-1",
+            "action_id": "act-21-1",
+            "frame_id": "1",
+            "attributes": {
+              "ok": true
+            }
+          }
+        ]
+      },
+      {
+        "wall_ms": 5.207648,
+        "process_cpu_ms": 5.653803,
+        "ok": true,
+        "model_calls": 0,
+        "executed_actions": 1,
+        "spans": [
+          {
+            "span_id": "span-1",
+            "name": "structured",
+            "start_ns": 57142454296951,
+            "end_ns": 57142454306248,
+            "duration_ms": 0.009297,
+            "request_id": "b-1",
+            "action_id": "act-22-1",
+            "frame_id": "1",
+            "attributes": {
+              "ok": true
+            }
+          }
+        ]
+      },
+      {
+        "wall_ms": 5.096984,
+        "process_cpu_ms": 5.545869,
+        "ok": true,
+        "model_calls": 0,
+        "executed_actions": 1,
+        "spans": [
+          {
+            "span_id": "span-1",
+            "name": "structured",
+            "start_ns": 57142459802256,
+            "end_ns": 57142459810009,
+            "duration_ms": 0.007753,
+            "request_id": "b-1",
+            "action_id": "act-23-1",
+            "frame_id": "1",
+            "attributes": {
+              "ok": true
+            }
+          }
+        ]
+      },
+      {
+        "wall_ms": 5.427985,
+        "process_cpu_ms": 5.849703,
+        "ok": true,
+        "model_calls": 0,
+        "executed_actions": 1,
+        "spans": [
+          {
+            "span_id": "span-1",
+            "name": "structured",
+            "start_ns": 57142465155478,
+            "end_ns": 57142465165507,
+            "duration_ms": 0.010029,
+            "request_id": "b-1",
+            "action_id": "act-24-1",
+            "frame_id": "1",
+            "attributes": {
+              "ok": true
+            }
+          }
+        ]
+      },
+      {
+        "wall_ms": 4.826204,
+        "process_cpu_ms": 5.184458,
+        "ok": true,
+        "model_calls": 0,
+        "executed_actions": 1,
+        "spans": [
+          {
+            "span_id": "span-1",
+            "name": "structured",
+            "start_ns": 57142470121649,
+            "end_ns": 57142470129594,
+            "duration_ms": 0.007945,
+            "request_id": "b-1",
+            "action_id": "act-25-1",
+            "frame_id": "1",
+            "attributes": {
+              "ok": true
+            }
+          }
+        ]
+      },
+      {
+        "wall_ms": 4.655914,
+        "process_cpu_ms": 5.02794,
+        "ok": true,
+        "model_calls": 0,
+        "executed_actions": 1,
+        "spans": [
+          {
+            "span_id": "span-1",
+            "name": "structured",
+            "start_ns": 57142474883772,
+            "end_ns": 57142474891179,
+            "duration_ms": 0.007407,
+            "request_id": "b-1",
+            "action_id": "act-26-1",
+            "frame_id": "1",
+            "attributes": {
+              "ok": true
+            }
+          }
+        ]
+      },
+      {
+        "wall_ms": 3.954038,
+        "process_cpu_ms": 4.147706,
+        "ok": true,
+        "model_calls": 0,
+        "executed_actions": 1,
+        "spans": [
+          {
+            "span_id": "span-1",
+            "name": "structured",
+            "start_ns": 57142478702919,
+            "end_ns": 57142478709266,
+            "duration_ms": 0.006347,
+            "request_id": "b-1",
+            "action_id": "act-27-1",
+            "frame_id": "1",
+            "attributes": {
+              "ok": true
+            }
+          }
+        ]
+      },
+      {
+        "wall_ms": 4.018623,
+        "process_cpu_ms": 4.378813,
+        "ok": true,
+        "model_calls": 0,
+        "executed_actions": 1,
+        "spans": [
+          {
+            "span_id": "span-1",
+            "name": "structured",
+            "start_ns": 57142482953939,
+            "end_ns": 57142482959925,
+            "duration_ms": 0.005986,
+            "request_id": "b-1",
+            "action_id": "act-28-1",
+            "frame_id": "1",
+            "attributes": {
+              "ok": true
+            }
+          }
+        ]
+      },
+      {
+        "wall_ms": 3.847572,
+        "process_cpu_ms": 4.193986,
+        "ok": true,
+        "model_calls": 0,
+        "executed_actions": 1,
+        "spans": [
+          {
+            "span_id": "span-1",
+            "name": "structured",
+            "start_ns": 57142486848678,
+            "end_ns": 57142486854564,
+            "duration_ms": 0.005886,
+            "request_id": "b-1",
+            "action_id": "act-29-1",
+            "frame_id": "1",
+            "attributes": {
+              "ok": true
+            }
+          }
+        ]
+      },
+      {
+        "wall_ms": 4.329993,
+        "process_cpu_ms": 4.721372,
+        "ok": true,
+        "model_calls": 0,
+        "executed_actions": 1,
+        "spans": [
+          {
+            "span_id": "span-1",
+            "name": "structured",
+            "start_ns": 57142490976176,
+            "end_ns": 57142490982733,
+            "duration_ms": 0.006557,
+            "request_id": "b-1",
+            "action_id": "act-30-1",
+            "frame_id": "1",
+            "attributes": {
+              "ok": true
+            }
+          }
+        ]
+      },
+      {
+        "wall_ms": 4.854835,
+        "process_cpu_ms": 5.322589,
+        "ok": true,
+        "model_calls": 0,
+        "executed_actions": 1,
+        "spans": [
+          {
+            "span_id": "span-1",
+            "name": "structured",
+            "start_ns": 57142495771240,
+            "end_ns": 57142495778985,
+            "duration_ms": 0.007745,
+            "request_id": "b-1",
+            "action_id": "act-31-1",
+            "frame_id": "1",
+            "attributes": {
+              "ok": true
+            }
+          }
+        ]
+      },
+      {
+        "wall_ms": 5.527198,
+        "process_cpu_ms": 5.992637,
+        "ok": true,
+        "model_calls": 0,
+        "executed_actions": 1,
+        "spans": [
+          {
+            "span_id": "span-1",
+            "name": "structured",
+            "start_ns": 57142501316675,
+            "end_ns": 57142501325561,
+            "duration_ms": 0.008886,
+            "request_id": "b-1",
+            "action_id": "act-32-1",
+            "frame_id": "1",
+            "attributes": {
+              "ok": true
+            }
+          }
+        ]
+      },
+      {
+        "wall_ms": 4.993783,
+        "process_cpu_ms": 5.501066,
+        "ok": true,
+        "model_calls": 0,
+        "executed_actions": 1,
+        "spans": [
+          {
+            "span_id": "span-1",
+            "name": "structured",
+            "start_ns": 57142506497717,
+            "end_ns": 57142506505447,
+            "duration_ms": 0.00773,
+            "request_id": "b-1",
+            "action_id": "act-33-1",
+            "frame_id": "1",
+            "attributes": {
+              "ok": true
+            }
+          }
+        ]
+      },
+      {
+        "wall_ms": 4.604907,
+        "process_cpu_ms": 5.040181,
+        "ok": true,
+        "model_calls": 0,
+        "executed_actions": 1,
+        "spans": [
+          {
+            "span_id": "span-1",
+            "name": "structured",
+            "start_ns": 57142511162596,
+            "end_ns": 57142511169250,
+            "duration_ms": 0.006654,
+            "request_id": "b-1",
+            "action_id": "act-34-1",
+            "frame_id": "1",
+            "attributes": {
+              "ok": true
+            }
+          }
+        ]
+      },
+      {
+        "wall_ms": 4.315443,
+        "process_cpu_ms": 4.712951,
+        "ok": true,
+        "model_calls": 0,
+        "executed_actions": 1,
+        "spans": [
+          {
+            "span_id": "span-1",
+            "name": "structured",
+            "start_ns": 57142515510794,
+            "end_ns": 57142515516819,
+            "duration_ms": 0.006025,
+            "request_id": "b-1",
+            "action_id": "act-35-1",
+            "frame_id": "1",
+            "attributes": {
+              "ok": true
+            }
+          }
+        ]
+      },
+      {
+        "wall_ms": 4.200674,
+        "process_cpu_ms": 4.585106,
+        "ok": true,
+        "model_calls": 0,
+        "executed_actions": 1,
+        "spans": [
+          {
+            "span_id": "span-1",
+            "name": "structured",
+            "start_ns": 57142519741661,
+            "end_ns": 57142519747690,
+            "duration_ms": 0.006029,
+            "request_id": "b-1",
+            "action_id": "act-36-1",
+            "frame_id": "1",
+            "attributes": {
+              "ok": true
+            }
+          }
+        ]
+      },
+      {
+        "wall_ms": 4.33958,
+        "process_cpu_ms": 4.845542,
+        "ok": true,
+        "model_calls": 0,
+        "executed_actions": 1,
+        "spans": [
+          {
+            "span_id": "span-1",
+            "name": "structured",
+            "start_ns": 57142524036910,
+            "end_ns": 57142524043536,
+            "duration_ms": 0.006626,
+            "request_id": "b-1",
+            "action_id": "act-37-1",
+            "frame_id": "1",
+            "attributes": {
+              "ok": true
+            }
+          }
+        ]
+      },
+      {
+        "wall_ms": 4.424142,
+        "process_cpu_ms": 4.835027,
+        "ok": true,
+        "model_calls": 0,
+        "executed_actions": 1,
+        "spans": [
+          {
+            "span_id": "span-1",
+            "name": "structured",
+            "start_ns": 57142528499575,
+            "end_ns": 57142528506011,
+            "duration_ms": 0.006436,
+            "request_id": "b-1",
+            "action_id": "act-38-1",
+            "frame_id": "1",
+            "attributes": {
+              "ok": true
+            }
+          }
+        ]
+      },
+      {
+        "wall_ms": 4.775315,
+        "process_cpu_ms": 5.17353,
+        "ok": true,
+        "model_calls": 0,
+        "executed_actions": 1,
+        "spans": [
+          {
+            "span_id": "span-1",
+            "name": "structured",
+            "start_ns": 57142533280357,
+            "end_ns": 57142533287420,
+            "duration_ms": 0.007063,
+            "request_id": "b-1",
+            "action_id": "act-39-1",
+            "frame_id": "1",
+            "attributes": {
+              "ok": true
+            }
+          }
+        ]
+      },
+      {
+        "wall_ms": 4.991821,
+        "process_cpu_ms": 5.393117,
+        "ok": true,
+        "model_calls": 0,
+        "executed_actions": 1,
+        "spans": [
+          {
+            "span_id": "span-1",
+            "name": "structured",
+            "start_ns": 57142538200350,
+            "end_ns": 57142538206925,
+            "duration_ms": 0.006575,
+            "request_id": "b-1",
+            "action_id": "act-40-1",
+            "frame_id": "1",
+            "attributes": {
+              "ok": true
+            }
+          }
+        ]
+      }
+    ],
+    "wall_ms": {
+      "n": 40,
+      "p50": 4.655914,
+      "p95": 6.199771,
+      "p99": 6.395651
+    },
+    "cpu_ms": {
+      "n": 40,
+      "p50": 5.17353,
+      "p95": 6.651681,
+      "p99": 7.057156
+    }
+  },
+  "python_allocations_separate_probe": {
+    "current_bytes": 23455,
+    "peak_bytes": 177189
+  }
+}

@@ -127,10 +127,14 @@ def test_score_rejects_bad_metrics_and_reports_explicit_coverage():
         "ok": True,
         "model_calls": 2,
         "executed_actions": 8,
-        "details": {"telemetry": telemetry.model_dump()},
+        "details": {
+            "telemetry": telemetry.model_dump(),
+            "stage_latency_ms": {"route": {"n": 2, "p50": 1.0, "p95": 2.0, "p99": 2.0}},
+        },
     }
     trial = runner.score(task, {"ok": True, "result": result}, checker_ok=True, latency=10)
     assert trial.success
+    assert trial.stage_latency_ms == result["details"]["stage_latency_ms"]
     assert runner.evidence_summary([trial], 1)["total_prompt_tokens"] == 10
     assert runner.evidence_summary([trial], 2)["total_prompt_tokens"] is None
     for changes in (
@@ -138,6 +142,7 @@ def test_score_rejects_bad_metrics_and_reports_explicit_coverage():
         {"executed_actions": task.max_steps + 1},
         {"model_calls": -1},
         {"details": {"telemetry": {"no_effect_actions": 9}}},
+        {"details": {"stage_latency_ms": {"route": {"n": 0, "p50": 1, "p95": 2, "p99": 2}}}},
     ):
         changed = runner.score(
             task, {"ok": True, "result": {**result, **changes}}, checker_ok=True, latency=10

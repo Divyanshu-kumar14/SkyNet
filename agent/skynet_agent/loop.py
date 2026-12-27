@@ -1391,6 +1391,7 @@ class VisualLoop:
         action_history: Sequence[Mapping[str, Any]] | None = None,
         wait_for_confirmation: bool = True,
         continuation: VisualCheckpoint | None = None,
+        reset_metrics: bool = True,
     ) -> LoopResult:
         try:
             return self._run_instruction(
@@ -1399,6 +1400,7 @@ class VisualLoop:
                 action_history=action_history,
                 wait_for_confirmation=wait_for_confirmation,
                 continuation=continuation,
+                reset_metrics=reset_metrics,
             )
         finally:
             clear = getattr(self._model, "clear_preparation_cache", None)
@@ -1413,8 +1415,10 @@ class VisualLoop:
         action_history: Sequence[Mapping[str, Any]] | None = None,
         wait_for_confirmation: bool = True,
         continuation: VisualCheckpoint | None = None,
+        reset_metrics: bool = True,
     ) -> LoopResult:
-        self.metrics.clear()
+        if reset_metrics:
+            self.metrics.clear()
         self.checkpoint = None
         self.telemetry = (
             continuation.telemetry.model_copy(deep=True) if continuation else TaskTelemetry()
@@ -1764,12 +1768,16 @@ class VisualLoop:
 
             plan: list[ActionProposal] = []
             if self._router is not None:
-                route = self._router.route(
-                    instruction,
-                    target=packet.target.model_dump(mode="json", exclude_none=True),
-                    context=dict(packet.context),
-                    action_id_prefix=f"act-{self._action_seq + 1}",
-                )
+                with self.metrics.span(
+                    "route", frame_id=str(packet.target.observation_seq), scope="structured"
+                ) as span:
+                    route = self._router.route(
+                        instruction,
+                        target=packet.target.model_dump(mode="json", exclude_none=True),
+                        context=dict(packet.context),
+                        action_id_prefix=f"act-{self._action_seq + 1}",
+                    )
+                    span.attributes["kind"] = route.kind
                 if route.kind == "rejected":
                     self._release(packet)
                     return LoopResult(
@@ -1811,15 +1819,19 @@ class VisualLoop:
                 )
                 and (control_window is None or packet.target.address == control_window)
             ):
-                candidate = control_step(
-                    packet,
-                    instruction,
-                    f"act-{self._action_seq + 1}",
-                    search_stage,
-                    draft_stage=control_stage if draft_goal else 0,
-                    field_stage=control_stage if field_goal else 0,
-                    completed_fields=typed_controls,
-                )
+                with self.metrics.span(
+                    "route", frame_id=str(packet.target.observation_seq), scope="atspi_step"
+                ) as span:
+                    candidate = control_step(
+                        packet,
+                        instruction,
+                        f"act-{self._action_seq + 1}",
+                        search_stage,
+                        draft_stage=control_stage if draft_goal else 0,
+                        field_stage=control_stage if field_goal else 0,
+                        completed_fields=typed_controls,
+                    )
+                    span.attributes["matched"] = candidate is not None
                 if candidate is not None:
                     plan = [candidate]
                     route_kind = "atspi"
@@ -1845,7 +1857,11 @@ class VisualLoop:
             atspi_click = None
             if not plan and not executed_actions:
                 # The observation already contains the daemon's 150 ms AT-SPI lookup.
-                atspi_click = self._atspi_click_control(packet, instruction)
+                with self.metrics.span(
+                    "route", frame_id=str(packet.target.observation_seq), scope="atspi_click"
+                ) as span:
+                    atspi_click = self._atspi_click_control(packet, instruction)
+                    span.attributes["matched"] = atspi_click is not None
                 if atspi_click is not None:
                     _, x, y = atspi_click
                     plan = [
@@ -1867,11 +1883,15 @@ class VisualLoop:
                     route_kind = "atspi"
                     decision_meta = {"controller": "atspi_click", "effect": "unknown"}
             if not plan:
-                scroll_fallback = self._atspi_scroll_fallback(
-                    packet,
-                    instruction,
-                    f"act-{self._action_seq + 1}",
-                )
+                with self.metrics.span(
+                    "route", frame_id=str(packet.target.observation_seq), scope="atspi_scroll"
+                ) as span:
+                    scroll_fallback = self._atspi_scroll_fallback(
+                        packet,
+                        instruction,
+                        f"act-{self._action_seq + 1}",
+                    )
+                    span.attributes["matched"] = scroll_fallback is not None
                 if scroll_fallback is not None:
                     plan = [scroll_fallback]
                     route_kind = "atspi"
@@ -2281,7 +2301,17 @@ class VisualLoop:
                     return budget_result(packet, "time budget exhausted")
                 rpc_started = time.monotonic()
                 try:
-                    response = self._daemon.propose(wire_action)
+                    with self.metrics.span(
+                        "dispatch",
+                        action_id=proposal.id,
+                        frame_id=str(packet.target.observation_seq),
+                    ) as span:
+                        response = self._daemon.propose(wire_action)
+                        request = response.get("id") if isinstance(response, Mapping) else None
+                        span.request_id = request if isinstance(request, str) else None
+                        span.attributes["ok"] = (
+                            isinstance(response, Mapping) and response.get("ok") is True
+                        )
                 except Exception as exc:
                     return unknown_outcome(packet, f"daemon_error: {type(exc).__name__}")
                 proposal_rpc_ms = self._elapsed_ms(rpc_started)

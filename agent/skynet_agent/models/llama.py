@@ -65,6 +65,7 @@ MAX_METADATA_BYTES = 32 * 1024
 MAX_SCHEMA_BYTES = 512 * 1024
 MAX_PLAN_ACTIONS = 8
 _MAX_FRAME_CACHE_BYTES = 4 * 1024 * 1024
+_MAX_RAW_FRAME_CACHE_BYTES = 8 * 1024 * 1024
 _MAX_GRAMMAR_CACHE_BYTES = 128 * 1024
 _JEDI_SCROLL_PIXELS_PER_NOTCH = 0.75
 _JEDI_MAX_SCROLL_NOTCHES = 15.0
@@ -1035,7 +1036,11 @@ class VLMClient:
                 image.height,
                 image.stride,
                 image.format,
-                hashlib.sha256(image.data).digest(),
+                # Raw immutable buffers fit in a bounded cache on typical 1080p
+                # displays. Equality avoids hashing every pixel on repeated frames.
+                ("raw", image.data)
+                if len(image.data) <= _MAX_RAW_FRAME_CACHE_BYTES
+                else ("sha256", hashlib.sha256(image.data).digest()),
             )
             if self._frame_cache is not None and self._frame_cache[0] == key:
                 self._usage = replace(
@@ -1383,6 +1388,7 @@ class VLMClient:
         self._usage = self._usage.attempted()
         started = time.perf_counter_ns()
         body = b""
+        admitted_at: int | None = None
         try:
             if self._admission is None:
                 status, body = await _await_cancellable(
@@ -1399,6 +1405,8 @@ class VLMClient:
                         self._on_phase("proposing")
 
                 async def request() -> tuple[int, bytes]:
+                    nonlocal admitted_at
+                    admitted_at = time.perf_counter_ns()
                     try:
                         return await self._request_bounded(built.payload)
                     except (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout) as exc:
@@ -1419,8 +1427,12 @@ class VLMClient:
             raise ModelUnavailableError(f"model server unavailable: {exc}") from exc
         finally:
             counters = self._usage
+            admitted = admitted_at
             self._usage = replace(
                 counters,
+                admission_samples=counters.admission_samples + int(admitted is not None),
+                admission_wait_ns=counters.admission_wait_ns
+                + (admitted - started if admitted is not None else 0),
                 transport_samples=counters.transport_samples + 1,
                 transport_ns=counters.transport_ns + time.perf_counter_ns() - started,
                 response_bytes=counters.response_bytes + len(body),

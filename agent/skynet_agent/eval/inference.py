@@ -24,6 +24,7 @@ from skynet_agent.eval.telemetry import TaskTelemetry
 from skynet_agent.models.base import (
     ModelError,
     ModelManifest,
+    ModelResponseError,
     default_model_id,
     load_action_schema,
     load_model_manifest,
@@ -47,6 +48,15 @@ PROFILES: dict[str, tuple[str, ...]] = {
     "context-4096": (),
     "offload-24": (),
     "image-512": (),
+    "batch-1024": ("--batch-size", "1024"),
+    "threads-4": ("--threads", "4"),
+    "threads-batch-4": ("--threads-batch", "4"),
+    "flash-on": ("--flash-attn", "on"),
+    "kv-k-q8": ("--cache-type-k", "q8_0"),
+    "kv-v-q8": ("--cache-type-v", "q8_0"),
+    "projector-cpu": ("--no-mmproj-offload",),
+    "no-warmup": ("--no-warmup",),
+    "no-prompt-cache": ("--no-cache-prompt",),
 }
 VRAM_BUDGET_BYTES = 5_500_000_000
 
@@ -115,7 +125,7 @@ def gpu_sample() -> dict[str, Any]:
         [
             "nvidia-smi",
             "--query-gpu=uuid,name,driver_version,memory.total,memory.used,"
-            "temperature.gpu,power.draw",
+            "temperature.gpu,power.draw,utilization.gpu,utilization.memory",
             "--format=csv,noheader,nounits",
         ],
         capture_output=True,
@@ -126,7 +136,9 @@ def gpu_sample() -> dict[str, Any]:
     rows = result.stdout.strip().splitlines()
     if len(rows) != 1:
         raise ValueError("benchmark requires exactly one visible NVIDIA GPU")
-    uuid, name, driver, total, used, temperature, power = [v.strip() for v in rows[0].split(",")]
+    uuid, name, driver, total, used, temperature, power, gpu_util, memory_util = [
+        v.strip() for v in rows[0].split(",")
+    ]
     return dict(
         uuid=uuid,
         name=name,
@@ -135,6 +147,8 @@ def gpu_sample() -> dict[str, Any]:
         used_mib=int(used),
         temperature_c=temperature,
         power_w=power,
+        gpu_util_pct=gpu_util,
+        memory_util_pct=memory_util,
     )
 
 
@@ -156,7 +170,16 @@ class ResourceSampler:
                 sample = gpu_sample()
                 sample = {
                     "elapsed_s": round(time.monotonic() - started, 3),
-                    "used_mib": sample["used_mib"],
+                    **{
+                        key: sample.get(key)
+                        for key in (
+                            "used_mib",
+                            "temperature_c",
+                            "power_w",
+                            "gpu_util_pct",
+                            "memory_util_pct",
+                        )
+                    },
                 }
                 try:
                     status = Path(f"/proc/{self.process.pid}/status").read_text()
@@ -164,7 +187,17 @@ class ResourceSampler:
                         if line.startswith(("VmRSS:", "VmHWM:")):
                             key, value, _unit = line.split()
                             sample[key.rstrip(":") + "_kib"] = int(value)
-                except OSError:
+                    stat = (
+                        Path(f"/proc/{self.process.pid}/stat").read_text().rsplit(")", 1)[1].split()
+                    )
+                    sample["server_cpu_seconds"] = (int(stat[11]) + int(stat[12])) / os.sysconf(
+                        "SC_CLK_TCK"
+                    )
+                    for line in Path("/proc/meminfo").read_text().splitlines():
+                        if line.startswith(("MemAvailable:", "SwapFree:")):
+                            key, value, _unit = line.split()
+                            sample[key.rstrip(":") + "_kib"] = int(value)
+                except OSError, ValueError, IndexError:
                     pass
                 self.samples.append(sample)
                 if sample["used_mib"] * 1024**2 > VRAM_BUDGET_BYTES:
@@ -175,6 +208,69 @@ class ResourceSampler:
                 self.errors += 1
             if self.stop.wait(0.2):
                 return
+
+
+class StreamingDiagnosticClient(VLMClient):
+    """Measure delivered content timing using the same proposal builder and parser."""
+
+    first_content_ms: float | None = None
+    stream_bytes: int = 0
+
+    async def _request_bounded(self, payload: dict[str, Any]) -> tuple[int, bytes]:
+        self.first_content_ms = None
+        self.stream_bytes = 0
+        content: list[str] = []
+        metadata: dict[str, Any] = {}
+        done = False
+        pending = b""
+        started = time.perf_counter_ns()
+        async with self._make_client() as client, asyncio.timeout(self._timeout):
+            async with client.stream(
+                "POST",
+                "/v1/chat/completions",
+                json={**payload, "stream": True, "stream_options": {"include_usage": True}},
+            ) as reply:
+                if reply.status_code != 200:
+                    return reply.status_code, await self._read_bounded(reply)
+                async for chunk in reply.aiter_bytes():
+                    self.stream_bytes += len(chunk)
+                    if self.stream_bytes > self._max_response_bytes:
+                        raise ModelResponseError("diagnostic stream too large")
+                    *lines, pending = (pending + chunk).split(b"\n")
+                    for line in lines:
+                        if not line.startswith(b"data:"):
+                            continue
+                        data = line[5:].strip()
+                        if data == b"[DONE]":
+                            done = True
+                            continue
+                        try:
+                            event = json.loads(data)
+                        except ValueError as exc:
+                            raise ModelResponseError("invalid diagnostic SSE JSON") from exc
+                        if not isinstance(event, dict):
+                            raise ModelResponseError("invalid diagnostic SSE event")
+                        choices = event.get("choices", [])
+                        if not isinstance(choices, list) or (
+                            choices and not isinstance(choices[0], dict)
+                        ):
+                            raise ModelResponseError("invalid diagnostic SSE choices")
+                        if choices and not done:
+                            delta_value = choices[0].get("delta", {})
+                            if not isinstance(delta_value, dict):
+                                raise ModelResponseError("invalid diagnostic SSE delta")
+                            delta = delta_value.get("content")
+                            if isinstance(delta, str) and delta:
+                                if self.first_content_ms is None:
+                                    self.first_content_ms = (time.perf_counter_ns() - started) / 1e6
+                                content.append(delta)
+                        for key in ("usage", "timings"):
+                            if isinstance(event.get(key), dict):
+                                metadata[key] = event[key]
+                if not done:
+                    raise ModelResponseError("diagnostic stream ended early")
+                body = {**metadata, "choices": [{"message": {"content": "".join(content)}}]}
+                return reply.status_code, json.dumps(body).encode()
 
 
 async def requests(
@@ -204,6 +300,9 @@ async def requests(
                 row: dict[str, Any] = dict(
                     run=run, case=case["id"], repeat=repeat, valid=False, hit=False, error=None
                 )
+                if isinstance(client, StreamingDiagnosticClient):
+                    client.first_content_ms = None
+                    client.stream_bytes = 0
                 try:
                     proposal = await client.propose(
                         observation=observation.to_model_observation(),
@@ -223,6 +322,9 @@ async def requests(
                 except ModelError as exc:
                     row["error"] = type(exc).__name__
                 row["wall_ms"] = (time.perf_counter_ns() - started) / 1_000_000
+                if isinstance(client, StreamingDiagnosticClient):
+                    row["first_content_ms"] = client.first_content_ms
+                    row["stream_bytes"] = client.stream_bytes
                 telemetry = TaskTelemetry()
                 telemetry.add_usage(before, client.usage_snapshot())
                 row["telemetry"] = telemetry.model_dump()
@@ -277,18 +379,26 @@ def summarize(rows: list[dict[str, Any]], planned: int, context: int) -> dict[st
         "timing_coverage": sum(t["server_timing_samples"] for t in usage),
         "context_tokens_high_water": max(tokens) if complete else None,
         "context_fraction_high_water": max(tokens) / context if complete else None,
+        "time_to_first_token_ms": None,  # Production proposals are non-streaming.
+        "first_delivered_content_ms": percentiles(
+            [r["first_content_ms"] for r in rows if r.get("first_content_ms") is not None]
+        )
+        if any(r.get("first_content_ms") is not None for r in rows)
+        else None,
         "vision_encoder_ms": None,
         "cpu_gpu_transfer_bytes": None,
     }
 
 
 async def benchmark(args: argparse.Namespace) -> dict[str, Any]:
+    stream_diagnostic = getattr(args, "stream_diagnostic", False)
     report: dict[str, Any] = {
         "version": 1,
         "status": "not_measured",
         "profile": args.profile,
         "scope": "labelled_model_only_no_actions_not_a_release_gate",
         "promotion": "not_evaluated_requires_matched_full_task_gate",
+        "stream_diagnostic": stream_diagnostic,
     }
     try:
         if not network_namespace_isolated():
@@ -304,7 +414,7 @@ async def benchmark(args: argparse.Namespace) -> dict[str, Any]:
             timeout=15,
             check=True,
         ).stdout
-        for flag in PROFILES[args.profile][::2]:
+        for flag in (arg for arg in PROFILES[args.profile] if arg.startswith("--")):
             if flag not in help_text:
                 raise ValueError(f"pinned runtime does not support {flag}")
         effective = treatment(manifest, args.profile)
@@ -368,7 +478,8 @@ async def benchmark(args: argparse.Namespace) -> dict[str, Any]:
                 sampler.thread.start()
                 rows: list[dict[str, Any]] = []
                 try:
-                    client = VLMClient(
+                    client_type = StreamingDiagnosticClient if stream_diagnostic else VLMClient
+                    client = client_type(
                         socket,
                         model=model_display_name(effective.model_id),
                         prompt_convention=effective.prompt_convention,
@@ -443,6 +554,11 @@ def main() -> int:
     parser.add_argument("--profile", choices=PROFILES, default="baseline")
     parser.add_argument("--runs", type=int, default=5)
     parser.add_argument("--trace", action="store_true", help="separate verbose diagnostic run")
+    parser.add_argument(
+        "--stream-diagnostic",
+        action="store_true",
+        help="measure first delivered SSE content separately from production latency",
+    )
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
     if not 1 <= args.runs <= 20:

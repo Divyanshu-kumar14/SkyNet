@@ -84,6 +84,40 @@ def test_late_description_cannot_replace_newer_focus_or_survive_pause():
         world.close()
 
 
+def test_optional_descriptions_wait_for_model_capacity(monkeypatch):
+    monkeypatch.setattr("skynet_agent.perception.os.getloadavg", lambda: (0.0, 0.0, 0.0))
+    busy = threading.Event()
+    busy.set()
+    inputs = SimpleQueue()
+    arrived = threading.Event()
+
+    class Model:
+        async def describe_screen(self, image, *, region, cancel):
+            arrived.set()
+            return "Visible screen"
+
+    def capture(seq, accept, previous):
+        try:
+            value = inputs.get_nowait()
+        except Empty:
+            return None
+        assert accept(value)
+        return value, None, time.monotonic(), 1.0, prepare_pixels(value, previous)
+
+    world = Perception(capture, lambda foreground: Model(), model_busy=busy.is_set)
+    try:
+        inputs.put(frame(1))
+        world.control("enabled", Settings(active_fps=30, pressure_fps=30))
+        wait(lambda: world.snapshot().get("seq") == 1)
+        assert world.snapshot()["counts"]["model_requests"] == 0
+        busy.clear()
+        inputs.put(frame(2, fill=1))
+        assert arrived.wait(3)
+        assert world.snapshot()["counts"]["model_requests"] == 1
+    finally:
+        world.close()
+
+
 def test_exclusions_block_monitor_and_matched_window_before_pixel_read():
     world = Perception(lambda *args: None, lambda foreground: None)
     try:

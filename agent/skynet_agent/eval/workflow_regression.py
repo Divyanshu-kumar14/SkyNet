@@ -194,6 +194,24 @@ def compare(
                 }
             )
         info["request_profile"] = {"baseline": profiles[0], "candidate": profiles[1]}
+        admission_profiles = [
+            {
+                metric: sum(getattr(t, metric) for t in telemetries)
+                for metric in ("admission_samples", "admission_wait_ns")
+            }
+            if all(
+                t is not None
+                and t.admission_samples == t.http_requests > 0
+                and t.untracked_inferences == 0
+                for t in telemetries
+            )
+            else None
+            for telemetries in (old_telemetry, new_telemetry)
+        ]
+        info["admission_profile"] = {
+            "baseline": admission_profiles[0],
+            "candidate": admission_profiles[1],
+        }
         server_profiles = [
             {
                 metric: sum(getattr(t, metric) for t in telemetries)

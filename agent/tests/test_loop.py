@@ -406,17 +406,21 @@ def test_loop_happy_path_observes_proposes_executes_and_verifies_fresh() -> None
     spans = loop.metrics.spans
     assert [s.name for s in spans] == [
         "capture",
+        "route",
+        "route",
+        "route",
         "preprocess",
         "model",
         "validate",
+        "dispatch",
         "capture",
         "verify",
     ]
-    for span in (*spans[:4], spans[-1]):
+    for span in (*spans[:-2], spans[-1]):
         assert span.request_id == "agent-5"
         assert span.action_id == daemon.requests[0]["id"]
         assert span.end_ns >= span.start_ns
-    assert {s.frame_id for s in spans[:4]} == {"4"}
+    assert {s.frame_id for s in spans[:-2]} == {"4"}
     assert spans[-1].frame_id == spans[-2].frame_id != "4"
     assert daemon.requests[0]["action"] == "click"
     assert daemon.requests[0]["effect"] == "unknown"

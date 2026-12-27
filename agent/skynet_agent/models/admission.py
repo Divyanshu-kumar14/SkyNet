@@ -165,6 +165,11 @@ class ModelAdmission:
             worker.join(timeout)
         return worker is None or not worker.is_alive()
 
+    def busy(self) -> bool:
+        """Advisory pressure signal for optional background work."""
+        with self._lock:
+            return self._active or bool(self._pending) or self._paused or self._uncertain
+
     def snapshot(self) -> dict[str, Any]:
         with self._lock:
             return {

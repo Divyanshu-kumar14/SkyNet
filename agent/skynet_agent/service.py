@@ -428,7 +428,9 @@ class AgentService:
         self._model_lock = threading.Lock()
         self._model_admission = ModelAdmission()
         self._perception = Perception(
-            self._sample_desktop, lambda foreground: self._make_vlm_client(foreground=foreground)
+            self._sample_desktop,
+            lambda foreground: self._make_vlm_client(foreground=foreground),
+            model_busy=self._model_admission.busy,
         )
         self._perception_ax_at = 0.0
         self._model_phase = threading.local()

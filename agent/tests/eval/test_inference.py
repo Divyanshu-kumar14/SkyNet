@@ -6,12 +6,14 @@ from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
+import httpx
 import pytest
 from PIL import Image
 
 from skynet_agent.eval.inference import (
     PROFILES,
     ResourceSampler,
+    StreamingDiagnosticClient,
     benchmark,
     load_workload,
     percentiles,
@@ -106,6 +108,36 @@ def test_summary_counts_failures_and_incomplete_coverage():
     assert report["server_prompt_ms"] is None
     assert report["context_tokens_high_water"] is None
     assert percentiles([])["p95"] is None
+
+
+@pytest.mark.asyncio
+async def test_stream_diagnostic_drains_content_and_records_timing(monkeypatch, tmp_path):
+    events = [
+        {"choices": [{"delta": {"role": "assistant"}}]},
+        {"choices": [{"delta": {"content": "hello"}}]},
+        {"choices": [{"delta": {"content": " world"}}]},
+        {"choices": [], "usage": {"prompt_tokens": 12, "completion_tokens": 2}},
+    ]
+    body = "".join(f"data: {json.dumps(event)}\n\n" for event in events) + "data: [DONE]\n\n"
+
+    def response(request):
+        payload = json.loads(request.content)
+        assert payload["stream"] is True
+        assert payload["stream_options"]["include_usage"] is True
+        return httpx.Response(200, content=body.encode())
+
+    client = StreamingDiagnosticClient(tmp_path / "llama.sock")
+    monkeypatch.setattr(
+        client,
+        "_make_client",
+        lambda: httpx.AsyncClient(
+            transport=httpx.MockTransport(response), base_url="http://localhost"
+        ),
+    )
+    assert await client._complete_content(_BuiltRequest({"stream": False}), None) == "hello world"
+    assert client.first_content_ms is not None and client.first_content_ms >= 0
+    assert client.stream_bytes == len(body.encode())
+    assert client.usage_snapshot().completion == 2
 
 
 def test_workload_hash_covers_pixels_and_validates_labels(tmp_path):

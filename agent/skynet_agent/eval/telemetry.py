@@ -22,6 +22,8 @@ class UsageSnapshot:
     image_uri_bytes: int = 0
     prompt_text_bytes: int = 0
     grammar_bytes: int = 0
+    admission_samples: int = 0
+    admission_wait_ns: int = 0
     transport_samples: int = 0
     transport_ns: int = 0
     response_bytes: int = 0
@@ -96,6 +98,8 @@ class TaskTelemetry(BaseModel):
     image_uri_bytes: int = Field(default=0, ge=0)
     prompt_text_bytes: int = Field(default=0, ge=0)
     grammar_bytes: int = Field(default=0, ge=0)
+    admission_samples: int = Field(default=0, ge=0)
+    admission_wait_ns: int = Field(default=0, ge=0)
     transport_samples: int = Field(default=0, ge=0)
     transport_ns: int = Field(default=0, ge=0)
     response_bytes: int = Field(default=0, ge=0)
@@ -123,6 +127,9 @@ class TaskTelemetry(BaseModel):
             or self.prepared_requests > self.build_attempts
             or self.frame_cache_hits > self.build_attempts
             or self.grammar_cache_hits > self.build_attempts
+            or self.admission_samples > self.transport_samples
+            or self.admission_wait_ns > self.transport_ns
+            or (self.admission_samples == 0 and self.admission_wait_ns)
             or self.transport_samples > self.http_requests
             or self.server_timing_samples > self.http_requests
             or (
@@ -158,6 +165,8 @@ class TaskTelemetry(BaseModel):
             "image_uri_bytes": after.image_uri_bytes - before.image_uri_bytes,
             "prompt_text_bytes": after.prompt_text_bytes - before.prompt_text_bytes,
             "grammar_bytes": after.grammar_bytes - before.grammar_bytes,
+            "admission_samples": after.admission_samples - before.admission_samples,
+            "admission_wait_ns": after.admission_wait_ns - before.admission_wait_ns,
             "transport_samples": after.transport_samples - before.transport_samples,
             "transport_ns": after.transport_ns - before.transport_ns,
             "response_bytes": after.response_bytes - before.response_bytes,

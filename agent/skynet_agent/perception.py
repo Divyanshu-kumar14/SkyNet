@@ -172,9 +172,16 @@ Capture = Callable[
 
 
 class Perception:
-    def __init__(self, capture: Capture, model: Callable[[bool], DescriptionModel]) -> None:
+    def __init__(
+        self,
+        capture: Capture,
+        model: Callable[[bool], DescriptionModel],
+        *,
+        model_busy: Callable[[], bool] | None = None,
+    ) -> None:
         self._capture = capture
         self._model = model
+        self._model_busy = model_busy
         self._condition = threading.Condition()
         self._mode = "disabled"
         self._epoch = 0
@@ -384,7 +391,10 @@ class Perception:
                 and not have_answer
                 and not sample.sensitive
                 and (not sample.atspi_usable or requested and sample.target[0] == "monitor")
-                and (requested or not pressure)
+                and (
+                    requested
+                    or (not pressure and (self._model_busy is None or not self._model_busy()))
+                )
                 and now - self._last_infer >= self._settings.model_interval_s
             ):
                 roi = (
@@ -496,7 +506,9 @@ class Perception:
                     seq, burst_until = None, 0
                     last_epoch = epoch
             started = time.monotonic()
-            pressure = os.getloadavg()[0] / (os.process_cpu_count() or 1) >= settings.load_per_cpu
+            pressure = os.getloadavg()[0] / (
+                os.process_cpu_count() or 1
+            ) >= settings.load_per_cpu or (self._model_busy is not None and self._model_busy())
             try:
                 captured = self._capture(seq, partial(self._accept, epoch), previous)
                 if captured is not None:

@@ -5,7 +5,7 @@ winsorized, or dropped as an outlier; callers that want a trimmed statistic must
 do so explicitly and report it as a separate metric.
 
 Spans are monotonic-time intervals tagged with the Task 18 span names and
-correlation IDs (request/action/frame). The same schema is used by the Rust
+correlation IDs (request/action/frame). The same span names and schema are used by the Rust
 daemon metrics module so Python and Rust spans can be joined by correlation ID.
 """
 
@@ -28,6 +28,9 @@ SPAN_NAMES: tuple[str, ...] = (
     "verify",
     "preempt",
     "structured",
+    "route",
+    "dispatch",
+    "interaction",
 )
 
 
@@ -248,8 +251,26 @@ def span_latency_summary(spans: Sequence[Span]) -> dict[str, dict[str, int | flo
     return summary
 
 
+def perception_to_action_ms(spans: Sequence[Span]) -> list[float]:
+    """Capture start to successful daemon action acknowledgement, on the agent clock."""
+    captures = [span for span in spans if span.name == "capture" and span.frame_id is not None]
+    values = []
+    for dispatch in spans:
+        if dispatch.name != "dispatch" or dispatch.attributes.get("ok") is not True:
+            continue
+        matching = [
+            capture
+            for capture in captures
+            if capture.frame_id == dispatch.frame_id and capture.end_ns <= dispatch.start_ns
+        ]
+        if matching:
+            start_ns = max(capture.start_ns for capture in matching)
+            values.append((dispatch.end_ns - start_ns) / 1_000_000.0)
+    return values
+
+
 def model_only_latency_ms(spans: Sequence[Span]) -> list[float]:
-    """Return durations of ``model`` spans (inference only, not the full loop)."""
+    """Model-call durations including preparation, admission and transport."""
 
     return [span.duration_ms for span in spans if span.name == "model"]
 
@@ -299,6 +320,7 @@ __all__ = [
     "p99",
     "percentile",
     "percentile_summary",
+    "perception_to_action_ms",
     "span_latency_summary",
     "spans_by_name",
 ]

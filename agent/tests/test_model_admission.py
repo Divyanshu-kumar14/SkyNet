@@ -14,6 +14,7 @@ from skynet_agent.models.base import ModelCancelledError, ModelUnavailableError
 @pytest.mark.asyncio
 async def test_cancelled_waiter_reclaims_capacity_and_active_drains() -> None:
     gate = ModelAdmission(capacity=1)
+    assert not gate.busy()
     entered, release = threading.Event(), threading.Event()
     active_cancel, waiter_cancel = asyncio.Event(), asyncio.Event()
 
@@ -49,6 +50,7 @@ async def test_cancelled_waiter_reclaims_capacity_and_active_drains() -> None:
         with pytest.raises(ModelCancelledError):
             await first
         assert gate.snapshot()["active"] == 1
+        assert gate.busy()
         assert gate.snapshot()["backend_termination_unconfirmed"]
         replacement_queued = asyncio.Event()
         replacement = asyncio.create_task(
@@ -65,6 +67,7 @@ async def test_cancelled_waiter_reclaims_capacity_and_active_drains() -> None:
         assert await asyncio.wait_for(replacement, 2) == (200, b"next")
         assert await asyncio.to_thread(gate.wait, 2)
         assert not gate.snapshot()["backend_termination_unconfirmed"]
+        assert not gate.busy()
     finally:
         release.set()
         gate.pause()
