@@ -266,7 +266,7 @@ def main() -> None:
         stop(panel)
         wait(lambda: not layers(), "assistant layer teardown")
         hypr("eval", f'hl.dispatch(hl.dsp.focus({{ window = "address:{address}" }}))')
-        shortcut("space", "logo")
+        shortcut("a", "logo", "alt")
         try:
             wait(layers, "global activation binding in fullscreen")
         except RuntimeError:

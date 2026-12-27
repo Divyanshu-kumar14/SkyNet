@@ -32,13 +32,13 @@ skynet stop
 
 ### Desktop assistant
 
-Open **SkyNet Assistant** from the application launcher or run `skynet-overlay --assistant`. To opt in to **Super+Space**, add this line to `hyprland.lua` and reload Hyprland.
+Open **SkyNet Assistant** from the application launcher or run `skynet-overlay --assistant`. To opt in to **Super+Alt+A** (chosen to avoid Omarchy's `Super+Space` menu and `Super+Shift+A` / `Super+Ctrl+Shift+A` bindings), add this line to `hyprland.lua` and reload Hyprland.
 
 ```lua
 dofile("/usr/share/skynet/config/skynet-hyprland.lua")
 ```
 
-For the independent emergency shortcut, add `hl.bind("SUPER + SHIFT + SPACE", hl.dsp.global("skynet:stop"))` if it is absent from your Hyprland config. Start the broadcaster with `systemctl --user start skynet-stop.service` after importing the session environment. The assistant also has an **Emergency stop** button.
+For the independent emergency shortcut, bind `hl.dsp.global("skynet:stop")` if it is absent from your Hyprland config (default `SUPER + SHIFT + SPACE` conflicts with Omarchy's `Toggle top bar`; `SUPER + ALT + SHIFT + SPACE` is free in Omarchy's defaults). Start the broadcaster with `systemctl --user start skynet-stop.service` after importing the session environment. The assistant also has an **Emergency stop** button.
 
 Press **Enter** to ask the local model or choose **Run task** to use the desktop runtime. **Escape** closes the panel. The microphone starts only when you choose **Start microphone** and stops when the panel closes. For streaming transcription, install PipeWire tools and fetch the pinned model with `skynet-fetch-voice-model --model streaming-zipformer-en-2023-06-26 --yes`. **Read aloud** uses optional `espeak-ng`.
 

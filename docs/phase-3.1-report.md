@@ -2,7 +2,7 @@
 
 ## Interaction
 
-**SkyNet Assistant** opens a compact native GTK4 panel on the focused Wayland output. It uses the system theme and text labels for runtime states. Hyprland users can opt in to **Super+Space**. **Enter** asks the local model and streams the reply. **Run task** releases keyboard focus and hands the request to the desktop runtime. Pending confirmations stay in the existing daemon-authorized GTK dialog. The panel releases exclusive keyboard input when that dialog is pending. **Escape** closes the panel.
+**SkyNet Assistant** opens a compact native GTK4 panel on the focused Wayland output. It uses the system theme and text labels for runtime states. Hyprland users can opt in to **Super+Alt+A** (chosen to avoid Omarchy's `Super+Space` menu). **Enter** asks the local model and streams the reply. **Run task** releases keyboard focus and hands the request to the desktop runtime. Pending confirmations stay in the existing daemon-authorized GTK dialog. The panel releases exclusive keyboard input when that dialog is pending. **Escape** closes the panel.
 
 **Start microphone** enables continuous local transcription while the panel is open. The partial transcript and final text are shown separately from the prompt. **Use transcript** copies the final text into the prompt for review. Muting, closing the panel, losing the agent connection, or stopping the session ends capture. To switch PipeWire inputs, mute the microphone, change the input in Settings, and start it again. **Read aloud** uses optional local speech synthesis.
 
