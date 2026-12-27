@@ -29,7 +29,7 @@ use zbus::blocking::{Connection, MessageIterator, Proxy};
 use zbus::message::Type as MessageType;
 use zbus::{MatchRule, zvariant::OwnedValue};
 
-use super::{CaptureRequest, MAX_SAMPLING_FPS};
+use super::{CaptureRequest, DEFAULT_SAMPLING_FPS, MAX_SAMPLING_FPS};
 
 /// Default portal request deadline.
 pub const DEFAULT_PORTAL_TIMEOUT: Duration = Duration::from_secs(5);
@@ -320,7 +320,7 @@ pub struct PortalCaptureConfig {
 impl Default for PortalCaptureConfig {
     fn default() -> Self {
         Self {
-            max_fps: MAX_SAMPLING_FPS,
+            max_fps: DEFAULT_SAMPLING_FPS,
             max_frame_bytes: DEFAULT_MAX_PORTAL_FRAME_BYTES,
             request_timeout: DEFAULT_PORTAL_TIMEOUT,
             restore_token_path: None,

@@ -837,6 +837,9 @@ struct ServerState {
     presented_frames: VecDeque<(u64, Arc<FreshFrame>)>,
     generation: u64,
     task_fencing: bool,
+    capture_on_demand: bool,
+    foreground_capture_until: Option<Instant>,
+    perception_capture_until: Option<Instant>,
     cancelled_task_generation: u64,
     latest_task_generation: u64,
     observation: Option<skynet_protocol::ObservationState>,
@@ -998,6 +1001,9 @@ impl ServerState {
             presented_frames: VecDeque::new(),
             generation: 0,
             task_fencing: false,
+            capture_on_demand: false,
+            foreground_capture_until: None,
+            perception_capture_until: None,
             cancelled_task_generation: 0,
             latest_task_generation: 0,
             observation: None,
@@ -1728,7 +1734,13 @@ impl ServerState {
             return fail(ErrorCode::PolicyDenied, "op_not_allowed");
         }
         match (request.op, validated) {
-            (Op::SessionStart, ValidatedPayload::SessionStart { task_fencing }) => {
+            (
+                Op::SessionStart,
+                ValidatedPayload::SessionStart {
+                    task_fencing,
+                    capture_on_demand,
+                },
+            ) => {
                 if let Some(reason) = self.paused.clone() {
                     return fail(
                         ErrorCode::InjectionSuspended,
@@ -1756,6 +1768,9 @@ impl ServerState {
                     );
                 }
                 self.task_fencing = task_fencing;
+                self.capture_on_demand = capture_on_demand;
+                self.foreground_capture_until = None;
+                self.perception_capture_until = None;
                 self.cancelled_task_generation = 0;
                 self.latest_task_generation = 0;
                 self.rebuild_guard(Some(started.handle.id.clone()));
@@ -1776,6 +1791,7 @@ impl ServerState {
                         "recovery_token": started.recovery_token,
                         "connection_lease": started.connection_lease.id,
                         "task_fencing": task_fencing,
+                        "capture_on_demand": capture_on_demand,
                         "mode": started.mode.as_str(),
                     }),
                     None,
@@ -1826,6 +1842,7 @@ impl ServerState {
                 }
                 self.clear_stale_target_and_frames();
                 self.task_fencing = false;
+                self.capture_on_demand = false;
                 self.cancelled_task_generation = 0;
                 self.latest_task_generation = 0;
                 self.rebuild_guard(Some(handle_id));
@@ -2012,13 +2029,22 @@ impl ServerState {
                         .frame(action.target.observation_seq.to_string())
                         .action(action.id.clone()),
                 );
-                let verified_observation = self
-                    .action_observation_fresh(
+                let expired_coordinate_frame = self.capture_on_demand
+                    && matches!(
+                        action.action,
+                        Action::Click | Action::Drag | Action::Move | Action::Scroll
+                    )
+                    && self
+                        .latest_frame
+                        .as_ref()
+                        .is_some_and(|frame| frame.published_at.elapsed() > Duration::from_secs(1));
+                let verified_observation = (!expired_coordinate_frame
+                    && self.action_observation_fresh(
                         &action,
                         connection_id,
                         focus_check.as_ref().ok().and_then(Option::as_ref),
-                    )
-                    .then(|| skynet_protocol::ObservationState::new(action.target.clone()));
+                    ))
+                .then(|| skynet_protocol::ObservationState::new(action.target.clone()));
                 let decision = self.policy.evaluate_for_session(
                     &action,
                     mode,
@@ -2181,6 +2207,15 @@ impl ServerState {
                         ),
                     );
                 }
+                if self.capture_on_demand
+                    && self
+                        .latest_frame
+                        .as_ref()
+                        .is_some_and(|frame| frame.published_at.elapsed() > Duration::from_secs(1))
+                    && let Some(old) = self.pending_frame.take()
+                {
+                    let _ = self.frames.release(old.seq(), old.lease());
+                }
                 let available = self.pending_frame.as_ref().is_some_and(|lease| {
                     fresh_after_seq.is_none_or(|minimum| lease.seq() > minimum)
                         && max_width.is_none_or(|width| lease.frame().width <= width)
@@ -2193,8 +2228,23 @@ impl ServerState {
                     .take()
                     .expect("selected pending frame exists");
                 let frame = lease.into_frame();
-                if let Some(latest) = &self.latest_frame
-                    && latest.observation.seq == frame.seq
+                let latest = self
+                    .latest_frame
+                    .as_ref()
+                    .filter(|latest| latest.observation.seq == frame.seq);
+                let capture_metadata = latest.map(|latest| json!({
+                    "generation": latest.generation,
+                    "age_ms": latest.published_at.elapsed().as_secs_f64() * 1000.0,
+                    "capture_ms": latest.capture_duration.as_secs_f64() * 1000.0,
+                    "active_window": latest.observation.active_window.as_ref().map(|window| json!({
+                        "address": window.address,
+                        "class": window.class,
+                        "title": window.title,
+                        "workspace_id": window.workspace_id,
+                    })),
+                }));
+                if let Some(latest) = latest
+                    && !request.id.starts_with("perception-")
                 {
                     // Keep the pictures lent to the agent across frame.release.
                     // Inference can span many captures, but only two delivered
@@ -2231,6 +2281,7 @@ impl ServerState {
                         "format": format.as_str(),
                         "stride": stride,
                         "ts": timestamp,
+                        "capture": capture_metadata,
                     }),
                     Some(fd),
                 ))
@@ -2278,6 +2329,12 @@ impl ServerState {
             ),
         }
     }
+}
+
+pub(crate) enum CapturePacing {
+    Ready,
+    Park,
+    Retain(Duration),
 }
 
 /// Shared daemon handle used by connections and test/daemon orchestration.
@@ -2894,6 +2951,34 @@ impl DaemonHandle {
         (state.capture_allowed() && state.has_bound_session()).then_some(state.generation)
     }
 
+    pub(crate) fn capture_pacing(&self) -> CapturePacing {
+        let mut state = self.lock_state_recover();
+        let now = Instant::now();
+        if !state.capture_on_demand
+            || state
+                .foreground_capture_until
+                .is_some_and(|until| now < until)
+            || state
+                .perception_capture_until
+                .is_some_and(|until| now < until)
+        {
+            return CapturePacing::Ready;
+        }
+        let retention = state
+            .latest_frame
+            .as_ref()
+            .map(|frame| Duration::from_secs(2).saturating_sub(frame.published_at.elapsed()));
+        if retention.is_some_and(|remaining| remaining.is_zero()) && state.executing.is_none() {
+            state.clear_stale_target_and_frames();
+            return CapturePacing::Park;
+        }
+
+        match retention {
+            Some(remaining) => CapturePacing::Retain(remaining.max(Duration::from_millis(25))),
+            None => CapturePacing::Park,
+        }
+    }
+
     // Check the capture epoch and publish under the same lock. A full
     // pause/resume or rebind may have occurred during a Wayland round trip.
     pub(crate) fn publish_capture(
@@ -2901,6 +2986,7 @@ impl DaemonHandle {
         generation: u64,
         observation: &crate::capture::Observation,
         frame: crate::service::CapturedFrameData,
+        capture_duration: Duration,
     ) -> Result<u64, FrameError> {
         use crate::service::CapturedFrameData;
         let mut state = self.lock_state_recover();
@@ -2916,9 +3002,10 @@ impl DaemonHandle {
             .as_ref()
             .expect("capture just published")
             .frame();
-        match FreshFrame::new(frame, observation.clone(), generation) {
+        match FreshFrame::new(frame, observation.clone(), generation, capture_duration) {
             Ok(frame) => {
                 state.latest_frame = Some(Arc::new(frame));
+                state.perception_capture_until = None;
                 Ok(seq)
             }
             Err(error) => {
@@ -3560,6 +3647,7 @@ impl DaemonHandle {
     }
 
     pub(crate) fn focus_changed(&self, address: &str) {
+        self.wake_capture();
         let address = address.trim_start_matches("0x");
         let stale = {
             let mut state = self.lock_state_recover();
@@ -3938,7 +4026,7 @@ impl DaemonHandle {
             request.op,
             Op::SessionStart | Op::SessionRebind | Op::SessionEnd
         ) {
-            let state = self.lock_state_recover();
+            let mut state = self.lock_state_recover();
             if state
                 .verify_connection(connection_id, request.session_handle.as_deref())
                 .is_ok()
@@ -3956,6 +4044,31 @@ impl DaemonHandle {
                         ErrorCode::InjectionSuspended,
                         "stale or missing task generation",
                     ));
+                }
+                if state.capture_on_demand && state.capture_allowed() {
+                    match request.op {
+                        Op::FrameGet if request.id.starts_with("perception-") => {
+                            if state.latest_frame.as_ref().is_some_and(|frame| {
+                                frame.published_at.elapsed() > Duration::from_secs(1)
+                            }) || state.pending_frame.as_ref().is_none_or(|frame| {
+                                matches!(&validated, ValidatedPayload::FrameGet {
+                                    fresh_after_seq: Some(seq), ..
+                                } if frame.seq() <= *seq)
+                            }) {
+                                state.perception_capture_until =
+                                    Some(Instant::now() + Duration::from_millis(500));
+                                self.wake_capture();
+                            }
+                        }
+                        Op::ContextGet if request.id.starts_with("perception-") => {}
+                        Op::SessionStatus if request.id.starts_with("idle-") => {}
+                        Op::ContextGet | Op::FrameGet | Op::SessionStatus | Op::ActionPropose => {
+                            state.foreground_capture_until =
+                                Some(Instant::now() + Duration::from_secs(2));
+                            self.wake_capture();
+                        }
+                        _ => {}
+                    }
                 }
                 if let Some(clock) = &self.watchdog {
                     if clock.expired()
@@ -4041,12 +4154,37 @@ impl DaemonHandle {
                         None,
                     )));
                 }
-                state.observation.as_ref().map(|observation| {
-                    json!({
-                        "target": observation.target,
-                        "seq": observation.seq,
+                state
+                    .observation
+                    .as_ref()
+                    .filter(|observation| {
+                        if !state.capture_on_demand || request.id.starts_with("perception-") {
+                            return true;
+                        }
+                        let Some(latest) = state.latest_frame.as_ref().filter(|frame| {
+                            frame.observation.seq == observation.seq
+                                && frame.published_at.elapsed() <= Duration::from_secs(1)
+                        }) else {
+                            return false;
+                        };
+                        let active = payload.get("active").filter(|value| value.is_object());
+                        match (latest.observation.active_window.as_ref(), active) {
+                            (Some(window), Some(active)) => {
+                                active.get("address").and_then(Value::as_str)
+                                    == Some(&window.address)
+                                    && active.get("class").and_then(Value::as_str)
+                                        == Some(&window.class)
+                            }
+                            (None, None) => true,
+                            _ => false,
+                        }
                     })
-                })
+                    .map(|observation| {
+                        json!({
+                            "target": observation.target,
+                            "seq": observation.seq,
+                        })
+                    })
             };
             if let Some(obj) = payload.as_object_mut() {
                 // Attach the observation after the slow external queries so the
@@ -4476,6 +4614,7 @@ fn handle_connection(stream: UnixStream, handle: DaemonHandle, allowed_uid: u32)
     }
     let mut reader = FrameReader::new();
     let mut seen_ids: HashSet<String> = HashSet::new();
+    let mut stream_id = 0;
     loop {
         let frame = match reader.read_with_deadline(&stream, Some(Instant::now() + REQUEST_TIMEOUT))
         {
@@ -4514,7 +4653,38 @@ fn handle_connection(stream: UnixStream, handle: DaemonHandle, allowed_uid: u32)
                 continue;
             }
         };
-        if seen_ids.contains(&request.id) {
+        // Ordered IDs keep read-only streams bounded without relaxing replay checks.
+        let ordered = request
+            .id
+            .strip_prefix("perception-")
+            .or_else(|| request.id.strip_prefix("idle-"));
+        let stream_op_allowed = if request.id.starts_with("perception-") {
+            matches!(request.op, Op::ContextGet | Op::FrameGet | Op::FrameRelease)
+        } else {
+            request.op == Op::SessionStatus
+        };
+        if ordered.is_some() && !stream_op_allowed {
+            let code = ErrorCode::SchemaInvalid;
+            handle.record_request_error(Some(&request), code);
+            if write_frame(
+                &stream,
+                &Response::error(
+                    request.id,
+                    code,
+                    "request id prefix is reserved for read-only traffic",
+                ),
+                None,
+            )
+            .is_err()
+            {
+                break;
+            }
+            continue;
+        }
+        let next_id = ordered.and_then(|id| id.parse::<u64>().ok());
+        if ordered.is_some() && next_id.is_none_or(|id| id <= stream_id)
+            || seen_ids.contains(&request.id)
+        {
             handle.record_request_error(Some(&request), ErrorCode::DuplicateId);
             let response = Response::error(
                 request.id.clone(),
@@ -4526,7 +4696,9 @@ fn handle_connection(stream: UnixStream, handle: DaemonHandle, allowed_uid: u32)
             }
             continue;
         }
-        if seen_ids.len() == MAX_REQUEST_IDS {
+        if let Some(id) = next_id {
+            stream_id = id;
+        } else if seen_ids.len() == MAX_REQUEST_IDS {
             let response = Response::error(
                 request.id.clone(),
                 ErrorCode::BudgetExhausted,
@@ -4535,7 +4707,9 @@ fn handle_connection(stream: UnixStream, handle: DaemonHandle, allowed_uid: u32)
             let _ = write_frame(&stream, &response, None);
             break;
         }
-        seen_ids.insert(request.id.clone());
+        if next_id.is_none() {
+            seen_ids.insert(request.id.clone());
+        }
         let validated = match request.validate_payload() {
             Ok(validated) => validated,
             Err(error) => {
@@ -4967,12 +5141,12 @@ mod tests {
         let (server, mut client) = UnixStream::pair().expect("connection");
         let worker = thread::spawn(move || handle_connection(server, handle, uid));
         let mut responses = BufReader::new(client.try_clone().expect("clone"));
-        let mut request = |id: usize| {
+        let mut request = |id: &str| {
             writeln!(
                 client,
                 "{}",
                 json!({
-                    "id": format!("r{id}"), "op": "session.status",
+                    "id": id, "op": "session.status",
                     "session_handle": null, "payload": {},
                 })
             )
@@ -4981,11 +5155,16 @@ mod tests {
             responses.read_line(&mut line).expect("read response");
             serde_json::from_str::<Value>(&line).expect("response JSON")["error"]["code"].clone()
         };
-        for id in 0..MAX_REQUEST_IDS {
-            assert_eq!(request(id), "session_not_active");
+        for id in 1..=(MAX_REQUEST_IDS + 1) {
+            assert_eq!(request(&format!("idle-{id}")), "session_not_active");
         }
-        assert_eq!(request(0), "duplicate_id");
-        assert_eq!(request(MAX_REQUEST_IDS), "budget_exhausted");
+        assert_eq!(request("idle-1"), "duplicate_id");
+        for id in 0..MAX_REQUEST_IDS {
+            assert_eq!(request(&format!("r{id}")), "session_not_active");
+        }
+        assert_eq!(request("r0"), "duplicate_id");
+        assert_eq!(request("perception-1"), "schema_invalid");
+        assert_eq!(request("overflow"), "budget_exhausted");
         assert_eq!(responses.read_line(&mut String::new()).expect("EOF"), 0);
         worker.join().expect("worker").expect("connection handler");
     }

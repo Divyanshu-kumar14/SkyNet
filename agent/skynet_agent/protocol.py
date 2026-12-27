@@ -474,8 +474,8 @@ def _validate_request_contract(
     if op == "session.start":
         if session_handle is not None:
             raise fail("schema_invalid", "session.start must not carry a session_handle")
-        if set(payload) - {"task_fencing"} or (
-            "task_fencing" in payload and type(payload["task_fencing"]) is not bool
+        if set(payload) - {"task_fencing", "capture_on_demand"} or any(
+            type(value) is not bool for value in payload.values()
         ):
             raise fail("schema_invalid", "invalid session.start payload")
         return

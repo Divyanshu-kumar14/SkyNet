@@ -28,8 +28,8 @@ use crate::journal::{
     DEFAULT_MAX_JOURNAL_BYTES, DaemonJournal, JournalError, resolve_journal_dir, sanitize_message,
 };
 use crate::server::{
-    ActionExecutor, DaemonHandle, DaemonServer, ExecutionOutcome, ServerConfig, ServerError,
-    target_identity,
+    ActionExecutor, CapturePacing, DaemonHandle, DaemonServer, ExecutionOutcome, ServerConfig,
+    ServerError, target_identity,
 };
 use crate::session_guard::{GuardBlock, SessionGuard};
 use crate::stop::{StopSource, StopSubscription};
@@ -1342,6 +1342,19 @@ fn capture_loop(inner: Arc<ServiceInner>, mut backend: Box<dyn ServiceCapture + 
             }
             continue;
         }
+        match inner.handle.capture_pacing() {
+            CapturePacing::Ready => {}
+            CapturePacing::Park => {
+                previous = None;
+                thread::park();
+                continue;
+            }
+            CapturePacing::Retain(timeout) => {
+                previous = None;
+                thread::park_timeout(timeout);
+                continue;
+            }
+        }
         let target = inner
             .capture_target
             .lock()
@@ -1382,6 +1395,7 @@ fn capture_loop(inner: Arc<ServiceInner>, mut backend: Box<dyn ServiceCapture + 
         }
         match backend.capture(request) {
             Ok(captured) => {
+                let capture_duration = now.elapsed();
                 if inner.cancel.is_cancelled() {
                     break;
                 }
@@ -1410,9 +1424,10 @@ fn capture_loop(inner: Arc<ServiceInner>, mut backend: Box<dyn ServiceCapture + 
                 {
                     continue;
                 }
-                let published = inner
-                    .handle
-                    .publish_capture(generation, &observation, frame);
+                let published =
+                    inner
+                        .handle
+                        .publish_capture(generation, &observation, frame, capture_duration);
                 match published {
                     Ok(seq) => {
                         previous = Some((generation, target, observation.seq));

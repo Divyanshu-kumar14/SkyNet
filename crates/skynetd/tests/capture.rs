@@ -628,7 +628,7 @@ fn capture_window_handle_uses_low_32_bits() {
 fn capture_sampling_gate_caps_fps_keeps_one_latest_request_and_pauses() {
     let mut gate = SamplingGate::new();
     assert_eq!(gate.max_fps(), 12);
-    assert_eq!(SamplingGate::with_max_fps(60).max_fps(), 12);
+    assert_eq!(SamplingGate::with_max_fps(60).max_fps(), 30);
     let t0 = Instant::now();
     let request = |address: &str| CaptureRequest {
         target: window_target(address),

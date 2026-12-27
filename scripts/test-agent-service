@@ -504,6 +504,15 @@ def main() -> int:
         for k in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"):
             env.pop(k, None)
 
+        if "--phase25-demo" in sys.argv[2:]:
+            demo = runpy.run_path(str(ROOT / "results/phase2.5/demo.py"))
+            result = demo["run"](
+                ROOT, temp_root, monitor_name, env, start_pair,
+                terminate_proc, wait_file, wait_for_capture_output,
+            )
+            print(json.dumps(result))
+            return 0
+
         if {"--phase22-live-cancel", "--phase22-live-stop"}.intersection(sys.argv[2:]):
             assert (Path(env["XDG_RUNTIME_DIR"]) / "skynet" / "llama.sock").is_socket()
             life = runpy.run_path(str(ROOT / "scripts/test-lifecycle"))

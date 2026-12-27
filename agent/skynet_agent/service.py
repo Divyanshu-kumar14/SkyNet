@@ -42,6 +42,8 @@ from skynet_agent.models.base import (
     resolve_models_lock,
 )
 from skynet_agent.models.llama import VLMClient, model_display_name
+from skynet_agent.observe import DaemonObserver
+from skynet_agent.perception import Perception, Pixels, Sample, Settings, prepare_pixels
 from skynet_agent.protocol import ProtocolError
 from skynet_agent.router import Router
 from skynet_agent.runtime import (
@@ -76,6 +78,7 @@ REQUEST_READ_TIMEOUT_S = 5.0
 _CONTROL_CLASSES = {
     "agent.cancel": ExecutionClass.FOREGROUND_CONTROL,
     "agent.status": ExecutionClass.FOREGROUND_CONTROL,
+    "agent.perception": ExecutionClass.FOREGROUND_CONTROL,
     "agent.runtime_status": ExecutionClass.FOREGROUND_CONTROL,
     "agent.task_status": ExecutionClass.FOREGROUND_CONTROL,
     "agent.tasks": ExecutionClass.FOREGROUND_CONTROL,
@@ -420,6 +423,10 @@ class AgentService:
         self._do_lock = threading.Lock()
         self._model_lock = threading.Lock()
         self._model_admission = ModelAdmission()
+        self._perception = Perception(
+            self._sample_desktop, lambda foreground: self._make_vlm_client(foreground=foreground)
+        )
+        self._perception_ax_at = 0.0
         self._model_phase = threading.local()
         self._active_model_cancels: set[tuple[asyncio.AbstractEventLoop, asyncio.Event]] = set()
         self._control_lock = threading.Lock()
@@ -469,6 +476,7 @@ class AgentService:
             self._daemon_socket,
             timeout=self._request_timeout,
             task_fencing=self._started,
+            capture_on_demand=self._started,
             control_socket=self._control_socket,
         )
         session_id = peer.connect_and_start()
@@ -511,6 +519,92 @@ class AgentService:
         except OSError, ValueError:
             return None
 
+    def _sample_desktop(
+        self, seq: int | None, accept: Callable[[dict[str, Any]], bool], previous: Sample | None
+    ) -> tuple[dict[str, Any], dict[str, Any] | None, float, float, Pixels | None] | None:
+        if not self._do_lock.acquire(blocking=False):
+            return None
+        try:
+            if (
+                self._stopped_flag.is_set()
+                or self._shutdown_event.is_set()
+                or self._audit.is_blocked
+            ):
+                return None
+            self._wait_idle_heartbeat()
+            self._ensure_session_locked()
+            daemon = self._daemon
+            if not isinstance(daemon, SocketDaemonPeer):
+                return None
+            started = time.monotonic()
+            while True:
+                sent_at = time.monotonic()
+                try:
+                    frame = daemon.get_frame(fresh_after_seq=seq, accept=accept)
+                    break
+                except RuntimeError as exc:
+                    if not str(exc).startswith("no_fresh_frame:"):
+                        raise
+                    if time.monotonic() - started > 0.25:
+                        return None
+                    time.sleep(0.015)
+            now = time.monotonic()
+            if not frame["image"]:
+                return frame, None, now, (now - started) * 1000, None
+            capture = frame["capture"]
+            pixels = prepare_pixels(frame, previous)
+            focus = capture.get("active_window") or {}
+            context = None
+            elapsed = now - self._perception_ax_at
+            if (
+                previous is None
+                or previous.generation != capture["generation"]
+                or previous.focus != (focus.get("address"), focus.get("class"), focus.get("title"))
+                or elapsed >= 0.5
+                or (pixels.signature.exact != previous.pixels.exact and elapsed >= 0.15)
+            ):
+                context = daemon.get_context(perception=True)
+                self._perception_ax_at = time.monotonic()
+            return (
+                frame,
+                context,
+                sent_at - capture["age_ms"] / 1000,
+                (now - started) * 1000,
+                pixels,
+            )
+        finally:
+            self._do_lock.release()
+
+    def _handle_perception(self, req_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        mode = payload.get("mode", "status")
+        if mode not in ("enable", "resume", "pause", "disable", "status"):
+            return self._model_error(req_id, "invalid_request", "unknown perception mode")
+        if mode == "enable":
+            try:
+                settings = Settings.from_payload(payload)
+            except ValueError as exc:
+                return self._model_error(req_id, "invalid_request", str(exc))
+            with self._control_lock:
+                if self._stopped_flag.is_set() or self._shutdown_event.is_set():
+                    return self._model_error(req_id, "runtime_unavailable", "session is paused")
+                self._perception.control("enabled", settings)
+        elif mode == "resume":
+            with self._control_lock:
+                if self._stopped_flag.is_set() or not self._perception.resume():
+                    return self._model_error(
+                        req_id, "runtime_unavailable", "perception is not resumable"
+                    )
+        elif mode == "pause":
+            self._perception.suspend()
+        elif mode == "disable":
+            self._perception.control("disabled")
+        return self._perception_reply(req_id)
+
+    def _perception_reply(self, req_id: str, *, visible: bool = False) -> dict[str, Any]:
+        result = self._perception.snapshot(query=visible)
+        result["active_task_id"] = self._supervisor.status_snapshot()["active_task_id"]
+        return {"id": req_id, "ok": True, "result": result}
+
     def _ensure_session_locked(self) -> AgentSession:
         with self._control_lock:
             if self._session is not None and self._daemon is not None:
@@ -527,6 +621,9 @@ class AgentService:
                 audit=self._audit,
                 session_id=session_id,
                 model_factory=self._make_vlm_client,
+                visual_observer=DaemonObserver(daemon, on_frame=self._perception.ingest_foreground)
+                if isinstance(daemon, SocketDaemonPeer)
+                else None,
                 fixture_state_provider=self._read_fixture_state,
             )
             if self._stopped_flag.is_set() or self._shutdown_event.is_set():
@@ -598,6 +695,7 @@ class AgentService:
         """Close the listener socket, remove `agent.sock`, and release daemon resources."""
 
         self._shutdown_event.set()
+        self._perception.close()
         self._model_admission.pause()
         _notify_systemd("STOPPING=1\n")
         self._cancel_active_models()
@@ -663,6 +761,7 @@ class AgentService:
     def _on_supervisor_emergency_stop(self, source: str) -> None:
         with self._control_lock:
             self._stopped_flag.set()
+            self._perception.suspend()
             session = self._session
             if session is not None:
                 session.preempt()
@@ -723,7 +822,7 @@ class AgentService:
             if self._do_lock.acquire(blocking=False):
                 try:
                     if session.state == "idle":
-                        daemon.heartbeat()
+                        daemon.heartbeat(idle=True)
                 finally:
                     self._do_lock.release()
             if not daemon.supports_task_fencing:
@@ -769,7 +868,7 @@ class AgentService:
         if self._stopped_flag.is_set() or self._shutdown_event.is_set():
             return
         try:
-            daemon.heartbeat()
+            daemon.heartbeat(idle=True)
         except Exception:
             self._handle_stop("heartbeat", {"source": "heartbeat"}, abort_peer=daemon)
 
@@ -981,6 +1080,10 @@ class AgentService:
             return self._handle_stop(req_id, payload)
         if op == "agent.status":
             return self._handle_status(req_id)
+        if op == "agent.perception":
+            return self._handle_perception(req_id, payload)
+        if op == "agent.visible":
+            return self._perception_reply(req_id, visible=True)
         if op == "agent.runtime_status":
             return {
                 "id": req_id,
@@ -1030,6 +1133,7 @@ class AgentService:
             self._pending_stops += 1
             self._stop_acknowledged = False
             self._stopped_flag.set()
+            self._perception.suspend()
             self._model_admission.pause()
         acknowledged_stop = False
         try:

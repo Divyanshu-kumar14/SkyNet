@@ -10,7 +10,7 @@ from __future__ import annotations
 import io
 import json
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Literal
 
@@ -550,11 +550,13 @@ class DaemonObserver:
         max_width: int | None = 1280,
         fresh_wait_s: float = 1.5,
         poll_s: float = 0.02,
+        on_frame: Callable[[dict[str, Any], dict[str, Any], float], None] | None = None,
     ) -> None:
         self._daemon = daemon
         self._max_width = max_width
         self._fresh_wait_s = fresh_wait_s
         self._poll_s = poll_s
+        self._on_frame = on_frame
 
     def capture(self, instruction: str, history: Any) -> ObservationPacket:
         return self._capture(
@@ -596,6 +598,7 @@ class DaemonObserver:
             extracted = extract_observation_target(context)
             if extracted is not None:
                 try:
+                    started = time.monotonic()
                     frame = get_frame(
                         fresh_after_seq=fresh_after_seq,
                         max_width=self._max_width,
@@ -606,6 +609,8 @@ class DaemonObserver:
                     last_error = exc
                 else:
                     if isinstance(frame, Mapping):
+                        if self._on_frame is not None and isinstance(frame, dict):
+                            self._on_frame(frame, context, started)
                         packet_context = dict(context)
                         raw_target = frame.get("target")
                         frame_seq = frame.get("seq")

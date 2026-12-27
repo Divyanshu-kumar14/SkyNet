@@ -1,0 +1,59 @@
+{
+  "evidence": "synthetic_labeled_pairs",
+  "seed": 25,
+  "frames_compared": 240,
+  "critical_cases": 80,
+  "resolution": [
+    1280,
+    720
+  ],
+  "detectors": {
+    "exact": {
+      "tp": 80,
+      "tn": 40,
+      "fp": 40,
+      "fn": 80,
+      "critical_missed": 40
+    },
+    "downsampled_tiles": {
+      "tp": 40,
+      "tn": 80,
+      "fp": 0,
+      "fn": 120,
+      "critical_missed": 80
+    },
+    "window_metadata": {
+      "tp": 40,
+      "tn": 80,
+      "fp": 0,
+      "fn": 120,
+      "critical_missed": 80
+    },
+    "accessibility": {
+      "tp": 40,
+      "tn": 80,
+      "fp": 0,
+      "fn": 120,
+      "critical_missed": 40
+    },
+    "combined": {
+      "tp": 160,
+      "tn": 40,
+      "fp": 40,
+      "fn": 0,
+      "critical_missed": 0
+    }
+  },
+  "signature_ms": {
+    "unchanged": {
+      "n": 120,
+      "p50": 3.185,
+      "p95": 3.199
+    },
+    "changed": {
+      "n": 120,
+      "p50": 6.659,
+      "p95": 7.334
+    }
+  }
+}

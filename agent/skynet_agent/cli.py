@@ -83,6 +83,37 @@ def _report_failure(error: object) -> None:
         sys.stderr.write(f"failed: {error}\n")
 
 
+def _cmd_perception(args: argparse.Namespace) -> int:
+    agent_socket, _ = _resolve_agent_socket(args.agent_socket)
+    payload = {"mode": args.mode}
+    if args.mode == "enable":
+        payload.update(
+            {
+                key: getattr(args, key)
+                for key in (
+                    "idle_fps",
+                    "active_fps",
+                    "pressure_fps",
+                    "load_per_cpu",
+                    "model_interval_s",
+                    "exclude",
+                )
+                if getattr(args, key) is not None
+            }
+        )
+    try:
+        op = "agent.visible" if args.mode == "visible" else "agent.perception"
+        response = send_agent_request(agent_socket, op, payload, timeout=22)
+    except (OSError, ProtocolError) as exc:
+        _report_failure(exc)
+        return 1
+    if response.get("ok") is not True:
+        _report_failure(response.get("error"))
+        return 1
+    _print_json(response["result"])
+    return 0
+
+
 def _cmd_do(args: argparse.Namespace) -> int:
     instruction = " ".join(args.instruction).strip()
     if not instruction:
@@ -683,6 +714,19 @@ def build_parser() -> argparse.ArgumentParser:
     )
     do_parser.add_argument("--json", action="store_true", help="Emit JSON output")
     do_parser.set_defaults(func=_cmd_do)
+
+    perception = subparsers.add_parser("perception", help="Control local desktop observation")
+    perception.add_argument(
+        "mode", choices=("enable", "resume", "pause", "disable", "status", "visible")
+    )
+    perception.add_argument("--agent-socket", help="Override agent.sock path")
+    perception.add_argument("--idle-fps", type=float)
+    perception.add_argument("--active-fps", type=float)
+    perception.add_argument("--pressure-fps", type=float)
+    perception.add_argument("--load-per-cpu", type=float)
+    perception.add_argument("--model-interval-s", type=float)
+    perception.add_argument("--exclude", action="append", help="Application or window glob")
+    perception.set_defaults(func=_cmd_perception)
 
     background = subparsers.add_parser("background", help="Queue a read-only operation")
     background.add_argument(

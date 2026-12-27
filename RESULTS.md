@@ -362,6 +362,8 @@ Outcomes · `pass` (15)
 | `results/phase2.4/physical-speaker.json` | 2997 | 1ee8cb9c5a33cb7328e1cf398d117cd5bae5c49fa9bd9ab424558d703e0c8963 |
 | `results/phase2.4/pipewire-inference.json` | 3415 | 4e892687efc36c0192d827711848052573373f81d547afd3bf8b10e3b0af957d |
 | `results/phase2.4/tts.json` | 1897 | 20bc82bf16dbd7debdbb64a5cf3e172eff7ad09d8835e4ca47ba8963001eb335 |
+| `results/phase2.5/change-detection.json` | 956 | f8879a81f1242f71eaed1c3c79b97eee47f48f984840fdcb8c09a74b2547f585 |
+| `results/phase2.5/live-wayland.json` | 1972 | 51da58aa3d154a45b2ac33c7777827648467cf6d11e4b404512be134287a95db |
 | `results/vram-soak-30min.json` | 803 | 10aabe1acd593be208f06fbead838e2299514d2c5cd12c93475b1fbfd609b53e |
 | `results/vram-soak-gui-owl-1.5-4b-30m.json` | 16252 | 4ffd6744e610716fb99e7bc8d31078dba6faa8c17b2092888023ac706b70574e |
 

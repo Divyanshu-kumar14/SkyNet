@@ -73,6 +73,7 @@ class SocketDaemonPeer:
         *,
         timeout: float = 10.0,
         task_fencing: bool = False,
+        capture_on_demand: bool = False,
         control_socket: Path | None = None,
     ) -> None:
         self._socket_path = socket_path
@@ -83,6 +84,7 @@ class SocketDaemonPeer:
         self._session_id: str | None = None
         self._seq = 0
         self._task_fencing = task_fencing
+        self._capture_on_demand = capture_on_demand
         self._control_socket = control_socket
         self._lease: tuple[str, str] | None = None
         self._task = threading.local()
@@ -115,9 +117,12 @@ class SocketDaemonPeer:
             conn = JsonlConnection(sock)
             self._sock = sock
             self._conn = conn
-            result = self._request_locked(
-                "session.start", None, {"task_fencing": True} if self._task_fencing else {}
-            )
+            options = {}
+            if self._task_fencing:
+                options["task_fencing"] = True
+            if self._capture_on_demand:
+                options["capture_on_demand"] = True
+            result = self._request_locked("session.start", None, options)
             handle = result["session_handle"]
             self._session_id = str(handle["id"])
             if self._task_fencing:
@@ -154,11 +159,13 @@ class SocketDaemonPeer:
         op: str,
         session_handle: str | None,
         payload: dict[str, Any],
+        *,
+        prefix: str = "agent",
     ) -> dict[str, Any]:
         if self._conn is None:
             raise RuntimeError("daemon connection is not open")
         self._seq += 1
-        req_id = f"agent-{self._seq}"
+        req_id = f"{prefix}-{self._seq}"
         self._conn.send_frame(
             {
                 "id": req_id,
@@ -183,12 +190,14 @@ class SocketDaemonPeer:
             result = resp.result
             return result if isinstance(result, dict) else {"value": result}
 
-    def get_context(self) -> dict[str, Any]:
+    def get_context(self, *, perception: bool = False) -> dict[str, Any]:
         with self._lock:
             session_id = self._session_id
             if self._conn is None or session_id is None:
                 raise RuntimeError("daemon session is not started")
-            return self._request_locked("context.get", session_id, {})
+            return self._request_locked(
+                "context.get", session_id, {}, prefix="perception" if perception else "agent"
+            )
 
     @contextmanager
     def execution_scope(self, generation: int, guard: Callable[[], bool]) -> Iterator[None]:
@@ -291,7 +300,7 @@ class SocketDaemonPeer:
                     raise ProtocolError("transport_error", "unexpected action response id")
                 return val
 
-    def heartbeat(self) -> None:
+    def heartbeat(self, *, idle: bool = False) -> None:
         """Send a valid daemon request to refresh the agent watchdog clock."""
 
         with self._lock:
@@ -300,7 +309,9 @@ class SocketDaemonPeer:
             # Bound the handoff to the next instruction even if the daemon stalls.
             self._sock.settimeout(min(1.0, self._timeout))
             try:
-                status = self._request_locked("session.status", self._session_id, {})
+                status = self._request_locked(
+                    "session.status", self._session_id, {}, prefix="idle" if idle else "agent"
+                )
             finally:
                 self._sock.settimeout(self._timeout)
             if status.get("active") is not True or status["paused"] is not None:
@@ -311,6 +322,7 @@ class SocketDaemonPeer:
         *,
         fresh_after_seq: int | None = None,
         max_width: int | None = None,
+        accept: Callable[[dict[str, Any]], bool] | None = None,
     ) -> dict[str, Any]:
         """Fetch one sealed frame, copy its pixels in memory, release the lease."""
 
@@ -319,7 +331,8 @@ class SocketDaemonPeer:
             if self._conn is None or self._session_id is None:
                 raise RuntimeError("daemon session is not started")
             self._seq += 1
-            req_id = f"agent-{self._seq}"
+            prefix = "perception" if accept is not None else "agent"
+            req_id = f"{prefix}-{self._seq}"
             payload: dict[str, Any] = {}
             if fresh_after_seq is not None:
                 payload["fresh_after_seq"] = fresh_after_seq
@@ -415,7 +428,10 @@ class SocketDaemonPeer:
                 raw_target = raw_target_value
                 if fcntl.fcntl(fd, _GET_SEALS) & _REQUIRED_SEALS != _REQUIRED_SEALS:
                     raise ProtocolError("unsupported_descriptor", "missing mandatory frame seals")
-                image = os.pread(fd, byte_len, 0)
+                if accept is not None and not accept(result):
+                    byte_len = 0
+                if byte_len:
+                    image = os.pread(fd, byte_len, 0)
                 if 0 < len(image) < byte_len:
                     partial = bytearray(image)
                     while len(partial) < byte_len:
@@ -439,6 +455,7 @@ class SocketDaemonPeer:
                         "frame.release",
                         self._session_id,
                         {"seq": seq_for_release, "lease": lease_for_release},
+                        prefix=prefix,
                     )
                     if released.get("released") is not True:
                         raise ProtocolError("transport_error", "frame lease was not released")
@@ -458,6 +475,7 @@ class SocketDaemonPeer:
                 "seq": seq,
                 "lease": lease_for_release,
                 "ts": result.get("ts"),
+                "capture": result.get("capture"),
             }
 
 

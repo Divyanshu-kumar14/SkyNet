@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from queue import Empty, SimpleQueue
 from typing import Any, Literal
 
+from skynet_agent.perception import VISIBLE_QUESTIONS
 from skynet_agent.protocol import ProtocolError
 from skynet_agent.voice.asr import TranscriptValidationError, validate_transcript_text
 from skynet_agent.voice.controller import match_wake_phrase
@@ -23,6 +24,7 @@ IntentKind = Literal[
     "conversation",
     "task",
     "status",
+    "visible",
     "cancel",
     "stop",
     "clarify",
@@ -55,6 +57,8 @@ def route_final(event: Speech, wake_phrase: str | None) -> Intent | None:
             return Intent("conversation", text)
         text = remainder
     command = text.rstrip(".?!").casefold()
+    if command in VISIBLE_QUESTIONS:
+        return Intent("visible")
     if command == "emergency stop":
         return Intent("stop")
     if command == "stop speaking":
@@ -203,6 +207,8 @@ def terminal_session(
                                 "reason": "user_voice_confirmed",
                             },
                         )
+                    elif intent.kind == "visible":
+                        op, payload = "agent.visible", {}
                     elif intent.kind == "result":
                         op, payload = "agent.task_status", {"task_id": intent.value}
                     else:
@@ -210,6 +216,15 @@ def terminal_session(
                     reply = request(op, payload)
                     if reply.get("ok") is not True:
                         message = f"SkyNet rejected the request ({reply.get('error', {})!r})."
+                    elif op == "agent.visible":
+                        view = reply["result"]
+                        if not view.get("fresh"):
+                            message = "No fresh desktop observation is available."
+                        else:
+                            window = view["focused_window"]["title"] or view["active_application"]
+                            names = [name for _, name, _ in view["untrusted_ui"][:5] if name]
+                            details = view.get("untrusted_visual_description") or ", ".join(names)
+                            message = f"Focused window: {window or 'none'}. {details}"
                     elif op == "agent.tasks":
                         tasks, running, queued = _describe_tasks(reply)
                         states = {"running"} if intent.value == "running" else ACTIVE_STATES
@@ -340,7 +355,7 @@ def terminal_session(
                 intent.kind == "cancel" and len(intent.value) == 32
             ):
                 propose(intent, event_epoch)
-            elif intent.kind in {"status", "cancel"}:
+            elif intent.kind in {"status", "cancel", "visible"}:
                 dispatch(intent, event_epoch)
             elif intent.kind == "result":
                 if duplex is not None and system_result:

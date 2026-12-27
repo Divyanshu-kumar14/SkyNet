@@ -146,6 +146,7 @@ def test_blocked_refinement_keeps_draining_audio_and_cannot_cross_mute() -> None
         ("I started a task yesterday", None, "conversation"),
         ("start task Open Firefox.", None, "task"),
         ("task status?", None, "status"),
+        ("Hey SkyNet, what is currently visible?", "hey skynet", "visible"),
         ("cancel task", None, "cancel"),
         ("emergency stop!", None, "stop"),
         ("cancel the task about a stop sign", None, "clarify"),

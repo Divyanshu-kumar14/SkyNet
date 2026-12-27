@@ -4,12 +4,15 @@ use crate::frames::{Frame, with_read_only_mapping};
 use skynet_protocol::{Action, ActionProposal};
 use std::os::fd::OwnedFd;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 pub(super) struct FreshFrame {
     fd: Arc<OwnedFd>,
     pub(super) observation: Observation,
     pub(super) generation: u64,
     stride: usize,
+    pub(super) published_at: Instant,
+    pub(super) capture_duration: Duration,
 }
 
 impl FreshFrame {
@@ -17,6 +20,7 @@ impl FreshFrame {
         frame: &Frame,
         mut observation: Observation,
         generation: u64,
+        capture_duration: Duration,
     ) -> Result<Self, crate::frames::FrameError> {
         if observation.pixel_geometry.width != frame.width
             || observation.pixel_geometry.height != frame.height
@@ -32,6 +36,8 @@ impl FreshFrame {
             observation,
             generation,
             stride: frame.stride as usize,
+            published_at: Instant::now(),
+            capture_duration,
         })
     }
 

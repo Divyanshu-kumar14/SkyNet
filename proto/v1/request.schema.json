@@ -58,7 +58,10 @@
           },
           "payload": {
             "type": "object",
-            "maxProperties": 0,
+            "properties": {
+              "task_fencing": {"type": "boolean"},
+              "capture_on_demand": {"type": "boolean"}
+            },
             "additionalProperties": false
           }
         }

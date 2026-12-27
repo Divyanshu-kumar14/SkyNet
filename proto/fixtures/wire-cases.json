@@ -22,6 +22,8 @@
   ["action",false,{"v":1,"id":"a","target":{"kind":"monitor","connector":"DP-1","observation_seq":18446744073709551615},"action":"scroll","x":1,"y":0,"effect":"unknown","timeout_ms":60000,"dx":-100,"dy":100.1}],
   ["action",false,{"v":1,"id":"a","action":"run_program","effect":"unknown","target":{"kind":"monitor","connector":"DP-1","observation_seq":18446744073709551615},"timeout_ms":1,"executable":"app","argv":[],"shell":"false"}],
   ["request",true,{"id":"a","op":"session.start","session_handle":null,"payload":{}}],
+  ["request",true,{"id":"a","op":"session.start","session_handle":null,"payload":{"task_fencing":true,"capture_on_demand":true}}],
+  ["request",false,{"id":"a","op":"session.start","session_handle":null,"payload":{"capture_on_demand":"true"}}],
   ["request",false,{"id":"a","op":"session.start","payload":{}}],
   ["request",true,{"id":"a","op":"frame.get","session_handle":"sess_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","payload":{"max_width":4294967295}}],
   ["request",false,{"id":"a","op":"frame.get","session_handle":"sess_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","payload":{"max_width":4294967296}}],

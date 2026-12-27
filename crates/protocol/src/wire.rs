@@ -176,6 +176,7 @@ pub enum ValidatedPayload {
     Empty,
     SessionStart {
         task_fencing: bool,
+        capture_on_demand: bool,
     },
     SessionRebind {
         recovery_token: String,
@@ -997,20 +998,27 @@ impl Request {
     pub fn validate_payload(&self) -> Result<ValidatedPayload, WireError> {
         match self.op {
             Op::SessionStart => {
-                let map = ensure_object_fields(&self.payload, &["task_fencing"])?;
+                let map =
+                    ensure_object_fields(&self.payload, &["task_fencing", "capture_on_demand"])?;
                 if self.session_handle.is_some() {
                     return Err(WireError::new(
                         ErrorCode::SchemaInvalid,
                         "session.start must not carry a session_handle",
                     ));
                 }
-                let task_fencing = match map.get("task_fencing") {
-                    None => false,
+                let optional_bool = |name: &str| match map.get(name) {
+                    None => Ok(false),
                     Some(value) => value.as_bool().ok_or_else(|| {
-                        WireError::new(ErrorCode::SchemaInvalid, "task_fencing must be a boolean")
-                    })?,
+                        WireError::new(
+                            ErrorCode::SchemaInvalid,
+                            format!("{name} must be a boolean"),
+                        )
+                    }),
                 };
-                Ok(ValidatedPayload::SessionStart { task_fencing })
+                Ok(ValidatedPayload::SessionStart {
+                    task_fencing: optional_bool("task_fencing")?,
+                    capture_on_demand: optional_bool("capture_on_demand")?,
+                })
             }
             Op::SessionEnd | Op::SessionStatus | Op::ContextGet => {
                 let _ = ensure_object_fields(&self.payload, &[])?;

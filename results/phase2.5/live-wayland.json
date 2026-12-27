@@ -1,0 +1,97 @@
+{
+  "evidence": "nested Wayland / sealed memfd / existing local VLM / injected ASR final",
+  "windows": 3,
+  "baseline": {
+    "query_capture_ms": {
+      "n": 9,
+      "p50": 5.58,
+      "max": 32.86
+    },
+    "query_end_to_end_ms": {
+      "n": 9,
+      "p50": 1719.18,
+      "max": 2350.51
+    },
+    "last_query_plus_action_ms": {
+      "n": 3,
+      "p50": 1813.63,
+      "max": 2384.08
+    },
+    "action_ms": {
+      "n": 3,
+      "p50": 86.14,
+      "max": 86.99
+    },
+    "correct_workspace_actions": 3,
+    "safe_stale_rejections": 0,
+    "model_requests": 9,
+    "nonempty_descriptions": 9,
+    "idle_cpu_pct_of_single_core": 4.5,
+    "active_cpu_pct_of_single_core": 14.36
+  },
+  "continuous": {
+    "capture_ms": {
+      "n": 9,
+      "p50": 32.52,
+      "max": 472.04
+    },
+    "transfer_ms": {
+      "n": 9,
+      "p50": 50.44,
+      "max": 207.42
+    },
+    "processing_ms": {
+      "n": 9,
+      "p50": 3.42,
+      "max": 5.4
+    },
+    "age_ms": {
+      "n": 9,
+      "p50": 17.61,
+      "max": 315.95
+    },
+    "query_end_to_end_ms": {
+      "n": 9,
+      "p50": 172.5,
+      "max": 2599.97
+    },
+    "last_query_plus_action_ms": {
+      "n": 3,
+      "p50": 170.56,
+      "max": 570.2
+    },
+    "action_ms": {
+      "n": 3,
+      "p50": 104.25,
+      "max": 114.39
+    },
+    "correct_workspace_actions": 3,
+    "focus_matches": 9,
+    "model_requests": 4,
+    "nonempty_descriptions": 9,
+    "dialog_recognition": {
+      "seen": 3,
+      "queries": 3
+    },
+    "idle_cpu_pct_of_single_core": 5.25,
+    "active_cpu_pct_of_single_core": 44.66,
+    "idle_fps": 1.0,
+    "active_fps": 16.7,
+    "counts": {
+      "frames": 39,
+      "change": 4,
+      "model_requests": 4,
+      "model_discarded": 0,
+      "model_errors": 0,
+      "errors": 3
+    }
+  },
+  "model_request_reduction_pct": 55.56,
+  "gpu_memory_mib_shared_run": {
+    "gpu": "NVIDIA GeForce RTX 3050 6GB",
+    "samples": 40,
+    "min": 4412,
+    "p50": 4412.0,
+    "max": 4420
+  }
+}

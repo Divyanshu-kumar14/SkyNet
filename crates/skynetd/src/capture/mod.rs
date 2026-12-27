@@ -48,8 +48,10 @@ pub const FRESH_FALLBACK_RESERVE: Duration = Duration::from_millis(60);
 /// Default deadline for a single capture protocol roundtrip.
 pub const DEFAULT_CAPTURE_DEADLINE: Duration = Duration::from_secs(2);
 
-/// Hard cap for continuous observation sampling (12 frames per second).
-pub const MAX_SAMPLING_FPS: u32 = 12;
+/// Hard cap for continuous observation sampling.
+pub const MAX_SAMPLING_FPS: u32 = 30;
+/// Default cap for native and portal capture.
+pub const DEFAULT_SAMPLING_FPS: u32 = 12;
 
 /// Paces continuous captures and keeps at most one pending request.
 ///
@@ -71,12 +73,12 @@ impl Default for SamplingGate {
 }
 
 impl SamplingGate {
-    /// Create a gate capped at [`MAX_SAMPLING_FPS`].
+    /// Create a gate with the default capture cap.
     pub fn new() -> Self {
-        Self::with_max_fps(MAX_SAMPLING_FPS)
+        Self::with_max_fps(DEFAULT_SAMPLING_FPS)
     }
 
-    /// Create a gate with a lower fps cap; values above 12 are clamped to 12.
+    /// Create a gate with a lower fps cap.
     pub fn with_max_fps(fps: u32) -> Self {
         let max_fps = fps.clamp(1, MAX_SAMPLING_FPS);
         Self {
