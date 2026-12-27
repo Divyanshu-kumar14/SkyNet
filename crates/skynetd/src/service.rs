@@ -803,6 +803,7 @@ struct ServiceInner {
     handle: DaemonHandle,
     journal_dir: PathBuf,
     boot_epoch: String,
+    in_doubt_count: usize,
     cancel: CancellationToken,
     watchdog: Arc<Watchdog>,
     pause_flag: Arc<AtomicBool>,
@@ -928,6 +929,7 @@ impl DaemonService {
             handle,
             journal_dir,
             boot_epoch,
+            in_doubt_count: recovered_count,
             cancel,
             watchdog,
             pause_flag,
@@ -957,6 +959,10 @@ impl DaemonService {
 
     pub fn boot_epoch(&self) -> &str {
         &self.inner.boot_epoch
+    }
+
+    pub fn in_doubt_count(&self) -> usize {
+        self.inner.in_doubt_count
     }
 
     pub fn watchdog(&self) -> &Arc<Watchdog> {

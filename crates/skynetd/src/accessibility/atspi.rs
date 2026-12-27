@@ -10,8 +10,8 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
-use zbus::blocking::{Connection, connection::Builder};
-use zbus::zvariant::{OwnedObjectPath, OwnedValue};
+use zbus::connection::Builder;
+use zbus::{Connection, OwnedObjectPath, OwnedVariant, block_on};
 
 use crate::input::CancellationToken;
 
@@ -322,18 +322,24 @@ impl ZbusAtspiClient {
     ) -> Result<Option<(Connection, Connection)>, AtspiError> {
         let rem = remaining(end, cancel)?;
         let session_builder = match &self.session_bus_address {
-            Some(addr) => Builder::address(addr.as_str())
-                .map_err(|err| AtspiError::Unavailable(err.to_string()))?,
-            None => Builder::session().map_err(|_| AtspiError::Disabled)?,
+            Some(addr) => Builder::address(addr.as_str()),
+            None => Builder::session(),
         };
-        let session = session_builder
-            .method_timeout(rem.min(PER_CALL_TIMEOUT))
-            .build()
-            .map_err(|_| AtspiError::Disabled)?;
+        let session = block_on(
+            session_builder
+                .method_timeout(rem.min(PER_CALL_TIMEOUT))
+                .build(),
+        )
+        .map_err(|_| AtspiError::Disabled)?;
         remaining(end, cancel)?;
-        let a11y_addr: String = match session
-            .call_method(Some(BUS_DEST), BUS_PATH, Some(BUS_IFACE), "GetAddress", &())
-            .and_then(|msg| msg.body().deserialize())
+        let a11y_addr: String = match block_on(session.call_method(
+            Some(BUS_DEST),
+            BUS_PATH,
+            Some(BUS_IFACE),
+            "GetAddress",
+            &(),
+        ))
+        .and_then(|msg| msg.body().deserialize())
         {
             Ok(addr) => addr,
             Err(_) => return Ok(None),
@@ -342,11 +348,12 @@ impl ZbusAtspiClient {
             return Ok(None);
         }
         let rem = remaining(end, cancel)?;
-        let a11y = Builder::address(a11y_addr.as_str())
-            .map_err(|err| AtspiError::Unavailable(err.to_string()))?
-            .method_timeout(rem.min(PER_CALL_TIMEOUT))
-            .build()
-            .map_err(|err| AtspiError::Unavailable(err.to_string()))?;
+        let a11y = block_on(
+            Builder::address(a11y_addr.as_str())
+                .method_timeout(rem.min(PER_CALL_TIMEOUT))
+                .build(),
+        )
+        .map_err(|err| AtspiError::Unavailable(err.to_string()))?;
         Ok(Some((session, a11y)))
     }
 }
@@ -492,16 +499,15 @@ fn call_slider_percent(
 ) -> Option<u8> {
     let get = |prop: &str| -> Option<f64> {
         remaining(end, cancel).ok()?;
-        let msg = conn
-            .call_method(
-                Some(dest),
-                path,
-                Some(PROPS_IFACE),
-                "Get",
-                &(VALUE_IFACE, prop),
-            )
-            .ok()?;
-        let value: OwnedValue = msg.body().deserialize().ok()?;
+        let msg = block_on(conn.call_method(
+            Some(dest),
+            path,
+            Some(PROPS_IFACE),
+            "Get",
+            &(VALUE_IFACE, prop),
+        ))
+        .ok()?;
+        let value: OwnedVariant = msg.body().deserialize().ok()?;
         f64::try_from(value).ok()
     };
     slider_percent(
@@ -702,16 +708,17 @@ fn call_role(
     remaining(end, cancel)?;
     // Prefer numeric GetRole because GTK4 exposes ATSPI_ROLE_PASSWORD_TEXT (40)
     // via GetRole while returning generic "text box" from GetRoleName.
-    if let Ok(msg) = conn.call_method(Some(dest), path, Some(ACCESSIBLE_IFACE), "GetRole", &())
+    if let Ok(msg) =
+        block_on(conn.call_method(Some(dest), path, Some(ACCESSIBLE_IFACE), "GetRole", &()))
         && let Ok(role_id) = msg.body().deserialize::<u32>()
         && let Some(role) = role_from_id(role_id)
     {
         return Ok(role);
     }
     remaining(end, cancel)?;
-    let msg = conn
-        .call_method(Some(dest), path, Some(ACCESSIBLE_IFACE), "GetRoleName", &())
-        .map_err(|err| AtspiError::Unavailable(err.to_string()))?;
+    let msg =
+        block_on(conn.call_method(Some(dest), path, Some(ACCESSIBLE_IFACE), "GetRoleName", &()))
+            .map_err(|err| AtspiError::Unavailable(err.to_string()))?;
     msg.body()
         .deserialize::<String>()
         .map(|role| role.trim().to_ascii_lowercase())
@@ -728,10 +735,10 @@ fn call_prop_i32(
     cancel: &CancellationToken,
 ) -> Result<i32, AtspiError> {
     remaining(end, cancel)?;
-    let msg = conn
-        .call_method(Some(dest), path, Some(PROPS_IFACE), "Get", &(iface, prop))
-        .map_err(|err| AtspiError::Unavailable(err.to_string()))?;
-    let val: OwnedValue = msg
+    let msg =
+        block_on(conn.call_method(Some(dest), path, Some(PROPS_IFACE), "Get", &(iface, prop)))
+            .map_err(|err| AtspiError::Unavailable(err.to_string()))?;
+    let val: OwnedVariant = msg
         .body()
         .deserialize()
         .map_err(|err| AtspiError::Unavailable(err.to_string()))?;
@@ -750,11 +757,12 @@ fn call_prop_string(
     if remaining(end, cancel).is_err() {
         return String::new();
     }
-    let Ok(msg) = conn.call_method(Some(dest), path, Some(PROPS_IFACE), "Get", &(iface, prop))
+    let Ok(msg) =
+        block_on(conn.call_method(Some(dest), path, Some(PROPS_IFACE), "Get", &(iface, prop)))
     else {
         return String::new();
     };
-    let Ok(val) = msg.body().deserialize::<OwnedValue>() else {
+    let Ok(val) = msg.body().deserialize::<OwnedVariant>() else {
         return String::new();
     };
     String::try_from(val).unwrap_or_default()
@@ -769,15 +777,14 @@ fn call_child_at(
     cancel: &CancellationToken,
 ) -> Result<(String, OwnedObjectPath), AtspiError> {
     remaining(end, cancel)?;
-    let msg = conn
-        .call_method(
-            Some(dest),
-            path,
-            Some(ACCESSIBLE_IFACE),
-            "GetChildAtIndex",
-            &(index,),
-        )
-        .map_err(|err| AtspiError::Unavailable(err.to_string()))?;
+    let msg = block_on(conn.call_method(
+        Some(dest),
+        path,
+        Some(ACCESSIBLE_IFACE),
+        "GetChildAtIndex",
+        &(index,),
+    ))
+    .map_err(|err| AtspiError::Unavailable(err.to_string()))?;
     msg.body()
         .deserialize()
         .map_err(|err| AtspiError::Unavailable(err.to_string()))
@@ -793,7 +800,8 @@ fn call_children(
     if remaining(end, cancel).is_err() {
         return Vec::new();
     }
-    let Ok(msg) = conn.call_method(Some(dest), path, Some(ACCESSIBLE_IFACE), "GetChildren", &())
+    let Ok(msg) =
+        block_on(conn.call_method(Some(dest), path, Some(ACCESSIBLE_IFACE), "GetChildren", &()))
     else {
         return Vec::new();
     };
@@ -815,7 +823,8 @@ fn call_state(
     if remaining(end, cancel).is_err() {
         return Vec::new();
     }
-    let Ok(msg) = conn.call_method(Some(dest), path, Some(ACCESSIBLE_IFACE), "GetState", &())
+    let Ok(msg) =
+        block_on(conn.call_method(Some(dest), path, Some(ACCESSIBLE_IFACE), "GetState", &()))
     else {
         return Vec::new();
     };
@@ -833,15 +842,14 @@ fn call_extents(
     cancel: &CancellationToken,
 ) -> Option<NodeBounds> {
     remaining(end, cancel).ok()?;
-    let msg = conn
-        .call_method(
-            Some(dest),
-            path,
-            Some(COMPONENT_IFACE),
-            "GetExtents",
-            &(ATSPI_COORD_TYPE_WINDOW,),
-        )
-        .ok()?;
+    let msg = block_on(conn.call_method(
+        Some(dest),
+        path,
+        Some(COMPONENT_IFACE),
+        "GetExtents",
+        &(ATSPI_COORD_TYPE_WINDOW,),
+    ))
+    .ok()?;
     let (x, y, width, height): (i32, i32, i32, i32) = msg.body().deserialize().ok()?;
     (width > 0 && height > 0).then_some(NodeBounds {
         x,
@@ -862,13 +870,13 @@ fn call_labelled_by(
     if remaining(end, cancel).is_err() {
         return String::new();
     }
-    let Ok(msg) = conn.call_method(
+    let Ok(msg) = block_on(conn.call_method(
         Some(dest),
         path,
         Some(ACCESSIBLE_IFACE),
         "GetRelationSet",
         &(),
-    ) else {
+    )) else {
         return String::new();
     };
     let Ok(relations) = msg
@@ -915,15 +923,14 @@ fn call_connection_pid(
     cancel: &CancellationToken,
 ) -> Option<u32> {
     remaining(end, cancel).ok()?;
-    let msg = conn
-        .call_method(
-            Some(DBUS_DEST),
-            DBUS_PATH,
-            Some(DBUS_IFACE),
-            "GetConnectionUnixProcessID",
-            &(bus_name,),
-        )
-        .ok()?;
+    let msg = block_on(conn.call_method(
+        Some(DBUS_DEST),
+        DBUS_PATH,
+        Some(DBUS_IFACE),
+        "GetConnectionUnixProcessID",
+        &(bus_name,),
+    ))
+    .ok()?;
     msg.body().deserialize::<u32>().ok()
 }
 
@@ -1157,9 +1164,9 @@ fn call_cache_items(
     cancel: &CancellationToken,
 ) -> Option<Vec<CachedItem>> {
     remaining(end, cancel).ok()?;
-    let msg = conn
-        .call_method(Some(dest), CACHE_PATH, Some(CACHE_IFACE), "GetItems", &())
-        .ok()?;
+    let msg =
+        block_on(conn.call_method(Some(dest), CACHE_PATH, Some(CACHE_IFACE), "GetItems", &()))
+            .ok()?;
     let body = msg.body();
     if let Ok(items) = body.deserialize::<Vec<CacheItemNew>>() {
         return Some(items.into_iter().map(cache_item_from_new).collect());

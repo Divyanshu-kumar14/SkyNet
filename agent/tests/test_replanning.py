@@ -63,11 +63,13 @@ def test_revision_fences_old_attempt_and_reuses_finished_step(phase: str) -> Non
     try:
         handle = supervisor.submit_plan(plan, run, correlation_id="test")
         assert entered.wait(2)
+        assert supervisor.registry.desktop_snapshot()[0]["plan_revision"] == 1
         ack = supervisor.modify_plan(
             handle.task_id, "replace_remaining", ["new follow-up"], expected_revision=1
         )
         assert ack["fence_confirmed"] is True
         assert ack["replanning"]
+        assert "plan_revision" not in supervisor.registry.desktop_snapshot()[0]
         assert not contexts[0].is_execution_allowed()
         assert not revised.is_set()
         with pytest.raises(ValueError, match="unavailable"):
@@ -86,6 +88,61 @@ def test_revision_fences_old_attempt_and_reuses_finished_step(phase: str) -> Non
         assert fences == [contexts[0].generation]
     finally:
         allow_exit.set()
+        supervisor.shutdown()
+
+
+def test_pause_preserves_verified_steps_and_releases_desktop() -> None:
+    entered = threading.Event()
+    release = threading.Event()
+    contexts = []
+    supervisor = AgentSupervisor()
+    plan = TaskPlan.create("desktop", "desktop", "verified", ["first", "second"])
+
+    def run(ctx, current, step):
+        contexts.append(ctx)
+        if step.instruction == "first":
+            entered.set()
+            assert release.wait(2)
+            assert ctx.is_execution_allowed()
+        else:
+            assert step.instruction == "revised second"
+            assert not contexts[0].is_execution_allowed()
+            assert ctx.generation > contexts[0].generation
+        return TaskOutcome(None, True)
+
+    supervisor.start()
+    try:
+        handle = supervisor.submit_plan(plan, run, correlation_id="pause")
+        assert entered.wait(2)
+        assert supervisor.set_task_paused(handle.task_id, paused=True) == {"state": "pausing"}
+        with pytest.raises(ValueError, match="only paused"):
+            supervisor.set_task_paused(handle.task_id, paused=False)
+
+        # A paused high-priority plan must be skipped by both scheduler paths.
+        queued = supervisor.submit_plan(
+            TaskPlan.create("queued", "desktop", "verified"), run, correlation_id="queued"
+        )
+        supervisor.modify_plan(queued.task_id, "priority", "high")
+        assert supervisor.set_task_paused(queued.task_id, paused=True) == {"state": "paused"}
+        other = supervisor.submit(lambda _: TaskOutcome(None, True))
+        release.set()
+        assert other.wait(2).ok
+        assert supervisor.registry.get(handle.task_id)["state"] == "paused"
+        assert not handle.done and not queued.done and len(contexts) == 1
+        assert not contexts[0].is_execution_allowed()
+        assert [step["instruction"] for step in plan.completed] == ["first"]
+
+        supervisor.modify_plan(handle.task_id, "replace_remaining", ["revised second"])
+        assert supervisor.set_task_paused(handle.task_id, paused=False) == {"state": "queued"}
+        assert handle.wait(2).ok
+        assert [step["instruction"] for step in plan.completed] == ["first", "revised second"]
+        assert plan.paused_seconds > 0
+
+        supervisor.emergency_stop("test")
+        assert queued.wait(2).cancelled
+        assert supervisor.registry.get(queued.task_id)["cancel_outcome"] == "cancelled_while_paused"
+    finally:
+        release.set()
         supervisor.shutdown()
 
 

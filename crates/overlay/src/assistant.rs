@@ -27,7 +27,11 @@ pub fn run() -> ExitCode {
         .application_id("dev.skynet.Assistant")
         .build();
     app.connect_activate(|app| {
-        if let Some(window) = app.windows().into_iter().next() {
+        if let Some(window) = app
+            .windows()
+            .into_iter()
+            .find(|window| window.title().as_deref() == Some("SkyNet Assistant"))
+        {
             window.present();
         } else {
             Panel::build(app);
@@ -77,12 +81,27 @@ struct TaskRow {
     widget: gtk::Box,
     state: gtk::Label,
     cancel: gtk::Button,
+    revise: gtk::Button,
+    pause: gtk::Button,
+    pause_op: Option<&'static str>,
+    plan_revision: Option<u64>,
+}
+
+struct ListeningBar {
+    window: gtk::ApplicationWindow,
+    mute: gtk::Button,
+    progress: gtk::Label,
 }
 
 #[derive(Default)]
 struct Turn {
     socket: Option<UnixStream>,
+    prompt: String,
     text: String,
+    route: String,
+    prepared_instruction: Option<String>,
+    queued_msg: Option<String>,
+    needs_unmap: bool,
     dirty: bool,
     done: bool,
     cancelled: bool,
@@ -136,6 +155,9 @@ struct Panel {
     execute: gtk::Button,
     observation: gtk::Button,
     resume: gtk::Button,
+    reset_session: gtk::Button,
+    orphan_session_id: RefCell<Option<String>>,
+    history: RefCell<Vec<(String, String)>>,
     mic: gtk::Button,
     voice_state: gtk::Label,
     transcript: gtk::Label,
@@ -161,6 +183,8 @@ struct Panel {
     stop_latched: Cell<bool>,
     turn: Arc<Mutex<Turn>>,
     voice: RefCell<Option<Microphone>>,
+    listening_bar: RefCell<Option<ListeningBar>>,
+    task_progress: RefCell<String>,
     voice_events: RefCell<Latest<Transcript>>,
     final_text: RefCell<String>,
     playback: RefCell<Option<Child>>,
@@ -226,6 +250,10 @@ impl Panel {
         resume.set_halign(gtk::Align::Start);
         resume.set_visible(false);
         body.append(&resume);
+        let reset_session = gtk::Button::with_label("Reset orphaned session");
+        reset_session.set_halign(gtk::Align::Start);
+        reset_session.set_visible(false);
+        body.append(&reset_session);
 
         let voice_state = label("Microphone off");
         let transcript = label("");
@@ -243,12 +271,13 @@ impl Panel {
         let (settings_panel, settings_body, settings, device, apply) = Self::build_settings();
         body.append(&settings_panel);
 
-        let input = entry("Message or task", 2000);
+        let input = entry("Ask anything, or /do /bg…", 2000);
         let prompt = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         prompt.append(&input);
-        let ask = button("Ask", &prompt);
+        let ask = button("Send", &prompt);
         ask.add_css_class("suggested-action");
         let execute = button("Run task", &prompt);
+        execute.set_tooltip_text(Some("Force desktop task execution (/do)"));
         body.append(&prompt);
 
         let response = label("");
@@ -283,6 +312,9 @@ impl Panel {
             execute,
             observation,
             resume,
+            reset_session,
+            orphan_session_id: RefCell::new(None),
+            history: RefCell::new(Vec::new()),
             mic,
             voice_state,
             transcript,
@@ -308,6 +340,8 @@ impl Panel {
             stop_latched: Cell::new(false),
             turn: Arc::default(),
             voice: RefCell::default(),
+            listening_bar: RefCell::default(),
+            task_progress: RefCell::default(),
             voice_events: RefCell::default(),
             final_text: RefCell::default(),
             playback: RefCell::default(),
@@ -441,6 +475,7 @@ impl Panel {
         connect(&self.resume, |panel| {
             panel.request("agent.resume", json!({}), true)
         });
+        connect(&self.reset_session, Self::reset_orphaned_session);
         connect(&self.observation, |panel| {
             let mode = if panel.observation_enabled.get() {
                 "disable"
@@ -532,10 +567,105 @@ impl Panel {
         let weak = Rc::downgrade(self);
         self.window.connect_hide(move |_| {
             if let Some(panel) = weak.upgrade() {
-                panel.stop_audio();
                 panel.turn.lock().unwrap().cancel();
+                if panel.voice.borrow().is_some() && panel.window.is_layer_window() {
+                    panel.show_listening_bar();
+                } else {
+                    panel.stop_audio();
+                }
             }
         });
+        let weak = Rc::downgrade(self);
+        self.window.connect_show(move |_| {
+            if let Some(panel) = weak.upgrade() {
+                if let Some(bar) = panel.listening_bar.borrow().as_ref() {
+                    bar.window.hide();
+                }
+                trace_button(&panel.window, &panel.mic, "microphone-center");
+            }
+        });
+    }
+
+    fn show_listening_bar(self: &Rc<Self>) {
+        if let Some(bar) = self.listening_bar.borrow().as_ref() {
+            bar.window.present();
+            trace_button(&bar.window, &bar.mute, "listening-mute-center");
+            return;
+        }
+        let Some(app) = self.window.application() else {
+            self.mute();
+            return;
+        };
+        let window = gtk::ApplicationWindow::builder()
+            .application(&app)
+            .title("SkyNet Listening")
+            .build();
+        window.init_layer_shell();
+        window.set_namespace(Some("skynet-listening"));
+        window.set_layer(Layer::Overlay);
+        window.set_anchor(Edge::Top, true);
+        window.set_anchor(Edge::Right, true);
+        window.set_margin(Edge::Top, 18);
+        window.set_margin(Edge::Right, 18);
+        window.set_keyboard_mode(KeyboardMode::None);
+        window.set_exclusive_zone(0);
+        let body = gtk::Box::new(gtk::Orientation::Vertical, 4);
+        body.set_margin_top(8);
+        body.set_margin_bottom(8);
+        body.set_margin_start(10);
+        body.set_margin_end(10);
+        let actions = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        let state = label("");
+        self.voice_state
+            .bind_property("label", &state, "label")
+            .sync_create()
+            .build();
+        body.append(&state);
+        let progress = label(&self.task_progress.borrow());
+        progress.set_max_width_chars(42);
+        progress.set_visible(!progress.text().is_empty());
+        body.append(&progress);
+        let open = button("Open SkyNet", &actions);
+        let mute = button("Mute", &actions);
+        let stop = button("Emergency stop", &actions);
+        stop.add_css_class("destructive-action");
+        body.append(&actions);
+        window.set_child(Some(&body));
+        let weak = Rc::downgrade(self);
+        open.connect_clicked(move |_| {
+            if let Some(panel) = weak.upgrade() {
+                panel.window.present();
+            }
+        });
+        let weak = Rc::downgrade(self);
+        mute.connect_clicked(move |_| {
+            if let Some(panel) = weak.upgrade() {
+                panel.mute();
+            }
+        });
+        let weak = Rc::downgrade(self);
+        stop.connect_clicked(move |_| {
+            if let Some(panel) = weak.upgrade() {
+                panel.emergency_stop();
+            }
+        });
+        let weak = Rc::downgrade(self);
+        window.connect_close_request(move |_| {
+            if let Some(panel) = weak.upgrade() {
+                panel.mute();
+            }
+            gtk::glib::Propagation::Stop
+        });
+        *self.listening_bar.borrow_mut() = Some(ListeningBar {
+            window: window.clone(),
+            mute,
+            progress,
+        });
+        self.sensitivity();
+        window.present();
+        if let Some(bar) = self.listening_bar.borrow().as_ref() {
+            trace_button(&window, &bar.mute, "listening-mute-center");
+        }
     }
 
     fn message(&self, message: &str) {
@@ -552,7 +682,7 @@ impl Panel {
         let latest = self.control.clone();
         thread::spawn(move || {
             // Unmap the panel before asking the daemon to inspect the focused window.
-            if op == "agent.submit" {
+            if matches!(op, "agent.submit" | "agent.modify" | "agent.resume_task") {
                 thread::sleep(Duration::from_millis(180));
             }
             let reply = open(op, payload, control, CALL_TIMEOUT)
@@ -560,6 +690,47 @@ impl Panel {
                 .map_err(|error| error.to_string())
                 .and_then(result);
             *latest.lock().unwrap() = Some((op.to_owned(), reply));
+        });
+    }
+
+    fn reset_orphaned_session(&self) {
+        let Some(session_id) = self.orphan_session_id.borrow().clone() else {
+            return;
+        };
+        if self.control_busy.replace(true) {
+            self.message("A runtime request is already in progress.");
+            return;
+        }
+        self.message("Resetting orphaned daemon session…");
+        self.sensitivity();
+        let latest = self.control.clone();
+        thread::spawn(move || {
+            let run = || -> Result<Value, String> {
+                let path = crate::default_socket()
+                    .map_err(|error| error.to_string())?
+                    .with_file_name("control.sock");
+                let mut conn = ipc::connect(&path, CALL_TIMEOUT).map_err(|e| e.to_string())?;
+                use std::io::Write;
+                writeln!(conn.get_mut(), "end-session {session_id}").map_err(|e| e.to_string())?;
+                let ended = ipc::frame(&mut conn).map_err(|e| e.to_string())?;
+                if ended["ok"] != true {
+                    return Err(ended["error"]
+                        .as_str()
+                        .unwrap_or("end-session failed")
+                        .to_owned());
+                }
+                let mut auth_conn = ipc::connect(&path, CALL_TIMEOUT).map_err(|e| e.to_string())?;
+                writeln!(auth_conn.get_mut(), "authorize-start").map_err(|e| e.to_string())?;
+                let authed = ipc::frame(&mut auth_conn).map_err(|e| e.to_string())?;
+                if authed["ok"] != true {
+                    return Err(authed["error"]
+                        .as_str()
+                        .unwrap_or("authorize-start failed")
+                        .to_owned());
+                }
+                Ok(authed)
+            };
+            *latest.lock().unwrap() = Some(("reset_session".to_owned(), run()));
         });
     }
 
@@ -572,27 +743,60 @@ impl Panel {
         self.request("agent.submit", json!({"instruction": instruction}), false);
     }
 
+    fn revise_task(&self, task_id: &str) {
+        let instruction = self.input.text().trim().to_owned();
+        if instruction.is_empty() {
+            self.message("Enter replacement instructions for this task's remaining steps.");
+            self.input.grab_focus();
+            return;
+        }
+        let revision = self.rows.borrow().iter().find_map(|row| {
+            (row.id == task_id && row.revise.is_sensitive())
+                .then_some(row.plan_revision)
+                .flatten()
+        });
+        let Some(revision) = revision else { return };
+        self.window.hide();
+        self.request(
+            "agent.modify",
+            json!({"task_id": task_id, "expected_revision": revision,
+                   "operation": "replace_remaining", "value": [instruction]}),
+            true,
+        );
+    }
+
     fn ask(&self) {
         let text = self.input.text().trim().to_owned();
         if text.is_empty() {
             return;
         }
+        let history: Vec<Value> = self
+            .history
+            .borrow()
+            .iter()
+            .rev()
+            .take(2)
+            .rev()
+            .map(|(u, a)| json!({"user": u, "assistant": a}))
+            .collect();
+        self.input.set_text("");
         {
             let mut turn = self.turn.lock().unwrap();
             *turn = Turn {
+                prompt: sanitize_turn(&text),
                 dirty: true,
                 ..Turn::default()
             };
         }
-        self.response.set_label("Reasoning…");
+        self.response.set_label("Thinking…");
         self.end_response.set_sensitive(true);
         self.sensitivity();
         let state = self.turn.clone();
         thread::spawn(move || {
             let read = || -> Result<(), String> {
                 let mut conn = open(
-                    "agent.converse",
-                    json!({"text": text}),
+                    "agent.send",
+                    json!({"text": text, "conversation": history, "prepare_action": true}),
                     false,
                     Duration::from_secs(50),
                 )
@@ -611,10 +815,28 @@ impl Panel {
                 loop {
                     let reply = agent_frame(&mut conn).map_err(|error| error.to_string())?;
                     if reply.get("ok").is_some() {
-                        return result(reply).map(|_| ());
+                        let val = result(reply)?;
+                        if let Some(instruction) = val["prepared_instruction"].as_str() {
+                            let mut turn = state.lock().unwrap();
+                            turn.prepared_instruction = Some(instruction.to_owned());
+                            turn.dirty = true;
+                        }
+                        if let Some(task_id) = val["task_id"].as_str() {
+                            let route = val["route"].as_str().unwrap_or("task");
+                            let mut turn = state.lock().unwrap();
+                            turn.route = route.to_owned();
+                            turn.needs_unmap = val["needs_unmap"] == true;
+                            turn.queued_msg =
+                                Some(format!("Queued {route} · {}", short_id(task_id)));
+                            turn.dirty = true;
+                        }
+                        return Ok(());
                     }
                     if let Some(delta) = reply["text"].as_str() {
                         let mut turn = state.lock().unwrap();
+                        if let Some(route) = reply["route"].as_str() {
+                            turn.route = route.to_owned();
+                        }
                         if turn.text.len() + delta.len() <= 32 * 1024 {
                             turn.text.push_str(delta);
                             turn.dirty = true;
@@ -695,8 +917,12 @@ impl Panel {
         let latest = Latest::default();
         match Microphone::start(self.device.text().trim(), latest.clone()) {
             Ok(mic) => {
+                self.final_text.borrow_mut().clear();
+                self.transcript.set_visible(false);
+                self.use_transcript.set_visible(false);
                 *self.voice_events.borrow_mut() = latest;
                 *self.voice.borrow_mut() = Some(mic);
+                self.window.set_hide_on_close(self.window.is_layer_window());
                 self.voice_state.set_label("Starting microphone");
                 self.sensitivity();
             }
@@ -752,8 +978,12 @@ impl Panel {
         let usable = self.connected.get() && !stopped && !self.stop_pending.get();
         let turn = self.turn.lock().unwrap();
         let responding = self.end_response.is_sensitive() && !turn.done;
-        self.ask
-            .set_sensitive(usable && self.model_available.get() && !responding);
+        self.ask.set_sensitive(
+            usable
+                && (self.model_available.get() || self.daemon_available.get())
+                && !self.control_busy.get()
+                && !responding,
+        );
         self.execute.set_sensitive(
             usable && self.daemon_available.get() && !self.control_busy.get() && !responding,
         );
@@ -766,6 +996,14 @@ impl Panel {
         self.resume.set_sensitive(
             self.connected.get() && !self.control_busy.get() && !self.stop_pending.get(),
         );
+        let has_orphan = self.orphan_session_id.borrow().is_some();
+        self.reset_session.set_visible(has_orphan && !stopped);
+        self.reset_session.set_sensitive(
+            has_orphan
+                && self.connected.get()
+                && !self.control_busy.get()
+                && !self.stop_pending.get(),
+        );
         self.speak
             .set_sensitive(usable && turn.done && !turn.cancelled && !turn.text.is_empty());
         let voice = self.voice.borrow();
@@ -777,9 +1015,26 @@ impl Panel {
         });
         self.mic
             .set_sensitive(listening || (usable && voice.is_none()));
+        for row in self.rows.borrow().iter() {
+            row.revise
+                .set_sensitive(usable && !self.control_busy.get() && row.plan_revision.is_some());
+            row.pause
+                .set_sensitive(usable && !self.control_busy.get() && row.pause_op.is_some());
+        }
+        if let Some(bar) = self.listening_bar.borrow().as_ref() {
+            bar.mute.set_sensitive(listening);
+        }
     }
 
     fn update(self: &Rc<Self>) {
+        if self
+            .voice
+            .borrow()
+            .as_ref()
+            .is_some_and(Microphone::take_stop_request)
+        {
+            self.emergency_stop();
+        }
         if self.stop_signal.swap(false, Ordering::AcqRel) {
             self.stop_latched.set(true);
             self.stop_audio();
@@ -840,12 +1095,36 @@ impl Panel {
                 Ok(value) if op == "agent.cancel" && value["state"] == "cancelling" => {
                     self.message("Cancellation requested. Waiting for execution to stop.");
                 }
+                Ok(value) if op == "agent.modify" => {
+                    self.input.set_text("");
+                    self.message(if value["replanning"] == true {
+                        "Revision accepted. Waiting for the old execution to stop."
+                    } else {
+                        "Task revision applied."
+                    });
+                }
+                Ok(value) if op == "agent.pause_task" => {
+                    self.message(if value["state"] == "pausing" {
+                        "Pause requested. The current step will finish first."
+                    } else {
+                        "Task paused."
+                    });
+                }
                 Ok(_) if op == "agent.resume" => {
                     self.stop_latched.set(false);
                     self.message("");
                 }
+                Ok(_) if op == "reset_session" => {
+                    *self.orphan_session_id.borrow_mut() = None;
+                    self.message("Session reset and authorized.");
+                }
                 Ok(_) => self.message(""),
-                Err(error) => self.message(&error),
+                Err(error) => {
+                    self.message(&error);
+                    if matches!(op.as_str(), "agent.modify" | "agent.resume_task") {
+                        self.window.present();
+                    }
+                }
             }
             self.sensitivity();
         }
@@ -866,6 +1145,51 @@ impl Panel {
             if turn.done {
                 self.end_response.set_sensitive(false);
             }
+            if turn.done
+                && let Some(instruction) = turn.prepared_instruction.take()
+            {
+                let ready = !turn.cancelled
+                    && turn.error.is_none()
+                    && !self.stop_latched.get()
+                    && !self.stopped.get()
+                    && !self.control_busy.get();
+                turn.dirty = false;
+                drop(turn);
+                if ready {
+                    self.response.set_label("Submitting task…");
+                    self.window.hide();
+                    self.request("agent.submit", json!({"instruction": instruction}), false);
+                } else {
+                    self.response.set_label("Task submission cancelled.");
+                }
+                self.sensitivity();
+                return;
+            }
+            let queued_msg = turn.queued_msg.take();
+            let needs_unmap = turn.needs_unmap;
+            turn.needs_unmap = false;
+            if let Some(msg) = queued_msg {
+                self.response.set_label(&msg);
+                self.message(&msg);
+                turn.dirty = false;
+                drop(turn);
+                self.sensitivity();
+                if needs_unmap {
+                    self.window.hide();
+                }
+                return;
+            }
+            let completed_turn = if turn.done
+                && !turn.cancelled
+                && turn.error.is_none()
+                && !turn.text.is_empty()
+                && !turn.prompt.is_empty()
+                && matches!(turn.route.as_str(), "chat" | "perception_qa" | "")
+            {
+                Some((turn.prompt.clone(), sanitize_turn(&turn.text)))
+            } else {
+                None
+            };
             let text = if turn.cancelled && turn.done {
                 format!("{}\n\nResponse stopped.", turn.text)
             } else if let Some(error) = &turn.error {
@@ -874,22 +1198,33 @@ impl Panel {
                 if turn.done {
                     "No response received.".to_owned()
                 } else {
-                    "Reasoning…".to_owned()
+                    "Thinking…".to_owned()
                 }
             } else {
                 turn.text.clone()
             };
             self.response.set_label(&text);
-            let event =
-                if turn.done && !turn.cancelled && turn.error.is_none() && !turn.text.is_empty() {
-                    "response-complete"
-                } else {
-                    "response"
-                };
+            let event = if completed_turn.is_some() {
+                "response-complete"
+            } else {
+                "response"
+            };
             turn.dirty = false;
             drop(turn);
+            if let Some((u, a)) = completed_turn
+                && !u.is_empty()
+                && !a.is_empty()
+            {
+                let mut hist = self.history.borrow_mut();
+                hist.push((u, a));
+                if hist.len() > 2 {
+                    hist.remove(0);
+                }
+            }
             self.sensitivity();
             trace_frame(&self.window, event);
+        } else {
+            drop(turn);
         }
 
         if let Some(event) = self.voice_events.borrow().lock().unwrap().take()
@@ -899,7 +1234,11 @@ impl Panel {
                 .as_ref()
                 .is_some_and(Microphone::enabled)
         {
-            self.voice_state.set_label(&event.mic);
+            self.voice_state.set_label(if event.mic == "Listening" {
+                "Listening · say ‘SkyNet emergency stop’"
+            } else {
+                &event.mic
+            });
             if !event.final_text.is_empty() {
                 *self.final_text.borrow_mut() = event.final_text;
                 self.use_transcript.set_visible(true);
@@ -935,6 +1274,11 @@ impl Panel {
                     .set_label("Microphone stopped. Check the device and local voice model.");
             }
             self.sensitivity();
+            self.window.set_hide_on_close(false);
+            if let Some(bar) = self.listening_bar.borrow_mut().take() {
+                bar.window.hide();
+                bar.window.destroy();
+            }
         }
         let mut playback = self.playback.borrow_mut();
         if let Some(child) = playback.as_mut()
@@ -958,6 +1302,18 @@ impl Panel {
             .set(snapshot["daemon_available"] == true);
         self.model_available
             .set(snapshot["model_socket_present"] == true);
+        let orphan = if snapshot["daemon_available"] == true
+            && snapshot["bound"] == false
+            && snapshot["in_doubt_count"].as_u64().unwrap_or(0) == 0
+        {
+            snapshot["active_session_id"]
+                .as_str()
+                .filter(|id| !id.is_empty())
+                .map(str::to_owned)
+        } else {
+            None
+        };
+        *self.orphan_session_id.borrow_mut() = orphan.clone();
         let stopped = snapshot["stopped"] == true;
         if stopped && !self.stopped.replace(true) {
             self.stop_audio();
@@ -978,6 +1334,18 @@ impl Panel {
         let confirming = tasks
             .iter()
             .any(|t| t["state"] == "running" && t["phase"] == "confirming");
+        let progress = tasks
+            .iter()
+            .find(|task| task["state"] == "running" && task["phase"] == "confirming")
+            .or_else(|| tasks.iter().find(|task| task["state"] == "running"))
+            .or_else(|| tasks.iter().find(|task| task["state"] == "cancelling"))
+            .map(|task| task_label(task, task["task_id"].as_str().unwrap_or_default()))
+            .unwrap_or_default();
+        if let Some(bar) = self.listening_bar.borrow().as_ref() {
+            bar.progress.set_label(&progress);
+            bar.progress.set_visible(!progress.is_empty());
+        }
+        *self.task_progress.borrow_mut() = progress;
         if confirming && self.window.is_layer_window() {
             self.window.set_keyboard_mode(KeyboardMode::OnDemand);
         }
@@ -994,6 +1362,8 @@ impl Panel {
             "Runtime failed"
         } else if snapshot["daemon_available"] != true {
             "Desktop daemon disconnected"
+        } else if orphan.is_some() {
+            "Orphaned daemon session · click Reset to recover"
         } else if confirming {
             "Confirmation pending · review the approval dialog"
         } else if snapshot["model_socket_present"] != true {
@@ -1010,7 +1380,8 @@ impl Panel {
         let lane = &snapshot["lanes"]["background_read_only"];
         let model = &snapshot["model"];
         let number = |value: &Value| value.as_u64().unwrap_or_default();
-        let full = number(&lane["queued"]) >= number(&lane["queue_limit"])
+        let full = number(&lane["queued"]) + number(&lane["paused"])
+            >= number(&lane["queue_limit"])
             || number(&model["queued"]) >= number(&model["capacity"]);
         let resources = format!(
             "Background {}/{} active · {}/{} queued\nModel {} active · {} queued{}",
@@ -1027,6 +1398,7 @@ impl Panel {
             },
         );
         self.resources.set_label(&resources);
+        trace_button(&self.window, &self.mic, "microphone-center");
 
         let mut rows = self.rows.borrow_mut();
         rows.retain(|row| {
@@ -1051,11 +1423,40 @@ impl Panel {
                     state.set_hexpand(true);
                     widget.append(&state);
                     let cancel = button(&format!("Cancel {}", short_id(id)), &widget);
+                    let revise = button("Revise", &widget);
+                    let pause = button("Pause", &widget);
+                    revise.set_tooltip_text(Some(
+                        "Replace this task's remaining steps using the instruction field",
+                    ));
                     let weak = Rc::downgrade(self);
                     let task_id = id.to_owned();
                     cancel.connect_clicked(move |_| {
                         if let Some(panel) = weak.upgrade() {
                             panel.request("agent.cancel", json!({"task_id": task_id}), true);
+                        }
+                    });
+                    let weak = Rc::downgrade(self);
+                    let task_id = id.to_owned();
+                    revise.connect_clicked(move |_| {
+                        if let Some(panel) = weak.upgrade() {
+                            panel.revise_task(&task_id);
+                        }
+                    });
+                    let weak = Rc::downgrade(self);
+                    let task_id = id.to_owned();
+                    pause.connect_clicked(move |_| {
+                        if let Some(panel) = weak.upgrade() {
+                            let op = panel.rows.borrow().iter().find_map(|row| {
+                                (row.id == task_id && row.pause.is_sensitive())
+                                    .then_some(row.pause_op)
+                                    .flatten()
+                            });
+                            if let Some(op) = op {
+                                if op == "agent.resume_task" {
+                                    panel.window.hide();
+                                }
+                                panel.request(op, json!({"task_id": task_id}), true);
+                            }
                         }
                     });
                     self.tasks.prepend(&widget);
@@ -1065,6 +1466,10 @@ impl Panel {
                         widget,
                         state,
                         cancel,
+                        revise,
+                        pause,
+                        pause_op: None,
+                        plan_revision: None,
                     });
                     rows.last_mut().unwrap()
                 }
@@ -1074,7 +1479,36 @@ impl Panel {
                 row.state.set_label(&task_label(task, id));
             }
             let state = task["state"].as_str().unwrap_or_default();
-            let cancellable = matches!(state, "created" | "queued" | "running");
+            let cancellable = matches!(state, "created" | "queued" | "running" | "paused");
+            row.plan_revision = if matches!(state, "queued" | "running" | "paused") {
+                task["plan_revision"].as_u64()
+            } else {
+                None
+            };
+            row.revise.set_visible(row.plan_revision.is_some());
+            if row.plan_revision.is_some() {
+                trace_button(&self.window, &row.revise, "revise-center");
+            }
+            row.pause_op = match (state, row.plan_revision) {
+                ("paused", Some(_)) => Some("agent.resume_task"),
+                ("queued" | "running", Some(_)) => Some("agent.pause_task"),
+                _ => None,
+            };
+            row.pause.set_visible(row.pause_op.is_some());
+            if let Some(op) = row.pause_op {
+                let (caption, tooltip, marker) = if op == "agent.resume_task" {
+                    (
+                        "Resume",
+                        "Continue from the next step",
+                        "resume-task-center",
+                    )
+                } else {
+                    ("Pause", "Pause after the current step", "pause-task-center")
+                };
+                row.pause.set_label(caption);
+                row.pause.set_tooltip_text(Some(tooltip));
+                trace_button(&self.window, &row.pause, marker);
+            }
             row.cancel.set_visible(cancellable);
             row.cancel
                 .set_sensitive(cancellable && self.connected.get());
@@ -1099,13 +1533,19 @@ fn task_label(task: &Value, id: &str) -> String {
             "Cancellation unresolved · action fence unconfirmed"
         }
         ("cancelling", _) => "Cancelling · waiting for execution",
+        ("running", "confirming") if task["pause_requested"] == true => {
+            "Awaiting confirmation · pause requested"
+        }
+        ("running", _) if task["pause_requested"] == true => "Pausing after current step",
         ("running", "confirming") => "Awaiting confirmation",
         ("running", "proposing" | "deciding") => "Reasoning",
         ("running", "acting" | "executing") => "Executing",
         ("running", "observing") => "Observing",
         ("running", "verifying") => "Verifying",
+        ("running", "replanning") => "Replanning",
         ("running", _) => "Running",
         ("created" | "queued", _) => "Queued",
+        ("paused", _) => "Paused",
         ("completed", _) => "Completed",
         ("failed", _) => "Failed",
         ("cancelled", _) => "Cancelled",
@@ -1121,10 +1561,29 @@ fn task_label(task: &Value, id: &str) -> String {
             .as_str()
             .map(|code| format!(" · {}", code.replace('_', " ")))
             .unwrap_or_default()
+    } else if state == "completed" {
+        task["result_summary"]
+            .as_str()
+            .map(|s| format!(" · {s}"))
+            .unwrap_or_default()
     } else {
         String::new()
     };
-    format!("{lane} {} · {caption}{error}", short_id(id))
+    let head = task["title"]
+        .as_str()
+        .filter(|t| !t.is_empty())
+        .map(str::to_owned)
+        .unwrap_or_else(|| format!("{lane} {}", short_id(id)));
+    format!("{head} · {caption}{error}")
+}
+
+fn sanitize_turn(text: &str) -> String {
+    text.chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .take(512)
+        .collect::<String>()
+        .trim()
+        .to_owned()
 }
 
 fn trace_frame(window: &gtk::ApplicationWindow, event: &'static str) {
@@ -1138,6 +1597,35 @@ fn trace_frame(window: &gtk::ApplicationWindow, event: &'static str) {
             start.elapsed().as_secs_f64() * 1000.0
         );
         gtk::glib::ControlFlow::Break
+    });
+}
+
+fn trace_button(window: &gtk::ApplicationWindow, button: &gtk::Button, name: &'static str) {
+    if std::env::var_os("SKYNET_DESKTOP_TRACE").is_none() || !window.is_visible() {
+        return;
+    }
+    let button = button.clone();
+    let first_frame = Cell::new(true);
+    window.add_tick_callback(move |window, _| {
+        if first_frame.replace(false) {
+            return gtk::glib::ControlFlow::Continue;
+        }
+        if let Some(rect) = button.compute_bounds(window)
+            && rect.width() > 8.0
+            && rect.height() > 8.0
+        {
+            eprintln!(
+                "skynet-desktop {name} {} {}",
+                rect.x() + rect.width() / 2.0,
+                rect.y() + rect.height() / 2.0,
+            );
+            return gtk::glib::ControlFlow::Break;
+        }
+        if window.is_visible() {
+            gtk::glib::ControlFlow::Continue
+        } else {
+            gtk::glib::ControlFlow::Break
+        }
     });
 }
 
@@ -1156,5 +1644,14 @@ mod tests {
         assert!(task_label(&task, id).contains("Cancellation unresolved"));
         task["action_fence_confirmed"] = json!(true);
         assert!(task_label(&task, id).ends_with("Cancelled"));
+        task["state"] = json!("completed");
+        task["title"] = json!("System resources");
+        task["result_summary"] = json!("RAM 42% used");
+        assert_eq!(
+            task_label(&task, id),
+            "System resources · Completed · RAM 42% used"
+        );
+        assert_eq!(sanitize_turn("line1\nline2\t!"), "line1 line2 !");
+        assert_eq!(sanitize_turn(&"a".repeat(600)).chars().count(), 512);
     }
 }

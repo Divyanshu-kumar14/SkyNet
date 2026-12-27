@@ -25,9 +25,18 @@ use std::process::{Child, ChildStdout, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
-use zbus::blocking::{Connection, MessageIterator, Proxy};
 use zbus::message::Type as MessageType;
-use zbus::{MatchRule, zvariant::OwnedValue};
+use zbus::{
+    Connection, DynamicType, MatchRule, MessageStream, ObjectPath, OwnedVariant, Proxy, Variant,
+    block_on,
+};
+
+fn next_message(stream: &mut MessageStream) -> Option<zbus::Result<zbus::Message>> {
+    use zbus::export::futures_core::Stream;
+    block_on(std::future::poll_fn(|cx| {
+        std::pin::Pin::new(&mut *stream).poll_next(cx)
+    }))
+}
 
 use super::{CaptureRequest, DEFAULT_SAMPLING_FPS, MAX_SAMPLING_FPS};
 
@@ -838,7 +847,7 @@ pub struct ZbusPortalClient {
 
 impl ZbusPortalClient {
     pub fn connect() -> Result<Self, PortalError> {
-        let connection = Connection::session().map_err(|error| {
+        let connection = block_on(Connection::session()).map_err(|error| {
             PortalError::Unavailable(format!("session D-Bus unavailable: {error}"))
         })?;
         Ok(Self {
@@ -872,37 +881,38 @@ impl ZbusPortalClient {
     fn call_options(
         &self,
         method: &str,
-        body: impl serde::Serialize + zbus::zvariant::DynamicType,
+        body: impl serde::Serialize + DynamicType,
         request_path: &str,
-    ) -> Result<HashMap<String, OwnedValue>, PortalError> {
+    ) -> Result<HashMap<String, OwnedVariant>, PortalError> {
         // Subscribe before sending the request so a fast portal reply cannot
         // race the signal subscription.
         let rule = MatchRule::builder()
             .msg_type(MessageType::Signal)
             .interface(PORTAL_REQUEST_IFACE)
-            .map_err(|error| PortalError::Protocol(error.to_string()))?
             .member("Response")
-            .map_err(|error| PortalError::Protocol(error.to_string()))?
             .path(request_path.to_owned())
-            .map_err(|error| PortalError::Protocol(error.to_string()))?
-            .build();
-        let mut iterator = MessageIterator::for_match_rule(rule, &self.connection, Some(4))
+            .build()
             .map_err(|error| PortalError::Protocol(error.to_string()))?;
-        self.connection
-            .call_method(
-                Some(PORTAL_DESTINATION),
-                PORTAL_PATH,
-                Some(PORTAL_SCREENCAST_IFACE),
-                method,
-                &body,
-            )
-            .map_err(|error| PortalError::Unavailable(error.to_string()))?;
+        let mut iterator = block_on(MessageStream::for_match_rule(
+            rule,
+            &self.connection,
+            std::num::NonZeroUsize::new(4),
+        ))
+        .map_err(|error| PortalError::Protocol(error.to_string()))?;
+        block_on(self.connection.call_method(
+            Some(PORTAL_DESTINATION),
+            PORTAL_PATH,
+            Some(PORTAL_SCREENCAST_IFACE),
+            method,
+            &body,
+        ))
+        .map_err(|error| PortalError::Unavailable(error.to_string()))?;
         // Wait for the matching Response signal with a bounded timeout. The
         // match rule was registered before the method call, so an early reply
         // is buffered; the worker only drains that first response.
         let (sender, receiver) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
-            if let Some(item) = iterator.next() {
+            if let Some(item) = next_message(&mut iterator) {
                 let _ = sender.send(item);
             }
         });
@@ -920,10 +930,11 @@ impl ZbusPortalClient {
         if header.member().map(|m| m.as_str()) != Some("Response") {
             return Err(PortalError::Protocol("unexpected portal signal".to_owned()));
         }
-        let (code, results): (u32, HashMap<String, OwnedValue>) = response
-            .body()
-            .deserialize()
-            .map_err(|error| PortalError::Protocol(error.to_string()))?;
+        let (code, results): (u32, HashMap<String, OwnedVariant>) =
+            response
+                .body()
+                .deserialize()
+                .map_err(|error| PortalError::Protocol(error.to_string()))?;
         if code != 0 {
             let reason = results
                 .get("reason")
@@ -938,14 +949,16 @@ impl ZbusPortalClient {
         Ok(results)
     }
 
-    fn options_owned(values: &[(&str, Value)]) -> Result<HashMap<String, OwnedValue>, PortalError> {
+    fn options_owned(
+        values: &[(&str, Value)],
+    ) -> Result<HashMap<String, OwnedVariant>, PortalError> {
         let mut map = HashMap::new();
         for (key, value) in values {
             let zv = match value {
-                Value::String(text) => zbus::zvariant::Value::from(text.clone()),
+                Value::String(text) => Variant::from(text.clone()),
                 Value::Number(number) => {
                     if let Some(value) = number.as_u64() {
-                        zbus::zvariant::Value::from(value as u32)
+                        Variant::from(value as u32)
                     } else {
                         return Err(PortalError::Protocol(
                             "unsupported option number".to_owned(),
@@ -1011,7 +1024,7 @@ impl PortalClient for ZbusPortalClient {
             values.push(("restore_token", Value::String(restore.clone())));
         }
         let opts = Self::options_owned(&values)?;
-        let session_path = zbus::zvariant::ObjectPath::try_from(session.to_owned())
+        let session_path = ObjectPath::try_from(session.to_owned())
             .map_err(|error| PortalError::Protocol(error.to_string()))?;
         self.call_options("SelectSources", (session_path, opts), &request_path)?;
         Ok(())
@@ -1022,7 +1035,7 @@ impl PortalClient for ZbusPortalClient {
         let token = format!("skynet_start_{}", self.next_token);
         let request_path = self.request_path(&token)?;
         let opts = Self::options_owned(&[("handle_token", Value::String(token))])?;
-        let session_path = zbus::zvariant::ObjectPath::try_from(session.to_owned())
+        let session_path = ObjectPath::try_from(session.to_owned())
             .map_err(|error| PortalError::Protocol(error.to_string()))?;
         let results = self.call_options("Start", (session_path, "", opts), &request_path)?;
         let stream_value = results
@@ -1039,20 +1052,18 @@ impl PortalClient for ZbusPortalClient {
     }
 
     fn open_pipewire_remote(&mut self, session: &str) -> Result<OwnedFd, PortalError> {
-        let opts = HashMap::<String, OwnedValue>::new();
-        let session_path = zbus::zvariant::ObjectPath::try_from(session.to_owned())
+        let opts = HashMap::<String, OwnedVariant>::new();
+        let session_path = ObjectPath::try_from(session.to_owned())
             .map_err(|error| PortalError::Protocol(error.to_string()))?;
-        let message = self
-            .connection
-            .call_method(
-                Some(PORTAL_DESTINATION),
-                PORTAL_PATH,
-                Some(PORTAL_SCREENCAST_IFACE),
-                "OpenPipeWireRemote",
-                &(session_path, opts),
-            )
-            .map_err(|error| PortalError::Unavailable(error.to_string()))?;
-        let owned: zbus::zvariant::OwnedFd = message
+        let message = block_on(self.connection.call_method(
+            Some(PORTAL_DESTINATION),
+            PORTAL_PATH,
+            Some(PORTAL_SCREENCAST_IFACE),
+            "OpenPipeWireRemote",
+            &(session_path, opts),
+        ))
+        .map_err(|error| PortalError::Unavailable(error.to_string()))?;
+        let owned: zbus::OwnedFd = message
             .body()
             .deserialize()
             .map_err(|error| PortalError::Protocol(error.to_string()))?;
@@ -1060,19 +1071,19 @@ impl PortalClient for ZbusPortalClient {
     }
 
     fn close_session(&mut self, session: &str) {
-        let _ = self.connection.call_method(
+        let _ = block_on(self.connection.call_method(
             Some(PORTAL_DESTINATION),
             session,
             Some("org.freedesktop.portal.Session"),
             "Close",
             &(),
-        );
+        ));
     }
 }
 
-fn parse_streams(value: &OwnedValue) -> Result<Vec<PortalStreamInfo>, PortalError> {
-    // Streams are `a(ua{sv})`; zbus/zvariant can deserialize owned values.
-    let raw: Vec<(u32, HashMap<String, OwnedValue>)> = value
+fn parse_streams(value: &OwnedVariant) -> Result<Vec<PortalStreamInfo>, PortalError> {
+    // Streams are `a(ua{sv})`; zbus wire types can deserialize owned variants.
+    let raw: Vec<(u32, HashMap<String, OwnedVariant>)> = value
         .try_clone()
         .map_err(|error| PortalError::Protocol(error.to_string()))?
         .try_into()
@@ -1099,8 +1110,8 @@ fn parse_streams(value: &OwnedValue) -> Result<Vec<PortalStreamInfo>, PortalErro
     Ok(streams)
 }
 
-impl From<zbus::zvariant::OwnedFd> for PortalOwnedFdAdapter {
-    fn from(value: zbus::zvariant::OwnedFd) -> Self {
+impl From<zbus::OwnedFd> for PortalOwnedFdAdapter {
+    fn from(value: zbus::OwnedFd) -> Self {
         Self(std::os::fd::OwnedFd::from(value))
     }
 }
@@ -1109,17 +1120,16 @@ pub struct PortalOwnedFdAdapter(pub std::os::fd::OwnedFd);
 
 /// Probe only whether the session portal exposes ScreenCast (no dialog).
 pub fn portal_available() -> Result<u32, PortalError> {
-    let connection = Connection::session()
+    let connection = block_on(Connection::session())
         .map_err(|error| PortalError::Unavailable(format!("session D-Bus unavailable: {error}")))?;
-    let proxy = Proxy::new(
+    let proxy = block_on(Proxy::new(
         &connection,
         PORTAL_DESTINATION,
         PORTAL_PATH,
         PORTAL_SCREENCAST_IFACE,
-    )
+    ))
     .map_err(|error| PortalError::Unavailable(error.to_string()))?;
-    let version: u32 = proxy
-        .get_property("version")
+    let version: u32 = block_on(proxy.get_property("version"))
         .map_err(|error| PortalError::Unavailable(error.to_string()))?;
     Ok(version)
 }

@@ -89,6 +89,8 @@ _CONTROL_CLASSES = {
     "agent.desktop_settings": ExecutionClass.FOREGROUND_CONTROL,
     "agent.capabilities": ExecutionClass.FOREGROUND_CONTROL,
     "agent.modify": ExecutionClass.FOREGROUND_CONTROL,
+    "agent.pause_task": ExecutionClass.FOREGROUND_CONTROL,
+    "agent.resume_task": ExecutionClass.FOREGROUND_CONTROL,
     "agent.plan": ExecutionClass.FOREGROUND_CONTROL,
     "agent.status": ExecutionClass.FOREGROUND_CONTROL,
     "agent.perception": ExecutionClass.FOREGROUND_CONTROL,
@@ -533,8 +535,40 @@ class AgentService:
         with self._control_lock:
             daemon = self._daemon
             self._daemon = None
+            self._session = None
+            self._session_id = None
         if isinstance(daemon, SocketDaemonPeer):
             daemon.close(end_session=end_session)
+
+    @staticmethod
+    def _classify_daemon_error(exc: Exception) -> str:
+        msg = str(exc).casefold()
+        for code in (
+            "session_exists",
+            "rebind_required",
+            "authorization_required",
+            "session_paused",
+            "in_doubt",
+        ):
+            if code in msg:
+                return code
+        return "daemon_unavailable"
+
+    def _daemon_control_status(self) -> dict[str, Any]:
+        path = self._control_socket
+        if path is None or not path.is_socket():
+            return {}
+        try:
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+                sock.settimeout(0.15)
+                sock.connect(str(path))
+                verify_same_uid(sock)
+                sock.sendall(b"status\n")
+                data = sock.recv(8192)
+            parsed = json.loads(data.decode("utf-8", errors="replace").splitlines()[0])
+            return parsed if isinstance(parsed, dict) and parsed.get("ok") is True else {}
+        except Exception:
+            return {}
 
     def _make_vlm_client(self, *, foreground: bool = True) -> VLMClient:
         socket_path = (
@@ -1034,6 +1068,9 @@ class AgentService:
                 if op == "agent.converse":
                     self._serve_conversation(client, conn, req_id, payload)
                     return
+                if op == "agent.send":
+                    self._serve_send(client, conn, req_id, payload)
+                    return
                 if op == "agent.desktop_watch":
                     self._serve_desktop_watch(client, conn, req_id, payload)
                     return
@@ -1113,11 +1150,16 @@ class AgentService:
 
     def _desktop_snapshot(self) -> dict[str, Any]:
         runtime = self._supervisor.desktop_health()
+        daemon_status = self._daemon_control_status()
         return {
             **runtime,
             "tasks": self._supervisor.registry.desktop_snapshot(),
             "stopped": self._stopped_flag.is_set() or runtime["stopped"],
             "in_doubt": self._audit.is_blocked,
+            "in_doubt_count": int(daemon_status.get("in_doubt_count") or 0),
+            "active_session_id": daemon_status.get("active_session_id"),
+            "bound": bool(daemon_status.get("bound", False)),
+            "daemon_paused": daemon_status.get("paused"),
             "observation": self._perception.mode,
             "daemon_available": self._daemon_socket.is_socket()
             and (self._daemon_health or {}).get("connectivity") != "failed",
@@ -1169,8 +1211,108 @@ class AgentService:
             except (ValueError, OSError, ModelError, sqlite3.Error) as exc:
                 return self._model_error(req_id, "settings_unavailable", str(exc))
 
-    def _serve_conversation(
+    def _serve_send(
         self, client: socket.socket, conn: JsonlConnection, req_id: str, payload: dict[str, Any]
+    ) -> None:
+        raw_text = payload.get("text")
+        if not isinstance(raw_text, str) or not raw_text.strip():
+            self._send_error(client, req_id, "invalid_request", "text must be a non-empty string")
+            return
+        decision = self._router.classify_input(raw_text)
+        if decision.route == "chat":
+            self._serve_conversation(
+                client,
+                conn,
+                req_id,
+                {"text": decision.text, "conversation": payload.get("conversation", [])},
+                route="chat",
+            )
+            return
+        if decision.route == "perception_qa":
+            if self._perception.mode == "disabled":
+                conn.send_frame(
+                    {
+                        "id": req_id,
+                        "route": "perception_qa",
+                        "text": (
+                            "Observation is off. Toggle Observation on to ask about your screen."
+                        ),
+                    }
+                )
+                conn.send_frame({"id": req_id, "ok": True, "result": {"route": "perception_qa"}})
+                return
+            snap = self._perception.snapshot(query=True)
+            screen_ctx = None
+            if snap.get("sensitive") is not True:
+                screen_ctx = json.dumps(
+                    {
+                        key: snap.get(key)
+                        for key in ("active_app", "focused_title", "dialogs", "recent_changes")
+                        if snap.get(key) is not None
+                    },
+                    ensure_ascii=False,
+                )
+            self._serve_conversation(
+                client,
+                conn,
+                req_id,
+                {"text": decision.text, "conversation": payload.get("conversation", [])},
+                screen_context=screen_ctx,
+                route="perception_qa",
+            )
+            return
+        if decision.route == "background":
+            reply = self._handle_background(
+                req_id,
+                {"operation": decision.background_op or "system_resources", "notify": False},
+            )
+            if reply.get("ok"):
+                reply["result"]["route"] = "background"
+            conn.send_frame(reply)
+            return
+        if payload.get("prepare_action") is True:
+            # The panel must release keyboard focus and unmap before capturing a target.
+            # Return the normalized instruction without starting a foreground task.
+            parsed = self._parse_do_payload(req_id, {"instruction": decision.text})
+            if isinstance(parsed, dict):
+                conn.send_frame(parsed)
+                return
+            conn.send_frame(
+                {
+                    "id": req_id,
+                    "ok": True,
+                    "result": {
+                        "route": decision.route,
+                        "prepared_instruction": parsed[0],
+                        "needs_unmap": True,
+                    },
+                }
+            )
+            return
+        # structured or visual_task: preempt active chat stream on single-slot (-np 1) llama-server.
+        if decision.route == "visual_task":
+            self._cancel_active_models()
+        reply = self._handle_submit(
+            req_id,
+            {
+                "instruction": decision.text,
+                "wait_for_confirmation": False,
+            },
+        )
+        if reply.get("ok"):
+            reply["result"]["route"] = decision.route
+            reply["result"]["needs_unmap"] = decision.route == "visual_task"
+        conn.send_frame(reply)
+
+    def _serve_conversation(
+        self,
+        client: socket.socket,
+        conn: JsonlConnection,
+        req_id: str,
+        payload: dict[str, Any],
+        *,
+        screen_context: str | None = None,
+        route: str = "chat",
     ) -> None:
         async def run() -> None:
             text = validate_transcript_text(payload.get("text"))
@@ -1186,7 +1328,7 @@ class AgentService:
 
             def emit(delta: str) -> None:
                 try:
-                    conn.send_frame({"id": req_id, "text": delta})
+                    conn.send_frame({"id": req_id, "text": delta, "route": route})
                 except OSError:
                     loop.call_soon_threadsafe(cancel.set)
 
@@ -1199,7 +1341,9 @@ class AgentService:
                     self._active_model_cancels.add(entry)
             watcher = asyncio.create_task(watch())
             try:
-                await self._make_vlm_client().converse(text, emit, cancel, history=prior)
+                await self._make_vlm_client().converse(
+                    text, emit, cancel, history=prior, screen_context=screen_context
+                )
             finally:
                 with self._model_lock:
                     self._active_model_cancels.discard(entry)
@@ -1209,7 +1353,7 @@ class AgentService:
         client.settimeout(min(0.05, self._request_timeout))
         try:
             asyncio.run(run())
-            conn.send_frame({"id": req_id, "ok": True, "result": {}})
+            conn.send_frame({"id": req_id, "ok": True, "result": {"route": route}})
         except ModelError as exc:
             self._send_error(client, req_id, exc.code, str(exc))
         except (ValueError, OSError, RuntimeError) as exc:
@@ -1277,6 +1421,17 @@ class AgentService:
             return self._handle_background(req_id, payload)
         if op == "agent.modify":
             return self._handle_modify(req_id, payload)
+        if op in {"agent.pause_task", "agent.resume_task"}:
+            task_id = payload.get("task_id")
+            if not isinstance(task_id, str) or not task_id.strip() or set(payload) != {"task_id"}:
+                return self._model_error(
+                    req_id, "invalid_request", "task_id must be a non-empty str"
+                )
+            try:
+                result = self._supervisor.set_task_paused(task_id, paused=op == "agent.pause_task")
+            except ValueError as exc:
+                return self._model_error(req_id, "task_unavailable", str(exc))
+            return {"id": req_id, "ok": True, "result": result}
         if op == "agent.plan":
             task_id = payload.get("task_id")
             plan = self._supervisor.inspect_plan(task_id) if isinstance(task_id, str) else None
@@ -2034,8 +2189,9 @@ class AgentService:
                 session = self._ensure_session_locked()
             except Exception as exc:
                 self._close_daemon_locked(end_session=False)
-                err = self._model_error(req_id, "daemon_unavailable", str(exc))
-                return TaskOutcome(value=err, ok=False, error_code="daemon_unavailable")
+                code = self._classify_daemon_error(exc)
+                err = self._model_error(req_id, code, str(exc))
+                return TaskOutcome(value=err, ok=False, error_code=code)
 
             before_calls = getattr(session, "model_calls", 0)
             try:
@@ -2155,7 +2311,7 @@ class AgentService:
             if deadline is None:
                 deadline = time.monotonic() + max_seconds
             else:
-                remaining_seconds = int(deadline - time.monotonic())
+                remaining_seconds = int(deadline - time.monotonic() + current.paused_seconds)
             remaining_steps = max_steps - max(current.executed_actions, current.model_calls)
             if remaining_steps < 1 or remaining_seconds < 1:
                 return TaskOutcome(None, False, "plan_budget_exhausted")

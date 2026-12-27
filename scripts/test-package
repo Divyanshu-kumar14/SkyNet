@@ -36,9 +36,7 @@ for required in \
     usr/bin/skynet-model-check \
     usr/bin/skynet-setup-models \
     usr/share/licenses/skynet/LICENSE \
-    usr/share/licenses/skynet/THIRD-PARTY-NOTICES.md \
-    usr/share/licenses/skynet/Cargo.lock \
-    usr/share/licenses/skynet/uv.lock; do
+    usr/share/licenses/skynet/THIRD-PARTY-NOTICES.md; do
     grep -Fxq "$required" "$work/skynet-files" || { echo "missing packaged file: $required" >&2; exit 1; }
 done
 grep -Fxq usr/share/skynet/cloud/skynet-cloud-broker.service "$work/broker-files"
@@ -46,6 +44,12 @@ grep -Fxq usr/share/licenses/skynet-cloud-broker/LICENSE "$work/broker-files"
 ! grep -q '^usr/lib/systemd/' "$work/broker-files"
 
 bsdtar -xf "$pkg" -C "$work/image"
+for lock in Cargo.lock uv.lock; do
+    cmp "$lock" "$work/image/usr/share/licenses/skynet/$lock"
+done
+for file in example.yaml models.lock voice.lock; do
+    cmp "config/$file" "$work/image/usr/share/skynet/config/$file"
+done
 [[ ! -e "$work/image/usr/bin/skynet-cloud-broker" ]]
 ! grep -q '%h/\.local/bin/skynet-model-check' "$work/image/usr/lib/systemd/user/llama-server.service"
 ! bsdtar -xOf "$broker_pkg" usr/share/skynet/cloud/skynet-cloud-broker.service | grep -q 'PYTHONPATH=/usr/lib/skynet'
@@ -83,7 +87,7 @@ bwrap --unshare-all --die-with-parent --clearenv \
     fi
     test ! -e /tmp/user/.config/systemd/user/llama-server.service.d
     skynet-model-check --self-test >/dev/null
-    for unit in skynetd skynet-agent-local llama-server; do
+    for unit in skynetd skynet-agent-local skynet-stop llama-server; do
         test -s "/usr/lib/systemd/user/$unit.service"
     done
     if command -v systemd-analyze >/dev/null; then

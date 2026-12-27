@@ -11,8 +11,7 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use skynet_protocol::ErrorCode;
-use zbus::blocking::Connection;
-use zbus::zvariant::Value;
+use zbus::{Connection, Variant};
 
 use crate::input::CancellationToken;
 
@@ -322,7 +321,7 @@ fn build_transient_unit_properties(
     exe_path: &Path,
     argv: &[String],
     env_entries: &[String],
-) -> Vec<(&'static str, Value<'static>)> {
+) -> Vec<(&'static str, Variant<'static>)> {
     let exe = exe_path.to_string_lossy().into_owned();
     let mut full_argv = Vec::with_capacity(argv.len() + 1);
     full_argv.push(exe.clone());
@@ -331,12 +330,15 @@ fn build_transient_unit_properties(
     vec![
         (
             "Description",
-            Value::from("SkyNet allowlisted application launch".to_owned()),
+            Variant::from("SkyNet allowlisted application launch".to_owned()),
         ),
-        ("Type", Value::from("exec".to_owned())),
-        ("CollectMode", Value::from("inactive-or-failed".to_owned())),
-        ("ExecStart", Value::from(exec_start)),
-        ("Environment", Value::from(env_entries.to_vec())),
+        ("Type", Variant::from("exec".to_owned())),
+        (
+            "CollectMode",
+            Variant::from("inactive-or-failed".to_owned()),
+        ),
+        ("ExecStart", Variant::from(exec_start)),
+        ("Environment", Variant::from(env_entries.to_vec())),
     ]
 }
 
@@ -357,21 +359,21 @@ fn spawn_via_systemd_user(
     );
     let env_entries = sanitized_env_entries();
     let properties = build_transient_unit_properties(exe_path, argv, &env_entries);
-    let aux: Vec<(&str, Vec<(&str, Value<'_>)>)> = Vec::new();
-    let conn = Connection::session().map_err(|error| {
+    let aux: Vec<(&str, Vec<(&str, Variant<'_>)>)> = Vec::new();
+    let conn = zbus::block_on(Connection::session()).map_err(|error| {
         ProgramError::new(
             ErrorCode::Internal,
             format!("session D-Bus unavailable for transient launch: {error}"),
         )
     })?;
     check_cancel(cancel)?;
-    conn.call_method(
+    zbus::block_on(conn.call_method(
         Some("org.freedesktop.systemd1"),
         "/org/freedesktop/systemd1",
         Some("org.freedesktop.systemd1.Manager"),
         "StartTransientUnit",
         &(unit_name.as_str(), "fail", properties, aux),
-    )
+    ))
     .map_err(|error| {
         ProgramError::new(
             ErrorCode::Internal,

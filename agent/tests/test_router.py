@@ -562,3 +562,50 @@ def test_capability_discovery_and_deterministic_decomposition():
         "focus Firefox",
     ]
     assert router.decompose("Go to workspace 2; then delete the draft") is None
+
+
+def test_classify_input_routes_without_mislaunching_chat():
+    router = Router()
+    catalog = {"firefox", "nautilus"}
+    assert (
+        router.classify_input("open firefox on workspace 2", known_commands=catalog).route
+        == "structured"
+    )
+    assert router.classify_input("open hello", known_commands=catalog).route == "chat"
+    assert router.classify_input("start chatting", known_commands=catalog).route == "chat"
+    assert router.classify_input("open filmcraft", known_commands=catalog).route == "chat"
+    assert router.classify_input("/do open filmcraft", known_commands=catalog).route == "structured"
+    assert (
+        router.classify_input("/do click the save button", known_commands=catalog).route
+        == "visual_task"
+    )
+    assert router.classify_input("/ask open firefox", known_commands=catalog).route == "chat"
+    assert (
+        router.classify_input("what is on my screen?", known_commands=catalog).route
+        == "perception_qa"
+    )
+    bg = router.classify_input("check system resources", known_commands=catalog)
+    assert bg.route == "background"
+    assert bg.background_op == "system_resources"
+
+
+def test_unified_input_recognizes_natural_desktop_requests():
+    router = Router()
+    catalog = {"firefox"}
+    for instruction in (
+        "Click the save button",
+        "Could you fill in the form?",
+        "Open Firefox and search for Linux tutorials",
+        "Rename the selected file to notes.txt",
+        "Start task organize my downloads",
+    ):
+        assert router.classify_input(instruction, known_commands=catalog).route == "visual_task"
+    assert (
+        router.classify_input("Please open Firefox", known_commands=catalog).route == "structured"
+    )
+    for question in (
+        "How do I click the save button?",
+        "Write me a poem",
+        "Can you explain Linux?",
+    ):
+        assert router.classify_input(question, known_commands=catalog).route == "chat"

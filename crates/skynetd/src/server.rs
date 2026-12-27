@@ -591,6 +591,10 @@ fn pointer_path_hits(client: &crate::context::ClientInfo, start: [f64; 2], end: 
         min[0] + f64::from(client.width),
         min[1] + f64::from(client.height),
     ];
+    pointer_path_hits_rect(min, max, start, end)
+}
+
+fn pointer_path_hits_rect(min: [f64; 2], max: [f64; 2], start: [f64; 2], end: [f64; 2]) -> bool {
     let (mut enter, mut leave) = (0.0_f64, 1.0_f64);
     let mut excluded = [f64::INFINITY; 2];
     for axis in 0..2 {
@@ -612,6 +616,30 @@ fn pointer_path_hits(client: &crate::context::ClientInfo, start: [f64; 2], end: 
     }
     // If the path only touches the rectangle, the right and bottom edges are outside.
     enter < leave || (enter == leave && !excluded.contains(&enter))
+}
+
+fn assistant_controls_in_path(
+    snapshot: &CompositorState,
+    monitor: &str,
+    start: [f64; 2],
+    end: [f64; 2],
+) -> bool {
+    snapshot.layers.iter().any(|layer| {
+        if layer.monitor != monitor
+            || !matches!(
+                layer.namespace.as_str(),
+                "skynet-listening" | "skynet-assistant"
+            )
+        {
+            return false;
+        }
+        let min = [f64::from(layer.x), f64::from(layer.y)];
+        let max = [
+            min[0] + f64::from(layer.width),
+            min[1] + f64::from(layer.height),
+        ];
+        pointer_path_hits_rect(min, max, start, end)
+    })
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -3245,6 +3273,9 @@ impl DaemonHandle {
             };
             let px = f64::from(monitor.x) + nx.get() * logical.width;
             let py = f64::from(monitor.y) + ny.get() * logical.height;
+            if assistant_controls_in_path(&snapshot, connector, [px, py], [px, py]) {
+                return Err(DenyReason::TargetNotAllowed);
+            }
             let matching: Vec<_> = snapshot
                 .clients
                 .iter()
@@ -3365,6 +3396,9 @@ impl DaemonHandle {
                     [f64::from(x) + w * nx.get(), f64::from(y) + h * ny.get()]
                 };
             let (start, end) = (to_layout(start), to_layout(end));
+            if assistant_controls_in_path(&snapshot, &monitor.name, start, end) {
+                return Err(DenyReason::TargetNotAllowed);
+            }
             for candidate in snapshot.clients.iter().filter(|c| {
                 c.mapped
                     && !c.hidden
@@ -4827,6 +4861,30 @@ mod tests {
     use super::*;
     use std::io::{BufRead, BufReader};
     use std::os::unix::net::UnixStream;
+
+    #[test]
+    fn listening_controls_reserve_only_their_pointer_bounds() {
+        let desktop = CompositorState::from_hyprctl(
+            "[]",
+            "[]",
+            Some(
+                r#"{
+                    "DP-2":{"levels":{"3":[
+                        {"namespace":"skynet-listening","x":1000,"y":20,"w":200,"h":40},
+                        {"namespace":"skynet-overlay","x":900,"y":0,"w":500,"h":500}
+                    ]}}
+                }"#,
+            ),
+        )
+        .unwrap();
+        let hits = |monitor, start, end| assistant_controls_in_path(&desktop, monitor, start, end);
+        assert!(hits("DP-2", [1000.0, 20.0], [1000.0, 20.0]));
+        assert!(hits("DP-2", [900.0, 40.0], [1300.0, 40.0]));
+        assert!(!hits("DP-2", [1200.0, 20.0], [1200.0, 50.0]));
+        assert!(!hits("DP-2", [1000.0, 60.0], [1100.0, 60.0]));
+        assert!(!hits("DP-2", [999.0, 30.0], [999.0, 50.0]));
+        assert!(!hits("DP-1", [1000.0, 30.0], [1100.0, 30.0]));
+    }
 
     #[test]
     fn terminal_input_denial_matches_shared_edges_and_drag_paths() {

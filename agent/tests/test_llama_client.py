@@ -2499,6 +2499,56 @@ async def test_gui_owl_prompt_convention_uses_1000x1000_coordinate_space() -> No
 
 
 @pytest.mark.asyncio
+async def test_gui_owl_simple_button_plan_uses_one_tool_call_then_full_retry() -> None:
+    captured: list[bytes] = []
+
+    async def handler(
+        _method: str, _path: str, _headers: dict[str, str], body: bytes
+    ) -> HandlerResult:
+        captured.append(body)
+        call = _jedi_tool_call("left_click", (460, 660))
+        return 200, _chat_completion(call if len(captured) < 4 else call + "\n" + call)
+
+    async with AsyncUnixHTTPServer(handler) as server:
+        client = VLMClient(server.path, prompt_convention="gui-owl-1.5")
+        plan = await client.propose_plan(
+            observation=_jedi_observation(image=_png_bytes(800, 600)),
+            instruction="Click the Compose button.",
+            history=[],
+            schema=SCHEMA,
+        )
+        await client.propose_plan(
+            observation=_jedi_observation(image=_png_bytes(800, 600)),
+            instruction="Click the Compose button.",
+            history=[{"event": "stale_observation"}],
+            schema=SCHEMA,
+        )
+        await client.propose_plan(
+            observation=_jedi_observation(image=_png_bytes(800, 600)),
+            instruction="Click the Compose button, then enter a subject.",
+            history=[],
+            schema=SCHEMA,
+        )
+        with pytest.raises(ModelResponseError, match="exactly one <tool_call>"):
+            await client.propose_plan(
+                observation=_jedi_observation(image=_png_bytes(800, 600)),
+                instruction="Click the Compose button.",
+                history=[],
+                schema=SCHEMA,
+            )
+
+    request = json.loads(captured[0])
+    assert "action-line" not in request["grammar"]
+    assert "tool-call{1,1}" in request["grammar"]
+    assert "Action:" not in request["messages"][0]["content"]
+    assert all("action-line" in json.loads(body)["grammar"] for body in captured[1:3])
+    assert len(plan) == 1
+    assert plan[0].action == "click"
+    assert plan[0].x == pytest.approx(0.46)
+    assert plan[0].y == pytest.approx(0.66)
+
+
+@pytest.mark.asyncio
 async def test_gui_owl_action_line_is_parsed_and_replayed_with_grid_coords() -> None:
     captured: list[bytes] = []
 

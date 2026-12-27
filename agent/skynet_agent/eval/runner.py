@@ -164,7 +164,7 @@ def score(task: Task, response: dict[str, Any], *, checker_ok: bool, latency: fl
     if stage_latency is not None and (
         not isinstance(stage_latency, dict)
         or any(
-            name not in (*SPAN_NAMES, "perception_to_action")
+            name not in (*SPAN_NAMES, "perception_to_action", "settling")
             or not isinstance(values, dict)
             or set(values) != {"n", "p50", "p95", "p99"}
             or type(values["n"]) is not int

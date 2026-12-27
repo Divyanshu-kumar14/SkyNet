@@ -241,13 +241,22 @@ def spans_by_name(spans: Sequence[Span]) -> dict[str, list[Span]]:
 
 
 def span_latency_summary(spans: Sequence[Span]) -> dict[str, dict[str, int | float]]:
-    """Per-span-name nearest-rank summaries over completed spans."""
+    """Per-stage nearest-rank summaries, including measured application settling."""
 
     summary: dict[str, dict[str, int | float]] = {}
     for name in SPAN_NAMES:
         group = [span for span in spans if span.name == name]
         if group:
             summary[name] = percentile_summary([span.duration_ms for span in group])
+    settling = [
+        float(span.attributes["initial_settle_ms"]) + float(span.attributes["settle_poll_ms"])
+        for span in spans
+        if span.name == "verify"
+        and "initial_settle_ms" in span.attributes
+        and "settle_poll_ms" in span.attributes
+    ]
+    if settling:
+        summary["settling"] = percentile_summary(settling)
     return summary
 
 

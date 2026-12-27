@@ -438,8 +438,8 @@ def verify_no_stuck_input(
     if int(stable["canvas"]["click_count"]) != click_before + 1:
         fail(f"{label} click count changed again without input (stuck button?)")
 
-    # Focus Notes, replace text, and type lowercase. A stuck modifier (Shift or
-    # Ctrl) changes or corrupts the result.
+    # Require a fresh lowercase edit from one independent keyboard client.
+    # The click can place the caret anywhere in the existing field.
     time.sleep(0.12)
     click_widget(
         input_bin,
@@ -457,15 +457,21 @@ def verify_no_stuck_input(
         f"{label} fixture focus after Notes click",
     )
     time.sleep(0.12)
-    run_input(input_bin, observation, "--action", "key", "--keys", "CTRL,A")
-    time.sleep(0.04)
-    run_input(input_bin, observation, "--action", "type", "--text", "abc")
-    wait_state(
-        state_file,
-        lambda payload: payload.get("fields", {}).get("Notes") == "abc",
-        4.0,
-        f"{label} clean lowercase typing after forced kill",
-    )
+    previous = read_state(state_file)["fields"]["Notes"]
+    probe = f"a{click_before}z"
+    run_input(input_bin, observation, "--action", "type", "--text", probe)
+
+    def edited(payload: dict[str, Any]) -> bool:
+        current = payload["fields"]["Notes"]
+        return current != previous and (
+            current == probe or current.replace(probe, "", 1) == previous
+        )
+
+    try:
+        wait_state(state_file, edited, 4.0, f"{label} clean lowercase typing after release")
+    except SystemExit:
+        current = read_state(state_file)["fields"]["Notes"]
+        fail(f"{label} expected lowercase edit {probe!r}, Notes ends with {current[-40:]!r}")
 
 
 def make_surface_wrapper(base_state: Path) -> tuple[Path, Path]:
@@ -581,7 +587,7 @@ def start_daemon(
     *,
     skynetd_bin: Path,
     env: dict[str, str],
-    target_address: str,
+    target_address: str | None,
     socket_path: Path,
     control_socket: Path,
     ready_file: Path,
@@ -599,8 +605,7 @@ def start_daemon(
         str(socket_path),
         "--control-socket",
         str(control_socket),
-        "--target-window",
-        target_address,
+        *(["--target-window", target_address] if target_address is not None else []),
         "--ready-file",
         str(ready_file),
         "--disable-logind",
@@ -1020,36 +1025,29 @@ def main() -> int:
         summary["daemon_click_delivery"] = True
 
         if not confirmation_only:
-            try:
-                with os.scandir(f"/proc/{process.pid}/fd"):
-                    pass
-            except PermissionError:
-                summary["fd_check"] = "blocked: daemon descriptors are not readable"
-                summary["ok"] = False
-            else:
-                fd_report = run_json(
-                    [
-                        sys.executable,
-                        str(ROOT / "scripts" / "check-fds"),
-                        "--pid",
-                        str(process.pid),
-                        "--socket",
-                        str(daemon_socket),
-                        "--cycles",
-                        "100",
-                        "--max-growth",
-                        "0",
-                        "--runtime-dir",
-                        str(skynet_runtime),
-                        "--runtime-dir",
-                        str(state_dir),
-                    ],
-                    label="check-fds",
-                )
-                if fd_report.get("ok") is not True:
-                    fail(f"fd leak check failed: {fd_report}")
-                summary["fd_cycles"] = 100
-                summary["fd_growth"] = fd_report.get("growth")
+            fd_report = run_json(
+                [
+                    sys.executable,
+                    str(ROOT / "scripts" / "check-fds"),
+                    "--control-socket",
+                    str(control_socket),
+                    "--socket",
+                    str(daemon_socket),
+                    "--cycles",
+                    "100",
+                    "--max-growth",
+                    "0",
+                    "--runtime-dir",
+                    str(skynet_runtime),
+                    "--runtime-dir",
+                    str(state_dir),
+                ],
+                label="check-fds",
+            )
+            if fd_report.get("ok") is not True:
+                fail(f"fd leak check failed: {fd_report}")
+            summary["fd_cycles"] = 100
+            summary["fd_growth"] = fd_report["growth"]
         records = read_journal(journal_dir)
         kinds = {record.get("kind") for record in records}
         for required in (

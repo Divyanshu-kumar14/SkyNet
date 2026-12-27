@@ -2,6 +2,7 @@
 
 import re
 from collections.abc import Mapping
+from dataclasses import dataclass
 
 from skynet_agent.action import ActionProposal
 from skynet_agent.context import UiNode, actionable_state, control_center, sanitize_nodes
@@ -186,6 +187,191 @@ def single_field_filled(packet: ObservationPacket, goal: str) -> bool:
         and 0 <= b.x <= w - b.width
         and 0 <= b.y <= h - b.height
     )
+
+
+_WIZARD_ENTRY = r'(choose|select|enter|type) ([\w][\w -]{0,47}) "([^"\r\n]{1,120})"'
+_WIZARD_GOAL = re.compile(
+    rf"(?:in (?:the )?[\w -]{{1,64}}, )?(?P<entries>{_WIZARD_ENTRY}"
+    rf"(?:(?:, (?:and )?| and ){_WIZARD_ENTRY}){{0,4}})"
+    r"\. (?:advance|continue) through each page, review (?:the )?(?:entries|values|draft)"
+    r",? and click (?:the )?(?P<save>save draft|save as draft)(?: button)?(?: exactly once)?"
+    r"\. (?:do not|don't) submit(?: it)?[.]?",
+    re.I,
+)
+
+
+@dataclass
+class FormWizard:
+    """Execute explicit named, one-field-per-page draft instructions."""
+
+    entries: tuple[tuple[str, str, str], ...]
+    save_label: str
+    page: int = 0
+    phase: str = "fill"
+    active: dict[str, object] | None = None
+
+    @classmethod
+    def parse(cls, instruction: str) -> FormWizard | None:
+        match = _WIZARD_GOAL.fullmatch(instruction.strip())
+        if match is None:
+            return None
+        entries = tuple(re.findall(_WIZARD_ENTRY, match["entries"], re.I))
+        if len({label.casefold() for _, label, _ in entries}) != len(entries) or any(
+            not value.isprintable() for _, _, value in entries
+        ):
+            return None
+        return cls(entries, match["save"])
+
+    @staticmethod
+    def _label(window: tuple[int, int, list[UiNode]], text: str) -> bool:
+        w, h, nodes = window
+        return (
+            sum(
+                n.role == "label"
+                and n.name == text
+                and n.bounds is not None
+                and 0 <= n.bounds.x <= w - n.bounds.width
+                and 0 <= n.bounds.y <= h - n.bounds.height
+                and (not n.state or {"visible", "showing"}.issubset(n.state))
+                for n in nodes
+            )
+            == 1
+        )
+
+    def _current_field(self, window: tuple[int, int, list[UiNode]], page: int) -> bool:
+        kind, name, _ = self.entries[page]
+        if kind.casefold() in {"choose", "select"}:
+            return self._label(window, name)
+        return (
+            sum(
+                n.role in _FIELDS
+                and n.name.casefold() == name.casefold()
+                and "editable" in n.state
+                and actionable_state(n)
+                for n in window[2]
+            )
+            == 1
+        )
+
+    def _review(self, window: tuple[int, int, list[UiNode]]) -> bool:
+        return all(self._label(window, f"{name}: {value}") for _, name, value in self.entries)
+
+    @staticmethod
+    def _button(
+        window: tuple[int, int, list[UiNode]], names: set[str]
+    ) -> tuple[float, float] | None:
+        w, h, nodes = window
+        matches = [
+            n for n in nodes if n.role in {"button", "push button"} and n.name.casefold() in names
+        ]
+        return control_center(matches[0], nodes, (w, h)) if len(matches) == 1 else None
+
+    def _selected(self, window: tuple[int, int, list[UiNode]], value: str) -> bool:
+        return (
+            self._label(window, f"Selected: {value}")
+            or sum(
+                n.name.casefold() == value.casefold()
+                and bool({"selected", "checked"}.intersection(n.state))
+                and actionable_state(n)
+                for n in window[2]
+            )
+            == 1
+        )
+
+    def propose(self, packet: ObservationPacket, action_id: str) -> ActionProposal | None:
+        window = _window(packet)
+        if (
+            window is None
+            or self.phase == "done"
+            or (self.active is not None and packet.context.get("active") != self.active)
+        ):
+            return None
+        if self.phase == "review":
+            point = (
+                self._button(window, {self.save_label.casefold()})
+                if self._review(window)
+                and not self._label(window, "Draft saved")
+                and not self._label(window, "Saved")
+                else None
+            )
+        else:
+            kind, name, value = self.entries[self.page]
+            if not self._current_field(window, self.page):
+                return None
+            choice = kind.casefold() in {"choose", "select"}
+            field_goal = f'type "{value}" into "{name}" field and do not submit'
+            if self.phase == "next":
+                if not (
+                    self._selected(window, value)
+                    if choice
+                    else single_field_filled(packet, field_goal)
+                ):
+                    return None
+                point = self._button(window, {"next", "continue"})
+            elif choice:
+                point = self._button(window, {value.casefold()})
+            else:
+                return control_step(packet, field_goal, action_id)
+        if point is None:
+            return None
+        return ActionProposal(
+            v=1,
+            id=action_id,
+            action="click",
+            target=packet.target,
+            x=point[0],
+            y=point[1],
+            button="left",
+            count=1,
+            effect="unknown",
+            timeout_ms=1500,
+        )
+
+    def advance(
+        self, before: ObservationPacket, after: ObservationPacket, proposal: ActionProposal
+    ) -> bool:
+        window = _window(after)
+        if not _same_window(before, after) or window is None:
+            return False
+        self.active = dict(before.context["active"])
+        nodes = window[2]
+        if self.phase == "review":
+            if (
+                not self._review(window)
+                or not (self._label(window, "Draft saved") or self._label(window, "Saved"))
+                or any(
+                    n.role in {"button", "push button"}
+                    and n.name.casefold() == self.save_label.casefold()
+                    and actionable_state(n)
+                    for n in nodes
+                )
+            ):
+                return False
+            self.phase = "done"
+        elif self.phase == "next":
+            page = self.page + 1
+            if self._current_field(window, self.page):
+                return False
+            if page == len(self.entries):
+                if not self._review(window):
+                    return False
+                self.phase = "review"
+            else:
+                if not self._current_field(window, page):
+                    return False
+                self.page = page
+                self.phase = "fill"
+        else:
+            kind, name, value = self.entries[self.page]
+            if kind.casefold() in {"choose", "select"}:
+                if not self._current_field(window, self.page) or not self._selected(window, value):
+                    return False
+            elif proposal.action == "click":
+                return verified_editable_click(before, after, proposal)
+            elif verified_typed_field(before, after) != name.casefold():
+                return False
+            self.phase = "next"
+        return True
 
 
 def control_step(

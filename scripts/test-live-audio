@@ -1,0 +1,248 @@
+#!/usr/bin/env python3
+"""Live PipeWire/ASR/duplex check using private virtual audio devices only."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from contextlib import ExitStack
+from pathlib import Path
+from queue import Queue
+
+from skynet_agent.voice.capture import PipeWireAudioSource, pipewire_capture_command
+from skynet_agent.voice.controller import EnergyVad
+from skynet_agent.voice.desktop import desktop_decoder, stop_requested
+from skynet_agent.voice.duplex import Duplex, echo_route
+from skynet_agent.voice.streaming import StreamingListener, Utterances
+
+
+def pactl(*args: str) -> str:
+    return subprocess.check_output(["pactl", *args], text=True, timeout=6).strip()
+
+
+def wait(predicate, description: str, timeout: float = 12):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        result = predicate()
+        if result:
+            return result
+        time.sleep(0.025)
+    raise RuntimeError(f"Timed out waiting for {description}")
+
+
+def play(sink: str, wav: Path) -> None:
+    subprocess.run(
+        ["paplay", "--volume=65536", f"--device={sink}", str(wav)], check=True, timeout=12
+    )
+
+
+def desktop_probe(source: str, sink: str, wav: Path, *, refine: bool) -> dict:
+    worker = subprocess.Popen(
+        [sys.executable, "-m", "skynet_agent.cli", "desktop-voice", "--device", source],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        text=True,
+        env={**os.environ, "SKYNET_DESKTOP_VOICE_REFINE": str(int(refine))},
+    )
+    assert worker.stdin is not None and worker.stdout is not None
+    events: Queue[dict] = Queue()
+
+    def read_events() -> None:
+        assert worker.stdout is not None
+        for line in worker.stdout:
+            events.put(json.loads(line))
+
+    reader = threading.Thread(target=read_events, daemon=True)
+    reader.start()
+
+    def next_event(predicate):
+        while not events.empty():
+            event = events.get_nowait()
+            if "error" in event:
+                raise RuntimeError(event["error"])
+            if predicate(event):
+                return event
+        if worker.poll() is not None:
+            raise RuntimeError("Desktop microphone worker exited")
+        return None
+
+    try:
+        wait(lambda: next_event(lambda e: e.get("mic") == "Listening"), "microphone opening")
+        start = time.monotonic()
+        play(sink, wav)
+        final = wait(lambda: next_event(lambda e: e.get("kind") == "final"), "final transcript")
+        recognized = final.get("emergency_stop") is True
+        elapsed = time.monotonic() - start
+    finally:
+        closed = time.monotonic()
+        worker.stdin.close()
+        try:
+            worker.wait(timeout=6)
+        except subprocess.TimeoutExpired:
+            worker.kill()
+            worker.wait()
+            raise
+        reader.join(timeout=1)
+        worker.stdout.close()
+    return {
+        "desktop_stop_recognized": recognized,
+        "desktop_transcript": final["transcript"],
+        "desktop_final_ms": round(elapsed * 1000, 1),
+        "lease_release_ms": round((time.monotonic() - closed) * 1000, 1),
+        "worker_exit": worker.returncode,
+    }
+
+
+def duplex_probe(
+    source: str, speaker: str, injection: str, wav: Path, *, echo_loopback: bool, refine: bool
+) -> dict:
+    with echo_route(source, speaker) as (mic, sink), ExitStack() as loopback_stack:
+        pactl("set-source-volume", mic, "100%")
+        if echo_loopback:
+            # Keep feedback disconnected during AEC setup and teardown.
+            loopback_id = pactl(
+                "load-module",
+                "module-loopback",
+                f"source={speaker}.monitor",
+                f"sink={injection}",
+                "latency_msec=50",
+                "source_dont_move=true",
+                "sink_dont_move=true",
+            )
+            loopback_stack.callback(pactl, "unload-module", loopback_id)
+        duplex = Duplex(sink, "en-us", lambda text, emit, cancel: None)
+        listener = StreamingListener(
+            lambda: PipeWireAudioSource(
+                command=pipewire_capture_command("pw-record", target=mic, stream=True),
+                read_timeout_s=2,
+            ),
+            Utterances(
+                desktop_decoder(refine=refine),
+                EnergyVad(rms_threshold=350),
+                400,
+            ),
+            on_voice=duplex.voice_activity,
+        )
+        try:
+            listener.enable()
+            wait(lambda: listener.service() == "listening", "AEC source opening")
+            duplex.answer(
+                "This is a response for the audio interruption test. "
+                "It should keep playing until an interruption arrives. " * 3,
+                lambda _: None,
+                verbatim=True,
+            )
+            wait(lambda: duplex.first_synth_at, "TTS starting")
+            time.sleep(1.0 if echo_loopback else 0.25)
+            early = duplex.interruptions
+            started = time.monotonic()
+            play(injection, wav)
+            try:
+                final = wait(
+                    lambda: next((e for e in listener.drain()[1] if e.kind == "final"), None),
+                    "AEC final transcript",
+                )
+            except RuntimeError:
+                final = None
+            interrupted = duplex.interruptions > early
+            return {
+                "duplex_barge_in": interrupted,
+                "duplex_barge_in_ms": round((duplex.barge_in_at - started) * 1000, 1)
+                if interrupted
+                else None,
+                "pre_injection_interruptions": early,
+                "aec_stop_recognized": final is not None and stop_requested(final),
+                "aec_final_received": final is not None,
+                "aec_transcript": final.text if final is not None else None,
+                "audio_overruns": listener.overruns,
+                "playback_errors": duplex.playback_errors,
+            }
+        finally:
+            listener.close()
+            duplex.close()
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--voice", default="en-us", help="eSpeak synthetic voice")
+    parser.add_argument("--amplitude", type=int, default=120, help="synthetic speech amplitude")
+    parser.add_argument("--refine", action="store_true", help="use local Whisper for final text")
+    parser.add_argument(
+        "--echo-loopback",
+        action="store_true",
+        help="feed private TTS output into the private microphone at 50 ms latency",
+    )
+    args = parser.parse_args()
+    prefix = f"skynet_audio_test_{os.getpid()}"
+    injection, speaker, source = f"{prefix}_input", f"{prefix}_output", f"{prefix}_source"
+    with ExitStack() as stack:
+
+        def module(*options: str) -> None:
+            module_id = pactl("load-module", *options)
+            stack.callback(pactl, "unload-module", module_id)
+
+        for sink in (injection, speaker):
+            module("module-null-sink", f"sink_name={sink}", "channels=1", "rate=48000")
+            pactl("set-sink-volume", sink, "100%")
+        module(
+            "module-remap-source",
+            f"master={injection}.monitor",
+            f"source_name={source}",
+            "channels=1",
+            "rate=48000",
+        )
+        pactl("set-source-volume", source, "100%")
+        directory = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="skynet-audio-")))
+        wav = directory / "speech.wav"
+        subprocess.run(
+            [
+                "espeak-ng",
+                "-v",
+                args.voice,
+                "-a",
+                str(args.amplitude),
+                "-s",
+                "145",
+                "-w",
+                str(wav),
+                "Sky net, emergency stop.",
+            ],
+            check=True,
+            timeout=10,
+        )
+        report = desktop_probe(source, injection, wav, refine=args.refine)
+        report["echo_loopback"] = args.echo_loopback
+        report["whisper_refinement"] = args.refine
+        report.update(
+            duplex_probe(
+                source,
+                speaker,
+                injection,
+                wav,
+                echo_loopback=args.echo_loopback,
+                refine=args.refine,
+            )
+        )
+    print(json.dumps(report, indent=2))
+    return int(
+        not (
+            report["desktop_stop_recognized"]
+            and report["aec_stop_recognized"]
+            and report["duplex_barge_in"]
+            and report["worker_exit"] == 0
+            and report["pre_injection_interruptions"]
+            == report["audio_overruns"]
+            == report["playback_errors"]
+            == 0
+        )
+    )
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

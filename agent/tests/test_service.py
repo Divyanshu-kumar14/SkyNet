@@ -5,10 +5,30 @@ import socket
 import threading
 from contextlib import ExitStack
 from pathlib import Path
+from unittest.mock import Mock, patch
 
 from skynet_agent.audit import AgentAudit
 from skynet_agent.runtime import TaskOutcome
 from skynet_agent.service import AgentService, send_agent_request
+
+
+def test_unified_desktop_preparation_does_not_start_execution(tmp_path: Path) -> None:
+    service = AgentService(
+        agent_socket=tmp_path / "agent.sock",
+        daemon_socket=tmp_path / "daemon.sock",
+        audit=AgentAudit(path=tmp_path / "audit.jsonl", journal_dir=tmp_path / "journal"),
+    )
+    conn = Mock()
+    with patch.object(service, "_handle_submit") as submit:
+        for instruction in ("/do click Save", "/do open firefox"):
+            service._serve_send(
+                Mock(), conn, "desktop", {"text": instruction, "prepare_action": True}
+            )
+            reply = conn.send_frame.call_args.args[0]
+            assert reply["ok"] is True
+            assert reply["result"]["prepared_instruction"] == instruction.removeprefix("/do ")
+            assert reply["result"]["needs_unmap"] is True
+        submit.assert_not_called()
 
 
 def test_status_counts_live_clients_and_does_not_start_a_session(tmp_path: Path) -> None:
@@ -122,5 +142,45 @@ def test_desktop_watch_bounds_revisions_cancellation_and_reconnect(tmp_path: Pat
         with ExitStack() as stack:
             snapshot = json.loads(watch(stack).readline())
             assert snapshot["revision"] == 1
+    finally:
+        service.stop_serving()
+
+
+def test_session_error_classification_and_background_without_proactive(tmp_path: Path):
+    audit = AgentAudit(path=tmp_path / "audit.jsonl", journal_dir=tmp_path / "journal")
+    service = AgentService(
+        agent_socket=tmp_path / "agent.sock",
+        daemon_socket=tmp_path / "daemon.sock",
+        audit=audit,
+    )
+    assert (
+        service._classify_daemon_error(RuntimeError("session_exists: a session is already active"))
+        == "session_exists"
+    )
+    assert service._classify_daemon_error(RuntimeError("rebind_required")) == "rebind_required"
+    assert (
+        service._classify_daemon_error(RuntimeError("authorization_required"))
+        == "authorization_required"
+    )
+    assert service._classify_daemon_error(RuntimeError("socket refused")) == "daemon_unavailable"
+
+    service._session = object()  # type: ignore[assignment]
+    service._session_id = "sess_stale"
+    service._close_daemon_locked(end_session=False)
+    assert service._session is None
+    assert service._session_id is None
+
+    service.start()
+    try:
+        denied = service.dispatch(
+            "bg-1", "agent.background", {"operation": "system_resources", "notify": True}
+        )
+        assert denied["ok"] is False
+        assert denied["error"]["code"] == "proactive_unavailable"
+        allowed = service.dispatch(
+            "bg-2", "agent.background", {"operation": "system_resources", "notify": False}
+        )
+        assert allowed["ok"] is True
+        assert allowed["result"]["execution_class"] == "background_read_only"
     finally:
         service.stop_serving()

@@ -40,7 +40,9 @@ dofile("/usr/share/skynet/config/skynet-hyprland.lua")
 
 For the independent emergency shortcut, bind `hl.dsp.global("skynet:stop")` if it is absent from your Hyprland config (default `SUPER + SHIFT + SPACE` conflicts with Omarchy's `Toggle top bar`; `SUPER + ALT + SHIFT + SPACE` is free in Omarchy's defaults). Start the broadcaster with `systemctl --user start skynet-stop.service` after importing the session environment. The assistant also has an **Emergency stop** button.
 
-Press **Enter** to ask the local model or choose **Run task** to use the desktop runtime. **Escape** closes the panel. The microphone starts only when you choose **Start microphone** and stops when the panel closes. For streaming transcription, install PipeWire tools and fetch the pinned model with `skynet-fetch-voice-model --model streaming-zipformer-en-2023-06-26 --yes`. **Read aloud** uses optional `espeak-ng`.
+Press **Enter** to ask the local model or choose **Run task** to use the desktop runtime. **Escape** dismisses the panel. The microphone starts only when you choose **Start microphone**. On the supported Hyprland desktop, an active listening session continues in a compact indicator when the panel is hidden. Use **Mute** to release the microphone or **Open SkyNet** to return to the panel. The microphone also releases on runtime stop or agent disconnect. The voice stop command is "SkyNet emergency stop"; use the independent shortcut or button whenever recognition is uncertain. For streaming transcription, install PipeWire tools and fetch the pinned model with `skynet-fetch-voice-model --model streaming-zipformer-en-2023-06-26 --yes`. **Read aloud** uses optional `espeak-ng`.
+
+To revise an active planned task, enter its replacement instructions in the prompt field and choose **Revise** on that task's row. The runtime rejects stale revisions and waits for the old execution generation to stop before continuing.
 
 See the [Phase 3.1 report](phase-3.1-report.md) for settings behavior and validation.
 

@@ -46,6 +46,7 @@ class TaskPlan:
     limits: dict[str, Any] = field(default_factory=dict)
     model_calls: int = 0
     executed_actions: int = 0
+    paused_seconds: float = 0.0
 
     @classmethod
     def create(

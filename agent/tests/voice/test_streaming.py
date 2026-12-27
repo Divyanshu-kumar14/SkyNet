@@ -6,13 +6,14 @@ import threading
 import time
 from collections.abc import Callable
 from queue import Queue
-from typing import Any
+from typing import Any, Literal
 
 import pytest
 
 from skynet_agent.voice.asr import Transcript
 from skynet_agent.voice.capture import CaptureUnavailableError, pipewire_capture_command
 from skynet_agent.voice.controller import EnergyVad
+from skynet_agent.voice.desktop import stop_requested
 from skynet_agent.voice.listen import route_final, terminal_session
 from skynet_agent.voice.streaming import (
     FRAME_BYTES,
@@ -25,6 +26,15 @@ from skynet_agent.voice.streaming import (
 
 SILENCE = bytes(FRAME_BYTES)
 SPEECH = (1000).to_bytes(2, "little", signed=True) * (FRAME_BYTES // 2)
+
+
+def test_desktop_voice_stop_requires_exact_final_wake_command() -> None:
+    assert stop_requested(Speech("final", "SkyNet, emergency stop!"))
+    assert stop_requested(Speech("final", "Sky net emergency stop"))
+    assert not stop_requested(Speech("partial", "SkyNet emergency stop"))
+    assert not stop_requested(Speech("final", "emergency stop"))
+    assert not stop_requested(Speech("final", "Tell SkyNet emergency stop"))
+    assert not stop_requested(Speech("final", "SkyNet emergency stop button"))
 
 
 class Decoder:
@@ -209,7 +219,10 @@ def test_mute_invalidates_work_and_disconnect_reopens_target() -> None:
     assert third.closed.is_set()
 
 
-def test_terminal_reviews_exact_task_and_mute_discards_review(capsys: Any) -> None:
+@pytest.mark.parametrize("hands_free", [False, True])
+def test_terminal_reviews_exact_task_and_mute_discards_review(
+    capsys: Any, hands_free: bool
+) -> None:
     class Listener:
         enabled = False
         error = None
@@ -255,8 +268,22 @@ def test_terminal_reviews_exact_task_and_mute_discards_review(capsys: Any) -> No
 
     def run() -> None:
         terminal_session(
-            listener, request, lambda: pytest.fail("unexpected stop"), None, input_fd=fd
+            listener,
+            request,
+            lambda: pytest.fail("unexpected stop"),
+            "hey skynet" if hands_free else None,
+            input_fd=fd,
+            hands_free=hands_free,
         )
+
+    def say(text: str, kind: Literal["partial", "final"] = "final") -> None:
+        listener.events.put(Speech(kind, f"hey skynet {text}" if hands_free else text))
+
+    def confirm(number: int) -> None:
+        if hands_free:
+            say("confirm request")
+        else:
+            os.write(write_fd, f"confirm {number}\n".encode())
 
     def wait_message(message: str) -> None:
         seen = ""
@@ -271,35 +298,42 @@ def test_terminal_reviews_exact_task_and_mute_discards_review(capsys: Any) -> No
     worker = threading.Thread(target=run)
     worker.start()
     try:
-        listener.events.put(Speech("partial", "start task open calculator"))
-        wait_message("Partial")
+        say("start task open calculator", "partial")
+        wait_message("Partial (tentative task)")
         assert calls.empty()
-        listener.events.put(Speech("final", "start task open calculator"))
+        say("emergency stop", "partial")
+        wait_message("Partial (tentative stop)")
+        assert calls.empty()
+        say("click the calculator button" if hands_free else "start task open calculator")
         wait_message("confirm 1")
         assert calls.empty()
         os.write(write_fd, b"mute\n")
         wait_message("Microphone muted")
-        os.write(write_fd, b"confirm 1\n")
+        confirm(1)
         time.sleep(0.05)
         assert calls.empty()
         os.write(write_fd, b"unmute\n")
         wait_message("Microphone listening")
-        listener.events.put(Speech("final", "cancel task"))
+        say("cancel task")
         assert calls.get(timeout=1)[0] == "agent.tasks"
         wait_message(f"Cancel task {task_id}. Type confirm 2")
         assert calls.empty()
-        os.write(write_fd, b"confirm 2\n")
+        if hands_free:
+            listener.events.put(Speech("final", "confirm request"))
+            time.sleep(0.05)
+            assert calls.empty()
+        confirm(2)
         assert calls.get(timeout=1) == (
             "agent.cancel",
             {"task_id": task_id, "reason": "user_voice_confirmed"},
         )
         wait_message("cancelling")
-        listener.events.put(Speech("final", "restrict the results to official documentation"))
+        say("restrict the results to official documentation")
         assert calls.get(timeout=1)[0] == "agent.tasks"
         assert calls.get(timeout=1) == ("agent.plan", {"task_id": task_id})
         wait_message("confirm 3")
         assert calls.empty()
-        os.write(write_fd, b"confirm 3\n")
+        confirm(3)
         assert calls.get(timeout=1) == (
             "agent.modify",
             {
@@ -309,6 +343,19 @@ def test_terminal_reviews_exact_task_and_mute_discards_review(capsys: Any) -> No
                 "value": "restrict the results to official documentation",
             },
         )
+        wait_message("revision 5 accepted")
+        say(
+            "click the calculator button"
+            if hands_free
+            else "start task click the calculator button"
+        )
+        wait_message("confirm 4")
+        assert calls.empty()
+        confirm(4)
+        assert calls.get(timeout=1) == (
+            "agent.submit",
+            {"instruction": "click the calculator button", "wait_for_confirmation": True},
+        )
     finally:
         with contextlib.suppress(OSError):
             os.write(write_fd, b"quit\n")
@@ -316,3 +363,54 @@ def test_terminal_reviews_exact_task_and_mute_discards_review(capsys: Any) -> No
         os.close(fd)
         os.close(write_fd)
     assert not worker.is_alive()
+
+
+def test_voice_emergency_stop_executes_without_confirmation(capsys: Any) -> None:
+    class Listener:
+        enabled = True
+        error = None
+        epoch = 0
+        events: Queue[Speech] = Queue()
+
+        def service(self) -> str:
+            return "listening"
+
+        def enable(self) -> None:
+            self.enabled = True
+
+        def mute(self) -> None:
+            self.enabled = False
+            self.epoch += 1
+
+        def drain(self) -> tuple[int, list[Speech]]:
+            return self.epoch, [] if self.events.empty() else [self.events.get_nowait()]
+
+    listener = Listener()
+    fd, write_fd = os.pipe()
+    stopped = threading.Event()
+
+    def stop_now() -> int:
+        stopped.set()
+        return 0
+
+    def run() -> None:
+        terminal_session(
+            listener,
+            lambda _op, _payload: {"ok": True, "result": {}},
+            stop_now,
+            None,
+            input_fd=fd,
+        )
+
+    worker = threading.Thread(target=run)
+    worker.start()
+    try:
+        listener.events.put(Speech("final", "emergency stop"))
+        assert stopped.wait(timeout=2), "emergency stop must fire immediately without confirm"
+        wait_for(lambda: "Voice stop request completed." in capsys.readouterr().err)
+    finally:
+        with contextlib.suppress(OSError):
+            os.write(write_fd, b"quit\n")
+        worker.join(timeout=2)
+        os.close(fd)
+        os.close(write_fd)

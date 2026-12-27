@@ -15,6 +15,7 @@ from typing import Any, Literal
 
 from skynet_agent.perception import VISIBLE_QUESTIONS
 from skynet_agent.protocol import ProtocolError
+from skynet_agent.router import Router
 from skynet_agent.voice.asr import TranscriptValidationError, validate_transcript_text
 from skynet_agent.voice.controller import match_wake_phrase
 from skynet_agent.voice.duplex import Duplex
@@ -34,6 +35,8 @@ IntentKind = Literal[
     "result",
     "modify",
     "plan",
+    "confirm",
+    "decline",
 ]
 ACTIVE_STATES = {"queued", "running", "cancelling"}
 CONFIRM_SECONDS = 15
@@ -45,19 +48,30 @@ class Intent:
     value: str = ""
 
 
-def route_final(event: Speech, wake_phrase: str | None) -> Intent | None:
+def route_final(
+    event: Speech, wake_phrase: str | None, *, router: Router | None = None
+) -> Intent | None:
     if event.kind != "final":
         return None
     try:
         text = validate_transcript_text(event.text)
     except TranscriptValidationError:
         return None
+    return _route_transcript(text, wake_phrase, router=router)
+
+
+def _route_transcript(text: str, wake_phrase: str | None, *, router: Router | None) -> Intent:
     if wake_phrase is not None:
         remainder = match_wake_phrase(text, wake_phrase)
         if remainder is None:
             return Intent("conversation", text)
         text = remainder
     command = text.rstrip(".?!").casefold()
+    if router is not None and wake_phrase is not None:
+        if command == "confirm request":
+            return Intent("confirm")
+        if command == "decline request":
+            return Intent("decline")
     if command in VISIBLE_QUESTIONS:
         return Intent("visible")
     if command == "emergency stop":
@@ -100,6 +114,10 @@ def route_final(event: Speech, wake_phrase: str | None) -> Intent | None:
     task = re.fullmatch(r"(?:start|new) task[ :]+(.+)", text, re.IGNORECASE)
     if task:
         return Intent("task", task[1])
+    if router is not None and wake_phrase is not None:
+        decision = router.classify_input(text)
+        if decision.route in {"structured", "visual_task"}:
+            return Intent("task", decision.text)
     if not command or re.match(
         r"^(?:cancel|stop|emergency|task|start|new|open|close|delete|send|run|move|modify|"
         r"please|can you|could you)\b",
@@ -138,8 +156,12 @@ def terminal_session(
     *,
     input_fd: int,
     duplex: Duplex | None = None,
+    hands_free: bool = False,
 ) -> int:
     """Poll the keyboard and microphone while short IPC calls run independently."""
+    if hands_free and not wake_phrase:
+        raise ValueError("Hands-free review requires a wake phrase")
+    router = Router() if hands_free else None
     # One read-only query and one confirmed action may be in flight.
     results: SimpleQueue[tuple[str, int, Intent | None, str]] = SimpleQueue()
     busy: set[str] = set()
@@ -167,6 +189,13 @@ def terminal_session(
             "modify": f"Modify active task {intent.value!r}",
         }[intent.kind]
         show(f"{label}. Type confirm {sequence} within {CONFIRM_SECONDS}s or type decline.")
+        if hands_free:
+            spoken = (
+                f"{label}. Say {wake_phrase}, confirm request, or {wake_phrase}, decline request."
+            )
+            show(spoken)
+            if duplex is not None:
+                duplex.answer(f"{label}. Please review the request.", show, verbatim=True)
 
     def dispatch(intent: Intent, epoch: int, *, confirmed: bool = False) -> None:
         lane = "action" if confirmed else "query"
@@ -190,7 +219,7 @@ def terminal_session(
                             "agent.submit",
                             {
                                 "instruction": intent.value,
-                                "wait_for_confirmation": False,
+                                "wait_for_confirmation": True,
                             },
                         )
                     elif confirmed and intent.kind == "system":
@@ -384,16 +413,47 @@ def terminal_session(
                 continue
             if event.kind == "partial":
                 try:
-                    show(f"Partial  {validate_transcript_text(event.text)}")
+                    text = validate_transcript_text(event.text)
                 except TranscriptValidationError:
-                    pass
-            intent = route_final(event, wake_phrase)
+                    continue
+                preview = _route_transcript(text, wake_phrase, router=router)
+                show(f"Partial (tentative {preview.kind})  {text}")
+                continue
+            intent = route_final(event, wake_phrase, router=router)
             if intent is None:
                 continue
             show(f"Final  {validate_transcript_text(event.text)}")
-            if intent.kind == "system" and system_task is not None:
+            if intent.kind == "confirm":
+                if (
+                    pending is not None
+                    and pending.epoch == listener.epoch
+                    and time.monotonic() < pending.expires
+                    and state == "listening"
+                ):
+                    dispatch(pending.intent, pending.epoch, confirmed=True)
+                    pending = None
+                else:
+                    show("No voice request awaiting confirmation.")
+            elif intent.kind == "decline":
+                pending = None
+                show("Voice request declined.")
+            elif intent.kind == "stop":
+                # Emergency stop must execute immediately without confirmation or lane blocking.
+                if duplex is not None:
+                    duplex.silence(cancel_response=True)
+                pending = None
+
+                def _run_stop() -> None:
+                    show(
+                        "Voice stop request completed."
+                        if emergency_stop() == 0
+                        else "Voice stop request could not be confirmed."
+                    )
+
+                threading.Thread(target=_run_stop, name="skynet-voice-stop", daemon=True).start()
+            elif intent.kind == "system" and system_task is not None:
                 show("A system check is pending.")
-            elif intent.kind in {"task", "stop", "system"} or (
+            elif intent.kind in {"task", "system"} or (
                 intent.kind == "cancel" and len(intent.value) == 32
             ):
                 propose(intent, event_epoch)

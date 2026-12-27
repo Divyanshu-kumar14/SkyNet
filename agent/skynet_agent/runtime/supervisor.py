@@ -146,6 +146,11 @@ class _QueuedItem:
     attempt_revision: int = 1
     replan_fencing: bool = False
     plan_runner: Callable[[TaskExecutionContext, TaskPlan, PlanStep], TaskOutcome] | None = None
+    paused_at: float | None = None
+
+    @property
+    def ready(self) -> bool:
+        return self.paused_at is None and (self.plan is None or self.plan.pending is None)
 
 
 class AgentSupervisor:
@@ -524,6 +529,42 @@ class AgentSupervisor:
                 else None
             )
 
+    def set_task_paused(self, task_id: str, *, paused: bool) -> dict[str, Any]:
+        with self._state_lock:
+            item = self._active.get(task_id) or next(
+                (entry for entry in self._pending if entry.task_id == task_id), None
+            )
+            record = self.registry.get(task_id)
+            if (
+                self._stopped
+                or self._shutting_down
+                or item is None
+                or item.plan is None
+                or item.plan.terminal
+                or item.plan.pending is not None
+                or item.token.is_cancelled
+                or record is None
+            ):
+                raise ValueError("task is unavailable for pause or resume")
+            state = record["state"]
+            if paused:
+                if state == TaskState.PAUSED or record["pause_requested"]:
+                    return {"state": "paused" if state == TaskState.PAUSED else "pausing"}
+                if state not in {TaskState.QUEUED, TaskState.RUNNING}:
+                    raise ValueError("only queued or running plans can pause")
+                if self.registry.request_plan_pause(task_id) is TaskState.RUNNING:
+                    return {"state": "pausing"}
+                item.paused_at = time.monotonic()
+                return {"state": "paused"}
+            if state != TaskState.PAUSED or item.paused_at is None:
+                raise ValueError("only paused plans can resume")
+            if item.plan.completed:
+                item.plan.paused_seconds += time.monotonic() - item.paused_at
+            item.paused_at = None
+            self.registry.mark_queued(task_id)
+        self._wake_scheduler()
+        return {"state": "queued"}
+
     def modify_plan(
         self,
         task_id: str | None,
@@ -551,7 +592,8 @@ class AgentSupervisor:
                 or plan.terminal
                 or plan.pending is not None
                 or record is None
-                or record["state"] not in {"queued", "running"}
+                or record["pause_requested"]
+                or record["state"] not in {"queued", "running", "paused"}
             ):
                 raise ValueError("task is unavailable for modification")
             if expected_revision is not None and expected_revision != plan.revision:
@@ -608,7 +650,7 @@ class AgentSupervisor:
         with self._workers_changed:
             if not active:
                 record = self.registry.get(task_id)
-                if record is None or record["state"] != "queued" or self._stopped:
+                if record is None or record["state"] not in {"queued", "paused"} or self._stopped:
                     plan.pending = None
                     self._workers_changed.notify_all()
                     raise ValueError("task cancelled during modification")
@@ -861,7 +903,7 @@ class AgentSupervisor:
 
     def _next_ready_locked(self) -> _QueuedItem | None:
         for first in self._pending:
-            if first.plan is not None and first.plan.pending is not None:
+            if not first.ready:
                 continue
             lane = first.execution_class
             active = sum(item.execution_class == lane for item in self._active.values())
@@ -873,11 +915,7 @@ class AgentSupervisor:
                     (
                         other
                         for other in self._pending
-                        if (
-                            other.execution_class == lane
-                            and other.high_priority
-                            and (other.plan is None or other.plan.pending is None)
-                        )
+                        if (other.execution_class == lane and other.high_priority and other.ready)
                     ),
                     first,
                 )
@@ -1039,7 +1077,14 @@ class AgentSupervisor:
                     token = self.registry.requeue_plan(item.task_id)
                     generation = self.registry.refresh_generation(item.task_id)
                     self._active.pop(item.task_id, None)
-                    self._pending.append(replace(item, generation=generation, token=token))
+                    self._pending.append(
+                        replace(
+                            item,
+                            generation=generation,
+                            token=token,
+                            paused_at=time.monotonic() if record["pause_requested"] else None,
+                        )
+                    )
                     return outcome, True
             plan.terminal = True
             if plan.pending is not None:
@@ -1345,7 +1390,14 @@ class AgentSupervisor:
             lane.value: {
                 "active": sum(item.execution_class == lane for item in self._active.values()),
                 "limit": limit,
-                "queued": sum(item.execution_class == lane for item in self._pending),
+                "queued": sum(
+                    item.execution_class == lane and item.paused_at is None
+                    for item in self._pending
+                ),
+                "paused": sum(
+                    item.execution_class == lane and item.paused_at is not None
+                    for item in self._pending
+                ),
                 "queue_limit": self._queue_limits[lane],
             }
             for lane, limit in _WORKER_LIMITS.items()

@@ -13,6 +13,89 @@ from skynet_agent.intents import IntentSpec, load_intents, match_intent
 
 
 @dataclass(frozen=True)
+class InputClassification:
+    """Deterministic unified-bar route (zero model calls)."""
+
+    route: Literal["structured", "perception_qa", "background", "chat", "visual_task"]
+    text: str
+    intent_id: str | None = None
+    background_op: str | None = None
+    reason: str = ""
+
+
+_BG_RESOURCE_RE = re.compile(
+    r"^(?:check|show|what(?:'s| is))\s+(?:my\s+|the\s+)?"
+    r"(?:system\s+resources|cpu|ram|memory|gpu|vram|disk|usage)\b[?.!]*$",
+    re.IGNORECASE,
+)
+_SCREEN_QUESTION_RE = re.compile(
+    r"^(?:what(?:'s| is)\s+(?:on\s+)?(?:my\s+|the\s+)?(?:screen|visible|focused|open)|"
+    r"describe\s+(?:my\s+|the\s+)?screen|"
+    r"what\s+(?:app|window)\s+is\s+(?:open|focused|active))\b[?.!]*$",
+    re.IGNORECASE,
+)
+_POLITE_REQUEST_RE = re.compile(r"^(?:please\s+|(?:can|could|would|will) you\s+)(.+)$", re.I)
+_VISUAL_REQUEST_RE = re.compile(
+    r"^(?:click|double[ -]click|right[ -]click|scroll|drag|press|type|select|fill|"
+    r"navigate|switch|focus|rename|save|close|copy|paste|move|delete|search for|"
+    r"open|launch)\s+\S",
+    re.I,
+)
+_NON_APP_LAUNCH_WORDS = frozenset(
+    {
+        "a",
+        "an",
+        "the",
+        "chat",
+        "chatting",
+        "talking",
+        "speaking",
+        "listening",
+        "hello",
+        "hi",
+        "hey",
+        "it",
+        "this",
+        "that",
+        "up",
+        "over",
+        "again",
+        "now",
+        "conversation",
+    }
+)
+
+
+def _known_desktop_commands() -> set[str]:
+    """Read-only desktop entry stem discovery for chat-vs-launch disambiguation."""
+    import os
+    import shutil
+
+    known: set[str] = set()
+    xdg_data = os.environ.get("XDG_DATA_DIRS", "/usr/local/share:/usr/share")
+    data_home = os.environ.get("XDG_DATA_HOME", os.path.expanduser("~/.local/share"))
+    for base in (data_home, *xdg_data.split(":")):
+        if not base:
+            continue
+        apps = Path(base) / "applications"
+        if not apps.is_dir():
+            continue
+        try:
+            for entry in apps.iterdir():
+                if entry.suffix == ".desktop":
+                    stem = entry.stem.casefold()
+                    known.add(stem)
+                    known.add(stem.rsplit(".", 1)[-1])
+        except OSError:
+            continue
+    return {name for name in known if name} | {
+        cmd
+        for cmd in ("firefox", "chromium", "nautilus", "code", "spotify", "typora")
+        if shutil.which(cmd)
+    }
+
+
+@dataclass(frozen=True)
 class RouteDecision:
     """Routing decision for a user instruction."""
 
@@ -73,6 +156,86 @@ class Router:
             if spec.id not in {"launch_on_workspace", "switch_workspace"}:
                 return None
         return parts
+
+    def classify_input(
+        self,
+        raw_text: str,
+        *,
+        known_commands: set[str] | None = None,
+    ) -> InputClassification:
+        """Deterministically classify unified-bar input with zero model calls."""
+        text = raw_text.strip()
+        if not text:
+            return InputClassification("chat", "", reason="empty")
+        lower = text.casefold()
+        prefixes: tuple[tuple[str, Literal["visual_task", "chat", "background"]], ...] = (
+            ("/do ", "visual_task"),
+            ("/ask ", "chat"),
+            ("/bg ", "background"),
+        )
+        for prefix, route in prefixes:
+            if lower.startswith(prefix):
+                body = text[len(prefix) :].strip()
+                if route == "background":
+                    op = body.split()[0] if body else "system_resources"
+                    allowed = {
+                        "system_resources",
+                        "service_health",
+                        "project_inspect",
+                        "log_analyze",
+                        "document_summarize",
+                    }
+                    if op in allowed:
+                        return InputClassification(
+                            "background", body, background_op=op, reason="explicit_prefix"
+                        )
+                    return InputClassification("chat", body, reason="unknown_background_op")
+                if route == "visual_task" and body:
+                    if match_intent(body, self._intents) or self.decompose(body):
+                        return InputClassification(
+                            "structured", body, reason="explicit_do_structured"
+                        )
+                return InputClassification(route, body, reason="explicit_prefix")
+
+        if _SCREEN_QUESTION_RE.match(text):
+            return InputClassification("perception_qa", text, reason="screen_question")
+        if _BG_RESOURCE_RE.match(text):
+            return InputClassification(
+                "background",
+                text,
+                background_op="system_resources",
+                reason="system_resource_query",
+            )
+        instruction = text
+        if polite := _POLITE_REQUEST_RE.fullmatch(text):
+            instruction = polite[1].removesuffix("?").strip()
+        if explicit_task := re.fullmatch(r"(?:start|new) task[ :]+(.+)", instruction, re.I):
+            return InputClassification("visual_task", explicit_task[1], reason="explicit_task")
+        if self.decompose(instruction):
+            return InputClassification("structured", instruction, reason="decomposed_intents")
+        matched = match_intent(instruction, self._intents)
+        if matched is not None:
+            spec, groups = matched
+            if spec.id == "launch_on_workspace":
+                cmd = str(groups.get("command") or "").casefold()
+                if cmd in _NON_APP_LAUNCH_WORDS:
+                    return InputClassification("chat", text, reason="non_app_launch_word")
+                catalog = (
+                    known_commands if known_commands is not None else _known_desktop_commands()
+                )
+                if catalog and cmd not in catalog:
+                    return InputClassification(
+                        "chat",
+                        text,
+                        intent_id=spec.id,
+                        reason="command_not_in_desktop_catalog",
+                    )
+            return InputClassification(
+                "structured", instruction, intent_id=spec.id, reason="matched_intent"
+            )
+        if _VISUAL_REQUEST_RE.match(instruction):
+            return InputClassification("visual_task", instruction, reason="desktop_request")
+        return InputClassification("chat", text, reason="default_chat")
 
     def route(
         self,

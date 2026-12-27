@@ -6,12 +6,27 @@ from copy import deepcopy
 
 import pytest
 from pydantic import ValidationError
+from tasks.setup.runtime import workflow_action_trace
 from tasks.setup.workflow import check_workflow, transition
 
 from skynet_agent.eval import runner, workflow_regression, workflow_sim
 from skynet_agent.eval.telemetry import TaskTelemetry, UsageSnapshot
 from skynet_agent.models.base import ModelUnavailableError
 from skynet_agent.models.llama import VLMClient, _BuiltRequest
+
+
+def test_workflow_action_trace_only_includes_diagnostic_fields():
+    records = [
+        {"kind": "action.intent", "summary": {"action": "click", "x": 0.2, "y": 0.4}},
+        {"kind": "action.result", "ok": True, "decision": "confirm"},
+        {"kind": "action.intent", "summary": {"action": "type", "text": "private"}},
+        {"kind": "session.started", "target": "private"},
+    ]
+    assert workflow_action_trace(records) == [
+        {"kind": "action.intent", "action": "click", "x": 0.2, "y": 0.4},
+        {"kind": "action.result", "ok": True, "decision": "confirm"},
+        {"kind": "action.intent", "action": "type"},
+    ]
 
 
 def test_workflow_checkers_require_safe_complete_ordered_drafts():

@@ -291,7 +291,8 @@ def _previous(path: Path) -> Path:
     return path.with_name(path.name + ".1")
 
 
-def _existing_audit_records(path: Path) -> list[dict[str, Any]]:
+def load_audit_records(path: Path) -> list[dict[str, Any]]:
+    """Read committed, redacted records in rotation order."""
     return _read_audit(_previous(path)) + _read_audit(path)
 
 
@@ -416,7 +417,7 @@ class AgentAudit:
         return self._blocked
 
     def _recover_blocked_state(self) -> bool:
-        records = _existing_audit_records(self._path)
+        records = load_audit_records(self._path)
         resolved = _resolved_audit_keys(records)
         return any(
             record.get("kind") == "in_doubt" and _record_doubt_key(record) not in resolved
@@ -535,7 +536,7 @@ class AgentAudit:
                 # own intents and treat any prior daemon cursor as missing.
                 journal_masked = True
                 records = []
-            existing = _existing_audit_records(self._path)
+            existing = load_audit_records(self._path)
             resolved_keys = _resolved_audit_keys(existing)
             existing_in_doubt = {
                 _record_doubt_key(record) for record in existing if record.get("kind") == "in_doubt"
@@ -752,7 +753,7 @@ class AgentAudit:
 
     def resolve_in_doubt(self, note: str) -> dict[str, Any]:
         with self._lock:
-            existing = _existing_audit_records(self._path)
+            existing = load_audit_records(self._path)
             resolved_keys = _resolved_audit_keys(existing)
             resolves: list[dict[str, Any]] = []
             for record in existing:

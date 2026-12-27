@@ -125,6 +125,20 @@ def test_span_recorder_uses_monotonic_clock_and_correlation_ids() -> None:
     }
 
 
+def test_settling_summary_uses_only_measured_verification_spans() -> None:
+    spans = [
+        metrics.Span("verify", 0, 1, attributes={"initial_settle_ms": 200, "settle_poll_ms": 70}),
+        metrics.Span("verify", 1, 2),
+        metrics.Span("verify", 2, 3, attributes={"initial_settle_ms": 200, "settle_poll_ms": 0}),
+    ]
+    assert metrics.span_latency_summary(spans)["settling"] == {
+        "n": 2,
+        "p50": 200.0,
+        "p95": 270.0,
+        "p99": 270.0,
+    }
+
+
 def test_span_recorder_records_exception_and_rejects_unknown_span() -> None:
     ticks = iter([10, 25])
     recorder = metrics.SpanRecorder(clock_ns=lambda: next(ticks))

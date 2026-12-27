@@ -1,7 +1,7 @@
 # Build from the packaging directory of a SkyNet checkout.
 pkgbase=skynet
 pkgname=(skynet skynet-cloud-broker)
-pkgver=0.1.0
+pkgver=0.1.1
 pkgrel=1
 arch=(x86_64)
 url=https://github.com/Divyanshu-kumar14/SkyNet

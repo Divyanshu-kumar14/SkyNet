@@ -2361,6 +2361,11 @@ def test_stalled_repeated_or_alternating_clicks(
     latest_seq = [1]
 
     class MatchingSeqModel:
+        forgotten_action_lines = 0
+
+        def forget_scene_history(self) -> None:
+            self.forgotten_action_lines += 1
+
         async def propose(
             self,
             observation: dict[str, Any],
@@ -2401,6 +2406,7 @@ def test_stalled_repeated_or_alternating_clicks(
     )
     assert result.ok is False
     assert "repeated_no_state_change" in (result.error or "")
+    assert model.forgotten_action_lines == result.executed_actions
     assert result.executed_actions == (2 if confirm else 3 if alternating else 2)
     assert result.details["dispatch_suppressed"] is (not confirm)
     assert len(daemon.requests) == result.executed_actions
@@ -3015,6 +3021,54 @@ def _node(role, name, y, **kwargs):
         state=["visible", "enabled", "showing", *kwargs.pop("states", [])],
         **kwargs,
     )
+
+
+@pytest.mark.parametrize("incorrect_review", [False, True])
+def test_explicit_wizard_has_verified_review_and_saves_once(incorrect_review):
+    from skynet_agent.controls import FormWizard
+
+    goal = (
+        'In the booking wizard, select Region "West", enter Notes "Window seat". '
+        "Continue through each page, review the entries and click Save as draft exactly once. "
+        "Do not submit."
+    )
+    assert FormWizard.parse(goal.replace("Do not submit.", "Submit.")) is None
+    wizard = FormWizard.parse(goal)
+    assert wizard is not None
+    region = _node("label", "Region", 10)
+    region["state"] = []  # GTK may expose visible labels without states.
+    west = _node("button", "West", 50)
+    advance = _node("button", "Next", 250)
+    assert wizard.propose(_control_packet(region, west, west, advance), "a") is None
+    offscreen = dict(region, bounds=dict(x=50, y=400, width=400, height=30))
+    assert wizard.propose(_control_packet(offscreen, west, advance), "a") is None
+    notes = _node("entry", "Notes", 70, states=["editable"], filled=False)
+    focused = _node("entry", "Notes", 70, states=["editable", "focused"], filled=False)
+    filled = dict(focused, filled=True)
+    review = [
+        _node("label", "Region: West", 10),
+        _node("label", "Notes: Wrong" if incorrect_review else "Notes: Window seat", 50),
+    ]
+    for label in review:
+        label["state"] = []
+    frames = [
+        _control_packet(region, west, advance, seq=4),
+        _control_packet(region, west, _node("label", "Selected: West", 100), advance, seq=5),
+        _control_packet(notes, advance, seq=6),
+        _control_packet(focused, advance, seq=7),
+        _control_packet(filled, advance, seq=8),
+        _control_packet(*review, _node("button", "Save as draft", 250), seq=9),
+        _control_packet(*review, _node("label", "Draft saved", 250), seq=10),
+    ]
+    daemon = FakeDaemon()
+    loop = VisualLoop(observer=FakeObserver(frames), model=FakeModel([]), daemon=daemon)
+    result = loop.run_instruction(goal)
+    assert result.ok is not incorrect_review, result
+    assert result.model_calls == 0
+    assert [r["action"] for r in daemon.requests] == (
+        ["click", "click", "click", "type", "click"] + ([] if incorrect_review else ["click"])
+    )
+    assert daemon.requests[3]["text"] == "Window seat"
 
 
 def test_form_planner_requires_fresh_unique_empty_field():

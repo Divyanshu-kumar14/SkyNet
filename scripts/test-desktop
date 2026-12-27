@@ -9,6 +9,7 @@ import runpy
 import statistics
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -43,16 +44,26 @@ def shortcut(key: str, *modifiers: str) -> None:
     subprocess.run(command, check=True, timeout=5)
 
 
-def layers() -> list[str]:
+def layers(namespace: str = "skynet-assistant") -> list[str]:
     return [
         output
         for output, stack in json.loads(hypr("-j", "layers")).items()
         if any(
-            layer.get("namespace") == "skynet-assistant"
+            layer.get("namespace") == namespace
             for entries in stack["levels"].values()
             for layer in entries
         )
     ]
+
+
+def layer_bounds(namespace: str) -> tuple[str, dict[str, Any]]:
+    return next(
+        (output, layer)
+        for output, stack in json.loads(hypr("-j", "layers")).items()
+        for entries in stack["levels"].values()
+        for layer in entries
+        if layer.get("namespace") == namespace
+    )
 
 
 def proc_sample(pid: int) -> tuple[float, int]:
@@ -79,6 +90,26 @@ def main() -> None:
     daemon_path = socket_dir / "daemon.sock"
     trace_path = state / "assistant.log"
     env = {**os.environ, "SKYNET_DESKTOP_TRACE": "1", "GDK_BACKEND": "wayland"}
+    voice_fixture = state / "voice-fixture"
+    voice_fixture.mkdir()
+    worker = voice_fixture / "skynet"
+    worker.write_text(
+        "#!/usr/bin/python3\n"
+        "import json, select, sys\n"
+        "from pathlib import Path\n"
+        'assert sys.argv[1] == "desktop-voice"\n'
+        "root = Path(__file__).parent\n"
+        'with (root / "started").open("a") as f: f.write("1\\n")\n'
+        'print(json.dumps({"mic": "Listening"}), flush=True)\n'
+        "while not select.select([sys.stdin], [], [], .025)[0]:\n"
+        '    if (root / "stop").exists():\n'
+        '        (root / "stop").unlink()\n'
+        '        print(json.dumps({"kind": "final", "emergency_stop": True}), flush=True)\n'
+        '        print(json.dumps({"kind": "partial", "transcript": "test"}), flush=True)\n'
+        'with (root / "closed").open("a") as f: f.write("1\\n")\n'
+    )
+    worker.chmod(0o700)
+    env["PATH"] = f"{voice_fixture}:{env['PATH']}"
     processes: list[subprocess.Popen] = []
     report: dict[str, Any] = {}
     audit = AgentAudit(path=state / "assistant-audit.jsonl", journal_dir=state / "daemon-journal")
@@ -103,11 +134,35 @@ def main() -> None:
     def trace_count(text: str) -> int:
         return trace_path.read_text().count(text) if trace_path.exists() else 0
 
-    def start_daemon(address: str):
+    def click_button(namespace: str, marker: str) -> None:
+        wait(lambda: trace_count(f"skynet-desktop {marker} "), marker)
+        line = next(
+            line
+            for line in reversed(trace_path.read_text().splitlines())
+            if line.startswith(f"skynet-desktop {marker} ")
+        )
+        x, y = map(float, line.split()[2:])
+        output, layer = layer_bounds(namespace)
+        observation = life["capture_monitor"](BIN / "skynet-capture", output)
+        logical = observation["logical_geometry"]
+        nx = (layer["x"] + x - logical["x"]) / logical["width"]
+        ny = (layer["y"] + y - logical["y"]) / logical["height"]
+        life["run_input"](
+            BIN / "skynet-input",
+            observation,
+            "--action",
+            "click",
+            "--x",
+            f"{nx:.9f}",
+            "--y",
+            f"{ny:.9f}",
+        )
+
+    def start_daemon():
         daemon, _ = life["start_daemon"](
             skynetd_bin=BIN / "skynetd",
             env=env,
-            target_address=address,
+            target_address=address if sys.argv[1:] == ["--pointer-guard"] else None,
             ready_file=state / "daemon-ready.json",
             socket_path=daemon_path,
             control_socket=socket_dir / "control.sock",
@@ -145,7 +200,13 @@ def main() -> None:
         wait(lambda: "skynet:stop" in hypr("globalshortcuts"), "global stop registration")
         fixture, _, _, address = life["spawn_fixture"](BIN / "fixture-gui", state)
         processes.append(fixture)
-        daemon = start_daemon(address)
+        if sys.argv[1:] == ["--pointer-guard"]:
+            hypr("eval", f'hl.dispatch(hl.dsp.focus({{ window = "address:{address}" }}))')
+            hypr(
+                "eval",
+                'hl.dispatch(hl.dsp.window.fullscreen({ mode = "fullscreen", action = "set" }))',
+            )
+        daemon = start_daemon()
         report["namespace_outputs"] = []
         startup = time.monotonic()
         panel = launch_panel()
@@ -160,6 +221,182 @@ def main() -> None:
         assert layers() == mapped
         report["single_instance"] = True
 
+        if sys.argv[1:] in (["--revision"], ["--pause"]):
+            from skynet_agent.runtime.plans import TaskPlan
+            from skynet_agent.runtime.supervisor import TaskOutcome
+            from skynet_agent.runtime.tasks import ExecutionClass
+
+        if sys.argv[1:] == ["--pause"]:
+            entered, release = threading.Event(), threading.Event()
+            generations = []
+            plan = TaskPlan.create("Fixture task", "desktop", "verified", ["first", "second"])
+
+            def run_pause(ctx, current, step):
+                generations.append(ctx.generation)
+                if step.instruction == "first":
+                    entered.set()
+                    assert release.wait(15)
+                return TaskOutcome(None, True)
+
+            handle = service.supervisor.submit_plan(plan, run_pause, correlation_id="native-pause")
+            assert entered.wait(3)
+            try:
+                click_button("skynet-assistant", "pause-task-center")
+                wait(
+                    lambda: service.supervisor.registry.get(handle.task_id)["pause_requested"],
+                    "pause request",
+                )
+            finally:
+                release.set()
+            wait(
+                lambda: service.supervisor.registry.get(handle.task_id)["state"] == "paused",
+                "paused task",
+            )
+            assert not handle.done and len(generations) == 1
+            click_button("skynet-assistant", "resume-task-center")
+            outcome = handle.wait(8)
+            assert outcome is not None and outcome.ok
+            assert len(generations) == 2 and generations[1] > generations[0]
+            assert [step["instruction"] for step in plan.completed] == ["first", "second"]
+            wait(lambda: not layers(), "resume panel unmap")
+            report["step_boundary_pause_resume"] = True
+            print(json.dumps(report, indent=2))
+            return
+
+        if sys.argv[1:] == ["--revision"]:
+            entered = threading.Event()
+            generations = []
+            plan = TaskPlan.create("Fixture task", "background", "verified", ["obsolete step"])
+
+            def run_revision(ctx, current, step):
+                generations.append(ctx.generation)
+                if current.revision == 1:
+                    entered.set()
+                    assert ctx.cancel_event.wait(15)
+                    return TaskOutcome(None, False, "task_cancelled", True)
+                assert step.instruction == "replacement step"
+                return TaskOutcome(None, True)
+
+            handle = service.supervisor.submit_plan(
+                plan,
+                run_revision,
+                correlation_id="native-revision-test",
+                execution_class=ExecutionClass.BACKGROUND_READ_ONLY,
+            )
+            assert entered.wait(3)
+            wait(lambda: trace_count("skynet-desktop revise-center "), "revision control")
+            subprocess.run(["wtype", "--", "replacement step"], check=True, timeout=5)
+            click_button("skynet-assistant", "revise-center")
+            outcome = handle.wait(8)
+            if outcome is None or not outcome.ok:
+                print("Assistant:", *trace_path.read_text().splitlines()[-20:], file=sys.stderr)
+                print("Plan revision:", plan.revision, "Generations:", generations, file=sys.stderr)
+            assert outcome is not None and outcome.ok
+            assert plan.revision == 2 and len(generations) == 2 and generations[1] > generations[0]
+            assert [step["instruction"] for step in plan.completed] == ["replacement step"]
+            wait(lambda: not layers(), "revision panel unmap")
+            report["revision_control"] = True
+            print(json.dumps(report, indent=2))
+            return
+
+        # Click the actual GTK button through the compositor, using its
+        # measured bounds instead of assuming a particular theme or scale.
+        click_button("skynet-assistant", "microphone-center")
+        wait(lambda: (voice_fixture / "started").exists(), "microphone worker start")
+        shortcut("Escape")
+        wait(lambda: not layers(), "active microphone panel hide")
+        wait(lambda: layers("skynet-listening"), "listening indicator")
+        assert not (voice_fixture / "closed").exists()
+        if sys.argv[1:] == ["--pointer-guard"]:
+            client, session, seq = life["begin_session"](
+                skynetd_bin=BIN / "skynetd",
+                socket_path=daemon_path,
+                control_socket=socket_dir / "control.sock",
+                address=address,
+            )
+            try:
+                window = json.loads(hypr("-j", "activewindow"))
+                assert window["address"] == address and window["fullscreen"]
+                _, bar = layer_bounds("skynet-listening")
+                x = (bar["x"] + bar["w"] / 2 - window["at"][0]) / window["size"][0]
+                y = (bar["y"] + bar["h"] / 2 - window["at"][1]) / window["size"][1]
+                action = life["proposed_action"](
+                    action_id="listening-controls-reserved",
+                    target={"address": address, "observation_seq": seq},
+                    payload={"action": "click", "x": x, "y": y, "button": "left", "count": 1},
+                )
+                reply = client.request("action.propose", session, {"action": action})
+                assert reply.get("error") == {
+                    "code": "policy_denied",
+                    "message": "target_not_allowed",
+                }, reply
+                click_button("skynet-listening", "listening-mute-center")
+                wait(lambda: (voice_fixture / "closed").exists(), "microphone lease release")
+            finally:
+                client.close()
+            report["fullscreen_pointer_guard"] = True
+            print(json.dumps(report, indent=2))
+            return
+        launch_panel().wait(timeout=5)
+        wait(layers, "listening session panel remap")
+        wait(lambda: not layers("skynet-listening"), "listening indicator hide")
+        assert (voice_fixture / "started").read_text().count("1") == 1
+        shortcut("Escape")
+        wait(lambda: layers("skynet-listening"), "listening indicator remap")
+        click_button("skynet-listening", "listening-mute-center")
+        wait(lambda: (voice_fixture / "closed").exists(), "microphone lease release")
+        try:
+            wait(lambda: not layers("skynet-listening"), "muted listening indicator teardown")
+        except RuntimeError:
+            print("Assistant:", *trace_path.read_text().splitlines()[-15:], file=sys.stderr)
+            raise
+        launch_panel().wait(timeout=5)
+        wait(layers, "assistant remap after mute")
+        report["persistent_microphone_lease"] = True
+
+        if sys.argv[1:] == ["--voice-stop"]:
+            click_button("skynet-assistant", "microphone-center")
+            try:
+                wait(
+                    lambda: (voice_fixture / "started").read_text().count("1") == 2, "second lease"
+                )
+            except RuntimeError:
+                print("Assistant:", *trace_path.read_text().splitlines()[-20:], file=sys.stderr)
+                result = send_agent_request(agent_path, "agent.status", {})["result"]
+                print("Runtime stopped:", result["stopped"], file=sys.stderr)
+                raise
+            shortcut("Escape")
+            wait(lambda: layers("skynet-listening"), "second listening indicator")
+            stop(panel)
+            wait(
+                lambda: (voice_fixture / "closed").read_text().count("1") == 2, "exit lease release"
+            )
+            wait(lambda: not layers("skynet-listening"), "exit indicator teardown")
+            report["process_exit_lease_release"] = True
+
+            snapshots = trace_count("skynet-desktop snapshot ")
+            panel = launch_panel()
+            wait(layers, "assistant restart after active microphone exit")
+            wait(
+                lambda: trace_count("skynet-desktop snapshot ") > snapshots, "fresh voice snapshot"
+            )
+            click_button("skynet-assistant", "microphone-center")
+            wait(lambda: (voice_fixture / "started").read_text().count("1") == 3, "third lease")
+            shortcut("Escape")
+            wait(lambda: layers("skynet-listening"), "voice stop indicator")
+            (voice_fixture / "stop").touch()
+            wait(
+                lambda: send_agent_request(agent_path, "agent.status", {})["result"]["stopped"],
+                "wake-qualified stop propagation",
+            )
+            wait(
+                lambda: (voice_fixture / "closed").read_text().count("1") == 3, "stop lease release"
+            )
+            wait(lambda: not layers("skynet-listening"), "voice stop indicator teardown")
+            report["voice_stop_lease_release"] = True
+            print(json.dumps(report, indent=2))
+            return
+
         disconnected = trace_count("Desktop daemon disconnected")
         stop(daemon)
         wait(lambda: trace_count("Desktop daemon disconnected") > disconnected, "daemon disconnect")
@@ -169,7 +406,7 @@ def main() -> None:
             else "Local model unavailable"
         )
         reconnected = trace_count(recovered)
-        daemon = start_daemon(address)
+        daemon = start_daemon()
         wait(lambda: trace_count(recovered) > reconnected, "daemon reconnect")
         report["daemon_restart"] = True
 
@@ -198,15 +435,48 @@ def main() -> None:
         hypr(
             "eval", 'hl.dispatch(hl.dsp.window.fullscreen({ mode = "fullscreen", action = "set" }))'
         )
-        connected = trace_count("Runtime connected")
+        ready_before = trace_count(recovered)
         stop_subscriptions = trace_count("skynet-desktop stop subscribed")
         panel = launch_panel()
         assert wait(layers, "overlay above fullscreen")
         assert json.loads(hypr("-j", "activewindow")).get("fullscreen")
         report["fullscreen_mapped"] = True
 
+        # The unified prompt must execute structured tasks even without a local model.
+        # Inspect the compositor independently of the task's reported end state.
+        wait(
+            lambda: trace_count(recovered) > ready_before,
+            "runtime available for unified task",
+        )
+        life["control"](BIN / "skynetd", socket_dir / "control.sock", "authorize-start")
+        current_workspace = json.loads(hypr("-j", "activeworkspace"))["id"]
+        target_workspace = 9 if current_workspace != 9 else 10
+        subprocess.run(
+            ["wtype", "--", f"go to workspace {target_workspace}"], check=True, timeout=5
+        )
+        subprocess.run(["wtype", "-k", "Return"], check=True, timeout=5)
+        wait(lambda: not layers(), "unified task panel unmap")
+
+        def completed_task():
+            tasks = send_agent_request(agent_path, "agent.tasks")["result"]["tasks"]
+            for task in tasks:
+                if task["state"] == "failed":
+                    detail = send_agent_request(
+                        agent_path, "agent.task_status", {"task_id": task["task_id"]}
+                    )["result"]
+                    raise RuntimeError(f"Unified task failed: {detail}")
+                if task["state"] == "completed":
+                    return task
+            return None
+
+        wait(completed_task, "unified task completion")
+        assert json.loads(hypr("-j", "activeworkspace"))["id"] == target_workspace
+        report["unified_task_workspace_switch"] = True
+        hypr("eval", f'hl.dispatch(hl.dsp.focus({{ window = "address:{address}" }}))')
+        launch_panel().wait(timeout=5)
+        wait(layers, "assistant remap after unified task")
+
         if (socket_dir / "llama.sock").is_socket():
-            wait(lambda: trace_count("Runtime connected") > connected, "fullscreen panel connected")
             inference()
             responses = trace_count("skynet-desktop response-complete ")
             subprocess.run(
@@ -278,7 +548,7 @@ def main() -> None:
         report["global_activation_and_escape"] = True
 
         stop(daemon)
-        start_daemon(address)
+        start_daemon()
         snapshots = trace_count("skynet-desktop snapshot ")
         panel = launch_panel()
         wait(lambda: trace_count("skynet-desktop snapshot ") > snapshots, "idle snapshot")

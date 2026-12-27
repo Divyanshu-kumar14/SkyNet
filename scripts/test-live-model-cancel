@@ -10,6 +10,7 @@ import json
 import os
 import threading
 import time
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -37,6 +38,7 @@ from skynet_agent.runtime import (
     TaskExecutionContext,
     TaskOutcome,
 )
+from skynet_agent.runtime.plans import TaskPlan
 
 
 def _synthetic_png() -> bytes:
@@ -74,7 +76,9 @@ def _make_client(socket_path: Path, admission: ModelAdmission) -> VLMClient:
     )
 
 
-def run_check(socket_path: Path, *, cancel_after_s: float = 0.15) -> dict[str, Any]:
+def run_check(
+    socket_path: Path, *, cancel_after_s: float = 0.15, revise: bool = False
+) -> dict[str, Any]:
     if not _health_ok(socket_path):
         raise RuntimeError(f"llama-server unhealthy at {socket_path}")
     admission = ModelAdmission()
@@ -105,12 +109,17 @@ def run_check(socket_path: Path, *, cancel_after_s: float = 0.15) -> dict[str, A
     abort_return_ms = -1.0
     cancelled_exc = False
     outcome_error: str | None = None
+    generations: list[int] = []
+    revision_ack: dict[str, Any] | None = None
+    revision_completed = False
+    revision_applied_ms: float | None = None
     try:
         entered = threading.Event()
 
         def live_task(ctx: TaskExecutionContext) -> TaskOutcome:
             nonlocal guard_blocked_after_cancel, cancelled_exc, outcome_error
             entered.set()
+            generations.append(ctx.generation)
             try:
                 asyncio.run(
                     await_model_plan_cancellable(
@@ -138,7 +147,30 @@ def run_check(socket_path: Path, *, cancel_after_s: float = 0.15) -> dict[str, A
             guard_blocked_after_cancel = not ctx.is_execution_allowed()
             return TaskOutcome(value="late_response", ok=False, error_code="unexpected_completion")
 
-        handle = sup.submit(live_task, source="live-cancel-probe")
+        if revise:
+            plan = TaskPlan.create(prepared.instruction, "desktop", "model decision returned")
+
+            def planned_task(ctx, current, step):
+                if current.revision == 1:
+                    return live_task(ctx)
+                generations.append(ctx.generation)
+                asyncio.run(
+                    await_model_plan_cancellable(
+                        client,
+                        replace(prepared, instruction=step.instruction),
+                        stop_event=ctx.cancel_event,
+                        register_cancel=ctx.register_model_cancel,
+                    )
+                )
+                return TaskOutcome(value=None, ok=ctx.is_execution_allowed())
+
+            handle = sup.submit_plan(
+                plan,
+                planned_task,
+                correlation_id="live-revision-probe",
+            )
+        else:
+            handle = sup.submit(live_task, source="live-cancel-probe")
         if not entered.wait(timeout=2.0):
             raise RuntimeError("task did not enter live model call")
         deadline = time.monotonic() + 5
@@ -148,12 +180,31 @@ def run_check(socket_path: Path, *, cancel_after_s: float = 0.15) -> dict[str, A
             time.sleep(0.005)
         time.sleep(cancel_after_s)
         t0 = time.monotonic()
-        ack = sup.cancel_task(handle.task_id, reason="live_cancel_test")
+        if revise:
+            revision_ack = sup.modify_plan(
+                handle.task_id,
+                "replace_remaining",
+                ["Click the Cancel button."],
+                expected_revision=1,
+            )
+            ack = revision_ack
+        else:
+            ack = sup.cancel_task(handle.task_id, reason="live_cancel_test")
         cancel_ack_ms = (time.monotonic() - t0) * 1000.0
-        out = handle.wait(timeout=15.0)
+        out = handle.wait(timeout=40.0 if revise else 15.0)
         abort_return_ms = (time.monotonic() - t0) * 1000.0
         if ack is None or out is None:
             raise RuntimeError("live cancel did not finish before timeout")
+        if revise:
+            revision_applied_ms = plan.modifications[-1]["replan_ms"]
+            revision_completed = (
+                out.ok
+                and len(generations) == 2
+                and generations[1] > generations[0]
+                and plan.revision == 2
+                and len(plan.completed) == 1
+                and plan.completed[0]["instruction"] == "Click the Cancel button."
+            )
     finally:
         shutdown = sup.shutdown(timeout=2.0)
 
@@ -193,7 +244,7 @@ def run_check(socket_path: Path, *, cancel_after_s: float = 0.15) -> dict[str, A
         "socket": socket_path.name,
         "cancel_after_s": cancel_after_s,
         "cancel_ack_ms": round(cancel_ack_ms, 3),
-        "worker_quiescence_ms": round(abort_return_ms, 3),
+        "worker_quiescence_ms": (revision_applied_ms if revise else round(abort_return_ms, 3)),
         "backend_response_drain_ms": round(backend_drain_ms, 3),
         "backend_response_completed": backend_confirmed,
         "http_abort_requested": False,
@@ -207,6 +258,11 @@ def run_check(socket_path: Path, *, cancel_after_s: float = 0.15) -> dict[str, A
         "followup_ms": round(followup_ms, 3),
         "followup_error": followup_error,
         "shutdown_clean": shutdown["clean"] and admission.wait(2.0),
+        "revision_requested": revise,
+        "revision_ack": revision_ack,
+        "revision_completed": revision_completed,
+        "revision_completion_ms": round(abort_return_ms, 3) if revise else None,
+        "generations": generations,
     }
 
 
@@ -214,9 +270,12 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Verify live llama-server cancellation recovery")
     parser.add_argument("--socket", type=Path, default=None)
     parser.add_argument("--cancel-after", type=float, default=0.15)
+    parser.add_argument(
+        "--revise", action="store_true", help="Supersede admitted inference with revision 2"
+    )
     args = parser.parse_args()
     socket_path = args.socket if args.socket is not None else default_socket_path()
-    report = run_check(socket_path, cancel_after_s=args.cancel_after)
+    report = run_check(socket_path, cancel_after_s=args.cancel_after, revise=args.revise)
     print(json.dumps(report, indent=2, sort_keys=True))
     ok = (
         report["model_decision_cancelled"]
@@ -225,6 +284,7 @@ def main() -> int:
         and report["healthy_after_cancel"]
         and report["followup_ok"]
         and report["shutdown_clean"]
+        and (not args.revise or report["revision_completed"])
     )
     return 0 if ok else 1
 

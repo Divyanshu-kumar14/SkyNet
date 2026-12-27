@@ -557,6 +557,9 @@ def _cmd_listen(args: argparse.Namespace) -> int:
         print("Specify a valid input node and VAD threshold.", file=sys.stderr)
         return 2
     wake_phrase = args.wake_phrase
+    if args.hands_free and not wake_phrase:
+        print("Hands-free review requires --wake-phrase.", file=sys.stderr)
+        return 2
     if wake_phrase is not None and match_wake_phrase(wake_phrase, wake_phrase) != "":
         print("Specify a wake phrase consisting of words.", file=sys.stderr)
         return 2
@@ -661,6 +664,7 @@ def _cmd_listen(args: argparse.Namespace) -> int:
                 wake_phrase,
                 input_fd=sys.stdin.fileno(),
                 duplex=duplex,
+                hands_free=args.hands_free,
             )
     except KeyboardInterrupt:
         return 130
@@ -1000,6 +1004,9 @@ def build_parser() -> argparse.ArgumentParser:
     listen_parser.add_argument("--vad-rms", type=float, default=350, help="VAD minimum PCM RMS")
     listen_parser.add_argument(
         "--wake-phrase", help="Require these initial words for voice requests"
+    )
+    listen_parser.add_argument(
+        "--hands-free", action="store_true", help="Enable wake-qualified spoken task review"
     )
     listen_parser.add_argument("--agent-socket", help="Override agent.sock path")
     listen_parser.add_argument(

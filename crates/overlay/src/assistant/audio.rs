@@ -1,5 +1,7 @@
 use std::io::{BufReader, Write};
 use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 
 use super::ipc::{Latest, frame};
@@ -14,6 +16,7 @@ pub struct Transcript {
 pub struct Microphone {
     child: Child,
     lease: Option<ChildStdin>,
+    stop_requested: Arc<AtomicBool>,
 }
 
 impl Microphone {
@@ -25,9 +28,14 @@ impl Microphone {
             .spawn()?;
         let mut reader = BufReader::new(child.stdout.take().unwrap());
         let lease = child.stdin.take();
+        let stop_requested = Arc::new(AtomicBool::new(false));
+        let stop_signal = stop_requested.clone();
         thread::spawn(move || {
             let mut state = Transcript::default();
             while let Ok(event) = frame(&mut reader) {
+                if event["kind"] == "final" && event["emergency_stop"] == true {
+                    stop_signal.store(true, Ordering::Release);
+                }
                 if let Some(error) = event["error"].as_str() {
                     state.mic = format!("Microphone unavailable · {error}");
                 }
@@ -55,7 +63,11 @@ impl Microphone {
                 });
             }
         });
-        Ok(Self { child, lease })
+        Ok(Self {
+            child,
+            lease,
+            stop_requested,
+        })
     }
 
     pub fn mute(&mut self) {
@@ -64,6 +76,10 @@ impl Microphone {
 
     pub fn enabled(&self) -> bool {
         self.lease.is_some()
+    }
+
+    pub fn take_stop_request(&self) -> bool {
+        self.enabled() && self.stop_requested.swap(false, Ordering::AcqRel)
     }
 
     pub fn running(&mut self) -> bool {

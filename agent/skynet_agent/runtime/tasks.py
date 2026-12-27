@@ -40,11 +40,12 @@ MAX_TASK_RESULT_BYTES = 4096
 
 
 class TaskState(StrEnum):
-    """Minimal task lifecycle states (no unimplemented PAUSED state)."""
+    """Task lifecycle states, including plans paused at a step boundary."""
 
     CREATED = "created"
     QUEUED = "queued"
     RUNNING = "running"
+    PAUSED = "paused"
     CANCELLING = "cancelling"
     CANCELLED = "cancelled"
     COMPLETED = "completed"
@@ -63,10 +64,19 @@ _ALLOWED_TASK_TRANSITIONS: dict[TaskState, frozenset[TaskState]] = {
             TaskState.FAILED,
         }
     ),
-    TaskState.QUEUED: frozenset({TaskState.RUNNING, TaskState.CANCELLED, TaskState.FAILED}),
-    TaskState.RUNNING: frozenset(
-        {TaskState.CANCELLING, TaskState.CANCELLED, TaskState.COMPLETED, TaskState.FAILED}
+    TaskState.QUEUED: frozenset(
+        {TaskState.RUNNING, TaskState.PAUSED, TaskState.CANCELLED, TaskState.FAILED}
     ),
+    TaskState.RUNNING: frozenset(
+        {
+            TaskState.PAUSED,
+            TaskState.CANCELLING,
+            TaskState.CANCELLED,
+            TaskState.COMPLETED,
+            TaskState.FAILED,
+        }
+    ),
+    TaskState.PAUSED: frozenset({TaskState.QUEUED, TaskState.CANCELLED, TaskState.FAILED}),
     # If an external action already committed cleanly right before cancellation
     # was observed, allow COMPLETED with cancel_outcome="already_completed"
     # rather than falsely claiming rollback. Terminal states stay immutable.
@@ -202,6 +212,7 @@ class TaskRecord:
     quiesced_ns: int | None = None
     completed_ns: int | None = None
     phase: str = "created"
+    pause_requested: bool = False
     revision: int = 1
     ok: bool | None = None
     error_code: str | None = None
@@ -212,6 +223,8 @@ class TaskRecord:
     executed_actions: int = 0
     model_calls: int = 0
     route_kind: str | None = None
+    title: str | None = None
+    result_summary: str | None = None
     plan: TaskPlan | None = None
 
     def snapshot(self) -> dict[str, Any]:
@@ -247,6 +260,7 @@ class TaskRecord:
             "source": self.source,
             "state": self.state.value,
             "phase": self.phase,
+            "pause_requested": self.pause_requested,
             "execution_class": self.execution_class.value,
             "required_resources": resources,
             "waiting_for": self.waiting_for,
@@ -262,6 +276,8 @@ class TaskRecord:
             "executed_actions": self.executed_actions,
             "model_calls": self.model_calls,
             "route_kind": self.route_kind,
+            "title": self.title,
+            "result_summary": self.result_summary,
             "queue_wait_ms": queue_wait_ms,
             "execution_ms": run_ms,
             "cancel_ack_ms": cancel_ack_ms,
@@ -355,6 +371,7 @@ class TaskRegistry:
             )
         record.state = target
         record.waiting_for = None
+        record.pause_requested = False
         record.revision += 1
         return previous
 
@@ -371,16 +388,33 @@ class TaskRegistry:
             record.revision += 1
             return record.generation
 
+    def request_plan_pause(self, task_id: str) -> TaskState:
+        with self._lock:
+            record = self._records[task_id]
+            if record.state is TaskState.QUEUED:
+                self._transition_locked(record, TaskState.PAUSED)
+                record.phase = "paused"
+            elif record.state is TaskState.RUNNING:
+                record.pause_requested = True
+                record.revision += 1
+            else:
+                raise IllegalTaskTransitionError("only queued or running plans can pause")
+            return record.state
+
     def requeue_plan(self, task_id: str) -> CancellationToken:
         with self._lock:
             record = self._records[task_id]
             if record.state is not TaskState.RUNNING:
                 raise IllegalTaskTransitionError("only running plans can requeue")
-            record.state = TaskState.QUEUED
-            record.phase = "queued"
-            record.waiting_for = TASK_RESOURCES[record.execution_class]
-            record.queued_ns = time.monotonic_ns()
-            record.revision += 1
+            if record.pause_requested:
+                self._transition_locked(record, TaskState.PAUSED)
+                record.phase = "paused"
+            else:
+                record.state = TaskState.QUEUED
+                record.phase = "queued"
+                record.waiting_for = TASK_RESOURCES[record.execution_class]
+                record.queued_ns = time.monotonic_ns()
+                record.revision += 1
             record.token = CancellationToken()
             record.action_fence_confirmed = None
             return record.token
@@ -451,11 +485,15 @@ class TaskRegistry:
                 already_terminal = True
             elif prev is TaskState.CANCELLING:
                 pass
-            elif prev in {TaskState.CREATED, TaskState.QUEUED}:
+            elif prev in {TaskState.CREATED, TaskState.QUEUED, TaskState.PAUSED}:
                 newly_requested = True
                 record.cancel_requested_ns = started_ns
                 record.cancel_reason = reason
-                record.cancel_outcome = "cancelled_before_start"
+                record.cancel_outcome = (
+                    "cancelled_while_paused"
+                    if prev is TaskState.PAUSED
+                    else "cancelled_before_start"
+                )
                 self._transition_locked(record, TaskState.CANCELLED)
                 record.phase = "cancelled"
                 record.ok = False
@@ -608,7 +646,14 @@ class TaskRegistry:
             recent: list[dict[str, Any]] = []
             for record in reversed(self._records.values()):
                 if record.state not in TERMINAL_TASK_STATES:
-                    active.append(record.snapshot())
+                    snapshot = record.snapshot()
+                    if (
+                        record.plan is not None
+                        and record.plan.pending is None
+                        and not record.pause_requested
+                    ):
+                        snapshot["plan_revision"] = record.plan.revision
+                    active.append(snapshot)
                 elif len(recent) < 8:
                     recent.append(record.snapshot())
             return active + recent

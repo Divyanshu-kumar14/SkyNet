@@ -6,11 +6,15 @@
 ![Rust](https://img.shields.io/badge/rust-1.100.1-orange)
 ![Python](https://img.shields.io/badge/python-3.14-3776AB)
 
-Local-first desktop agent for Arch Linux and Hyprland. SkyNet accepts a typed
-instruction (with optional push-to-talk voice input), routes known tasks through
+Local-first desktop agent for Arch Linux and Hyprland, with the goal of live,
+voice-driven computer use in the spirit of Skydive. SkyNet accepts typed and
+spoken instructions, routes known tasks through
 structured adapters and AT-SPI controls before consulting a local
 vision-language model, and executes input through a native Wayland daemon that
 policy-checks every action immediately before dispatch.
+
+See the [live computer-use plan](docs/live-computer-use.md) for research,
+current limitations and the path to a qualified release.
 
 ## Architecture
 
@@ -167,6 +171,23 @@ skynet stop
 | `skynetd authorize-start` | Authorize a new session from the current Hyprland session |
 | `skynet-stop stop \| status` | Independent stop client for the dedicated stop socket |
 
+Open SkyNet Assistant with `skynet-overlay --assistant` or the configured
+**Super+Alt+A** shortcut. Enter a desktop instruction such as “Click the Save
+button” or “Go to workspace 2”. The panel releases focus before execution.
+Use `/do` to explicitly request a desktop task and `/ask` for a conversation.
+Structured operations are available while the local vision model is offline.
+Start the panel microphone to keep a local listening session active while the
+panel is hidden. The compact listening indicator provides mute, reopen and
+emergency stop controls. Enter replacement instructions and choose **Revise**
+on a planned task to replace its remaining steps. **Pause** holds a queued
+plan or pauses after the current step finishes. **Resume** continues the plan.
+
+For accessible multi-page draft forms, name the fields and values explicitly.
+For example, enter `Select Region "West", enter Notes "Window seat". Continue
+through each page, review the entries and click Save as draft. Do not submit.`
+SkyNet verifies each page and the final review before saving, using the
+existing confirmation policy.
+
 For voice input, run `./scripts/fetch-voice-model --yes` from the checkout,
 then run `skynet voice`. Press Enter to start, Enter again to finish, or Ctrl+C
 to discard. Recording stops automatically at 12 seconds. Review the transcript
@@ -189,9 +210,23 @@ Use `--device NODE_NAME` to select a PipeWire input, `--endpoint-ms` to tune
 trailing silence, or `--wake-phrase "hey skynet"` to require an opening phrase.
 Say “task status”, “start task …”, “cancel task”, “cancel running task”, or
 “emergency stop”. Review the final text and type the displayed confirmation
-for task submission, cancellation, or emergency stop. Type `mute` then Enter
+for task submission or cancellation. Emergency stop executes immediately.
+Type `mute` then Enter
 to release the microphone, `unmute` to resume, or Ctrl+C to exit. The listener
 processes audio locally and keeps no recordings. [Phase 2.3 report](docs/phase-2.3-report.md)
+
+To use spoken task confirmation, opt in to hands-free listening with a wake
+phrase. Add `--duplex` for local spoken feedback when echo cancellation is available.
+
+```sh
+uv run --frozen --extra listen skynet listen --hands-free --wake-phrase "hey skynet"
+```
+
+Say “Hey SkyNet, click the Save button” and review the detected task. Say
+“Hey SkyNet, confirm request” to submit, or “Hey SkyNet, decline request” to
+discard it. Use “Hey SkyNet, modify the current task to …” to revise an active
+task, or “Hey SkyNet, emergency stop” to stop the runtime. The daemon still
+requires its own approval for consequential actions.
 
 Defaults live in [config/example.yaml](config/example.yaml): focused-window
 capture up to 12 fps, `memfd` transport, `local` privacy mode, `balanced`

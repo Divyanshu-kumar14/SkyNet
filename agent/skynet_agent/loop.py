@@ -35,6 +35,7 @@ from skynet_agent.contextual_memory import (
     workflow_identity,
 )
 from skynet_agent.controls import (
+    FormWizard,
     align_slider,
     control_step,
     is_draft_goal,
@@ -935,6 +936,7 @@ class VisualLoop:
                     raise StaleObservationError("stale_target: observation target changed")
                 if decision_meta.get("controller") in {
                     "atspi_step",
+                    "atspi_wizard",
                     "atspi_click",
                     "atspi_scroll_fallback",
                 }:
@@ -1519,10 +1521,10 @@ class VisualLoop:
         if continuation:
             memory.append({"event": "task_resumed"})
         history = memory.history
+        forget_model_history = getattr(self._model, "forget_scene_history", None)
 
         def forget_scene() -> None:
             memory.new_scene()
-            forget_model_history = getattr(self._model, "forget_scene_history", None)
             if callable(forget_model_history):
                 forget_model_history()
 
@@ -1546,6 +1548,7 @@ class VisualLoop:
         unverified_click = False
         draft_goal = is_draft_goal(instruction) and bool(expected_list)
         field_goal = is_single_field_goal(instruction) and bool(expected_list)
+        wizard = FormWizard.parse(instruction) if not continuation and not action_history else None
         bounded_goal = draft_goal or field_goal
         control_stage = 0
         control_identity = None
@@ -1890,6 +1893,16 @@ class VisualLoop:
                     decision_meta = {"intent_id": route.intent_id}
                 else:
                     route_kind = "fallback_vision"
+            if not plan and wizard is not None:
+                candidate = wizard.propose(packet, f"act-{self._action_seq + 1}")
+                if candidate is not None:
+                    plan = [candidate]
+                    route_kind = "atspi"
+                    decision_meta = {"controller": "atspi_wizard", "effect": "unknown"}
+                elif not executed_actions:
+                    wizard = None
+                else:
+                    return budget_result(packet, "ask_user: wizard_progress_unverified")
             if (
                 not plan
                 and expected_list
@@ -2117,7 +2130,8 @@ class VisualLoop:
                     latency_ms=self._elapsed_ms(started),
                 )
 
-            task_mode = bool(expected_list)
+            wizard_action = decision_meta.get("controller") == "atspi_wizard"
+            task_mode = bool(expected_list) or wizard_action
             plan_failure: Mismatch | Unknown | None = None
             last_result_map: dict[str, Any] = {}
             made_progress = False
@@ -2207,6 +2221,10 @@ class VisualLoop:
                         != proposal
                     ):
                         raise StaleObservationError("accessible control changed")
+                    if wizard_action and (
+                        wizard is None or wizard.propose(packet, proposal.id) != proposal
+                    ):
+                        raise StaleObservationError("wizard control changed")
                     if decision_meta.get("controller") == "memory_workflow":
                         try:
                             current = workflow_identity(packet, instruction, expected_list)
@@ -2815,7 +2833,7 @@ class VisualLoop:
                 action_expects = (
                     expected_list if task_mode else expectations_from_wire(proposal.expect)
                 )
-                raw_click = proposal.action == "click" and not action_expects
+                raw_click = proposal.action == "click" and not action_expects and not wizard_action
                 control_predicate = None
                 if raw_click and atspi_click is not None:
                     fresh_control = self._atspi_click_control(fresh_observation, instruction)
@@ -2901,6 +2919,21 @@ class VisualLoop:
                             fresh_observation,
                             after_fixture_state,
                         )
+                    if wizard_action and wizard is not None:
+                        if not wizard.advance(packet, fresh_observation, proposal):
+                            verification = Mismatch("wizard progress unverified")
+                            unverified_click = True
+                        elif wizard.phase != "done":
+                            verification = Mismatch("wizard in progress")
+                            step_made_progress = made_progress = True
+                        elif not expected_list:
+                            verification = Verified(
+                                "draft saved after verified review",
+                                predicates=("atspi_wizard",),
+                                approval=approved_this_action,
+                            )
+                        elif not isinstance(verification, Verified):
+                            unverified_click = True
                     if field_goal and control_stage == 2 and isinstance(verification, Verified):
                         if (
                             self._active_identity(fresh_observation.context) != control_identity
@@ -2937,6 +2970,10 @@ class VisualLoop:
                 )
                 if no_progress:
                     self.telemetry.no_effect_actions += 1
+                    # Keep verified no-effect feedback and discard the model's
+                    # description of the ineffective action.
+                    if callable(forget_model_history):
+                        forget_model_history()
                     if decision_meta.get("controller") == "atspi_step":
                         control_failed = True
                     history[-1]["status_hint"] = "no_state_change"

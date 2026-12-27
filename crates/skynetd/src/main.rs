@@ -29,10 +29,15 @@ use skynetd::service::{
 };
 use skynetd::stop;
 use skynetd::stop::{StopSource, bind_private_unix_listener, effective_uid};
-use zbus::MatchRule;
-use zbus::blocking::{Connection, MessageIterator};
 use zbus::message::Type as MessageType;
-use zbus::zvariant::{OwnedObjectPath, OwnedValue};
+use zbus::{Connection, MatchRule, MessageStream, OwnedObjectPath, OwnedVariant, block_on};
+
+fn next_message(stream: &mut MessageStream) -> Option<zbus::Result<zbus::Message>> {
+    use zbus::export::futures_core::Stream;
+    block_on(std::future::poll_fn(|cx| {
+        std::pin::Pin::new(&mut *stream).poll_next(cx)
+    }))
+}
 
 const DEFAULT_CONTROL_SOCKET_FILE: &str = "control.sock";
 
@@ -162,7 +167,34 @@ fn write_control_response(stream: &mut UnixStream, value: &Value) -> io::Result<
     stream.flush()
 }
 
-fn handle_control_client(mut stream: UnixStream, service: DaemonService) -> bool {
+fn descriptor_sample() -> io::Result<Value> {
+    // Count the inspection and control descriptors in both samples.
+    let mut descriptors = 0;
+    let mut image_fds = 0;
+    for entry in fs::read_dir("/proc/self/fd")? {
+        let target = match fs::read_link(entry?.path()) {
+            Ok(target) => target,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(error),
+        };
+        descriptors += 1;
+        if let Some(extension) = target.extension().and_then(|extension| extension.to_str())
+            && matches!(
+                extension.to_ascii_lowercase().as_str(),
+                "png" | "jpg" | "jpeg" | "webp" | "bmp" | "ppm" | "pnm" | "tiff"
+            )
+        {
+            image_fds += 1;
+        }
+    }
+    Ok(json!({"ok": true, "descriptors": descriptors, "image_fd_count": image_fds}))
+}
+
+fn handle_control_client(
+    mut stream: UnixStream,
+    service: DaemonService,
+    isolated_test: bool,
+) -> bool {
     let allowed_uid = effective_uid();
     let Ok(credentials) = socket_peercred(&stream) else {
         let _ = write_control_response(
@@ -280,11 +312,15 @@ fn handle_control_client(mut stream: UnixStream, service: DaemonService) -> bool
                 "boot_epoch": service.boot_epoch(),
                 "journal_dir": service.journal_dir(),
                 "active_session_id": service.handle().active_session_id(),
+                "bound": service.handle().has_bound_active_session(),
+                "in_doubt_count": service.in_doubt_count(),
                 "paused": paused,
                 "desktop_actionable": actionable,
                 "stopped": stopped,
             })
         }
+        "test-fds" if isolated_test && parts.len() == 1 => descriptor_sample()
+            .unwrap_or_else(|error| json!({"ok": false, "error": error.to_string()})),
         "stop" | "shutdown" => {
             stop_after = true;
             json!({"ok": true, "command": "stop", "stopping": true})
@@ -302,6 +338,7 @@ fn spawn_control_thread(
     listener: UnixListener,
     path: PathBuf,
     service: DaemonService,
+    isolated_test: bool,
 ) -> thread::JoinHandle<()> {
     thread::spawn(move || {
         let _guard = ControlGuard { path };
@@ -321,7 +358,7 @@ fn spawn_control_thread(
                     Ok((stream, _)) => {
                         let client_service = service.clone();
                         let _ = thread::spawn(move || {
-                            handle_control_client(stream, client_service);
+                            handle_control_client(stream, client_service, isolated_test);
                         });
                     }
                     Err(error) if error.kind() == io::ErrorKind::WouldBlock => continue,
@@ -364,19 +401,18 @@ fn get_dbus_property(
     path: &str,
     interface: &str,
     property: &str,
-) -> Result<OwnedValue, String> {
-    let reply = conn
-        .call_method(
-            Some(LOGIND_DEST),
-            path,
-            Some(DBUS_PROPS_IFACE),
-            "Get",
-            &(interface, property),
-        )
-        .map_err(|error| format!("logind Get {interface}.{property}: {error}"))?;
+) -> Result<OwnedVariant, String> {
+    let reply = block_on(conn.call_method(
+        Some(LOGIND_DEST),
+        path,
+        Some(DBUS_PROPS_IFACE),
+        "Get",
+        &(interface, property),
+    ))
+    .map_err(|error| format!("logind Get {interface}.{property}: {error}"))?;
     reply
         .body()
-        .deserialize::<OwnedValue>()
+        .deserialize::<OwnedVariant>()
         .map_err(|error| format!("logind decode {interface}.{property}: {error}"))
 }
 
@@ -385,21 +421,21 @@ fn resolve_logind_session(conn: &Connection) -> Result<(String, String), String>
         .ok()
         .filter(|value| !value.is_empty())
     {
-        conn.call_method(
+        block_on(conn.call_method(
             Some(LOGIND_DEST),
             LOGIND_MANAGER_PATH,
             Some(LOGIND_MANAGER_IFACE),
             "GetSession",
             &(session_id.as_str(),),
-        )
+        ))
     } else {
-        conn.call_method(
+        block_on(conn.call_method(
             Some(LOGIND_DEST),
             LOGIND_MANAGER_PATH,
             Some(LOGIND_MANAGER_IFACE),
             "GetSessionByPID",
             &(std::process::id(),),
-        )
+        ))
     }
     .map_err(|error| format!("logind resolve session: {error}"))?;
     let path: OwnedObjectPath = reply
@@ -452,7 +488,8 @@ fn run_logind_session(
     service: &DaemonService,
     pinned: &mut Option<(String, String, u32, String)>,
 ) -> Result<(), String> {
-    let conn = Connection::system().map_err(|error| format!("logind system bus: {error}"))?;
+    let conn =
+        block_on(Connection::system()).map_err(|error| format!("logind system bus: {error}"))?;
     let (session_id, session_path) = resolve_logind_session(&conn)?;
     let seat_path = get_dbus_property(&conn, &session_path, LOGIND_SESSION_IFACE, "Seat")
         .ok()
@@ -480,10 +517,14 @@ fn run_logind_session(
     let rule = MatchRule::builder()
         .msg_type(MessageType::Signal)
         .sender(LOGIND_DEST)
-        .map_err(|error| format!("logind match sender: {error}"))?
-        .build();
-    let iterator = MessageIterator::for_match_rule(rule, &conn, Some(64))
-        .map_err(|error| format!("logind match rule: {error}"))?;
+        .build()
+        .map_err(|error| format!("logind match sender: {error}"))?;
+    let mut iterator = block_on(MessageStream::for_match_rule(
+        rule,
+        &conn,
+        std::num::NonZeroUsize::new(64),
+    ))
+    .map_err(|error| format!("logind match rule: {error}"))?;
 
     let initial_locked = bool::try_from(get_dbus_property(
         &conn,
@@ -521,7 +562,7 @@ fn run_logind_session(
         )
     });
 
-    for message in iterator {
+    while let Some(message) = next_message(&mut iterator) {
         if service.is_stopped() {
             return Ok(());
         }
@@ -555,7 +596,7 @@ fn run_logind_session(
                 if let Ok((changed_iface, changed, invalidated)) =
                     message
                         .body()
-                        .deserialize::<(String, HashMap<String, OwnedValue>, Vec<String>)>()
+                        .deserialize::<(String, HashMap<String, OwnedVariant>, Vec<String>)>()
                 {
                     if path == session_path && changed_iface == LOGIND_SESSION_IFACE {
                         if invalidated.iter().any(|key| {
@@ -1098,6 +1139,7 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
         control_listener,
         options.control_socket.clone(),
         service.clone(),
+        options.disable_logind,
     );
 
     spawn_signal_monitor(service.clone());
@@ -1261,12 +1303,13 @@ fn status_requires_an_actionable_desktop_and_a_running_unpaused_service() {
     let control = |command: &str| {
         let (mut client, server) = UnixStream::pair().unwrap();
         writeln!(client, "{command}").unwrap();
-        handle_control_client(server, service.clone());
+        handle_control_client(server, service.clone(), false);
         serde_json::from_reader::<_, Value>(client).unwrap()
     };
     let status = || control("status");
 
     assert_eq!(status()["desktop_actionable"], true);
+    assert_eq!(control("test-fds")["ok"], false);
     assert_eq!(
         control("delegate-app Fixture")["error"],
         "no active, unpaused session"

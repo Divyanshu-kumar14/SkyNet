@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from skynet_agent.adapters.builders import VM_FIXTURE_PROGRAMS
+from skynet_agent.audit import load_audit_records, resolve_audit_path
 from skynet_agent.eval.runner import ROOT, RunResult, Task, score, task_directory
 from skynet_agent.models.base import default_model_id, load_model_manifest
 from skynet_agent.service import default_agent_socket_path, send_agent_request
@@ -137,6 +138,28 @@ def wait_for_execution(journal: Path, confirmation_id: str, timeout: float) -> b
                     return data.get("approved") is True and data.get("executed") is True
         time.sleep(0.03)
     return False
+
+
+def workflow_action_trace(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Project the isolated audit to action types, coordinates and outcomes."""
+    trace = []
+    for record in records:
+        kind = record.get("kind")
+        if kind == "action.intent":
+            summary = record["summary"]
+            trace.append(
+                {
+                    "kind": kind,
+                    **{
+                        key: summary[key]
+                        for key in ("action", "x", "y", "dx", "dy", "count")
+                        if key in summary
+                    },
+                }
+            )
+        elif kind == "action.result":
+            trace.append({"kind": kind, "ok": record["ok"], "decision": record.get("decision")})
+    return trace
 
 
 def _vm_lane_enabled() -> bool:
@@ -402,6 +425,8 @@ def run_task(task: Task, checker: Callable[[Task, Path], bool]) -> RunResult:
         filename = task.initial_state["state_file"]
         evidence = load_state(state, filename)
         env["checker_evidence"] = {"state_file": filename, "state": evidence}
+        if scenario == "workflow":
+            env["action_trace"] = workflow_action_trace(load_audit_records(resolve_audit_path()))
         if scenario == "screenshot":
             env["checker_evidence"]["png_sha256"] = [
                 sha256_file(safe_relative_path(state, entry["path"], "screenshot path"))
