@@ -413,6 +413,7 @@ class Transcriber:
         default_timeout_s: float = DEFAULT_TIMEOUT_S,
         max_audio_seconds: float = DEFAULT_MAX_AUDIO_SECONDS,
         single_pass: bool = False,
+        speech_filter: bool = False,
     ) -> None:
         if not (isinstance(default_timeout_s, (int, float)) and default_timeout_s > 0):
             raise ValueError("default_timeout_s must be positive")
@@ -433,6 +434,7 @@ class Transcriber:
         self._max_audio_seconds = float(max_audio_seconds)
         self._max_audio_bytes = int(SAMPLE_RATE_HZ * SAMPLE_WIDTH_BYTES * self._max_audio_seconds)
         self._single_pass = single_pass
+        self._speech_filter = speech_filter
         self._model: Any | None = None
         self._model_lock = threading.Lock()
 
@@ -522,7 +524,7 @@ class Transcriber:
                 audio,
                 language=self._language,
                 beam_size=1,
-                vad_filter=False,
+                vad_filter=self._speech_filter,
                 **({"temperature": 0.0} if self._single_pass else {}),
             )
         except Exception as exc:
@@ -612,6 +614,13 @@ class Transcriber:
         language_value = getattr(info, "language", None)
         language = language_value if isinstance(language_value, str) else None
         avg_logprob = sum(logprobs) / len(logprobs) if logprobs else None
+        # Match Whisper's default log-probability threshold for usable speech.
+        if self._speech_filter and (avg_logprob is None or avg_logprob < -1.0):
+            return Transcript(
+                error="low_confidence_transcript",
+                latency_ms=max(0.0, (self._clock() - started) * 1000.0),
+                model_id=self._spec.model_id,
+            )
         return Transcript(
             text=cleaned,
             language=language,

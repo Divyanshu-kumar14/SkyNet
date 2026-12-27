@@ -11,6 +11,8 @@ pub struct Transcript {
     pub mic: String,
     pub partial: String,
     pub final_text: String,
+    pub final_sequence: u64,
+    pub auto_send: bool,
 }
 
 pub struct Microphone {
@@ -35,6 +37,7 @@ impl Microphone {
             while let Ok(event) = frame(&mut reader) {
                 if event["kind"] == "final" && event["emergency_stop"] == true {
                     stop_signal.store(true, Ordering::Release);
+                    continue;
                 }
                 if let Some(error) = event["error"].as_str() {
                     state.mic = format!("Microphone unavailable · {error}");
@@ -50,6 +53,8 @@ impl Microphone {
                         Some("partial") => state.partial = text.chars().take(2000).collect(),
                         Some("final") => {
                             state.final_text = text.chars().take(2000).collect();
+                            state.final_sequence += 1;
+                            state.auto_send = event["auto_send"] == true;
                             state.partial.clear();
                         }
                         Some("started") => state.partial.clear(),
@@ -60,6 +65,8 @@ impl Microphone {
                     mic: state.mic.clone(),
                     partial: state.partial.clone(),
                     final_text: state.final_text.clone(),
+                    final_sequence: state.final_sequence,
+                    auto_send: state.auto_send,
                 });
             }
         });

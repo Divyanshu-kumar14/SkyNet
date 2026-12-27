@@ -603,6 +603,20 @@ def test_generated_plan_rejects_unsupported_or_repeated_steps(instructions):
         Router().checkpoint_steps(instructions, {"firefox"})
 
 
+@pytest.mark.parametrize(
+    "instruction, alias, distinct",
+    [
+        ("open Firefox on workspace 2", "start firefox on workspace 2.", "launch firefox"),
+        ("go to workspace 2", "focus  workspace 2", "workspace 3"),
+        ("focus Firefox", "switch to firefox", "launch firefox"),
+    ],
+)
+def test_plan_step_key_matches_aliases(instruction, alias, distinct):
+    key = Router().plan_step_key
+    assert key(instruction) == key(alias)
+    assert key(instruction) != key(distinct)
+
+
 @pytest.mark.asyncio
 async def test_plan_expansion_observes_cancellation_between_segments():
     cancel = asyncio.Event()

@@ -247,6 +247,17 @@ def test_plan_preview_and_reviewed_checkpoint_execution(tmp_path: Path) -> None:
             )
             assert rejected["error"]["code"] == "unsupported_plan"
             execute.assert_not_called()
+            repeated = {
+                **submission,
+                "steps": [
+                    *submission["steps"],
+                    {"instruction": "go to workspace 3", "expect": {"workspace": 3}},
+                ],
+            }
+            rejected = send_agent_request(path, "agent.submit", repeated, timeout=2)
+            assert rejected["error"]["code"] == "invalid_request"
+            assert "repeats a step" in rejected["error"]["message"]
+            execute.assert_not_called()
             result = send_agent_request(path, "agent.do", submission, timeout=2)
             assert result["ok"] is True and result["result"]["ok"] is True
             assert [call.args[1] for call in execute.call_args_list] == [

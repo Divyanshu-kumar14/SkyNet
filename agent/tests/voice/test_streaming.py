@@ -10,10 +10,11 @@ from typing import Any, Literal
 
 import pytest
 
+from skynet_agent.voice import asr, streaming
 from skynet_agent.voice.asr import Transcript
 from skynet_agent.voice.capture import CaptureUnavailableError, pipewire_capture_command
 from skynet_agent.voice.controller import EnergyVad
-from skynet_agent.voice.desktop import stop_requested
+from skynet_agent.voice.desktop import desktop_decoder, desktop_event, desktop_vad, stop_requested
 from skynet_agent.voice.listen import route_final, terminal_session
 from skynet_agent.voice.streaming import (
     FRAME_BYTES,
@@ -35,6 +36,74 @@ def test_desktop_voice_stop_requires_exact_final_wake_command() -> None:
     assert not stop_requested(Speech("final", "emergency stop"))
     assert not stop_requested(Speech("final", "Tell SkyNet emergency stop"))
     assert not stop_requested(Speech("final", "SkyNet emergency stop button"))
+
+
+@pytest.mark.parametrize("opt_out,available", [(False, True), (True, True), (False, False)])
+def test_desktop_decoder_selection(
+    monkeypatch: pytest.MonkeyPatch, opt_out: bool, available: bool
+) -> None:
+    prepared = False
+
+    class Whisper:
+        def __init__(
+            self, *, max_audio_seconds: int, single_pass: bool, speech_filter: bool
+        ) -> None:
+            assert max_audio_seconds == streaming.MAX_UTTERANCE_SECONDS
+            assert single_pass and speech_filter
+
+        def prepare(self) -> None:
+            nonlocal prepared
+            prepared = True
+            if not available:
+                raise FileNotFoundError("Whisper model is absent")
+
+    decoder = Decoder()
+    monkeypatch.delenv("SKYNET_DESKTOP_VOICE_REFINE", raising=False)
+    if opt_out:
+        monkeypatch.setenv("SKYNET_DESKTOP_VOICE_REFINE", "0")
+    monkeypatch.setattr(streaming, "ZipformerDecoder", lambda _: decoder)
+    monkeypatch.setattr(asr, "Transcriber", Whisper)
+
+    selected, warning = desktop_decoder()
+    assert prepared is not opt_out
+    if opt_out or not available:
+        assert selected is decoder
+        assert warning == ("Whisper disabled" if opt_out else "Whisper unavailable")
+    else:
+        assert isinstance(selected, RefinedDecoder)
+        assert warning is None
+
+
+def test_desktop_vad_uses_energy_default_and_accepts_override(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("SKYNET_DESKTOP_VOICE_VAD_RMS", raising=False)
+    assert desktop_vad().is_speech(SPEECH)
+    monkeypatch.setenv("SKYNET_DESKTOP_VOICE_VAD_RMS", "12000")
+    vad = desktop_vad()
+    assert not vad.is_speech(SPEECH)
+    assert vad.is_speech((12000).to_bytes(2, "little", signed=True) * (FRAME_BYTES // 2))
+    monkeypatch.setenv("SKYNET_DESKTOP_VOICE_VAD_RMS", "nan")
+    with pytest.raises(ValueError, match="SKYNET_DESKTOP_VOICE_VAD_RMS"):
+        desktop_vad()
+
+
+@pytest.mark.parametrize(
+    "kind,text,refined,auto_send",
+    [
+        ("final", "", True, None),
+        ("final", " … ", True, None),
+        ("partial", "hello", True, False),
+        ("final", "hello", False, False),
+        ("final", "hello", True, True),
+        ("final", "SkyNet emergency stop", True, False),
+    ],
+)
+def test_desktop_auto_send_requires_usable_refined_final(
+    kind: Literal["partial", "final"], text: str, refined: bool, auto_send: bool | None
+) -> None:
+    frame = desktop_event(Speech(kind, text), refined=refined)
+    assert (frame["auto_send"] if frame is not None else None) is auto_send
 
 
 class Decoder:

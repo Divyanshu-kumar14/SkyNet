@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import runpy
@@ -81,8 +82,10 @@ def main() -> None:
     life["run_preflight"]()
     state = life["check_session"]()
     from skynet_agent.audit import AgentAudit
+    from skynet_agent.intents import SemanticIntent
     from skynet_agent.service import AgentService, send_agent_request
 
+    voice_chat = sys.argv[1:] == ["--voice-chat"]
     runtime = Path(os.environ["XDG_RUNTIME_DIR"])
     socket_dir = runtime / "skynet"
     socket_dir.mkdir(exist_ok=True, mode=0o700)
@@ -106,16 +109,54 @@ def main() -> None:
         '        (root / "stop").unlink()\n'
         '        print(json.dumps({"kind": "final", "emergency_stop": True}), flush=True)\n'
         '        print(json.dumps({"kind": "partial", "transcript": "test"}), flush=True)\n'
+        '    for kind in ("partial", "final"):\n'
+        "        if (root / kind).exists():\n"
+        "            text = (root / kind).read_text()\n"
+        '            print(json.dumps({"kind": kind, "transcript": text, '
+        '"auto_send": kind == "final"}), flush=True)\n'
+        "            (root / kind).unlink()\n"
         'with (root / "closed").open("a") as f: f.write("1\\n")\n'
     )
     worker.chmod(0o700)
+    if voice_chat:
+        speech = voice_fixture / "espeak-ng"
+        speech.write_text(
+            "#!/usr/bin/python3\n"
+            "import sys\n"
+            "from pathlib import Path\n"
+            "root = Path(__file__).parent\n"
+            "assert (root / 'started').read_text() == (root / 'closed').read_text()\n"
+            "with (root / 'spoken').open('a') as out: out.write(sys.stdin.read() + '\\n')\n"
+        )
+        speech.chmod(0o700)
     env["PATH"] = f"{voice_fixture}:{env['PATH']}"
     processes: list[subprocess.Popen] = []
     report: dict[str, Any] = {}
     audit = AgentAudit(path=state / "assistant-audit.jsonl", journal_dir=state / "daemon-journal")
+    voice_requests: list[str] = []
+    release_answer = threading.Event()
+
+    class ChatFixture:
+        async def classify_intent(self, *_args):
+            return SemanticIntent.CONVERSATION
+
+        async def converse(self, text, emit, cancel, **_kwargs):
+            voice_requests.append(text)
+            emit("First part. ")
+            while not (release_answer.is_set() or cancel.is_set()):
+                await asyncio.sleep(0.01)
+            if not cancel.is_set():
+                emit("Last part.")
 
     def start_agent():
-        service = AgentService(agent_socket=agent_path, daemon_socket=daemon_path, audit=audit)
+        service = AgentService(
+            agent_socket=agent_path,
+            daemon_socket=daemon_path,
+            audit=audit,
+            model_socket=agent_path if voice_chat else None,
+        )
+        if voice_chat:
+            service._make_vlm_client = ChatFixture
         service.start()
         return service
 
@@ -220,6 +261,42 @@ def main() -> None:
         launch_panel().wait(timeout=5)
         assert layers() == mapped
         report["single_instance"] = True
+
+        if voice_chat:
+            click_button("skynet-assistant", "microphone-center")
+            wait(lambda: (voice_fixture / "started").exists(), "voice worker start")
+            partial = voice_fixture / "partial"
+            partial.write_text("Why does the sky")
+            wait(lambda: not partial.exists(), "partial transcript emitted")
+            assert not voice_requests
+            (voice_fixture / "final").write_text("Why does the sky look blue?")
+            wait(lambda: trace_count("skynet-desktop response-delta "), "first visible delta")
+            spoken = voice_fixture / "spoken"
+            wait(lambda: spoken.exists() and spoken.read_text(), "first spoken sentence")
+            assert spoken.read_text() == "First part.\n"
+            assert not trace_count("skynet-desktop response-complete ")
+            release_answer.set()
+            wait(lambda: trace_count("skynet-desktop response-complete "), "voice reply complete")
+            started = voice_fixture / "started"
+            wait(lambda: started.read_text().count("1") == 2, "mic resumed after playback")
+            partial.write_text("The next question")
+            wait(lambda: not partial.exists(), "following partial emitted")
+            (voice_fixture / "final").write_text("/do click Save")
+            wait(
+                lambda: trace_count("skynet-desktop response-complete ") == 2,
+                "voice action guidance",
+            )
+            assert voice_requests == ["Why does the sky look blue?"]
+            assert not send_agent_request(agent_path, "agent.tasks", {})["result"]["tasks"]
+            wait(lambda: started.read_text().count("1") == 3, "mic resumed after guidance")
+            click_button("skynet-assistant", "microphone-center")
+            wait(
+                lambda: (voice_fixture / "closed").read_text().count("1") == 3,
+                "microphone lease release",
+            )
+            report["streamed_voice_chat"] = True
+            print(json.dumps(report, indent=2))
+            return
 
         if sys.argv[1:] in (["--revision"], ["--pause"]):
             from skynet_agent.runtime.plans import TaskPlan

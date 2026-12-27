@@ -23,6 +23,7 @@ import yaml
 from PIL import Image
 
 from skynet_agent.action import ActionProposal, Target
+from skynet_agent.audit import AgentAudit
 from skynet_agent.models.base import (
     MAX_CONTEXT_TOKENS,
     MAX_IMAGE_TOKENS,
@@ -1353,6 +1354,7 @@ def test_agent_service_qwen_fallback_uses_json_schema_convention(
             control_socket=runtime / "control.sock",
             stop_socket=runtime / "skynet-stop.sock",
             model_socket=llama.path,
+            audit=AgentAudit(path=tmp_path / "audit.jsonl", journal_dir=tmp_path / "journal"),
         )
         service.start()
         try:
@@ -3034,3 +3036,16 @@ async def test_text_conversation_stream_admits_after_connect_failure() -> None:
         client = VLMClient(server.path, admission=gate)
         await client.converse("Question", seen.append, asyncio.Event())
     assert seen == ["First sentence. ", "Second sentence."]
+
+
+@pytest.mark.asyncio
+async def test_text_conversation_stream_rejects_empty_success() -> None:
+    from skynet_agent.models.admission import ModelAdmission
+
+    def handler(method, path, headers, body):
+        return 200, b'data: {"choices":[{"delta":{"content":" "}}]}\n\ndata: [DONE]\n\n'
+
+    with SyncUnixHTTPServer(handler) as server:
+        client = VLMClient(server.path, admission=ModelAdmission())
+        with pytest.raises(ModelResponseError, match="no answer"):
+            await client.converse("Question", lambda _: None, asyncio.Event())

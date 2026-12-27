@@ -106,6 +106,9 @@ struct Turn {
     done: bool,
     cancelled: bool,
     error: Option<String>,
+    voice: bool,
+    spoken_bytes: usize,
+    speech_failed: bool,
 }
 
 impl Turn {
@@ -181,12 +184,14 @@ struct Panel {
     stop_pending: Cell<bool>,
     stop_signal: Arc<AtomicBool>,
     stop_latched: Cell<bool>,
-    turn: Arc<Mutex<Turn>>,
+    turn: RefCell<Arc<Mutex<Turn>>>,
     voice: RefCell<Option<Microphone>>,
     listening_bar: RefCell<Option<ListeningBar>>,
     task_progress: RefCell<String>,
     voice_events: RefCell<Latest<Transcript>>,
     final_text: RefCell<String>,
+    voice_final_sequence: Cell<u64>,
+    voice_output: Cell<bool>,
     playback: RefCell<Option<Child>>,
     settings: Preferences,
     settings_panel: gtk::Revealer,
@@ -241,7 +246,10 @@ impl Panel {
         body.append(&notice);
 
         let controls = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-        let mic = button("Start microphone", &controls);
+        let mic = button("Start voice chat", &controls);
+        mic.set_tooltip_text(Some(
+            "Stream spoken questions as read-only chat. Use Run task to act.",
+        ));
         let observation = button("Observation off", &controls);
         let stop = button("Emergency stop", &controls);
         stop.add_css_class("destructive-action");
@@ -338,12 +346,14 @@ impl Panel {
             stop_pending: Cell::new(false),
             stop_signal: Arc::default(),
             stop_latched: Cell::new(false),
-            turn: Arc::default(),
+            turn: RefCell::default(),
             voice: RefCell::default(),
             listening_bar: RefCell::default(),
             task_progress: RefCell::default(),
             voice_events: RefCell::default(),
             final_text: RefCell::default(),
+            voice_final_sequence: Cell::new(0),
+            voice_output: Cell::new(false),
             playback: RefCell::default(),
             settings,
             settings_panel,
@@ -487,7 +497,7 @@ impl Panel {
         connect(&self.ask, Self::ask);
         connect(&self.execute, Self::execute);
         connect(&self.end_response, |panel| {
-            panel.turn.lock().unwrap().cancel();
+            panel.turn.borrow().lock().unwrap().cancel();
             panel.stop_audio();
         });
         connect(&self.mic, Self::toggle_microphone);
@@ -567,8 +577,14 @@ impl Panel {
         let weak = Rc::downgrade(self);
         self.window.connect_hide(move |_| {
             if let Some(panel) = weak.upgrade() {
-                panel.turn.lock().unwrap().cancel();
-                if panel.voice.borrow().is_some() && panel.window.is_layer_window() {
+                panel.turn.borrow().lock().unwrap().cancel();
+                if panel
+                    .voice
+                    .borrow()
+                    .as_ref()
+                    .is_some_and(Microphone::enabled)
+                    && panel.window.is_layer_window()
+                {
                     panel.show_listening_bar();
                 } else {
                     panel.stop_audio();
@@ -770,6 +786,11 @@ impl Panel {
         if text.is_empty() {
             return;
         }
+        self.input.set_text("");
+        self.start_turn(text, false);
+    }
+
+    fn start_turn(&self, text: String, voice: bool) {
         let history: Vec<Value> = self
             .history
             .borrow()
@@ -779,24 +800,24 @@ impl Panel {
             .rev()
             .map(|(u, a)| json!({"user": u, "assistant": a}))
             .collect();
-        self.input.set_text("");
-        {
-            let mut turn = self.turn.lock().unwrap();
-            *turn = Turn {
-                prompt: sanitize_turn(&text),
-                dirty: true,
-                ..Turn::default()
-            };
-        }
+        let state = Arc::new(Mutex::new(Turn {
+            prompt: sanitize_turn(&text),
+            dirty: true,
+            voice,
+            ..Turn::default()
+        }));
+        self.turn.replace(state.clone()).lock().unwrap().cancel();
         self.response.set_label("Thinking…");
         self.end_response.set_sensitive(true);
         self.sensitivity();
-        let state = self.turn.clone();
         thread::spawn(move || {
             let read = || -> Result<(), String> {
                 let mut conn = open(
                     "agent.send",
-                    json!({"text": text, "conversation": history, "prepare_action": true}),
+                    json!({
+                        "text": text, "conversation": history,
+                        "prepare_action": !voice, "read_only": voice,
+                    }),
                     false,
                     Duration::from_secs(50),
                 )
@@ -858,7 +879,7 @@ impl Panel {
             return;
         }
         self.stop_latched.set(true);
-        self.turn.lock().unwrap().cancel();
+        self.turn.borrow().lock().unwrap().cancel();
         self.stop_audio();
         self.message("Emergency stop requested. Waiting for acknowledgement.");
         self.sensitivity();
@@ -901,6 +922,12 @@ impl Panel {
     }
 
     fn toggle_microphone(&self) {
+        if self.voice_output.get() {
+            self.turn.borrow().lock().unwrap().cancel();
+            self.stop_audio();
+            self.voice_state.set_label("Microphone off");
+            return;
+        }
         if self
             .voice
             .borrow()
@@ -914,12 +941,17 @@ impl Panel {
             return;
         }
         self.stop_audio();
+        self.final_text.borrow_mut().clear();
+        self.transcript.set_visible(false);
+        self.use_transcript.set_visible(false);
+        self.start_microphone();
+    }
+
+    fn start_microphone(&self) {
         let latest = Latest::default();
         match Microphone::start(self.device.text().trim(), latest.clone()) {
             Ok(mic) => {
-                self.final_text.borrow_mut().clear();
-                self.transcript.set_visible(false);
-                self.use_transcript.set_visible(false);
+                self.voice_final_sequence.set(0);
                 *self.voice_events.borrow_mut() = latest;
                 *self.voice.borrow_mut() = Some(mic);
                 self.window.set_hide_on_close(self.window.is_layer_window());
@@ -941,6 +973,7 @@ impl Panel {
     }
 
     fn stop_audio(&self) {
+        self.voice_output.set(false);
         self.mute();
         if let Some(mut child) = self.playback.borrow_mut().take() {
             let _ = child.kill();
@@ -959,7 +992,7 @@ impl Panel {
             self.message("Turn off the microphone before reading the response aloud.");
             return;
         }
-        let text = self.turn.lock().unwrap().text.clone();
+        let text = self.turn.borrow().lock().unwrap().text.clone();
         if text.is_empty() {
             return;
         }
@@ -976,16 +1009,23 @@ impl Panel {
     fn sensitivity(&self) {
         let stopped = self.stopped.get() || self.stop_latched.get();
         let usable = self.connected.get() && !stopped && !self.stop_pending.get();
-        let turn = self.turn.lock().unwrap();
+        let current = self.turn.borrow();
+        let turn = current.lock().unwrap();
         let responding = self.end_response.is_sensitive() && !turn.done;
+        let speaking = self.voice_output.get();
         self.ask.set_sensitive(
             usable
                 && (self.model_available.get() || self.daemon_available.get())
                 && !self.control_busy.get()
-                && !responding,
+                && !responding
+                && !speaking,
         );
         self.execute.set_sensitive(
-            usable && self.daemon_available.get() && !self.control_busy.get() && !responding,
+            usable
+                && self.daemon_available.get()
+                && !self.control_busy.get()
+                && !responding
+                && !speaking,
         );
         self.observation.set_sensitive(
             self.connected.get()
@@ -1004,17 +1044,20 @@ impl Panel {
                 && !self.control_busy.get()
                 && !self.stop_pending.get(),
         );
-        self.speak
-            .set_sensitive(usable && turn.done && !turn.cancelled && !turn.text.is_empty());
+        self.speak.set_sensitive(
+            usable && !speaking && turn.done && !turn.cancelled && !turn.text.is_empty(),
+        );
         let voice = self.voice.borrow();
         let listening = voice.as_ref().is_some_and(Microphone::enabled);
-        self.mic.set_label(if listening {
+        self.mic.set_label(if speaking {
+            "Stop voice chat"
+        } else if listening {
             "Mute microphone"
         } else {
-            "Start microphone"
+            "Start voice chat"
         });
         self.mic
-            .set_sensitive(listening || (usable && voice.is_none()));
+            .set_sensitive(speaking || listening || (usable && voice.is_none()));
         for row in self.rows.borrow().iter() {
             row.revise
                 .set_sensitive(usable && !self.control_busy.get() && row.plan_revision.is_some());
@@ -1038,7 +1081,7 @@ impl Panel {
         if self.stop_signal.swap(false, Ordering::AcqRel) {
             self.stop_latched.set(true);
             self.stop_audio();
-            self.turn.lock().unwrap().cancel();
+            self.turn.borrow().lock().unwrap().cancel();
             self.message("Emergency stop signal received.");
             self.sensitivity();
             trace_frame(&self.window, "stop-signal");
@@ -1140,7 +1183,8 @@ impl Panel {
             self.sensitivity();
         }
 
-        let mut turn = self.turn.lock().unwrap();
+        let current = self.turn.borrow().clone();
+        let mut turn = current.lock().unwrap();
         if turn.dirty {
             if turn.done {
                 self.end_response.set_sensitive(false);
@@ -1206,6 +1250,8 @@ impl Panel {
             self.response.set_label(&text);
             let event = if completed_turn.is_some() {
                 "response-complete"
+            } else if !turn.done && !turn.text.is_empty() {
+                "response-delta"
             } else {
                 "response"
             };
@@ -1235,13 +1281,30 @@ impl Panel {
                 .is_some_and(Microphone::enabled)
         {
             self.voice_state.set_label(if event.mic == "Listening" {
-                "Listening · say ‘SkyNet emergency stop’"
+                "Listening · use the stop button or global shortcut"
             } else {
                 &event.mic
             });
-            if !event.final_text.is_empty() {
-                *self.final_text.borrow_mut() = event.final_text;
+            let new_final =
+                self.voice_final_sequence.replace(event.final_sequence) != event.final_sequence;
+            if new_final && !event.final_text.is_empty() {
+                *self.final_text.borrow_mut() = event.final_text.clone();
                 self.use_transcript.set_visible(true);
+                let can_reply = event.auto_send
+                    && self.window.is_visible()
+                    && self.connected.get()
+                    && self.model_available.get()
+                    && !self.stopped.get()
+                    && !self.stop_latched.get()
+                    && !self.stop_pending.get()
+                    && !self.control_busy.get()
+                    && {
+                        let turn = current.lock().unwrap();
+                        !self.end_response.is_sensitive() || turn.voice
+                    };
+                if can_reply {
+                    self.start_turn(event.final_text, true);
+                }
             }
             let final_text = self.final_text.borrow();
             let text = if event.partial.is_empty() {
@@ -1263,7 +1326,9 @@ impl Panel {
                 .borrow_mut()
                 .take()
                 .is_some_and(|mic| mic.enabled());
-            if !was_enabled {
+            if self.voice_output.get() {
+                self.voice_state.set_label("Speaking · microphone paused");
+            } else if !was_enabled {
                 self.voice_state.set_label("Microphone off");
             } else if !self
                 .voice_state
@@ -1285,6 +1350,7 @@ impl Panel {
             && let Ok(Some(status)) = child.try_wait()
         {
             if !status.success() {
+                self.turn.borrow().lock().unwrap().speech_failed = true;
                 self.message("Speech output failed.");
             }
             *playback = None;
@@ -1294,6 +1360,65 @@ impl Panel {
                 self.voice_state.set_label("Microphone off");
             }
             self.speak.set_label("Read aloud");
+        }
+        let playback_idle = playback.is_none();
+        drop(playback);
+        if playback_idle {
+            self.advance_voice_output();
+        }
+    }
+
+    fn advance_voice_output(&self) {
+        let active = self.turn.borrow().clone();
+        let mut turn = active.lock().unwrap();
+        if !turn.voice || turn.cancelled || !self.window.is_visible() {
+            return;
+        }
+        let remaining = &turn.text[turn.spoken_bytes..];
+        let sentence = [". ", "! ", "? ", "\n"]
+            .iter()
+            .filter_map(|end| remaining.find(end).map(|i| i + end.len()))
+            .min();
+        let length = sentence
+            .or(turn.done.then_some(remaining.len()))
+            .unwrap_or(0);
+        if turn.error.is_none() && !turn.speech_failed && length > 0 {
+            if !self.voice_output.get() {
+                if !self
+                    .voice
+                    .borrow()
+                    .as_ref()
+                    .is_some_and(Microphone::enabled)
+                {
+                    return;
+                }
+                self.voice_output.set(true);
+                drop(turn);
+                self.mute();
+                return;
+            }
+            if self.voice.borrow().is_some() {
+                return;
+            }
+            let chunk = remaining[..length].trim().to_owned();
+            turn.spoken_bytes += length;
+            if chunk.is_empty() {
+                return;
+            }
+            match audio::speak(chunk) {
+                Ok(child) => *self.playback.borrow_mut() = Some(child),
+                Err(error) => {
+                    turn.speech_failed = true;
+                    self.message(&format!("Speech output unavailable · {error}"));
+                }
+            }
+        } else if self.voice_output.get() && turn.done && self.voice.borrow().is_none() {
+            self.voice_output.set(false);
+            drop(turn);
+            if self.connected.get() && !self.stopped.get() && !self.stop_latched.get() {
+                self.start_microphone();
+            }
+            self.sensitivity();
         }
     }
 
@@ -1317,7 +1442,7 @@ impl Panel {
         let stopped = snapshot["stopped"] == true;
         if stopped && !self.stopped.replace(true) {
             self.stop_audio();
-            self.turn.lock().unwrap().cancel();
+            self.turn.borrow().lock().unwrap().cancel();
         }
         self.stopped.set(stopped);
         let observation = snapshot["observation"].as_str().unwrap_or("disabled");

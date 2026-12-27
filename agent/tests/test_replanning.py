@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from skynet_agent.audit import AgentAudit
+from skynet_agent.router import Router
 from skynet_agent.runtime.plans import TaskPlan
 from skynet_agent.runtime.supervisor import AgentSupervisor, TaskExecutionContext, TaskOutcome
 from skynet_agent.service import AgentService, send_agent_request
@@ -97,11 +98,14 @@ def test_pause_preserves_verified_steps_and_releases_desktop() -> None:
     release = threading.Event()
     contexts = []
     supervisor = AgentSupervisor()
-    plan = TaskPlan.create("desktop", "desktop", "verified", ["first", "second"])
+    first = "go to workspace 2"
+    plan = TaskPlan.create(
+        "desktop", "desktop", "verified", [first, "second"], step_key=Router().plan_step_key
+    )
 
     def run(ctx, current, step):
         contexts.append(ctx)
-        if step.instruction == "first":
+        if step.instruction == first:
             entered.set()
             assert release.wait(2)
             assert ctx.is_execution_allowed()
@@ -131,18 +135,18 @@ def test_pause_preserves_verified_steps_and_releases_desktop() -> None:
         assert supervisor.registry.get(handle.task_id)["state"] == "paused"
         assert not handle.done and not queued.done and len(contexts) == 1
         assert not contexts[0].is_execution_allowed()
-        assert [step["instruction"] for step in plan.completed] == ["first"]
+        assert [step["instruction"] for step in plan.completed] == [first]
 
         for operation, replacement in (
-            ("replace_remaining", [" First "]),
-            ("append_steps", [{"instruction": "FIRST", "expect": {"workspace": 2}}]),
+            ("replace_remaining", ["switch to workspace 2"]),
+            ("append_steps", [{"instruction": "workspace 2", "expect": {"workspace": 2}}]),
         ):
             with pytest.raises(ValueError, match="already ran"):
                 supervisor.modify_plan(handle.task_id, operation, replacement)
         supervisor.modify_plan(handle.task_id, "replace_remaining", ["revised second"])
         assert supervisor.set_task_paused(handle.task_id, paused=False) == {"state": "queued"}
         assert handle.wait(2).ok
-        assert [step["instruction"] for step in plan.completed] == ["first", "revised second"]
+        assert [step["instruction"] for step in plan.completed] == [first, "revised second"]
         assert plan.paused_seconds > 0
 
         supervisor.emergency_stop("test")
@@ -238,7 +242,13 @@ def test_revision_rechecks_repeated_step_after_old_worker_settles(
     release = threading.Event()
     calls: list[str] = []
     supervisor = AgentSupervisor(on_active_cancel=lambda *_: True)
-    plan = TaskPlan.create("desktop", "desktop", "verified", ["open editor", "old follow-up"])
+    plan = TaskPlan.create(
+        "desktop",
+        "desktop",
+        "verified",
+        ["open editor", "old follow-up"],
+        step_key=Router().plan_step_key,
+    )
 
     def run(ctx, current, step):
         calls.append(step.instruction)
@@ -254,7 +264,7 @@ def test_revision_rechecks_repeated_step_after_old_worker_settles(
     try:
         handle = supervisor.submit_plan(plan, run, correlation_id="repeat")
         assert entered.wait(2)
-        supervisor.modify_plan(handle.task_id, "replace_remaining", ["OPEN EDITOR"])
+        supervisor.modify_plan(handle.task_id, "replace_remaining", ["start editor"])
         release.set()
         result = handle.wait(2)
         if verified or executed:
@@ -263,7 +273,7 @@ def test_revision_rechecks_repeated_step_after_old_worker_settles(
             assert len(plan.effects) == 1
         else:
             assert result.ok
-            assert calls == ["open editor", "OPEN EDITOR"]
+            assert calls == ["open editor", "start editor"]
     finally:
         release.set()
         supervisor.shutdown()

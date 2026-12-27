@@ -24,7 +24,7 @@ from skynet_agent.intents import (
     match_task_followup,
 )
 from skynet_agent.models.base import ModelCancelledError
-from skynet_agent.runtime.plans import MAX_INITIAL_STEPS, MAX_STEPS
+from skynet_agent.runtime.plans import MAX_INITIAL_STEPS, MAX_STEPS, PlanStepKey
 
 if TYPE_CHECKING:
     from skynet_agent.models.llama import VLMClient
@@ -131,6 +131,25 @@ class RouteDecision:
     metadata: dict[str, Any] = field(default_factory=dict)
 
 
+def _planning_step(intent_id: str, groups: dict[str, Any]) -> tuple[str, dict[str, Any]] | None:
+    if intent_id == "launch_on_workspace" and groups.get("command"):
+        command = groups["command"].casefold()
+        expect: dict[str, Any] = {"active_window_class": command}
+        canonical = f"launch {command}"
+        if groups.get("workspace"):
+            workspace = int(groups["workspace"])
+            expect["workspace"] = workspace
+            canonical += f" on workspace {workspace}"
+        return canonical, expect
+    if intent_id == "switch_workspace" and groups.get("workspace"):
+        workspace = int(groups["workspace"])
+        return f"switch to workspace {workspace}", {"workspace": workspace}
+    if intent_id == "focus_window" and groups.get("window_class"):
+        window_class = groups["window_class"]
+        return f"focus {window_class}", {"active_window_class": window_class}
+    return None
+
+
 class Router:
     """Route user instructions to structured proposals before any VLM fallback."""
 
@@ -207,41 +226,42 @@ class Router:
             raise ValueError("objective requires a supported plan of 1–12 steps")
         steps: list[dict[str, Any]] = []
         capabilities: list[str] = []
-        seen: set[str] = set()
+        seen: set[PlanStepKey] = set()
         for instruction in instructions:
             matched = match_intent(instruction, self._intents)
             if matched is None:
                 raise ValueError("plan contains an unsupported step")
             spec, groups = matched
-            expect: dict[str, Any] = {}
-            if spec.id == "launch_on_workspace" and groups.get("command"):
-                command = groups["command"].casefold()
-                if command not in apps:
-                    raise ValueError("plan requires an unavailable application")
-                canonical = f"launch {command}"
-                expect["active_window_class"] = command
-                if groups.get("workspace"):
-                    expect["workspace"] = int(groups["workspace"])
-                    canonical += f" on workspace {expect['workspace']}"
-            elif spec.id == "switch_workspace" and groups.get("workspace"):
-                expect["workspace"] = int(groups["workspace"])
-                canonical = f"switch to workspace {expect['workspace']}"
-            elif spec.id == "focus_window" and groups.get("window_class"):
-                expect["active_window_class"] = groups["window_class"]
-                canonical = f"focus {groups['window_class']}"
-            else:
+            step = _planning_step(spec.id, groups)
+            if step is None:
                 raise ValueError("plan step has no supported deterministic checkpoint")
+            canonical, expect = step
+            if spec.id == "launch_on_workspace" and expect["active_window_class"] not in apps:
+                raise ValueError("plan requires an unavailable application")
             Expectation.model_validate(expect)
             routed = match_intent(canonical, self._intents)
             if routed is None or routed[0].id != spec.id:
                 raise ValueError("plan step is unavailable in the configured intent router")
-            key = canonical.casefold()
+            key = spec.id, canonical.casefold()
             if key in seen:
                 raise ValueError("plan repeats a step")
             seen.add(key)
             steps.append({"instruction": canonical, "expect": expect})
             capabilities.append(spec.id)
         return steps, capabilities
+
+    def plan_step_key(self, instruction: str) -> PlanStepKey:
+        """Use the routed command and target as the identity of a supported step."""
+        matched = match_intent(instruction, self._intents)
+        if matched is not None:
+            spec, groups = matched
+            try:
+                step = _planning_step(spec.id, groups)
+            except ValueError:
+                step = None
+            if step is not None:
+                return spec.id, step[0].casefold()
+        return "", instruction.casefold()
 
     async def generate_checkpoint_plan(
         self, client: VLMClient, objective: str, apps: set[str], cancel: asyncio.Event

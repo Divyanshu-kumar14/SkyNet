@@ -1563,6 +1563,8 @@ class AgentService:
             conn.send_frame({"id": req_id, "ok": True, "result": {"route": route}})
         except ModelError as exc:
             self._send_error(client, req_id, exc.code, str(exc))
+        except TimeoutError:
+            self._send_error(client, req_id, "conversation_timeout", "Local model took too long")
         except (ValueError, OSError, RuntimeError) as exc:
             self._send_error(client, req_id, "conversation_unavailable", str(exc))
 
@@ -2512,6 +2514,7 @@ class AgentService:
             steps=steps,
             constraints=payload.get("constraints"),
             completion_expects=expects or (),
+            step_key=self._router.plan_step_key,
         )
         plan.limits = {
             "max_steps": max_steps,

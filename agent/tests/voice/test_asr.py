@@ -146,6 +146,27 @@ def test_model_path_uses_locked_model_name_and_verifies_hashes(tmp_path: Path) -
     assert call["kwargs"] == {"language": "en", "beam_size": 1, "vad_filter": False}
 
 
+@pytest.mark.parametrize(
+    "segments,usable",
+    [([], False), ([FakeSegment("hello", -1.2)], False), ([FakeSegment("hello", -0.5)], True)],
+)
+def test_speech_filter_rejects_no_speech_and_low_confidence(
+    tmp_path: Path, segments: list[FakeSegment], usable: bool
+) -> None:
+    lock_path, base = _make_model_dir(tmp_path)
+    model = FakeWhisperModel(segments=segments)
+    transcriber = Transcriber(
+        lock_path=lock_path,
+        models_dir=base,
+        model_factory=FakeWhisperFactory(model=model),
+        speech_filter=True,
+    )
+    pcm = (FIXTURES / "tone_440hz_100ms_16khz_mono.pcm").read_bytes()
+    result = transcriber.transcribe(pcm)
+    assert model.calls[0]["kwargs"]["vad_filter"] is True
+    assert result.ok is usable
+
+
 def test_default_voice_lock_resolves_model_named_directory(tmp_path: Path) -> None:
     base = tmp_path / "models" / "voice"
     named = base / "faster-whisper-base.en"

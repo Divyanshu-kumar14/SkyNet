@@ -1038,7 +1038,7 @@ class AgentSupervisor:
             step = plan.remaining[0] if plan.remaining else None
             if step is not None:
                 if outcome.ok or outcome.executed_actions:
-                    plan.attempted_instructions.add(step.instruction.casefold())
+                    plan.attempted_steps.add(step.key)
                 if (
                     item.execution_class is ExecutionClass.DESKTOP_MUTATION
                     and outcome.error_code != "plan_repeated_step"
@@ -1200,7 +1200,7 @@ class AgentSupervisor:
                     return TaskOutcome(None, True)
                 step = item.plan.remaining[0]
                 # The superseded worker may have acted after a revision was accepted.
-                if step.instruction.casefold() in item.plan.attempted_instructions:
+                if step.key in item.plan.attempted_steps:
                     return TaskOutcome(None, False, "plan_repeated_step")
                 return item.plan_runner(ctx, item.plan, step)
             return item.runner(ctx)

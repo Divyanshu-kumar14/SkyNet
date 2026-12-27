@@ -119,6 +119,13 @@ uv run --frozen pytest agent/tests/test_replanning.py -k conversational_task_ref
 These cases cover the supported deterministic patterns. Broader conversational
 reference resolution still needs an independent held-out evaluation.
 
+`./scripts/test-session -- ./scripts/test-desktop --voice-chat` uses the GTK
+overlay with simulated microphone, model and speech workers. It checks that a
+final transcript produces visible text and a spoken sentence before the reply
+finishes, that the microphone lease pauses and resumes around playback, and
+that a spoken desktop command creates no task. Physical audio and recognition
+accuracy require a device test.
+
 ## General-purpose task planning (initial capability slice)
 
 Preview an objective, inspect the generated commands and predicates, and submit
@@ -192,7 +199,9 @@ skynet resume-task "$task_id"
 Appending preserves step IDs and verified progress, requires deterministic
 checkpoints and user review, and retains the 24-step context limit and the
 original action, model-call and time budgets. Initial plans and revisions
-reject duplicate instruction text regardless of case.
+reject duplicate instruction text regardless of case. For supported launch,
+workspace and window-class focus commands, aliases with the same parameters
+also count as duplicates.
 The runtime rechecks an instruction before running it because a superseded step
 can finish or dispatch an action while a revision is being fenced. If that happened
 and the revision would replay the instruction, the plan ends with

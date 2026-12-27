@@ -209,6 +209,17 @@ uv sync --frozen --extra listen
 uv run --frozen --extra listen skynet listen
 ```
 
+In the desktop overlay, select **Start voice chat** to see live transcripts and
+hear replies as sentences arrive. The microphone pauses during playback and
+resumes afterward. Use **Use transcript** and **Run task** to review and submit
+a desktop instruction. The emergency stop button and keyboard shortcut remain
+available during playback.
+
+Desktop voice chat auto-sends finals verified by local Whisper. With Whisper
+missing or `SKYNET_DESKTOP_VOICE_REFINE=0`, use Zipformer's transcript manually.
+Set `SKYNET_DESKTOP_VOICE_VAD_RMS` in the overlay's environment to adjust the
+microphone threshold from its default of 500 PCM RMS.
+
 Zipformer supplies live partials and the existing Whisper model refines the
 final English transcript. Use `--stream-only` to run just Zipformer.
 Use `--device NODE_NAME` to select a PipeWire input, `--endpoint-ms` to tune

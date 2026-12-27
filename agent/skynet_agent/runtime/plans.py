@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -16,6 +17,12 @@ MAX_TEXT = 2000
 MAX_PLAN_CHARS = 6000
 MAX_COMPLETED_STEPS = 24
 
+PlanStepKey = tuple[str, str]
+
+
+def _text_key(value: str) -> PlanStepKey:
+    return "", value.casefold()
+
 
 def _text(value: Any) -> str:
     if not isinstance(value, str) or not value.strip() or len(value) > MAX_TEXT:
@@ -27,6 +34,7 @@ def _text(value: Any) -> str:
 class PlanStep:
     id: str
     instruction: str
+    key: PlanStepKey
     expects: tuple[Expect, ...] = ()
 
 
@@ -49,7 +57,8 @@ class TaskPlan:
     executed_actions: int = 0
     paused_seconds: float = 0.0
     completion_expects: tuple[Expect, ...] = ()
-    attempted_instructions: set[str] = field(default_factory=set)
+    attempted_steps: set[PlanStepKey] = field(default_factory=set)
+    step_key: Callable[[str], PlanStepKey] = _text_key
 
     @classmethod
     def create(
@@ -61,9 +70,15 @@ class TaskPlan:
         constraints: list[str] | None = None,
         *,
         completion_expects: tuple[Expect, ...] = (),
+        step_key: Callable[[str], PlanStepKey] = _text_key,
     ) -> TaskPlan:
         plan = cls(
-            _text(objective), resource, verification, [], completion_expects=completion_expects
+            _text(objective),
+            resource,
+            verification,
+            [],
+            completion_expects=completion_expects,
+            step_key=step_key,
         )
         values = [objective] if steps is None else steps
         if not isinstance(values, list) or not 1 <= len(values) <= MAX_INITIAL_STEPS:
@@ -91,7 +106,9 @@ class TaskPlan:
                 if not expects or any(isinstance(item, FrameStable) for item in expects):
                     raise ValueError("a checkpoint requires deterministic state predicates")
                 value = value["instruction"]
-            steps.append(PlanStep(f"s{self.next_id + index}", _text(value), expects))
+            instruction = _text(value)
+            step_id = f"s{self.next_id + index}"
+            steps.append(PlanStep(step_id, instruction, self.step_key(instruction), expects))
         return steps
 
     @staticmethod
@@ -101,10 +118,8 @@ class TaskPlan:
         return tuple(_text(value) for value in values)
 
     def validate_remaining(self, steps: list[PlanStep], constraints: tuple[str, ...]) -> None:
-        instructions = {step.instruction.casefold() for step in steps}
-        if len(instructions) != len(steps) or not instructions.isdisjoint(
-            self.attempted_instructions
-        ):
+        keys = {step.key for step in steps}
+        if len(keys) != len(steps) or not keys.isdisjoint(self.attempted_steps):
             raise ValueError("plan repeats a step or reuses an instruction that already ran")
         texts = [
             self.objective,
