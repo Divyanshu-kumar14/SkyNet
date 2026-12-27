@@ -12,6 +12,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import shlex
 import shutil
 import signal
 import socket
@@ -556,10 +557,14 @@ def main(argv: list[str]) -> int:
             and command[-1] in {"t03-wifi-fixture", "t04-volume-fixture"}
             and subprocess.run(
                 ["systemd-detect-virt", "--vm"], capture_output=True, check=False, timeout=5
-            ).returncode == 0
+            ).returncode
+            == 0
         )
     requested = os.environ.get("SKYNET_EVAL_MODEL_SOCKET")
-    live_agent_test = full and Path(command[0]).resolve() == ROOT / "scripts" / "test-agent-service"
+    desktop_test = full and Path(command[0]).resolve() == ROOT / "scripts" / "test-desktop"
+    live_agent_test = desktop_test or (
+        full and Path(command[0]).resolve() == ROOT / "scripts" / "test-agent-service"
+    )
     if requested and (eval_profile is not None or live_agent_test):
         model_socket = Path(requested)
         try:
@@ -587,11 +592,13 @@ def main(argv: list[str]) -> int:
         subprocess.run(["cargo", "build", "--workspace", "--locked"], cwd=ROOT, check=True)
         subprocess.run(
             ["cargo", "build", "--locked", "-p", "skynetd", "--example", "rt_fixture"],
-            cwd=ROOT, check=True,
+            cwd=ROOT,
+            check=True,
         )
         subprocess.run(
             ["cargo", "build", "--locked", "-p", "fixture-gui", "--example", "rt_window"],
-            cwd=ROOT, check=True,
+            cwd=ROOT,
+            check=True,
         )
         security = _security_binaries()
         command.extend(security.values())
@@ -603,8 +610,18 @@ def main(argv: list[str]) -> int:
         # The host venv interpreter lives outside the read-only repository mount.
         # Use the matching system Python and the already locked site-packages.
         security = _security_binaries()
-        command = ["uv", "run", "--offline", "--no-project", "--python", "/usr/bin/python3",
-                   "python", "-m", "pytest", *command[3:]]
+        command = [
+            "uv",
+            "run",
+            "--offline",
+            "--no-project",
+            "--python",
+            "/usr/bin/python3",
+            "python",
+            "-m",
+            "pytest",
+            *command[3:],
+        ]
 
     # Keep the Wayland socket paths short without resembling an API token.
     root = Path(tempfile.mkdtemp(prefix="sky-", dir="/tmp"))
@@ -668,6 +685,19 @@ def main(argv: list[str]) -> int:
         )
         os.chmod(dbus_config, 0o444)
         shutil.copy2(template_config, hyprland_config)
+        if desktop_test:
+            binding = (ROOT / "config/skynet-hyprland.lua").read_text()
+            executable = shlex.quote(str(ROOT / "target/debug/skynet-overlay"))
+            trace = shlex.quote(str(state / "assistant.log"))
+            fixture = hyprland_config.read_text().replace(
+                'position = "-720x0",\n  scale = "1.25",',
+                'position = "-900x0",\n  scale = "1",',
+            )
+            binding = binding.replace(
+                '"skynet-overlay --assistant"',
+                json.dumps(f"SKYNET_DESKTOP_TRACE=1 {executable} --assistant 2>> {trace}"),
+            )
+            hyprland_config.write_text(f"{fixture}\n{binding}")
         os.chmod(hyprland_config, 0o444)
         os.chmod(config, 0o555)
 
@@ -718,8 +748,10 @@ def main(argv: list[str]) -> int:
             full=full,
         ),
     ]
-    if (Path(command[0]).resolve() == ROOT / "scripts/eval"
-            and command[1:] == ["--worker", "t02-controlled-terminal"]):
+    if Path(command[0]).resolve() == ROOT / "scripts/eval" and command[1:] == [
+        "--worker",
+        "t02-controlled-terminal",
+    ]:
         args.extend(["--ro-bind", str(ROOT / "tasks"), "/opt/skynet-fixture/tasks"])
         htop = Path("/usr/bin/htop")
         if not htop.is_file():
@@ -728,8 +760,9 @@ def main(argv: list[str]) -> int:
             args.extend(["--ro-bind", str(htop), "/opt/skynet-fixture/htop"])
     if vm_fixture_lane:
         for name in ("networkmanager", "pipewire"):
-            args.extend(["--ro-bind", str(ROOT / "tests/fixtures" / name),
-                         f"/opt/skynet-fixture/{name}"])
+            args.extend(
+                ["--ro-bind", str(ROOT / "tests/fixtures" / name), f"/opt/skynet-fixture/{name}"]
+            )
     if model_socket is not None:
         (runtime / "skynet").mkdir(mode=0o700)
         args.extend(["--ro-bind", str(model_socket), str(runtime / "skynet/llama.sock")])

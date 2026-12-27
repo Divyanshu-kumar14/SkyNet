@@ -228,9 +228,16 @@ class Proactive:
     def _reload_locked(self) -> None:
         try:
             try:
-                profile = Profile.parse(sources.read_local_json(self._profile_path, 32_768))
+                config = _object(sources.read_local_json(self._profile_path, 32_768))
             except FileNotFoundError:
-                profile = Profile()
+                config = {}
+            try:
+                preferences = _object(
+                    sources.read_local_json(self._desktop_preferences, 1024), {"enabled", "desktop"}
+                )
+            except FileNotFoundError:
+                preferences = {}
+            profile = Profile.parse({**config, **preferences})
             feedback: dict[str, int] = {}
             if profile.enabled:
                 try:
@@ -583,8 +590,26 @@ class Proactive:
                 self._metrics["approved_inspections"] += 1
             return {"id": notice_id, "log_summary": summary}
 
+    @property
+    def _desktop_preferences(self) -> Path:
+        return self._feedback_path.with_name("proactive-desktop.json")
+
     def request(self, payload: dict[str, Any]) -> dict[str, Any]:
         operation = payload.get("operation")
+        if operation == "desktop_settings" and payload.keys() == {
+            "operation",
+            "enabled",
+            "desktop",
+        }:
+            enabled, desktop = payload["enabled"], payload["desktop"]
+            if type(enabled) is not bool or type(desktop) is not bool:
+                raise ValueError("proactive preferences must be booleans")
+            with self._delivery_lock:
+                sources.write_local_json(
+                    self._desktop_preferences, {"enabled": enabled, "desktop": desktop}
+                )
+                self._reload_locked()
+            return {"enabled": self.profile.enabled, "desktop": self.profile.desktop}
         if operation == "reload" and payload.keys() == {"operation"}:
             self.reload()
             return {"enabled": self.profile.enabled}

@@ -601,6 +601,18 @@ class TaskRegistry:
             ]
             return [rec.snapshot() for rec in items[:capped]]
 
+    def desktop_snapshot(self) -> list[dict[str, Any]]:
+        """Retain every live task and the eight most recent terminal tasks on the panel."""
+        with self._lock:
+            active: list[dict[str, Any]] = []
+            recent: list[dict[str, Any]] = []
+            for record in reversed(self._records.values()):
+                if record.state not in TERMINAL_TASK_STATES:
+                    active.append(record.snapshot())
+                elif len(recent) < 8:
+                    recent.append(record.snapshot())
+            return active + recent
+
     def counts(self) -> dict[str, int]:
         with self._lock:
             active = sum(

@@ -201,6 +201,11 @@ class Perception:
             ("frames", "change", "model_requests", "model_discarded", "model_errors", "errors"), 0
         )
 
+    @property
+    def mode(self) -> str:
+        with self._condition:
+            return self._mode
+
     def control(self, mode: str, settings: Settings | None = None) -> None:
         with self._condition:
             if self._closed:

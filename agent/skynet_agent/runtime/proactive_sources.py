@@ -6,6 +6,7 @@ import re
 import socket
 import stat
 import subprocess
+import tempfile
 import time
 from pathlib import Path
 
@@ -50,6 +51,19 @@ def read_local_json(path: Path, limit: int) -> object:
     if len(data) > limit:
         raise ValueError("local proactive file is too large")
     return json.loads(data)
+
+
+def write_local_json(path: Path, value: object) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as file:
+        temporary = Path(file.name)
+        try:
+            file.write(json.dumps(value).encode())
+            file.flush()
+            os.fsync(file.fileno())
+            os.replace(temporary, path)
+        finally:
+            temporary.unlink(missing_ok=True)
 
 
 def inspect_log(path: Path) -> dict[str, int]:

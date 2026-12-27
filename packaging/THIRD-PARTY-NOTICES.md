@@ -12,7 +12,7 @@ All external crates declare permissive licenses (`MIT`, `Apache-2.0`,
 except `r-efi 6.0.0`, which is multi-licensed `MIT OR Apache-2.0 OR LGPL-2.1-or-later`.
 No crate is missing license metadata.
 
-## Bundled Python runtime (`uv.lock`, 33 distributions)
+## Bundled Python runtime (`uv.lock`)
 
 Most bundled wheels include their own license files under
 `/usr/lib/skynet/agent/*.dist-info/licenses/`. Notable licenses:
@@ -22,7 +22,8 @@ Most bundled wheels include their own license files under
 - **PSF-2.0:** `typing_extensions 4.16.0`.
 - **Apache-2.0 / MIT / BSD-3-Clause / 0BSD / Zlib / CC0-1.0:** remaining runtime wheels
   (including `skynet-agent 0.1.0` `MIT`, `numpy 2.5.5`, `pydantic 2.14.4`, `httpx 0.29.0`,
-  `faster-whisper 1.2.1`, `huggingface_hub 2.8.0`).
+  `faster-whisper 1.2.1`, `huggingface_hub 2.8.0`, `sherpa-onnx 2.0.4` and
+  `sherpa-onnx-core 2.0.4` under `Apache-2.0`).
 - **Upstream wheels omitting embedded `licenses/` directories:** `ctranslate2 4.9.4` (`MIT`),
   `onnxruntime 1.32.0` (`MIT`), `tokenizers 0.23.3` (`Apache-2.0`).
 

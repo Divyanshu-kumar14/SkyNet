@@ -407,6 +407,8 @@ Outcomes · `pass` (15)
 | `results/phase3.0/native-model-unavailable.json` | 9197 | 45b9140666ec64b183f8af0928f01d00472e06a8c7898345ada1f44eada50bce |
 | `results/phase3.0/native-workflows.json` | 19108 | e2c0918d3c07c21698385bda4fd2ba69fe4f84a790c2df7ece4b5af7d62f5368 |
 | `results/phase3.0/native.json` | 77255 | 00398a862d8b2fa3936a3a98815dbd2e95fff5c973a2fa2b59c3f36c2d557afd |
+| `results/phase3.1/checks.json` | 1480 | 68c07f0fb2e5044da014c73c7bd6df2b083adaf096eb7d274a52cfe6278b1e07 |
+| `results/phase3.1/native.json` | 2160 | 91be034d6ee501699b849d3a867c1fe6af9f8d6c42c06f93e873df8d53c3acd3 |
 | `results/vram-soak-30min.json` | 803 | 10aabe1acd593be208f06fbead838e2299514d2c5cd12c93475b1fbfd609b53e |
 | `results/vram-soak-gui-owl-1.5-4b-30m.json` | 16252 | 4ffd6744e610716fb99e7bc8d31078dba6faa8c17b2092888023ac706b70574e |
 

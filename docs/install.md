@@ -12,7 +12,7 @@ The build sets `PYTHONDONTWRITEBYTECODE=1` and `PYTHONNOUSERSITE=1`, clears stag
 
 ## Package layout and footprint
 
-- `skynet` (~393 MiB installed): native binaries in `/usr/bin/`, a private Python 3.14 runtime in `/usr/lib/skynet/agent/` (including optional voice dependencies pulled by `faster-whisper`), unit files in `/usr/lib/systemd/user/`, configuration/schemas/scripts in `/usr/share/skynet/`, docs in `/usr/share/doc/skynet/`, and license notices (including `THIRD-PARTY-NOTICES.md` covering bundled `av.libs/` codecs) in `/usr/share/licenses/skynet/`.
+- `skynet` installs native binaries in `/usr/bin/`, a private Python runtime with local speech support in `/usr/lib/skynet/agent/`, user units in `/usr/lib/systemd/user/`, configuration and tools in `/usr/share/skynet/`, and documentation in `/usr/share/doc/skynet/`. License notices, including bundled `av.libs/` codecs, are in `/usr/share/licenses/skynet/`.
 - `skynet-cloud-broker` (optional): installs `/usr/bin/skynet-cloud-broker` and an inactive template at `/usr/share/skynet/cloud/skynet-cloud-broker.service`. It never installs or enables a systemd unit automatically.
 - Model weights and `llama.cpp` runtime are separate user-owned downloads outside the package.
 
@@ -29,6 +29,20 @@ skynetd authorize-start
 skynet do "open firefox on workspace 2"
 skynet stop
 ```
+
+### Desktop assistant
+
+Open **SkyNet Assistant** from the application launcher or run `skynet-overlay --assistant`. To opt in to **Super+Space**, add this line to `hyprland.lua` and reload Hyprland.
+
+```lua
+dofile("/usr/share/skynet/config/skynet-hyprland.lua")
+```
+
+For the independent emergency shortcut, add `hl.bind("SUPER + SHIFT + SPACE", hl.dsp.global("skynet:stop"))` if it is absent from your Hyprland config. Start the broadcaster with `systemctl --user start skynet-stop.service` after importing the session environment. The assistant also has an **Emergency stop** button.
+
+Press **Enter** to ask the local model or choose **Run task** to use the desktop runtime. **Escape** closes the panel. The microphone starts only when you choose **Start microphone** and stops when the panel closes. For streaming transcription, install PipeWire tools and fetch the pinned model with `skynet-fetch-voice-model --model streaming-zipformer-en-2023-06-26 --yes`. **Read aloud** uses optional `espeak-ng`.
+
+See the [Phase 3.1 report](phase-3.1-report.md) for settings behavior and validation.
 
 ### Optional local visual model setup
 

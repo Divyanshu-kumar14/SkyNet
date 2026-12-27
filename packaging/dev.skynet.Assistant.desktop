@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=SkyNet Assistant
+Comment=Open the SkyNet desktop assistant and task dashboard
+Exec=skynet-overlay --assistant
+Icon=system-search
+Terminal=false
+Categories=Utility;

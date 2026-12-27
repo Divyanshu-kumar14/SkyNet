@@ -1,0 +1,85 @@
+use std::io::{BufReader, Write};
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::thread;
+
+use super::ipc::{Latest, frame};
+
+#[derive(Default)]
+pub struct Transcript {
+    pub mic: String,
+    pub partial: String,
+    pub final_text: String,
+}
+
+pub struct Microphone {
+    child: Child,
+    lease: Option<ChildStdin>,
+}
+
+impl Microphone {
+    pub fn start(device: &str, latest: Latest<Transcript>) -> std::io::Result<Self> {
+        let mut child = Command::new("skynet")
+            .args(["desktop-voice", "--device", device])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()?;
+        let mut reader = BufReader::new(child.stdout.take().unwrap());
+        let lease = child.stdin.take();
+        thread::spawn(move || {
+            let mut state = Transcript::default();
+            while let Ok(event) = frame(&mut reader) {
+                if let Some(error) = event["error"].as_str() {
+                    state.mic = format!("Microphone unavailable · {error}");
+                }
+                if let Some(mic) = event["mic"].as_str() {
+                    state.mic = mic.to_owned();
+                    if mic != "Listening" {
+                        state.partial.clear();
+                    }
+                }
+                if let Some(text) = event["transcript"].as_str() {
+                    match event["kind"].as_str() {
+                        Some("partial") => state.partial = text.chars().take(2000).collect(),
+                        Some("final") => {
+                            state.final_text = text.chars().take(2000).collect();
+                            state.partial.clear();
+                        }
+                        Some("started") => state.partial.clear(),
+                        _ => {}
+                    }
+                }
+                *latest.lock().unwrap() = Some(Transcript {
+                    mic: state.mic.clone(),
+                    partial: state.partial.clone(),
+                    final_text: state.final_text.clone(),
+                });
+            }
+        });
+        Ok(Self { child, lease })
+    }
+
+    pub fn mute(&mut self) {
+        self.lease.take();
+    }
+
+    pub fn enabled(&self) -> bool {
+        self.lease.is_some()
+    }
+
+    pub fn running(&mut self) -> bool {
+        matches!(self.child.try_wait(), Ok(None))
+    }
+}
+
+pub fn speak(text: String) -> std::io::Result<Child> {
+    let mut child = Command::new("espeak-ng")
+        .arg("--stdin")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .spawn()?;
+    let mut input = child.stdin.take().unwrap();
+    thread::spawn(move || {
+        let _ = input.write_all(text.as_bytes());
+    });
+    Ok(child)
+}

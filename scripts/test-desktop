@@ -1,0 +1,316 @@
+#!/usr/bin/python3
+"""Run the Phase 3.1 measurements in scripts/test-session."""
+
+from __future__ import annotations
+
+import json
+import os
+import runpy
+import statistics
+import subprocess
+import sys
+import time
+from pathlib import Path
+from typing import Any
+
+ROOT = Path(__file__).resolve().parents[1]
+BIN = ROOT / "target/debug"
+version = f"python{sys.version_info.major}.{sys.version_info.minor}"
+sys.path[:0] = [str(ROOT / "agent"), str(ROOT / f".venv/lib/{version}/site-packages")]
+
+
+def hypr(*args: str) -> str:
+    return subprocess.check_output(["hyprctl", *args], text=True, timeout=5).strip()
+
+
+def wait(check, description: str, timeout: float = 6):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        value = check()
+        if value:
+            return value
+        time.sleep(0.02)
+    raise RuntimeError(f"timed out waiting for {description}")
+
+
+def shortcut(key: str, *modifiers: str) -> None:
+    command = ["wtype"]
+    for modifier in modifiers:
+        command.extend(("-M", modifier))
+    command.extend(("-s", "80", "-P", key, "-s", "80", "-p", key))
+    for modifier in reversed(modifiers):
+        command.extend(("-m", modifier))
+    subprocess.run(command, check=True, timeout=5)
+
+
+def layers() -> list[str]:
+    return [
+        output
+        for output, stack in json.loads(hypr("-j", "layers")).items()
+        if any(
+            layer.get("namespace") == "skynet-assistant"
+            for entries in stack["levels"].values()
+            for layer in entries
+        )
+    ]
+
+
+def proc_sample(pid: int) -> tuple[float, int]:
+    stat = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
+    cpu = (int(stat[11]) + int(stat[12])) / os.sysconf("SC_CLK_TCK")
+    status = Path(f"/proc/{pid}/status").read_text().splitlines()
+    rss = next(int(line.split()[1]) for line in status if line.startswith("VmRSS:"))
+    return cpu, rss
+
+
+def main() -> None:
+    if not os.environ.get("SKYNET_SESSION_MARKER"):
+        raise SystemExit("Run through scripts/test-session")
+    life = runpy.run_path(str(ROOT / "scripts/test-lifecycle"))
+    life["run_preflight"]()
+    state = life["check_session"]()
+    from skynet_agent.audit import AgentAudit
+    from skynet_agent.service import AgentService, send_agent_request
+
+    runtime = Path(os.environ["XDG_RUNTIME_DIR"])
+    socket_dir = runtime / "skynet"
+    socket_dir.mkdir(exist_ok=True, mode=0o700)
+    agent_path = socket_dir / "agent.sock"
+    daemon_path = socket_dir / "daemon.sock"
+    trace_path = state / "assistant.log"
+    env = {**os.environ, "SKYNET_DESKTOP_TRACE": "1", "GDK_BACKEND": "wayland"}
+    processes: list[subprocess.Popen] = []
+    report: dict[str, Any] = {}
+    audit = AgentAudit(path=state / "assistant-audit.jsonl", journal_dir=state / "daemon-journal")
+
+    def start_agent():
+        service = AgentService(agent_socket=agent_path, daemon_socket=daemon_path, audit=audit)
+        service.start()
+        return service
+
+    def launch_panel():
+        with trace_path.open("a") as trace:
+            process = subprocess.Popen(
+                [str(BIN / "skynet-overlay"), "--assistant"], env=env, stderr=trace
+            )
+        processes.append(process)
+        return process
+
+    def stop(process):
+        process.terminate()
+        process.wait(timeout=5)
+
+    def trace_count(text: str) -> int:
+        return trace_path.read_text().count(text) if trace_path.exists() else 0
+
+    def start_daemon(address: str):
+        daemon, _ = life["start_daemon"](
+            skynetd_bin=BIN / "skynetd",
+            env=env,
+            target_address=address,
+            ready_file=state / "daemon-ready.json",
+            socket_path=daemon_path,
+            control_socket=socket_dir / "control.sock",
+        )
+        processes.append(daemon)
+        return daemon
+
+    def headless_monitors():
+        monitors = [
+            m for m in json.loads(hypr("-j", "monitors")) if m["name"].startswith("HEADLESS")
+        ]
+        return monitors if len(monitors) >= 2 else []
+
+    def inference() -> float:
+        started = time.monotonic()
+        text: list[str] = []
+        reply = send_agent_request(
+            agent_path,
+            "agent.converse",
+            {"text": "Reply with one word: hello."},
+            timeout=30,
+            on_text=text.append,
+        )
+        if not reply["ok"] or not text:
+            raise RuntimeError(f"model probe failed: {reply.get('error', {}).get('code')}")
+        return round((time.monotonic() - started) * 1000, 2)
+
+    service = start_agent()
+    try:
+        for _ in range(2):
+            hypr("output", "create", "headless")
+        monitors = wait(headless_monitors, "two headless outputs")
+        assert {monitor["scale"] for monitor in monitors} >= {1, 1.25}
+        processes.append(subprocess.Popen([str(BIN / "skynet-stop"), "serve"], env=env))
+        wait(lambda: "skynet:stop" in hypr("globalshortcuts"), "global stop registration")
+        fixture, _, _, address = life["spawn_fixture"](BIN / "fixture-gui", state)
+        processes.append(fixture)
+        daemon = start_daemon(address)
+        report["namespace_outputs"] = []
+        startup = time.monotonic()
+        panel = launch_panel()
+        mapped = wait(layers, "assistant layer")
+        wait(lambda: trace_count("skynet-desktop mapped "), "first GTK frame")
+        report["startup_to_first_frame_ms"] = round((time.monotonic() - startup) * 1000, 2)
+        report["namespace_outputs"].extend(mapped)
+        wait(lambda: trace_count("skynet-desktop snapshot "), "first runtime frame")
+
+        # A second activation should target the existing single-instance GTK process.
+        launch_panel().wait(timeout=5)
+        assert layers() == mapped
+        report["single_instance"] = True
+
+        disconnected = trace_count("Desktop daemon disconnected")
+        stop(daemon)
+        wait(lambda: trace_count("Desktop daemon disconnected") > disconnected, "daemon disconnect")
+        recovered = (
+            "Runtime connected"
+            if (socket_dir / "llama.sock").is_socket()
+            else "Local model unavailable"
+        )
+        reconnected = trace_count(recovered)
+        daemon = start_daemon(address)
+        wait(lambda: trace_count(recovered) > reconnected, "daemon reconnect")
+        report["daemon_restart"] = True
+
+        snapshots = trace_count("skynet-desktop snapshot ")
+        service.stop_serving()
+        service = start_agent()
+        wait(lambda: trace_count("skynet-desktop snapshot ") > snapshots, "agent restart snapshot")
+        report["agent_restart"] = True
+        stop(panel)
+        wait(lambda: not layers(), "assistant layer teardown")
+
+        for monitor in monitors:
+            name = monitor["name"]
+            hypr("eval", f'hl.dispatch(hl.dsp.focus({{ monitor = "{name}" }}))')
+            panel = launch_panel()
+            where = wait(layers, "assistant layer on selected output")
+            assert name in where, (name, where)
+            report["namespace_outputs"].extend(where)
+            report.setdefault("scale_checks", []).append(
+                {"selected": name, "scale": monitor["scale"], "mapped": where}
+            )
+            stop(panel)
+            wait(lambda: not layers(), "assistant layer teardown")
+
+        hypr("eval", f'hl.dispatch(hl.dsp.focus({{ window = "address:{address}" }}))')
+        hypr(
+            "eval", 'hl.dispatch(hl.dsp.window.fullscreen({ mode = "fullscreen", action = "set" }))'
+        )
+        connected = trace_count("Runtime connected")
+        stop_subscriptions = trace_count("skynet-desktop stop subscribed")
+        panel = launch_panel()
+        assert wait(layers, "overlay above fullscreen")
+        assert json.loads(hypr("-j", "activewindow")).get("fullscreen")
+        report["fullscreen_mapped"] = True
+
+        if (socket_dir / "llama.sock").is_socket():
+            wait(lambda: trace_count("Runtime connected") > connected, "fullscreen panel connected")
+            inference()
+            responses = trace_count("skynet-desktop response-complete ")
+            subprocess.run(
+                ["wtype", "--", "List ten short names for a test project."], check=True, timeout=5
+            )
+            subprocess.run(["wtype", "-k", "Return"], check=True, timeout=5)
+            try:
+                wait(
+                    lambda: trace_count("skynet-desktop response-complete ") > responses,
+                    "keyboard-driven streamed response",
+                    timeout=15,
+                )
+            except RuntimeError:
+                print(
+                    "Assistant trace:", *trace_path.read_text().splitlines()[-12:], file=sys.stderr
+                )
+                raise
+            report["keyboard_streaming"] = True
+            showing, hidden = [], []
+            for _ in range(3):
+                showing.append(inference())
+                stop(panel)
+                wait(lambda: not layers(), "assistant layer teardown")
+                hidden.append(inference())
+                stop_subscriptions = trace_count("skynet-desktop stop subscribed")
+                panel = launch_panel()
+                wait(layers, "assistant remap between inference samples")
+            report["local_inference_ms"] = {
+                "visible": showing,
+                "closed": hidden,
+                "visible_median": statistics.median(showing),
+                "closed_median": statistics.median(hidden),
+            }
+
+        def stop_status():
+            return json.loads(
+                subprocess.check_output([str(BIN / "skynet-stop"), "status"], env=env)
+            )
+
+        wait(
+            lambda: trace_count("skynet-desktop stop subscribed") > stop_subscriptions,
+            "assistant stop subscription",
+        )
+        stop_frames = trace_count("skynet-desktop stop-signal ")
+        stops = stop_status()["stop_count"]
+
+        def received_shortcut():
+            status = stop_status()
+            return (
+                status["stop_count"] > stops and status["last_stop"]["source"] == "global_shortcut"
+            )
+
+        shortcut("space", "logo", "shift")
+        wait(received_shortcut, "compositor emergency shortcut")
+        wait(lambda: trace_count("skynet-desktop stop-signal ") > stop_frames, "global stop signal")
+        report["global_emergency_stop"] = True
+        stop(panel)
+        wait(lambda: not layers(), "assistant layer teardown")
+        hypr("eval", f'hl.dispatch(hl.dsp.focus({{ window = "address:{address}" }}))')
+        shortcut("space", "logo")
+        try:
+            wait(layers, "global activation binding in fullscreen")
+        except RuntimeError:
+            print("Compositor config:", hypr("configerrors"), file=sys.stderr)
+            print("Assistant:", *trace_path.read_text().splitlines()[-10:], file=sys.stderr)
+            raise
+        subprocess.run(["wtype", "-k", "Escape"], check=True, timeout=5)
+        wait(lambda: not layers(), "keyboard dismissal")
+        report["global_activation_and_escape"] = True
+
+        stop(daemon)
+        start_daemon(address)
+        snapshots = trace_count("skynet-desktop snapshot ")
+        panel = launch_panel()
+        wait(lambda: trace_count("skynet-desktop snapshot ") > snapshots, "idle snapshot")
+        before, rss_start = proc_sample(panel.pid)
+        started = time.monotonic()
+        time.sleep(int(sys.argv[1]) if len(sys.argv) > 1 else 120)
+        after, rss_end = proc_sample(panel.pid)
+        elapsed = time.monotonic() - started
+        report["idle"] = {
+            "duration_s": round(elapsed, 2),
+            "cpu_percent_one_core": round((after - before) / elapsed * 100, 3),
+            "rss_start_kib": rss_start,
+            "rss_end_kib": rss_end,
+        }
+        values: dict[str, list[float]] = {}
+        for line in trace_path.read_text().splitlines():
+            fields = line.split()
+            if len(fields) != 3 or fields[0] != "skynet-desktop":
+                continue
+            try:
+                delay = float(fields[2])
+            except ValueError:
+                continue
+            values.setdefault(fields[1], []).append(delay)
+        report["gtk_callback_delay_ms"] = values
+        print(json.dumps(report, indent=2))
+    finally:
+        service.stop_serving()
+        for process in reversed(processes):
+            if process.poll() is None:
+                stop(process)
+
+
+if __name__ == "__main__":
+    main()

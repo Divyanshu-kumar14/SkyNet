@@ -1011,6 +1011,17 @@ def build_parser() -> argparse.ArgumentParser:
     )
     listen_parser.set_defaults(func=_cmd_listen)
 
+    def desktop_voice(args: argparse.Namespace) -> int:
+        from skynet_agent.voice.desktop import run  # noqa: PLC0415
+
+        return run(args.device)
+
+    desktop_voice_parser = subparsers.add_parser(
+        "desktop-voice", help="Emit local transcript events for the GTK assistant"
+    )
+    desktop_voice_parser.add_argument("--device")
+    desktop_voice_parser.set_defaults(func=desktop_voice)
+
     doctor_parser = subparsers.add_parser(
         "doctor",
         help="Check compositor, native input, and isolation",

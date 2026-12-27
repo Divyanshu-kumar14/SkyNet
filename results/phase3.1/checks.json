@@ -1,0 +1,41 @@
+{
+  "date": "2026-12-27",
+  "baseline_commit": "6e70a60",
+  "checks": {
+    "./scripts/check": {
+      "exit_code": 0,
+      "python_passed": 944,
+      "rust_passed": 346,
+      "rust_ignored": 3,
+      "type_checked_python_files": 67
+    },
+    "cargo clippy --workspace --all-targets --locked -- -D warnings": {
+      "exit_code": 0
+    },
+    "cargo test --workspace --locked": {
+      "exit_code": 0,
+      "passed": 346,
+      "ignored": 3
+    },
+    "bash -n packaging/PKGBUILD packaging/launcher": {
+      "exit_code": 0
+    },
+    "desktop-file-validate packaging/dev.skynet.Assistant.desktop": {
+      "exit_code": 0
+    },
+    ".venv/bin/skynet desktop-voice --device 0": {
+      "expected_exit_code": 1,
+      "actual_exit_code": 1,
+      "error": "Enter a PipeWire input node name or ID"
+    }
+  },
+  "covered_cases": [
+    "agent/tests/test_service.py::test_desktop_preferences_persist",
+    "agent/tests/test_service.py::test_desktop_watch_bounds_revisions_cancellation_and_reconnect",
+    "agent/tests/test_runtime_safety.py::test_audit_error_cannot_suppress_daemon_stop",
+    "agent/tests/test_background_runtime.py::test_lanes_wait_cancel_and_fence_independently",
+    "agent/tests/voice/test_streaming.py::test_device_target_is_explicit_and_has_no_fallback",
+    "agent/tests/voice/test_streaming.py::test_mute_invalidates_work_and_disconnect_reopens_target",
+    "tests/contract/test_package.py::test_package_runtime_is_readable_under_restrictive_umask"
+  ]
+}

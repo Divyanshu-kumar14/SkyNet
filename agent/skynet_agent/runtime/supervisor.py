@@ -1334,6 +1334,32 @@ class AgentSupervisor:
         self.shutdown()
         self._safety_unregister()
 
+    def set_background_queue_limit(self, limit: int) -> None:
+        if type(limit) is not int or not 1 <= limit <= 16:
+            raise ValueError("background queue limit must be 1–16")
+        with self._state_lock:
+            self._queue_limits[ExecutionClass.BACKGROUND_READ_ONLY] = limit
+
+    def _execution_lanes_locked(self) -> dict[str, dict[str, int]]:
+        return {
+            lane.value: {
+                "active": sum(item.execution_class == lane for item in self._active.values()),
+                "limit": limit,
+                "queued": sum(item.execution_class == lane for item in self._pending),
+                "queue_limit": self._queue_limits[lane],
+            }
+            for lane, limit in _WORKER_LIMITS.items()
+        }
+
+    def desktop_health(self) -> dict[str, Any]:
+        with self._state_lock:
+            return {
+                "lanes": self._execution_lanes_locked(),
+                "stopped": self._stopped,
+                "runtime_failed": self._failed,
+                "unresolved_workers": list(self._unresolved_workers),
+            }
+
     def status_snapshot(self) -> dict[str, Any]:
         """Return a sanitized runtime status snapshot suitable for IPC/UI."""
 
@@ -1348,15 +1374,7 @@ class AgentSupervisor:
                 ),
                 None,
             )
-            resources = {
-                lane.value: {
-                    "active": sum(item.execution_class == lane for item in self._active.values()),
-                    "limit": limit,
-                    "queued": sum(item.execution_class == lane for item in self._pending),
-                    "queue_limit": self._queue_limits[lane],
-                }
-                for lane, limit in _WORKER_LIMITS.items()
-            }
+            resources = self._execution_lanes_locked()
             stopped = self._stopped
             failed = self._failed
             unresolved = list(self._unresolved_workers)

@@ -17,6 +17,7 @@ import os
 import queue
 import select
 import socket
+import sqlite3
 import stat
 import threading
 import time
@@ -28,7 +29,7 @@ from pathlib import Path
 from typing import Any
 
 from skynet_agent.action import ActionProposal
-from skynet_agent.audit import AgentAudit, AuditError, resolve_audit_path
+from skynet_agent.audit import AgentAudit, AuditError
 from skynet_agent.contextual_memory import MemoryStore
 from skynet_agent.intents import match_intent
 from skynet_agent.loop import HEARTBEAT_INTERVAL_S
@@ -57,9 +58,11 @@ from skynet_agent.runtime import (
     TaskQueueFullError,
     TaskState,
 )
+from skynet_agent.runtime.events import EventType
 from skynet_agent.runtime.plans import PlanStep, TaskPlan
 from skynet_agent.runtime.proactive import LOG as PROACTIVE_LOG
 from skynet_agent.runtime.proactive import Proactive, default_profile_path
+from skynet_agent.runtime.proactive_sources import read_local_json, write_local_json
 from skynet_agent.runtime.tasks import ExecutionClass
 from skynet_agent.session import (
     AgentSession,
@@ -83,6 +86,7 @@ CONTROL_MAX_FRAME_BYTES = 64 * 1024
 REQUEST_READ_TIMEOUT_S = 5.0
 _CONTROL_CLASSES = {
     "agent.cancel": ExecutionClass.FOREGROUND_CONTROL,
+    "agent.desktop_settings": ExecutionClass.FOREGROUND_CONTROL,
     "agent.capabilities": ExecutionClass.FOREGROUND_CONTROL,
     "agent.modify": ExecutionClass.FOREGROUND_CONTROL,
     "agent.plan": ExecutionClass.FOREGROUND_CONTROL,
@@ -427,6 +431,13 @@ class AgentService:
         self._router = router if router is not None else Router()
         self._audit = audit if audit is not None else AgentAudit()
         self._model_socket = model_socket
+        self._desktop_model_id: str | None = None
+        state_dir = getattr(self._audit, "path", self._agent_socket).parent
+        self._desktop_preferences_path = state_dir / "desktop.json"
+        self._desktop_preferences: dict[str, Any] = {}
+        self._desktop_watch_slots = threading.BoundedSemaphore(2)
+        self._desktop_settings_lock = threading.Lock()
+        self._memory = MemoryStore(state_dir / "memory" / "memory.sqlite3")
         self._ready_file = ready_file
         self._request_timeout = request_timeout
 
@@ -452,7 +463,7 @@ class AgentService:
         self._shutdown_event = threading.Event()
         self._proactive = Proactive(
             proactive_config if proactive_config is not None else default_profile_path(),
-            resolve_audit_path().with_name("proactive-feedback.json"),
+            state_dir / "proactive-feedback.json",
             paused=lambda: self._stopped_flag.is_set() or self._shutdown_event.is_set(),
             busy=self._do_lock.locked,
         )
@@ -476,6 +487,24 @@ class AgentService:
             idle_heartbeat=self._supervised_idle_heartbeat,
             can_run_heartbeat=self._can_run_idle_heartbeat,
         )
+        try:
+            preferences = read_local_json(self._desktop_preferences_path, 4096)
+        except OSError, ValueError:
+            preferences = {}
+        if isinstance(preferences, dict):
+            limit = preferences.get("background_queue_limit")
+            if type(limit) is int and 1 <= limit <= 16:
+                self._supervisor.set_background_queue_limit(limit)
+                self._desktop_preferences["background_queue_limit"] = limit
+            model_id = preferences.get("model_id")
+            if isinstance(model_id, str):
+                try:
+                    load_model_manifest(resolve_models_lock(), model_id)
+                except ModelError, OSError, ValueError:
+                    pass
+                else:
+                    self._desktop_model_id = model_id
+                    self._desktop_preferences["model_id"] = model_id
 
     @property
     def supervisor(self) -> AgentSupervisor:
@@ -512,7 +541,7 @@ class AgentService:
             self._model_socket if self._model_socket is not None else default_socket_path()
         )
         lock_path = resolve_models_lock()
-        model_id = os.environ.get("SKYNET_MODEL_ID", "").strip() or default_model_id(lock_path)
+        model_id = self._model_id(lock_path)
         manifest = load_model_manifest(lock_path, model_id)
         return VLMClient(
             socket_path,
@@ -525,6 +554,11 @@ class AgentService:
             admission=self._model_admission,
             foreground=foreground,
             on_phase=getattr(self._model_phase, "callback", None),
+        )
+
+    def _model_id(self, lock_path: Path) -> str:
+        return self._desktop_model_id or (
+            os.environ.get("SKYNET_MODEL_ID", "").strip() or default_model_id(lock_path)
         )
 
     def _read_fixture_state(self) -> Any | None:
@@ -643,9 +677,7 @@ class AgentService:
                 if isinstance(daemon, SocketDaemonPeer)
                 else None,
                 fixture_state_provider=self._read_fixture_state,
-                contextual_memory=MemoryStore(
-                    self._audit.path.parent / "memory" / "memory.sqlite3"
-                ),
+                contextual_memory=self._memory,
             )
             if self._stopped_flag.is_set() or self._shutdown_event.is_set():
                 session.request_stop("cli")
@@ -1002,6 +1034,9 @@ class AgentService:
                 if op == "agent.converse":
                     self._serve_conversation(client, conn, req_id, payload)
                     return
+                if op == "agent.desktop_watch":
+                    self._serve_desktop_watch(client, conn, req_id, payload)
+                    return
 
                 writable = True
                 streaming = True
@@ -1036,6 +1071,103 @@ class AgentService:
                         pass
             finally:
                 conn.close_pending()
+
+    def _serve_desktop_watch(
+        self, client: socket.socket, conn: JsonlConnection, req_id: str, payload: dict[str, Any]
+    ) -> None:
+        if payload or not self._desktop_watch_slots.acquire(blocking=False):
+            self._send_error(client, req_id, "desktop_watch_unavailable", "Watch unavailable")
+            return
+        dirty = threading.Event()
+        client.settimeout(0.2)
+        try:
+            with self._supervisor.bus.subscribe(
+                lambda _event: dirty.set(),
+                event_types=frozenset(
+                    event for event in EventType if event.value.startswith(("task.", "system."))
+                ),
+            ):
+                revision = 0
+                previous = None
+                while not self._shutdown_event.is_set():
+                    if select.select([client], [], [], 0)[0]:
+                        return
+                    dirty.clear()
+                    snapshot = self._desktop_snapshot()
+                    if snapshot == previous:
+                        conn.send_frame({"id": req_id, "heartbeat": revision})
+                    else:
+                        revision += 1
+                        conn.send_frame({"id": req_id, "revision": revision, "snapshot": snapshot})
+                        previous = snapshot
+                    # Coalesce bursts and recover dropped notifications from the registry.
+                    dirty.wait(1.0)
+                    if self._shutdown_event.wait(0.1):
+                        return
+        except OSError:
+            pass
+        except RuntimeError as exc:
+            self._send_error(client, req_id, "desktop_watch_unavailable", str(exc))
+        finally:
+            self._desktop_watch_slots.release()
+
+    def _desktop_snapshot(self) -> dict[str, Any]:
+        runtime = self._supervisor.desktop_health()
+        return {
+            **runtime,
+            "tasks": self._supervisor.registry.desktop_snapshot(),
+            "stopped": self._stopped_flag.is_set() or runtime["stopped"],
+            "in_doubt": self._audit.is_blocked,
+            "observation": self._perception.mode,
+            "daemon_available": self._daemon_socket.is_socket()
+            and (self._daemon_health or {}).get("connectivity") != "failed",
+            "model_socket_present": (self._model_socket or default_socket_path()).is_socket(),
+            "model": self._model_admission.snapshot(),
+        }
+
+    def _save_desktop_preference(self, key: str, value: int | str) -> None:
+        preferences = {**self._desktop_preferences, key: value}
+        write_local_json(self._desktop_preferences_path, preferences)
+        self._desktop_preferences = preferences
+
+    def _desktop_settings(self, req_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        with self._desktop_settings_lock:
+            try:
+                lock_path = resolve_models_lock()
+                match payload:
+                    case {"memory": enabled, "retention_days": days} if len(payload) == 2:
+                        if type(enabled) is not bool or type(days) is not int:
+                            raise ValueError("invalid memory preferences")
+                        self._memory.configure(enabled=enabled, retention_days=days)
+                    case {"background_queue_limit": limit} if len(payload) == 1:
+                        if type(limit) is not int or not 1 <= limit <= 16:
+                            raise ValueError("background queue limit must be 1–16")
+                        self._save_desktop_preference("background_queue_limit", limit)
+                        self._supervisor.set_background_queue_limit(limit)
+                    case {"model_id": str(model_id)} if len(payload) == 1:
+                        load_model_manifest(lock_path, model_id)
+                        self._save_desktop_preference("model_id", model_id)
+                        self._desktop_model_id = model_id
+                    case {"enabled": bool(), "desktop": bool()} if len(payload) == 2:
+                        self._proactive.request({"operation": "desktop_settings", **payload})
+                    case _ if payload:
+                        raise ValueError("invalid desktop preferences")
+                profile = self._proactive.profile
+                lane = self._supervisor.desktop_health()["lanes"]["background_read_only"]
+                return {
+                    "id": req_id,
+                    "ok": True,
+                    "result": {
+                        "memory": self._memory.settings(),
+                        "background_queue_limit": lane["queue_limit"],
+                        "model_id": self._model_id(lock_path),
+                        "proactive": profile.enabled,
+                        "notifications": profile.desktop,
+                        "operation": "local",
+                    },
+                }
+            except (ValueError, OSError, ModelError, sqlite3.Error) as exc:
+                return self._model_error(req_id, "settings_unavailable", str(exc))
 
     def _serve_conversation(
         self, client: socket.socket, conn: JsonlConnection, req_id: str, payload: dict[str, Any]
@@ -1078,7 +1210,9 @@ class AgentService:
         try:
             asyncio.run(run())
             conn.send_frame({"id": req_id, "ok": True, "result": {}})
-        except (ModelError, ValueError, OSError, RuntimeError) as exc:
+        except ModelError as exc:
+            self._send_error(client, req_id, exc.code, str(exc))
+        except (ValueError, OSError, RuntimeError) as exc:
             self._send_error(client, req_id, "conversation_unavailable", str(exc))
 
     @staticmethod
@@ -1107,6 +1241,8 @@ class AgentService:
             return self._handle_stop(req_id, payload)
         if op == "agent.status":
             return self._handle_status(req_id)
+        if op == "agent.desktop_settings":
+            return self._desktop_settings(req_id, payload)
         if op == "agent.capabilities":
             if payload:
                 return self._model_error(

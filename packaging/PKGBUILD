@@ -15,7 +15,7 @@ build() {
     export PYTHONNOUSERSITE=1
     rm -rf "$srcdir/runtime" "$srcdir/wheels"
     cargo build --release --locked -p skynetd -p skynet-overlay
-    uv export --frozen --no-dev --no-emit-project --format requirements-txt -o "$srcdir/runtime.txt" --quiet
+    uv export --frozen --no-dev --no-emit-project --extra listen --format requirements-txt -o "$srcdir/runtime.txt" --quiet
     # uv build lacks --frozen; --no-sources blocks local overrides and --no-deps uses runtime.txt hashes.
     uv build --wheel --no-sources --out-dir "$srcdir/wheels"
     uv pip install --python /usr/bin/python3 --target "$srcdir/runtime" --link-mode copy \
@@ -29,7 +29,8 @@ package_skynet() {
     depends=('python>=3.14' 'python<3.15' bash glibc libgcc gtk4 gtk4-layer-shell libxkbcommon hyprland grim systemd)
     optdepends=(
         'wireplumber: volume controls'
-        'pipewire: optional push-to-talk audio capture (pw-record)'
+        'pipewire: optional microphone capture (pw-record)'
+        'espeak-ng: optional assistant speech output'
         'nvidia-utils: local GPU inference'
     )
     install=skynet.install
@@ -50,14 +51,17 @@ package_skynet() {
         ln -s "../../share/skynet/$directory" "$private/$directory"
     done
     install -m755 "$target"/{skynetd,skynet-overlay,skynet-probe,skynet-stop} "$pkgdir/usr/bin/"
+    install -Dm644 packaging/dev.skynet.Assistant.desktop -t "$pkgdir/usr/share/applications"
+    install -Dm644 config/skynet-hyprland.lua -t "$share/config"
     install -Dm755 packaging/launcher "$pkgdir/usr/bin/skynet"
-    install -Dm755 scripts/{fetch-model,check-model,setup-models} -t "$share/scripts"
+    install -Dm755 scripts/{fetch-model,fetch-voice-model,check-model,setup-models} -t "$share/scripts"
     ln -s skynet "$pkgdir/usr/bin/skynet-model-check"
+    ln -s skynet "$pkgdir/usr/bin/skynet-fetch-voice-model"
     ln -s ../share/skynet/scripts/setup-models "$pkgdir/usr/bin/skynet-setup-models"
-    install -Dm644 config/{skynetd,skynet-agent-local,llama-server}.service -t "$pkgdir/usr/lib/systemd/user"
+    install -Dm644 config/{skynetd,skynet-agent-local,skynet-stop,llama-server}.service -t "$pkgdir/usr/lib/systemd/user"
     sed -i 's|%h/.local/bin/skynet-model-check|/usr/bin/skynet-model-check|g' \
         "$pkgdir/usr/lib/systemd/user/llama-server.service"
-    install -Dm644 README.md SAFETY.md docs/{install,models,troubleshooting,compatibility}.md -t "$pkgdir/usr/share/doc/skynet"
+    install -Dm644 README.md SAFETY.md docs/{install,models,troubleshooting,compatibility,phase-3.1-report}.md -t "$pkgdir/usr/share/doc/skynet"
     install -Dm644 LICENSE packaging/THIRD-PARTY-NOTICES.md proto/xml/LICENSE* Cargo.lock uv.lock -t "$pkgdir/usr/share/licenses/skynet"
 }
 

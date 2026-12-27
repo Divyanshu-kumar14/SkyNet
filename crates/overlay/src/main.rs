@@ -31,6 +31,8 @@ use skynet_overlay::{
     OverlayCommand, OverlayState, SurfaceLayer, SurfaceSpec,
 };
 
+mod assistant;
+
 const DEFAULT_SOCKET_FILE: &str = "skynet-overlay.sock";
 const DEFAULT_STOP_SOCKET_FILE: &str = "skynet-stop.sock";
 
@@ -47,7 +49,7 @@ fn usage(message: impl Into<String>) -> ExitCode {
     eprintln!("skynet-overlay: {message}");
     eprintln!(
         "usage: skynet-overlay [--socket PATH] [--stop-socket PATH] [--ready-file PATH] \
-         [--confirm-fd FD]"
+         [--confirm-fd FD]\n       skynet-overlay --assistant"
     );
     ExitCode::from(2)
 }
@@ -867,6 +869,9 @@ fn run_confirmation_surface(fd: RawFd) -> ExitCode {
 }
 
 fn main() -> ExitCode {
+    if std::env::args().nth(1).as_deref() == Some("--assistant") {
+        return assistant::run();
+    }
     let options = match parse_options() {
         Ok(options) => options,
         Err(message) => {
