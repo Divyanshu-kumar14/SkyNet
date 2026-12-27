@@ -14,6 +14,7 @@ from skynet_agent.intents import SemanticIntent
 from skynet_agent.models.base import ModelResponseError
 from skynet_agent.runtime import TaskOutcome
 from skynet_agent.service import AgentService, send_agent_request
+from skynet_agent.verify import Workspace
 
 
 def test_unified_desktop_preparation_does_not_start_execution(tmp_path: Path) -> None:
@@ -187,10 +188,18 @@ def test_plan_preview_and_reviewed_checkpoint_execution(tmp_path: Path) -> None:
             )
             assert deterministic["result"]["model_calls"] == 0
             generate.assert_not_awaited()
+            contradiction = send_agent_request(
+                path,
+                "agent.prepare_plan",
+                {"instruction": "switch to workspace 2", "expect": {"workspace": 3}},
+                timeout=2,
+            )
+            assert contradiction["error"]["code"] == "unsupported_plan"
+            generate.assert_not_awaited()
             preview = send_agent_request(
                 path,
                 "agent.prepare_plan",
-                {"instruction": "Put Firefox on two and go to three"},
+                {"instruction": "Put Firefox on two and go to three", "expect": {"workspace": 3}},
                 timeout=2,
             )
             assert preview["ok"] is True and preview["result"]["requires_review"]
@@ -199,6 +208,7 @@ def test_plan_preview_and_reviewed_checkpoint_execution(tmp_path: Path) -> None:
             submission = preview["result"]["submission"]
             assert submission["instruction"] == "Put Firefox on two and go to three"
             assert submission["wait_for_confirmation"] is True
+            assert submission["expect"] == {"workspace": 3}
             generate.return_value = ["delete the file"]
             rejected = send_agent_request(
                 path, "agent.prepare_plan", {"instruction": "Remove the old file"}, timeout=2
@@ -212,6 +222,10 @@ def test_plan_preview_and_reviewed_checkpoint_execution(tmp_path: Path) -> None:
                 "switch to workspace 3",
             ]
             assert [len(call.kwargs["checkpoints"]) for call in execute.call_args_list] == [2, 1]
+            assert [call.kwargs["expects"] for call in execute.call_args_list] == [
+                None,
+                (Workspace(3),),
+            ]
         finally:
             service.stop_serving()
 

@@ -48,24 +48,68 @@ def test_prepare_and_submit_reviewed_plan(tmp_path, capsys, monkeypatch):
     submission = {
         "instruction": "Go to workspace two",
         "steps": [{"instruction": "switch to workspace 2", "expect": {"workspace": 2}}],
+        "expect": {"workspace": 2},
         "wait_for_confirmation": True,
     }
 
     def request(path, op, payload, **kwargs):
         assert path == socket_path
         if op == "agent.prepare_plan":
-            assert payload == {"instruction": submission["instruction"]}
+            assert payload == {
+                "instruction": submission["instruction"],
+                "expect": submission["expect"],
+            }
             return {"ok": True, "result": {"submission": submission}}
         assert op == "agent.submit" and payload == submission
         return {"ok": True, "result": {"task_id": "test"}}
 
     monkeypatch.setattr("skynet_agent.cli.send_agent_request", request)
     args = ["--agent-socket", str(socket_path)]
-    assert main(["prepare-plan", *args, submission["instruction"]]) == 0
+    assert (
+        main(["prepare-plan", *args, submission["instruction"], "--expect", '{"workspace": 2}'])
+        == 0
+    )
     preview = tmp_path / "plan.json"
     preview.write_text(capsys.readouterr().out)
     assert main(["submit-plan", *args, str(preview)]) == 0
     assert json.loads(capsys.readouterr().out)["result"]["task_id"] == "test"
+
+
+def test_append_reviewed_checkpoint_segment(tmp_path, monkeypatch):
+    steps = [{"instruction": "switch to workspace 3", "expect": {"workspace": 3}}]
+
+    def request(path, op, payload, **kwargs):
+        if op in {"agent.pause_task", "agent.resume_task"}:
+            assert payload == {"task_id": "task-id"}
+            return {"ok": True}
+        assert op == "agent.modify"
+        assert payload == {
+            "task_id": "task-id",
+            "expected_revision": 2,
+            "operation": "append_steps",
+            "value": steps,
+        }
+        return {"ok": True}
+
+    monkeypatch.setattr("skynet_agent.cli.send_agent_request", request)
+    for command in ("pause-task", "resume-task"):
+        assert main([command, "task-id", "--agent-socket", str(tmp_path / "agent.sock")]) == 0
+    assert (
+        main(
+            [
+                "modify",
+                "--agent-socket",
+                str(tmp_path / "agent.sock"),
+                "--task-id",
+                "task-id",
+                "--revision",
+                "2",
+                "append_steps",
+                json.dumps(steps),
+            ]
+        )
+        == 0
+    )
 
 
 def test_serve_refuses_routed_namespace_before_binding(

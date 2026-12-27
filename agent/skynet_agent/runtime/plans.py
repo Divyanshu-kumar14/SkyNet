@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from skynet_agent.redact import redact_text
-from skynet_agent.verify import Expect, FrameStable, expects_from_payload
+from skynet_agent.verify import Expect, FrameStable, WindowClass, Workspace, expects_from_payload
 
 MAX_STEPS = 8
 MAX_REVISIONS = 8
@@ -47,6 +47,7 @@ class TaskPlan:
     model_calls: int = 0
     executed_actions: int = 0
     paused_seconds: float = 0.0
+    completion_expects: tuple[Expect, ...] = ()
 
     @classmethod
     def create(
@@ -56,9 +57,14 @@ class TaskPlan:
         verification: str,
         steps: list[str | dict[str, Any]] | None = None,
         constraints: list[str] | None = None,
+        *,
+        completion_expects: tuple[Expect, ...] = (),
     ) -> TaskPlan:
-        plan = cls(_text(objective), resource, verification, [])
+        plan = cls(
+            _text(objective), resource, verification, [], completion_expects=completion_expects
+        )
         plan.remaining = plan.new_steps([objective] if steps is None else steps)
+        plan.next_id += len(plan.remaining)
         plan.constraints = plan.validate_constraints([] if constraints is None else constraints)
         plan.validate_size(plan.remaining, plan.constraints)
         return plan
@@ -77,7 +83,6 @@ class TaskPlan:
                     raise ValueError("a checkpoint requires deterministic state predicates")
                 value = value["instruction"]
             steps.append(PlanStep(f"s{self.next_id + index}", _text(value), expects))
-        self.next_id += len(steps)
         return steps
 
     @staticmethod
@@ -93,10 +98,19 @@ class TaskPlan:
             *(step.instruction for step in steps),
             *(repr(step.expects) for step in steps if step.expects),
             *(entry["instruction"] for entry in self.completed),
+            *(repr(predicate) for predicate in self.completion_expects),
         ]
         size = len(json.dumps(texts, ensure_ascii=True))
         if size > MAX_PLAN_CHARS or len(steps) + len(self.completed) > MAX_COMPLETED_STEPS:
             raise ValueError("plan context limit reached")
+        for final in steps[-1].expects:
+            for goal in self.completion_expects:
+                if isinstance(final, Workspace) and isinstance(goal, Workspace):
+                    if final.value != goal.value:
+                        raise ValueError("final checkpoint conflicts with objective workspace")
+                elif isinstance(final, WindowClass) and isinstance(goal, WindowClass):
+                    if final.value.casefold() != goal.value.casefold():
+                        raise ValueError("final checkpoint conflicts with objective window class")
 
     def propose(self, operation: str, value: Any) -> tuple[list[PlanStep], tuple[str, ...], int]:
         if self.terminal or self.pending is not None:
@@ -107,6 +121,18 @@ class TaskPlan:
         constraints = self.constraints
         if operation == "replace_remaining":
             steps = self.new_steps(value)
+        elif operation == "append_steps":
+            appended = self.new_steps(value)
+            seen = {entry["instruction"].casefold() for entry in self.completed}
+            seen.update(step.instruction.casefold() for step in steps)
+            for step in appended:
+                if not step.expects:
+                    raise ValueError("appended steps require deterministic checkpoints")
+                key = step.instruction.casefold()
+                if key in seen:
+                    raise ValueError("appended plan repeats a remaining or completed step")
+                seen.add(key)
+            steps.extend(appended)
         elif operation == "remove_step":
             if not any(step.id == value for step in steps):
                 raise ValueError("step must be uncompleted")
@@ -120,6 +146,8 @@ class TaskPlan:
         else:
             raise ValueError("unknown plan modification")
         self.validate_size(steps, constraints)
+        if operation in {"replace_remaining", "append_steps"}:
+            self.next_id += len(value)
         return steps, constraints, self.revision + 1
 
     def apply(self, candidate: tuple[list[PlanStep], tuple[str, ...], int]) -> None:
@@ -130,6 +158,7 @@ class TaskPlan:
             self.remaining = self.new_steps(
                 ["Verify the objective under the current user constraints."]
             )
+            self.next_id += len(self.remaining)
         self.pending = None
 
     def snapshot(self, task_id: str) -> dict[str, Any]:
@@ -162,6 +191,9 @@ class TaskPlan:
             "plan_revision": self.revision,
             "objective": redact_text(self.objective),
             "constraints": [redact_text(value) for value in self.constraints],
+            "completion_verification": [
+                redact_text(repr(predicate)) for predicate in self.completion_expects
+            ],
             "limits": dict(self.limits),
             "remaining_steps": steps,
             "completed_steps": [

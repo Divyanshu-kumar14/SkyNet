@@ -136,6 +136,111 @@ def test_supervised_checkpoint_gates_dependency(tmp_path: Path, expected_title: 
         service.supervisor.shutdown()
 
 
+@pytest.mark.parametrize("expected_title", ["Workspace window", "Unavailable title"])
+def test_supervised_plan_verifies_objective_after_last_checkpoint(
+    tmp_path: Path, expected_title: str
+) -> None:
+    daemon = FakeDaemonTransport()
+    service = AgentService(
+        agent_socket=tmp_path / "agent.sock",
+        daemon_socket=tmp_path / "unused.sock",
+        daemon_factory=lambda: (daemon, "fixture"),
+        audit=make_audit(tmp_path),
+    )
+    service.supervisor.start()
+    try:
+        payload = {
+            "instruction": "Switch workspaces and return to the requested window",
+            "steps": [
+                {"instruction": "Switch to workspace 2", "expect": {"workspace": 2}},
+                {"instruction": "Switch to workspace 1", "expect": {"workspace": 1}},
+            ],
+            "expect": {"title_contains": expected_title},
+        }
+        answer = service.dispatch("goal", "agent.do", payload)["result"]
+        success = expected_title == "Workspace window"
+        assert answer["ok"] is success
+        assert answer["executed_actions"] == 2
+        assert daemon.workspace == 1
+        assert answer["details"]["plan"]["verified_steps"] == 1 + success
+        assert answer["details"]["plan"]["remaining_steps"] == 1 - success
+        if not success:
+            assert answer["details"]["ask_user"]
+        # A conflicting final workspace is rejected before any additional dispatch.
+        payload["expect"] = {"workspace": 3}
+        rejected = service.dispatch("conflict", "agent.do", payload)
+        assert not rejected["ok"]
+        assert "conflicts" in rejected["error"]["message"]
+        assert len(daemon.requests) == 2
+    finally:
+        service.supervisor.shutdown()
+
+
+def test_expanded_plan_keeps_original_action_budget(tmp_path: Path) -> None:
+    daemon = FakeDaemonTransport()
+    service = AgentService(
+        agent_socket=tmp_path / "agent.sock",
+        daemon_socket=tmp_path / "unused.sock",
+        daemon_factory=lambda: (daemon, "fixture"),
+        audit=make_audit(tmp_path),
+    )
+    entered = threading.Event()
+    release = threading.Event()
+
+    def hold_first(action):
+        if not entered.is_set():
+            entered.set()
+            assert release.wait(2)
+
+    def checkpoint(workspace):
+        return {
+            "instruction": f"switch to workspace {workspace}",
+            "expect": {"workspace": workspace},
+        }
+
+    daemon.on_propose_hook = hold_first
+    service.supervisor.start()
+    try:
+        submitted = service.dispatch(
+            "submit",
+            "agent.submit",
+            {
+                "instruction": "Switch workspaces",
+                "steps": [checkpoint(2), checkpoint(3)],
+                "max_steps": 2,
+            },
+        )
+        task_id = submitted["result"]["task_id"]
+        assert entered.wait(2)
+        assert service.dispatch("pause", "agent.pause_task", {"task_id": task_id})["ok"]
+        release.set()
+        deadline = time.monotonic() + 2
+        while service.supervisor.registry.get(task_id)["state"] != "paused":
+            assert time.monotonic() < deadline
+            time.sleep(0.01)
+        assert service.dispatch(
+            "append",
+            "agent.modify",
+            {"task_id": task_id, "operation": "append_steps", "value": [checkpoint(4)]},
+        )["ok"]
+        assert service.dispatch("resume", "agent.resume_task", {"task_id": task_id})["ok"]
+        deadline = time.monotonic() + 2
+        while True:
+            status = service.supervisor.registry.get(task_id)
+            if status["state"] == "failed":
+                break
+            assert time.monotonic() < deadline
+            time.sleep(0.01)
+        assert status["error_code"] == "plan_budget_exhausted"
+        snapshot = service.supervisor.inspect_plan(task_id)
+        assert len(snapshot["completed_steps"]) == 2
+        assert len(snapshot["remaining_steps"]) == 1
+        assert daemon.workspace == 3 and len(daemon.requests) == 2
+    finally:
+        release.set()
+        service.supervisor.shutdown()
+
+
 def test_session_runs_structured_firefox_workspace_with_zero_model_calls(tmp_path: Path) -> None:
     daemon = FakeDaemonTransport()
     transitions: list[str] = []

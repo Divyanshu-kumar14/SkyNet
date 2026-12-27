@@ -12,6 +12,7 @@ from skynet_agent.audit import AgentAudit
 from skynet_agent.runtime.plans import TaskPlan
 from skynet_agent.runtime.supervisor import AgentSupervisor, TaskExecutionContext, TaskOutcome
 from skynet_agent.service import AgentService, send_agent_request
+from skynet_agent.verify import Workspace
 
 
 @pytest.mark.parametrize("phase", ["proposing", "confirming", "acting", "verifying"])
@@ -144,6 +145,83 @@ def test_pause_preserves_verified_steps_and_releases_desktop() -> None:
     finally:
         release.set()
         supervisor.shutdown()
+
+
+def test_append_checkpoint_segment_preserves_completed_steps_and_limits() -> None:
+    entered = threading.Event()
+    release = threading.Event()
+    supervisor = AgentSupervisor()
+
+    def checkpoint(workspace: int) -> dict:
+        return {
+            "instruction": f"switch to workspace {workspace}",
+            "expect": {"workspace": workspace},
+        }
+
+    plan = TaskPlan.create("expand", "desktop", "verified", [checkpoint(i) for i in range(1, 9)])
+
+    def run(ctx, current, step):
+        if step.id == "s1":
+            entered.set()
+            assert release.wait(2)
+        return TaskOutcome(None, True, executed_actions=1)
+
+    supervisor.start()
+    try:
+        handle = supervisor.submit_plan(plan, run, correlation_id="expansion")
+        assert entered.wait(2)
+        with pytest.raises(ValueError, match="pause the task"):
+            supervisor.modify_plan(handle.task_id, "append_steps", [checkpoint(9)])
+        supervisor.set_task_paused(handle.task_id, paused=True)
+        release.set()
+        deadline = time.monotonic() + 2
+        while supervisor.registry.get(handle.task_id)["state"] != "paused":
+            assert time.monotonic() < deadline
+            time.sleep(0.01)
+        for invalid in ([checkpoint(1)], [checkpoint(8)], ["unverified"], [checkpoint(9)] * 9):
+            with pytest.raises(ValueError):
+                supervisor.modify_plan(handle.task_id, "append_steps", invalid)
+        assert plan.next_id == 9
+        with pytest.raises(ValueError, match="stale"):
+            supervisor.modify_plan(
+                handle.task_id, "append_steps", [checkpoint(9)], expected_revision=2
+            )
+        supervisor.modify_plan(
+            handle.task_id,
+            "append_steps",
+            [checkpoint(i) for i in range(9, 12)],
+            expected_revision=1,
+        )
+        assert plan.revision == 2
+        assert len(plan.remaining) == 10
+        assert [step["step_id"] for step in plan.completed] == ["s1"]
+        supervisor.set_task_paused(handle.task_id, paused=False)
+        assert handle.wait(2).ok
+        assert [step["step_id"] for step in plan.completed] == [f"s{i}" for i in range(1, 12)]
+        assert plan.executed_actions == 11
+    finally:
+        release.set()
+        supervisor.shutdown()
+
+
+def test_plan_expansion_cannot_conflict_with_objective_or_exceed_context_limit() -> None:
+    plan = TaskPlan.create(
+        "finish on two", "desktop", "verified", ["setup"], completion_expects=(Workspace(2),)
+    )
+    with pytest.raises(ValueError, match="conflicts"):
+        plan.propose("append_steps", [{"instruction": "switch to 3", "expect": {"workspace": 3}}])
+    for segment in range(3):
+        steps = [
+            {"instruction": f"checkpoint {segment}-{i}", "expect": {"workspace": 2}}
+            for i in range(8)
+        ]
+        if segment < 2:
+            plan.apply(plan.propose("append_steps", steps))
+        else:
+            with pytest.raises(ValueError, match="context limit"):
+                plan.propose("append_steps", steps)
+    assert len(plan.remaining) == 17
+    assert plan.completion_expects == (Workspace(2),)
 
 
 def test_queued_modifications_priority_ambiguity_and_cancel() -> None:

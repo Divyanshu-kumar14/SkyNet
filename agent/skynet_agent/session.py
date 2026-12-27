@@ -1526,7 +1526,8 @@ class AgentSession:
                 details=result_map,
             )
 
-        if checkpoints:
+        verification_expects = (*checkpoints, *(expects or ()))
+        if verification_expects:
             fixture_state = self._fixture_state_provider() if self._fixture_state_provider else None
             checkpoint = Verifier().check(
                 ActionReceipt(
@@ -1536,7 +1537,7 @@ class AgentSession:
                     proposal.target.observation_seq,
                     proposal.target,
                     daemon_result=result_map,
-                    expects=checkpoints,
+                    expects=verification_expects,
                 ),
                 verify_ctx,
                 fixture_state,

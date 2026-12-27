@@ -622,6 +622,8 @@ class AgentSupervisor:
                 raise ValueError("task is unavailable for modification")
             if expected_revision is not None and expected_revision != plan.revision:
                 raise ValueError("stale plan revision")
+            if operation == "append_steps" and task_id in self._active:
+                raise ValueError("pause the task at a checkpoint before appending steps")
             if operation == "priority":
                 if value not in ("high", "normal") or plan.revision >= MAX_REVISIONS:
                     raise ValueError("invalid priority or revision limit reached")

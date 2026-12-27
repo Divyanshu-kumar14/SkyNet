@@ -313,10 +313,16 @@ def _cmd_plan(args: argparse.Namespace) -> int:
     agent_socket, _ = _resolve_agent_socket(args.agent_socket)
     task_id = getattr(args, "task_id", None)
     payload = {"task_id": task_id} if task_id else {}
-    op = f"agent.{args.command}"
+    op = f"agent.{args.command.replace('-', '_')}"
     if args.command == "prepare-plan":
         op = "agent.prepare_plan"
         payload = {"instruction": " ".join(args.instruction)}
+        if args.expect is not None:
+            try:
+                payload["expect"] = json.loads(args.expect)
+            except ValueError as exc:
+                _report_failure(f"invalid completion expectation: {exc}")
+                return 2
     elif args.command == "submit-plan":
         op = "agent.submit"
         try:
@@ -339,11 +345,18 @@ def _cmd_plan(args: argparse.Namespace) -> int:
             return 2
     elif args.command == "modify":
         op = "agent.modify"
-        value = (
-            args.value
-            if args.operation in {"replace_remaining", "change_constraints"}
-            else " ".join(args.value)
-        )
+        if args.operation == "append_steps":
+            try:
+                value = json.loads(" ".join(args.value))
+            except ValueError as exc:
+                _report_failure(f"invalid checkpoint segment: {exc}")
+                return 2
+        else:
+            value = (
+                args.value
+                if args.operation in {"replace_remaining", "change_constraints"}
+                else " ".join(args.value)
+            )
         payload.update(operation=args.operation, value=value)
         if args.revision is not None:
             payload["expected_revision"] = args.revision
@@ -986,6 +999,7 @@ def build_parser() -> argparse.ArgumentParser:
     plan_parser.set_defaults(func=_cmd_plan, command="plan")
     prepare_parser = subparsers.add_parser("prepare-plan", help="Preview an executable task plan")
     prepare_parser.add_argument("instruction", nargs="+")
+    prepare_parser.add_argument("--expect", help="Deterministic objective completion as JSON")
     prepare_parser.add_argument("--agent-socket")
     prepare_parser.add_argument("--timeout", type=float, default=20.0)
     prepare_parser.set_defaults(func=_cmd_plan)
@@ -1007,13 +1021,25 @@ def build_parser() -> argparse.ArgumentParser:
             "add_requirement",
             "change_constraints",
             "replace_remaining",
+            "append_steps",
             "remove_step",
             "priority",
         ),
     )
     modify_parser.add_argument("value", nargs="+")
     modify_parser.set_defaults(func=_cmd_plan, command="modify")
-    for plan_command in (plan_parser, modify_parser, capabilities_parser):
+    pause_parser = subparsers.add_parser("pause-task", help="Pause a plan at its next checkpoint")
+    resume_task_parser = subparsers.add_parser("resume-task", help="Resume a paused task plan")
+    for task_parser in (pause_parser, resume_task_parser):
+        task_parser.add_argument("task_id")
+        task_parser.set_defaults(func=_cmd_plan)
+    for plan_command in (
+        plan_parser,
+        modify_parser,
+        capabilities_parser,
+        pause_parser,
+        resume_task_parser,
+    ):
         plan_command.add_argument("--agent-socket")
         plan_command.add_argument("--timeout", type=float, default=5.0)
 

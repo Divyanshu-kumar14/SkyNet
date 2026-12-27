@@ -74,7 +74,7 @@ from skynet_agent.session import (
     default_runtime_dir,
 )
 from skynet_agent.transport import JsonlConnection, verify_same_uid
-from skynet_agent.verify import Expect, expects_from_payload
+from skynet_agent.verify import Expect, FrameStable, expects_from_payload
 from skynet_agent.voice.asr import validate_transcript_text
 
 LOG = logging.getLogger(__name__)
@@ -1414,7 +1414,7 @@ class AgentService:
     ) -> None:
         objective = payload.get("instruction")
         if (
-            set(payload) != {"instruction"}
+            set(payload) - {"instruction", "expect"}
             or not isinstance(objective, str)
             or not objective.strip()
             or len(objective) > MAX_INSTRUCTION_CHARS
@@ -1422,6 +1422,17 @@ class AgentService:
             self._send_error(client, req_id, "invalid_request", "invalid planning objective")
             return
         objective = objective.strip()
+        completion_expects: tuple[Expect, ...] = ()
+        if "expect" in payload:
+            try:
+                completion_expects = expects_from_payload(payload["expect"])
+                if not completion_expects or any(
+                    isinstance(predicate, FrameStable) for predicate in completion_expects
+                ):
+                    raise ValueError("objective completion requires deterministic state predicates")
+            except ValueError as exc:
+                self._send_error(client, req_id, "invalid_request", str(exc))
+                return
         apps = self._router.planning_apps()
         instructions = self._router.decompose(objective)
         model_calls = 0
@@ -1449,7 +1460,13 @@ class AgentService:
                     instructions = asyncio.run(generate())
                     model_calls = 1
             steps, capabilities = self._router.checkpoint_steps(instructions, apps)
-            TaskPlan.create(objective, "desktop", "deterministic checkpoints", steps=list(steps))
+            TaskPlan.create(
+                objective,
+                "desktop",
+                "deterministic checkpoints",
+                steps=list(steps),
+                completion_expects=completion_expects,
+            )
         except ModelError as exc:
             self._send_error(client, req_id, exc.code, str(exc))
             return
@@ -1470,6 +1487,7 @@ class AgentService:
                         "max_steps": 12,
                         "max_seconds": DEFAULT_MAX_SECONDS,
                         "wait_for_confirmation": True,
+                        **({"expect": payload["expect"]} if completion_expects else {}),
                     },
                     "required_capabilities": capabilities,
                     "model_calls": model_calls,
@@ -2484,6 +2502,7 @@ class AgentService:
             repr(expects)[:2000] if expects else "session verification",
             steps=steps,
             constraints=payload.get("constraints"),
+            completion_expects=expects or (),
         )
         plan.limits = {
             "max_steps": max_steps,
@@ -2517,7 +2536,9 @@ class AgentService:
                 step_instruction,
                 max_steps=remaining_steps,
                 max_seconds=remaining_seconds,
-                expects=expects if len(current.remaining) == 1 else None,
+                expects=(current.completion_expects or None)
+                if len(current.remaining) == 1
+                else None,
                 checkpoints=step.expects,
                 wait_for_confirmation=wait_for_confirmation,
                 on_phase=on_phase,
