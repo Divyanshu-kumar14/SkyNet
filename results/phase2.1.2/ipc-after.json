@@ -1,0 +1,174 @@
+{
+  "evidence_kind": "synthetic_real_agent_unix_ipc_no_daemon_or_gpu",
+  "python": "3.14.7",
+  "cpu_count": 16,
+  "ipc": {
+    "status_ipc_ms": {
+      "n": 100,
+      "min": 0.5958319998171646,
+      "p50": 0.7888760010246187,
+      "p95": 1.0014270010287873,
+      "p99": 1.1727479977707844,
+      "max": 1.4684250018035527,
+      "mean": 0.8068411800195463
+    },
+    "cancel_ipc_ms": {
+      "n": 10,
+      "min": 0.9780959990166593,
+      "p50": 1.2579499998537358,
+      "p95": 1.38614199750009,
+      "p99": 1.38614199750009,
+      "max": 1.38614199750009,
+      "mean": 1.239169799737283
+    },
+    "cancel_to_worker_outcome_ms": {
+      "n": 10,
+      "min": 0.9814469995035324,
+      "p50": 1.2631950012291782,
+      "p95": 1.3917879987275228,
+      "p99": 1.3917879987275228,
+      "max": 1.3917879987275228,
+      "mean": 1.245231800203328
+    },
+    "stop_ipc_ms_no_daemon": {
+      "n": 10,
+      "min": 0.8929270006774459,
+      "p50": 1.0163709994230885,
+      "p95": 1.2301409988140222,
+      "p99": 1.2301409988140222,
+      "max": 1.2301409988140222,
+      "mean": 1.0654643003363162
+    },
+    "failures": 0
+  },
+  "shutdown": {
+    "running": false,
+    "stopped": false,
+    "failed": false,
+    "shutting_down": true,
+    "active_task_id": null,
+    "unresolved_workers": [],
+    "tasks": {
+      "active": 0,
+      "queued": 0,
+      "retained": 10,
+      "max_retained": 256,
+      "evicted": 0
+    },
+    "events": {
+      "depths": {
+        "P1_CONTROL": 0,
+        "P2_USER": 0,
+        "P3_LIFECYCLE": 0,
+        "P4_TELEMETRY": 0
+      },
+      "capacities": {
+        "P1_CONTROL": 64,
+        "P2_USER": 128,
+        "P3_LIFECYCLE": 512,
+        "P4_TELEMETRY": 256
+      },
+      "peak_depths": {
+        "P1_CONTROL": 1,
+        "P2_USER": 1,
+        "P3_LIFECYCLE": 1,
+        "P4_TELEMETRY": 0
+      },
+      "saturated": {
+        "P1_CONTROL": 0,
+        "P2_USER": 0,
+        "P3_LIFECYCLE": 0,
+        "P4_TELEMETRY": 0
+      },
+      "dropped_p4": 0,
+      "coalesced_p4": 0,
+      "subscriber_count": 0,
+      "safety_handler_count": 1,
+      "subscriber_errors": 0,
+      "subscriber_overflows": 0,
+      "notification_gap_count": 0,
+      "observer_workers": 0,
+      "p0_history_count": 11
+    },
+    "desktop_ownership": {
+      "held": false,
+      "holder_task_id": null,
+      "holder_generation": null,
+      "acquisitions": 10,
+      "contentions": 0,
+      "revoked_high_water": 10
+    },
+    "metrics": {
+      "enqueue_ms": {
+        "n": 62,
+        "p50": 0.003594,
+        "p95": 0.010182,
+        "p99": 0.016814,
+        "max": 0.016814
+      },
+      "dispatch_ms": {
+        "n": 51,
+        "p50": 0.316933,
+        "p95": 0.643514,
+        "p99": 0.824527,
+        "max": 0.824527
+      },
+      "control_ack_ms": {
+        "n": 20,
+        "p50": 0.066317,
+        "p95": 0.090628,
+        "p99": 0.572968,
+        "max": 0.572968
+      },
+      "cancel_ack_ms": {
+        "n": 10,
+        "p50": 0.016,
+        "p95": 0.028,
+        "p99": 0.028,
+        "max": 0.028
+      },
+      "cancel_complete_ms": {
+        "n": 10,
+        "p50": 0.147,
+        "p95": 0.298,
+        "p99": 0.298,
+        "max": 0.298
+      },
+      "queue_wait_ms": {
+        "n": 10,
+        "p50": 0.356,
+        "p95": 0.686,
+        "p99": 0.686,
+        "max": 0.686
+      },
+      "task_exec_ms": {
+        "n": 10,
+        "p50": 8.823,
+        "p95": 9.345,
+        "p99": 9.345,
+        "max": 9.345
+      },
+      "loop_lag_ms": null,
+      "service_failures": 0,
+      "shutdown_ms": 1.112
+    }
+  },
+  "service_shutdown": {
+    "clean": true,
+    "unresolved_clients": 0,
+    "model_worker_quiesced": true,
+    "backend_termination_unconfirmed": false
+  },
+  "resources_before": {
+    "rss_mib": 50.0,
+    "threads": 1,
+    "fds": 4,
+    "cpu_seconds": 0.314232829
+  },
+  "resources_after": {
+    "rss_mib": 51.34765625,
+    "threads": 1,
+    "fds": 5,
+    "cpu_seconds": 0.466734412
+  }
+}

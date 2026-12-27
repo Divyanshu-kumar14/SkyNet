@@ -12,7 +12,7 @@ from skynet_agent.eval.metrics import percentile_summary
 def _summary_or_none(samples: deque[float]) -> dict[str, int | float] | None:
     if not samples:
         return None
-    return percentile_summary(list(samples))
+    return {**percentile_summary(list(samples)), "max": max(samples)}
 
 
 class RuntimeMetrics:

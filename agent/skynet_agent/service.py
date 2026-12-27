@@ -14,6 +14,7 @@ import binascii
 import inspect
 import json
 import os
+import queue
 import socket
 import stat
 import threading
@@ -28,6 +29,7 @@ from typing import Any
 from skynet_agent.action import ActionProposal
 from skynet_agent.audit import AgentAudit, AuditError
 from skynet_agent.loop import HEARTBEAT_INTERVAL_S
+from skynet_agent.models.admission import ModelAdmission
 from skynet_agent.models.base import (
     MAX_IMAGE_BYTES,
     ModelCancelledError,
@@ -43,11 +45,13 @@ from skynet_agent.protocol import ProtocolError
 from skynet_agent.router import Router
 from skynet_agent.runtime import (
     AgentSupervisor,
+    SubmittedTask,
     TaskExecutionContext,
     TaskOutcome,
     TaskQueueFullError,
     TaskState,
 )
+from skynet_agent.runtime.tasks import ExecutionClass
 from skynet_agent.session import (
     AgentSession,
     DaemonPeer,
@@ -64,6 +68,24 @@ CONTROL_SOCKET_FILE = "control.sock"
 STOP_SOCKET_FILE = "skynet-stop.sock"
 MAX_INSTRUCTION_CHARS = 2000
 MAX_CONCURRENT_CLIENTS = 32
+MAX_CONTROL_CLIENTS = 8
+CONTROL_MAX_FRAME_BYTES = 64 * 1024
+REQUEST_READ_TIMEOUT_S = 5.0
+_CONTROL_CLASSES = {
+    "agent.cancel": ExecutionClass.FOREGROUND_CONTROL,
+    "agent.status": ExecutionClass.FOREGROUND_CONTROL,
+    "agent.runtime_status": ExecutionClass.FOREGROUND_CONTROL,
+    "agent.task_status": ExecutionClass.FOREGROUND_CONTROL,
+    "agent.tasks": ExecutionClass.FOREGROUND_CONTROL,
+    "agent.resume": ExecutionClass.FOREGROUND_CONTROL,
+    "agent.stop": ExecutionClass.SAFETY_CONTROL,
+}
+
+
+def _agent_control_path(path: Path) -> Path:
+    return path.with_suffix(".ctl")
+
+
 DEFAULT_MAX_SECONDS = 300
 REQUEST_TIMEOUT_MARGIN_S = 30.0
 DEFAULT_REQUEST_TIMEOUT_S = DEFAULT_MAX_SECONDS + REQUEST_TIMEOUT_MARGIN_S
@@ -128,8 +150,6 @@ def _bind_agent_socket(socket_path: Path) -> socket.socket:
         try:
             probe.connect(str(socket_path))
         except ConnectionRefusedError:
-            socket_path.unlink(missing_ok=True)
-        except OSError:
             socket_path.unlink(missing_ok=True)
         else:
             probe.close()
@@ -238,6 +258,28 @@ _ACTION_PHASES = frozenset(
 )
 
 
+class _PhaseStream:
+    """Transfer advisory phase frames to the requesting IPC thread."""
+
+    def __init__(self, send: Callable[[str], None]) -> None:
+        self._send = send
+        self._pending: queue.Queue[str] = queue.Queue(maxsize=32)
+
+    def __call__(self, phase: str) -> None:
+        try:
+            self._pending.put_nowait(phase)
+        except queue.Full:
+            pass  # Authoritative progress remains available from the registry.
+
+    def drain(self) -> None:
+        for _ in range(self._pending.maxsize):
+            try:
+                phase = self._pending.get_nowait()
+            except queue.Empty:
+                break
+            self._send(phase)
+
+
 def send_agent_request(
     socket_path: Path,
     op: str,
@@ -251,7 +293,14 @@ def send_agent_request(
     sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     sock.settimeout(timeout)
     try:
-        sock.connect(str(socket_path))
+        if op in _CONTROL_CLASSES:
+            try:
+                sock.connect(str(_agent_control_path(socket_path)))
+            except FileNotFoundError:
+                # Compatibility with services predating the reserved listener.
+                sock.connect(str(socket_path))
+        else:
+            sock.connect(str(socket_path))
         verify_same_uid(sock)
         conn = JsonlConnection(sock, max_frame_bytes=AGENT_MAX_FRAME_BYTES)
         req_id = f"cli-{time.monotonic_ns()}"
@@ -350,19 +399,29 @@ class AgentService:
 
         self._do_lock = threading.Lock()
         self._model_lock = threading.Lock()
+        self._model_admission = ModelAdmission()
+        self._model_phase = threading.local()
         self._active_model_cancels: set[tuple[asyncio.AbstractEventLoop, asyncio.Event]] = set()
         self._control_lock = threading.Lock()
         self._client_slots = threading.BoundedSemaphore(MAX_CONCURRENT_CLIENTS)
+        self._control_slots = threading.BoundedSemaphore(MAX_CONTROL_CLIENTS)
+        self._control_epoch = 0
+        self._pending_stops = 0
+        self._stop_acknowledged = True
+        self._clients: set[socket.socket] = set()
         self._stopped_flag = threading.Event()
         self._shutdown_event = threading.Event()
         self._started = False
         self._daemon_health: dict[str, Any] | None = None
+        self._last_service_shutdown: dict[str, Any] | None = None
 
         self._daemon: DaemonPeer | None = None
         self._session: AgentSession | None = None
         self._session_id: str | None = None
         self._listener: socket.socket | None = None
         self._accept_thread: threading.Thread | None = None
+        self._control_listener: socket.socket | None = None
+        self._control_thread: threading.Thread | None = None
         self._idle_worker: threading.Thread | None = None
         self._workers: list[threading.Thread] = []
         self._supervisor = AgentSupervisor(
@@ -402,7 +461,7 @@ class AgentService:
         if isinstance(daemon, SocketDaemonPeer):
             daemon.close(end_session=end_session)
 
-    def _make_vlm_client(self) -> VLMClient:
+    def _make_vlm_client(self, *, foreground: bool = True) -> VLMClient:
         socket_path = (
             self._model_socket if self._model_socket is not None else default_socket_path()
         )
@@ -417,6 +476,9 @@ class AgentService:
             adaptive_image_tokens=os.environ.get("SKYNET_ADAPTIVE_IMAGE_TOKENS") == "1",
             reuse_frame=os.environ.get("SKYNET_REUSE_FRAME") == "1",
             max_output_tokens=manifest.max_output_tokens,
+            admission=self._model_admission,
+            foreground=foreground,
+            on_phase=getattr(self._model_phase, "callback", None),
         )
 
     def _read_fixture_state(self) -> Any | None:
@@ -434,7 +496,7 @@ class AgentService:
             if self._session is not None and self._daemon is not None:
                 return self._session
         daemon, session_id = self._connect_daemon()
-        if self._stopped_flag.is_set():
+        if self._stopped_flag.is_set() or self._shutdown_event.is_set():
             if isinstance(daemon, SocketDaemonPeer):
                 daemon.close(end_session=False)
             raise RuntimeError("session is paused or stopped")
@@ -447,7 +509,7 @@ class AgentService:
                 model_factory=self._make_vlm_client,
                 fixture_state_provider=self._read_fixture_state,
             )
-            if self._stopped_flag.is_set():
+            if self._stopped_flag.is_set() or self._shutdown_event.is_set():
                 session.request_stop("cli")
             self._daemon = daemon
             self._session = session
@@ -459,18 +521,41 @@ class AgentService:
 
         if self._listener is not None:
             return self._agent_socket
+        with self._control_lock:
+            if any(worker.is_alive() for worker in self._workers):
+                raise RuntimeError("previous agent clients have not quiesced")
+        if self._model_admission.snapshot()["worker_alive"]:
+            raise RuntimeError("previous model worker has not quiesced")
         _apply_process_hardening()
         self._shutdown_event.clear()
+        if not self._stopped_flag.is_set():
+            self._model_admission.resume()
         self._started = True
         self._supervisor.start()
+        if self._stopped_flag.is_set():
+            self._supervisor.close_admission()
         try:
             listener = _bind_agent_socket(self._agent_socket)
         except Exception:
             self._supervisor.shutdown()
             raise
+        try:
+            control_listener = _bind_agent_socket(_agent_control_path(self._agent_socket))
+        except Exception:
+            listener.close()
+            self._agent_socket.unlink(missing_ok=True)
+            self._supervisor.shutdown()
+            raise
         self._listener = listener
-        self._accept_thread = threading.Thread(target=self._accept_loop, daemon=True)
+        self._control_listener = control_listener
+        self._accept_thread = threading.Thread(
+            target=self._accept_loop, args=(listener, False), daemon=True
+        )
+        self._control_thread = threading.Thread(
+            target=self._accept_loop, args=(control_listener, True), daemon=True
+        )
         self._accept_thread.start()
+        self._control_thread.start()
         if self._ready_file is not None:
             _write_ready_file(self._ready_file, self._agent_socket)
         _notify_systemd("READY=1\nSTATUS=Listening on constrained agent socket\n")
@@ -493,6 +578,7 @@ class AgentService:
         """Close the listener socket, remove `agent.sock`, and release daemon resources."""
 
         self._shutdown_event.set()
+        self._model_admission.pause()
         _notify_systemd("STOPPING=1\n")
         self._cancel_active_models()
         shutdown = self._supervisor.shutdown()
@@ -501,26 +587,56 @@ class AgentService:
                 daemon = self._daemon
             if isinstance(daemon, SocketDaemonPeer):
                 daemon.abort_transport()
-        if self._listener is not None:
-            try:
-                self._listener.close()
-            except OSError:
-                pass
-            self._listener = None
-        if self._accept_thread is not None:
-            self._accept_thread.join(timeout=2.0)
-            self._accept_thread = None
+        owned_paths = [
+            path
+            for listener, path in (
+                (self._listener, self._agent_socket),
+                (self._control_listener, _agent_control_path(self._agent_socket)),
+            )
+            if listener is not None
+        ]
+        for listener in (self._listener, self._control_listener):
+            if listener is not None:
+                listener.close()
+        for thread in (self._accept_thread, self._control_thread):
+            if thread is not None:
+                thread.join(timeout=2.0)
+        self._listener = self._control_listener = None
+        self._accept_thread = self._control_thread = None
         self._wait_idle_heartbeat()
         with self._control_lock:
             workers = [worker for worker in self._workers if worker.is_alive()]
         deadline = time.monotonic() + 1.0
         for worker in workers:
             worker.join(timeout=max(0.0, deadline - time.monotonic()))
+        with self._control_lock:
+            clients = list(self._clients)
+        for client in clients:
+            try:
+                client.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+        for worker in workers:
+            worker.join(timeout=max(0.0, deadline + 1.0 - time.monotonic()))
+        model_clean = self._model_admission.wait(5.0)
+        backend_unconfirmed = self._model_admission.snapshot()["backend_termination_unconfirmed"]
+        self._last_service_shutdown = {
+            "clean": (
+                shutdown["clean"]
+                and model_clean
+                and not backend_unconfirmed
+                and not any(w.is_alive() for w in workers)
+            ),
+            "unresolved_clients": sum(w.is_alive() for w in workers),
+            "model_worker_quiesced": model_clean,
+            "backend_termination_unconfirmed": backend_unconfirmed,
+        }
         if shutdown["clean"]:
             self._close_daemon_locked(end_session=not self._stopped_flag.is_set())
         try:
-            if self._agent_socket.exists() and not self._agent_socket.is_symlink():
-                self._agent_socket.unlink(missing_ok=True)
+            for path in owned_paths:
+                if not path.is_symlink():
+                    path.unlink(missing_ok=True)
         except OSError:
             pass
 
@@ -530,6 +646,7 @@ class AgentService:
             session = self._session
             if session is not None:
                 session.preempt()
+        self._model_admission.pause()
         self._cancel_active_models()
         # Internal failures have no CLI stop handler to signal the daemon.
         if source in {
@@ -603,13 +720,11 @@ class AgentService:
         except Exception:
             with self._control_lock:
                 self._daemon_health = {"active": False, "connectivity": "failed"}
-            self._stopped_flag.set()
-            # Session authorization failures are recoverable only after explicit
-            # user review. Fence admission, but keep the supervisor responsive.
-            if daemon.supports_task_fencing:
-                daemon.abort_transport()
-            self._supervisor.emergency_stop(source="daemon_health_unavailable")
-            session.request_stop("heartbeat")
+            # Health failure and an explicit stop share the same epoch and
+            # acknowledgement transaction, including owner transport abort.
+            self._handle_stop(
+                "heartbeat", {"source": "daemon_health_unavailable"}, abort_peer=daemon
+            )
 
     def _schedule_idle_heartbeat(self) -> None:
         with self._control_lock:
@@ -626,18 +741,17 @@ class AgentService:
             ):
                 return
             self._idle_worker = threading.Thread(
-                target=self._idle_heartbeat, args=(daemon, session), daemon=True
+                target=self._idle_heartbeat, args=(daemon,), daemon=True
             )
             self._idle_worker.start()
 
-    def _idle_heartbeat(self, daemon: SocketDaemonPeer, session: AgentSession) -> None:
+    def _idle_heartbeat(self, daemon: SocketDaemonPeer) -> None:
         if self._stopped_flag.is_set() or self._shutdown_event.is_set():
             return
         try:
             daemon.heartbeat()
         except Exception:
-            self._stopped_flag.set()
-            session.request_stop("heartbeat")
+            self._handle_stop("heartbeat", {"source": "heartbeat"}, abort_peer=daemon)
 
     def _wait_idle_heartbeat(self) -> None:
         # _do_lock or shutdown prevents a new beat. Never join under _control_lock.
@@ -646,8 +760,8 @@ class AgentService:
         if worker is not None:
             worker.join()
 
-    def _accept_loop(self) -> None:
-        listener = self._listener
+    def _accept_loop(self, listener: socket.socket, control_only: bool) -> None:
+        slots = self._control_slots if control_only else self._client_slots
         next_beat = time.monotonic()
         while listener is not None and not self._shutdown_event.is_set():
             # Supervisor owns the idle heartbeat when running; keep fallback for direct loop use.
@@ -660,8 +774,9 @@ class AgentService:
                 continue
             except OSError:
                 break
-            if not self._client_slots.acquire(blocking=False):
+            if not slots.acquire(blocking=False):
                 with client:
+                    client.settimeout(0.05)
                     self._send_error(
                         client,
                         "cli",
@@ -669,19 +784,32 @@ class AgentService:
                         "too many concurrent agent client connections",
                     )
                 continue
-            worker = threading.Thread(target=self._handle_client, args=(client,), daemon=True)
+            worker = threading.Thread(
+                target=self._handle_client, args=(client, slots, control_only), daemon=True
+            )
             with self._control_lock:
                 self._workers = [w for w in self._workers if w.is_alive()]
                 self._workers.append(worker)
-            worker.start()
+                self._clients.add(client)
+                try:
+                    worker.start()
+                except RuntimeError:
+                    self._workers.remove(worker)
+                    self._clients.discard(client)
+                    client.close()
+                    slots.release()
 
-    def _handle_client(self, client: socket.socket) -> None:
+    def _handle_client(
+        self, client: socket.socket, slots: threading.BoundedSemaphore, control_only: bool
+    ) -> None:
         try:
-            self._serve_client_socket(client)
+            self._serve_client_socket(client, control_only=control_only)
         finally:
-            self._client_slots.release()
+            with self._control_lock:
+                self._clients.discard(client)
+            slots.release()
 
-    def _serve_client_socket(self, client: socket.socket) -> None:
+    def _serve_client_socket(self, client: socket.socket, *, control_only: bool = False) -> None:
         with client:
             client.settimeout(self._request_timeout)
             try:
@@ -689,11 +817,18 @@ class AgentService:
             except Exception as exc:
                 self._send_error(client, "cli", "unauthorized", str(exc))
                 return
-            conn = JsonlConnection(client, max_frame_bytes=AGENT_MAX_FRAME_BYTES)
+            conn = JsonlConnection(
+                client,
+                max_frame_bytes=CONTROL_MAX_FRAME_BYTES if control_only else AGENT_MAX_FRAME_BYTES,
+            )
             try:
                 try:
-                    with conn.recv_frame() as frame:
+                    with conn.recv_frame(
+                        deadline=time.monotonic()
+                        + min(REQUEST_READ_TIMEOUT_S, self._request_timeout)
+                    ) as frame:
                         request = frame.value
+                    client.settimeout(self._request_timeout)
                 except Exception as exc:
                     self._send_error(client, "cli", "invalid_request", str(exc))
                     return
@@ -702,7 +837,16 @@ class AgentService:
                     self._send_error(client, "cli", "invalid_request", "missing string op")
                     return
                 req_id = str(request.get("id") or "cli")
+                if len(req_id) > 128:
+                    self._send_error(client, "cli", "invalid_request", "request id is too long")
+                    return
                 op = request["op"]
+                if control_only and op not in _CONTROL_CLASSES:
+                    self._send_error(client, req_id, "unsupported_op", "control requests only")
+                    return
+                if self._shutdown_event.is_set():
+                    self._send_error(client, req_id, "runtime_unavailable", "service shutting down")
+                    return
                 payload = request.get("payload")
                 if payload is None:
                     payload = {}
@@ -729,11 +873,13 @@ class AgentService:
                         client.settimeout(self._request_timeout)
 
                 on_phase = (
-                    send_phase
+                    _PhaseStream(send_phase)
                     if op in {"agent.do", "agent.continue"} and payload.get("stream_phases") is True
                     else None
                 )
                 response = self.dispatch(req_id, op, payload, on_phase=on_phase)
+                if on_phase is not None:
+                    on_phase.drain()
                 if writable:
                     try:
                         conn.send_frame(response)
@@ -762,14 +908,25 @@ class AgentService:
     ) -> dict[str, Any]:
         """Dispatch a single validated client IPC request."""
 
+        if self._shutdown_event.is_set() and op not in _CONTROL_CLASSES:
+            return self._model_error(req_id, "runtime_unavailable", "service shutting down")
         if op == "agent.stop":
             return self._handle_stop(req_id, payload)
         if op == "agent.status":
             return self._handle_status(req_id)
         if op == "agent.runtime_status":
-            return {"id": req_id, "ok": True, "result": self._supervisor.status_snapshot()}
+            return {
+                "id": req_id,
+                "ok": True,
+                "result": {
+                    **self._supervisor.status_snapshot(),
+                    "model_admission": self._model_admission.snapshot(),
+                },
+            }
         if op == "agent.submit":
             return self._handle_submit(req_id, payload)
+        if op == "agent.background":
+            return self._handle_background(req_id, payload)
         if op == "agent.cancel":
             return self._handle_cancel(req_id, payload)
         if op == "agent.task_status":
@@ -790,51 +947,76 @@ class AgentService:
             "error": {"code": "unsupported_op", "message": f"unsupported agent op {op!r}"},
         }
 
-    def _handle_stop(self, req_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+    def _handle_stop(
+        self, req_id: str, payload: dict[str, Any], *, abort_peer: SocketDaemonPeer | None = None
+    ) -> dict[str, Any]:
         raw_source = payload.get("source", "cli")
-        source = str(raw_source) if isinstance(raw_source, str) and raw_source.strip() else "cli"
+        source = (
+            raw_source.strip()[:128]
+            if isinstance(raw_source, str) and raw_source.strip()
+            else "cli"
+        )
+        with self._control_lock:
+            self._supervisor.close_admission()
+            self._control_epoch += 1
+            epoch = self._control_epoch
+            self._pending_stops += 1
+            self._stop_acknowledged = False
+            self._stopped_flag.set()
+            self._model_admission.pause()
+        acknowledged_stop = False
         try:
-            self._supervisor.emergency_stop(source=source)
-            with self._control_lock:
-                self._stopped_flag.set()
-                session = self._session
-                if session is not None:
-                    session.preempt()
-            self._cancel_active_models()
+            try:
+                if abort_peer is not None:
+                    abort_peer.abort_transport()
+                self._supervisor.emergency_stop(source=source)
+                with self._control_lock:
+                    self._stopped_flag.set()
+                    session = self._session
+                    if session is not None:
+                        session.preempt()
+                self._cancel_active_models()
+            finally:
+                # A failed audit write must never suppress the daemon interrupt.
+                started = time.monotonic()
+                daemon_stop = signal_daemon_stop(
+                    control_socket=self._control_socket,
+                    stop_socket=self._stop_socket,
+                    source=source,
+                )
+            stop_ipc_ms = round((time.monotonic() - started) * 1000, 3)
+            if session is not None:
+                session.request_stop(source=source)
+                state = session.state
+            else:
+                state = "paused"
+                self._audit.append_event(
+                    "session.stop",
+                    session_id=self._session_id or "pending",
+                    source=source,
+                )
+            acknowledged = any(daemon_stop.values())
+            configured = self._control_socket is not None or self._stop_socket is not None
+            ok = acknowledged or not configured
+            acknowledged_stop = ok
+            return {
+                "id": req_id,
+                "ok": True,
+                "result": {
+                    "stopped": ok,
+                    "agent_paused": True,
+                    "state": state,
+                    "daemon_acknowledged": acknowledged,
+                    "stop_ipc_ms": stop_ipc_ms,
+                    **daemon_stop,
+                },
+            }
+
         finally:
-            # A failed audit write must never suppress the daemon interrupt.
-            started = time.monotonic()
-            daemon_stop = signal_daemon_stop(
-                control_socket=self._control_socket,
-                stop_socket=self._stop_socket,
-                source=source,
-            )
-        stop_ipc_ms = round((time.monotonic() - started) * 1000, 3)
-        if session is not None:
-            session.request_stop(source=source)
-            state = session.state
-        else:
-            state = "paused"
-            self._audit.append_event(
-                "session.stop",
-                session_id=self._session_id or "pending",
-                source=source,
-            )
-        acknowledged = any(daemon_stop.values())
-        configured = self._control_socket is not None or self._stop_socket is not None
-        ok = acknowledged or not configured
-        return {
-            "id": req_id,
-            "ok": True,
-            "result": {
-                "stopped": ok,
-                "agent_paused": True,
-                "state": state,
-                "daemon_acknowledged": acknowledged,
-                "stop_ipc_ms": stop_ipc_ms,
-                **daemon_stop,
-            },
-        }
+            with self._control_lock:
+                self._pending_stops -= 1
+                if epoch == self._control_epoch or not acknowledged_stop:
+                    self._stop_acknowledged = acknowledged_stop
 
     def _handle_status(self, req_id: str) -> dict[str, Any]:
         with self._control_lock:
@@ -874,6 +1056,8 @@ class AgentService:
                     else None
                 ),
                 "runtime": self._supervisor.status_snapshot(),
+                "model_admission": self._model_admission.snapshot(),
+                "service_shutdown": self._last_service_shutdown,
                 "daemon_health": self._daemon_health,
             },
         }
@@ -884,7 +1068,7 @@ class AgentService:
             return self._model_error(req_id, "invalid_request", "task_id must be a non-empty str")
         raw_reason = payload.get("reason", "user_cancel")
         reason = (
-            raw_reason.strip()
+            raw_reason.strip()[:128]
             if isinstance(raw_reason, str) and raw_reason.strip()
             else "user_cancel"
         )
@@ -909,7 +1093,7 @@ class AgentService:
         task_id = payload.get("task_id")
         if not isinstance(task_id, str) or not task_id.strip():
             return self._model_error(req_id, "invalid_request", "task_id must be a non-empty str")
-        record = self._supervisor.registry.get(task_id.strip())
+        record = self._supervisor.registry.get(task_id.strip(), include_result=True)
         if record is None:
             return self._model_error(req_id, "task_not_found", f"unknown task_id {task_id!r}")
         return {"id": req_id, "ok": True, "result": record}
@@ -918,11 +1102,23 @@ class AgentService:
         limit = payload.get("limit", 50)
         if type(limit) is not int or not 1 <= limit <= 256:
             return self._model_error(req_id, "invalid_request", "limit must be between 1 and 256")
+        before = payload.get("before_generation")
+        if before is not None and (type(before) is not int or before < 1):
+            return self._model_error(req_id, "invalid_request", "invalid before_generation")
+        tasks = self._supervisor.registry.list_tasks(limit=limit, before_generation=before)
+        page = []
+        remaining = CONTROL_MAX_FRAME_BYTES - 4096
+        for task in tasks:
+            remaining -= len(json.dumps(task, ensure_ascii=True)) + 2
+            if remaining < 0:
+                break
+            page.append(task)
         return {
             "id": req_id,
             "ok": True,
             "result": {
-                "tasks": self._supervisor.registry.list_tasks(limit=limit),
+                "tasks": page,
+                "next_before_generation": page[-1]["generation"] if page else None,
                 "counts": self._supervisor.registry.counts(),
             },
         }
@@ -948,11 +1144,30 @@ class AgentService:
         }
 
     def _handle_resume(self, req_id: str) -> dict[str, Any]:
-        with self._do_lock:
+        with self._control_lock:
+            epoch = self._control_epoch
+            if self._pending_stops or not self._stop_acknowledged:
+                return self._model_error(
+                    req_id, "runtime_unavailable", "stop acknowledgement unresolved"
+                )
+        if not self._do_lock.acquire(blocking=False):
+            return self._model_error(
+                req_id, "runtime_unavailable", "desktop worker has not quiesced"
+            )
+        try:
             self._wait_idle_heartbeat()
             if error := self._audit_gate(req_id):
                 return error
             with self._control_lock:
+                if (
+                    epoch != self._control_epoch
+                    or self._pending_stops
+                    or not self._stop_acknowledged
+                    or self._shutdown_event.is_set()
+                ):
+                    return self._model_error(
+                        req_id, "runtime_unavailable", "stop acknowledgement unresolved"
+                    )
                 if self._session is not None and self._session.state == "stopped":
                     return {
                         "id": req_id,
@@ -974,6 +1189,7 @@ class AgentService:
                     except RuntimeError as exc:
                         return self._model_error(req_id, "runtime_unavailable", str(exc))
                 self._stopped_flag.clear()
+                self._model_admission.resume()
                 session = self._session
                 if session is not None:
                     session.resume()
@@ -981,6 +1197,8 @@ class AgentService:
                 else:
                     state = "idle"
             return {"id": req_id, "ok": True, "result": {"resumed": True, "state": state}}
+        finally:
+            self._do_lock.release()
 
     @staticmethod
     def _runtime_kwargs(
@@ -1024,7 +1242,13 @@ class AgentService:
                 return TaskOutcome(value=error, ok=False, error_code="in_doubt")
             with self._control_lock:
                 session, daemon = self._session, self._daemon
-                if self._shutdown_event.is_set() or session is None or daemon is None:
+                if (
+                    self._shutdown_event.is_set()
+                    or self._pending_stops
+                    or not self._stop_acknowledged
+                    or session is None
+                    or daemon is None
+                ):
                     err = self._model_error(req_id, "no_continuation", "no live task session")
                     return TaskOutcome(value=err, ok=False, error_code="no_continuation")
                 if isinstance(daemon, SocketDaemonPeer) and daemon.is_disconnected():
@@ -1041,9 +1265,8 @@ class AgentService:
                     return TaskOutcome(value=err, ok=False, error_code="no_continuation")
                 self._stopped_flag.clear()
             try:
-                phase_cb = (
-                    ctx.report_phase if (ctx is not None and on_phase is not None) else on_phase
-                )
+                phase_cb = ctx.report_phase if ctx is not None else on_phase
+                self._model_phase.callback = phase_cb
                 scope = (
                     daemon.execution_scope(ctx.generation, ctx.is_execution_allowed)
                     if isinstance(daemon, SocketDaemonPeer) and ctx is not None
@@ -1060,6 +1283,8 @@ class AgentService:
                 self._close_daemon_locked(end_session=False)
                 err = self._model_error(req_id, "execution_failed", type(exc).__name__)
                 return TaskOutcome(value=err, ok=False, error_code="execution_failed")
+            finally:
+                self._model_phase.callback = None
             if result.state in {"paused", "stopped"}:
                 self._stopped_flag.set()
             cancelled = bool(result.details.get("cancelled")) or result.error == "task_cancelled"
@@ -1072,6 +1297,20 @@ class AgentService:
                 model_calls=result.model_calls,
                 route_kind=result.route_kind,
             )
+
+    def _wait_for_task(
+        self, handle: SubmittedTask, on_phase: Callable[[str], None] | None
+    ) -> TaskOutcome | None:
+        if not isinstance(on_phase, _PhaseStream):
+            return handle.wait(timeout=self._request_timeout)
+        deadline = time.monotonic() + self._request_timeout
+        while not handle.done:
+            on_phase.drain()
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return None
+            handle.wait(timeout=min(0.02, remaining))
+        return handle.outcome()
 
     def _handle_continue(
         self,
@@ -1097,7 +1336,7 @@ class AgentService:
                 return self._model_error(req_id, "service_busy", str(exc))
             except RuntimeError as exc:
                 return self._model_error(req_id, "runtime_unavailable", str(exc))
-            outcome = handle.wait(timeout=self._request_timeout)
+            outcome = self._wait_for_task(handle, on_phase)
             if outcome is None:
                 self._supervisor.cancel_task(handle.task_id, reason="request_timeout")
                 return self._model_error(req_id, "request_timeout", "agent request timed out")
@@ -1129,6 +1368,43 @@ class AgentService:
         return {"id": req_id, "ok": False, "error": {"code": code, "message": message}}
 
     def _handle_propose(self, req_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        if not self._started and not self._supervisor.is_running:
+            return self._run_model_propose(req_id, payload)
+
+        def run(ctx: TaskExecutionContext) -> TaskOutcome:
+            ctx.report_phase("proposing")
+            self._model_phase.callback = ctx.report_phase
+            try:
+                reply = self._run_model_propose(req_id, payload, ctx=ctx)
+            finally:
+                self._model_phase.callback = None
+            ok = bool(reply["ok"])
+            return TaskOutcome(
+                reply, ok, None if ok else reply["error"]["code"], model_calls=int(ok)
+            )
+
+        if self._stopped_flag.is_set():
+            return self._model_error(req_id, "injection_suspended", "session is stopped")
+        try:
+            handle = self._supervisor.submit_model(run, correlation_id=req_id)
+        except TaskQueueFullError as exc:
+            return self._model_error(req_id, "service_busy", str(exc))
+        except RuntimeError as exc:
+            return self._model_error(req_id, "runtime_unavailable", str(exc))
+        outcome = handle.wait(self._request_timeout)
+        if outcome is None:
+            self._supervisor.cancel_task(handle.task_id, reason="request_timeout")
+            return self._model_error(req_id, "request_timeout", "agent request timed out")
+        if isinstance(outcome.value, dict):
+            return outcome.value
+        code = "injection_suspended" if self._stopped_flag.is_set() else "model_cancelled"
+        return self._model_error(req_id, code, "model proposal did not complete")
+
+    def _run_model_propose(
+        self, req_id: str, payload: dict[str, Any], *, ctx: TaskExecutionContext | None = None
+    ) -> dict[str, Any]:
+        with self._control_lock:
+            epoch = self._control_epoch
         if self._stopped_flag.is_set():
             return self._model_error(
                 req_id,
@@ -1212,7 +1488,7 @@ class AgentService:
         except (OSError, ValueError, ModelError) as exc:
             return self._model_error(req_id, "model_unavailable", str(exc))
         try:
-            client = self._make_vlm_client()
+            client = self._make_vlm_client(foreground=False)
         except (ModelError, ValueError, RuntimeError, OSError) as exc:
             return self._model_error(req_id, "model_unavailable", str(exc))
 
@@ -1220,8 +1496,8 @@ class AgentService:
             loop = asyncio.get_running_loop()
             cancel = asyncio.Event()
             entry = (loop, cancel)
-            with self._model_lock:
-                if self._stopped_flag.is_set():
+            with self._control_lock:
+                if self._stopped_flag.is_set() or epoch != self._control_epoch:
                     raise ModelCancelledError(
                         "session is stopped; model proposals are disabled",
                         code="injection_suspended",
@@ -1231,7 +1507,9 @@ class AgentService:
                         "agent service is shutting down",
                         code="model_cancelled",
                     )
-                self._active_model_cancels.add(entry)
+                with self._model_lock:
+                    self._active_model_cancels.add(entry)
+            unregister = ctx.register_model_cancel(loop, cancel) if ctx is not None else None
             try:
                 proposal = await client.propose(
                     observation=observation,
@@ -1240,8 +1518,12 @@ class AgentService:
                     schema=schema,
                     cancel=cancel,
                 )
-                with self._model_lock:
-                    if self._stopped_flag.is_set():
+                with self._control_lock:
+                    if (
+                        self._stopped_flag.is_set()
+                        or epoch != self._control_epoch
+                        or cancel.is_set()
+                    ):
                         raise ModelCancelledError(
                             "session is stopped; model proposals are disabled",
                             code="injection_suspended",
@@ -1253,6 +1535,8 @@ class AgentService:
                         )
                 return proposal
             finally:
+                if unregister is not None:
+                    unregister()
                 with self._model_lock:
                     self._active_model_cancels.discard(entry)
 
@@ -1372,9 +1656,8 @@ class AgentService:
                 return TaskOutcome(value=err, ok=False, error_code="daemon_unavailable")
 
             try:
-                phase_cb = (
-                    ctx.report_phase if (ctx is not None and on_phase is not None) else on_phase
-                )
+                phase_cb = ctx.report_phase if ctx is not None else on_phase
+                self._model_phase.callback = phase_cb
                 with self._control_lock:
                     daemon = self._daemon
                 scope = (
@@ -1396,6 +1679,8 @@ class AgentService:
                 self._close_daemon_locked(end_session=False)
                 err = self._model_error(req_id, "execution_failed", str(exc))
                 return TaskOutcome(value=err, ok=False, error_code="execution_failed")
+            finally:
+                self._model_phase.callback = None
 
             if result.error and (
                 "injection_suspended" in result.error
@@ -1415,6 +1700,29 @@ class AgentService:
                 model_calls=result.model_calls,
                 route_kind=result.route_kind,
             )
+
+    def _handle_background(self, req_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        if self._stopped_flag.is_set():
+            return self._model_error(req_id, "runtime_unavailable", "session is stopped")
+        try:
+            handle = self._supervisor.submit_background(payload, correlation_id=req_id)
+        except ValueError as exc:
+            return self._model_error(req_id, "invalid_request", str(exc))
+        except TaskQueueFullError as exc:
+            return self._model_error(req_id, "service_busy", str(exc))
+        except RuntimeError as exc:
+            return self._model_error(req_id, "runtime_unavailable", str(exc))
+        return {
+            "id": req_id,
+            "ok": True,
+            "result": {
+                "task_id": handle.task_id,
+                "correlation_id": handle.correlation_id,
+                "generation": handle.generation,
+                "state": TaskState.QUEUED.value,
+                "execution_class": ExecutionClass.BACKGROUND_READ_ONLY.value,
+            },
+        }
 
     def _handle_submit(self, req_id: str, payload: dict[str, Any]) -> dict[str, Any]:
         parsed = self._parse_do_payload(req_id, payload)
@@ -1513,7 +1821,7 @@ class AgentService:
                 return self._model_error(req_id, "service_busy", str(exc))
             except RuntimeError as exc:
                 return self._model_error(req_id, "runtime_unavailable", str(exc))
-            outcome = handle.wait(timeout=self._request_timeout)
+            outcome = self._wait_for_task(handle, on_phase)
             if outcome is None:
                 self._supervisor.cancel_task(handle.task_id, reason="request_timeout")
                 return self._model_error(req_id, "request_timeout", "agent request timed out")

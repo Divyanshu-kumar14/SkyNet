@@ -2691,3 +2691,64 @@ async def test_vlm_client_defers_pointer_and_owl_history_until_commit_and_redact
                 ],
                 schema=SCHEMA,
             )
+
+
+def test_service_model_clients_share_transport_admission(monkeypatch, tmp_path: Path) -> None:
+    """Hold the first request in its transport and attempt a second model invocation."""
+    first_entered = threading.Event()
+    second_entered = threading.Event()
+    release = threading.Event()
+    lock = threading.Lock()
+    calls = 0
+
+    async def request(_client, _payload):
+        nonlocal calls
+        with lock:
+            calls += 1
+            (first_entered if calls == 1 else second_entered).set()
+        while not release.is_set():
+            await asyncio.sleep(0.001)
+        return 200, json.dumps(_chat_completion(_jedi_tool_call())).encode()
+
+    monkeypatch.setattr(VLMClient, "_request_bounded", request)
+    service = AgentService(
+        agent_socket=tmp_path / "agent.sock", model_socket=tmp_path / "model.sock"
+    )
+    proposal = {
+        "instruction": "click",
+        "observation": {
+            "image_base64": base64.b64encode(_png_bytes(112, 112)).decode("ascii"),
+            "mime_type": "image/png",
+            "typed_target": JEDI_TYPED_TARGET,
+        },
+        "history": [],
+    }
+    # One IPC proposal and one foreground client from the session's factory.
+    from concurrent.futures import ThreadPoolExecutor
+
+    def foreground():
+        client = service._make_vlm_client()
+        return asyncio.run(
+            client.propose_plan(
+                {
+                    "image": _png_bytes(112, 112),
+                    "mime_type": "image/png",
+                    "typed_target": JEDI_TYPED_TARGET,
+                },
+                "click",
+                [],
+                SCHEMA,
+            )
+        )
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first = pool.submit(service.dispatch, "p", "agent.propose", proposal)
+        try:
+            assert first_entered.wait(2)
+            other = pool.submit(foreground)
+            assert not second_entered.wait(0.3), "parallel inference reached the model transport"
+        finally:
+            release.set()
+        assert first.result(3)["ok"]
+        assert other.result(3)
+        assert second_entered.is_set()

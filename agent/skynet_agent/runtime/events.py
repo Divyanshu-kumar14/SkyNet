@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+import queue
 import threading
 import time
 import uuid
@@ -130,6 +131,7 @@ class ControlRequestPayload:
 
     target_task_id: str | None
     reason: str
+    revision: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -145,6 +147,7 @@ class TaskLifecyclePayload:
     executed_actions: int | None = None
     model_calls: int | None = None
     in_flight_at_cancel: bool = False
+    revision: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -154,6 +157,8 @@ class TaskProgressPayload:
     task_id: str
     phase: str
     generation: int
+    revision: int = 0
+    waiting_for: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -325,6 +330,18 @@ class _Subscriber:
     critical: bool
 
 
+@dataclass(slots=True)
+class _ObserverWorker:
+    mailbox: queue.Queue[RuntimeEvent | None]
+    stopped: threading.Event
+    thread: threading.Thread
+    async_task: tuple[asyncio.AbstractEventLoop, asyncio.Task[Any]] | None = None
+
+
+_MAX_SUBSCRIBERS = 16
+_OBSERVER_MAILBOX_CAPACITY = 256
+
+
 class Subscription:
     """Handle returned by ``EventBus.subscribe`` with idempotent cleanup."""
 
@@ -406,6 +423,8 @@ class EventBus:
         self._subscribers: list[_Subscriber] = []
         self._next_sub_id = 1
         self._subscriber_errors = 0
+        self._subscriber_overflows = 0
+        self._observer_workers: dict[int, _ObserverWorker] = {}
         self._dropped_p4 = 0
         self._coalesced_p4 = 0
         self._saturated: dict[EventPriority, int] = {prio: 0 for prio in merged}
@@ -459,6 +478,10 @@ class EventBus:
         """Subscribe to non-P0 events (or observational P0 notifications)."""
 
         with self._lock:
+            self._reap_observers_locked()
+            live = {sub.sub_id for sub in self._subscribers} | self._observer_workers.keys()
+            if len(live) >= _MAX_SUBSCRIBERS:
+                raise RuntimeError("event subscriber capacity exhausted")
             sub_id = self._next_sub_id
             self._next_sub_id += 1
             self._subscribers.append(
@@ -475,6 +498,104 @@ class EventBus:
     def _remove_subscriber(self, sub_id: int) -> None:
         with self._lock:
             self._subscribers = [sub for sub in self._subscribers if sub.sub_id != sub_id]
+            worker = self._observer_workers.get(sub_id)
+            if worker is not None:
+                self._stop_observer_locked(worker)
+            self._reap_observers_locked()
+
+    def _reap_observers_locked(self) -> None:
+        self._observer_workers = {
+            sub_id: worker
+            for sub_id, worker in self._observer_workers.items()
+            if worker.thread.is_alive()
+        }
+
+    @staticmethod
+    def _stop_observer_locked(worker: _ObserverWorker) -> None:
+        if worker.stopped.is_set():
+            return
+        worker.stopped.set()
+        if worker.async_task is not None:
+            loop, task = worker.async_task
+            try:
+                loop.call_soon_threadsafe(task.cancel)
+            except RuntimeError:
+                pass
+        while True:
+            try:
+                worker.mailbox.get_nowait()
+            except queue.Empty:
+                break
+        worker.mailbox.put_nowait(None)
+
+    def _observer_loop(
+        self, sub: _Subscriber, mailbox: queue.Queue[RuntimeEvent | None], stopped: threading.Event
+    ) -> None:
+        async def await_result(result: Awaitable[None]) -> None:
+            task = asyncio.current_task()
+            assert task is not None
+            with self._lock:
+                worker = self._observer_workers[sub.sub_id]
+                worker.async_task = (asyncio.get_running_loop(), task)
+                if stopped.is_set():
+                    task.cancel()
+            try:
+                await result
+            finally:
+                with self._lock:
+                    worker.async_task = None
+
+        runner = asyncio.Runner()
+        try:
+            while not stopped.is_set():
+                event = mailbox.get()
+                if event is None or stopped.is_set():
+                    return
+                try:
+                    result = sub.handler(event)
+                    if inspect.isawaitable(result):
+                        runner.run(await_result(result))
+                except asyncio.CancelledError:
+                    if stopped.is_set():
+                        return
+                    with self._lock:
+                        self._subscriber_errors += 1
+                except BaseException:
+                    with self._lock:
+                        self._subscriber_errors += 1
+        finally:
+            runner.close()
+
+    def _enqueue_observer(self, sub: _Subscriber, event: RuntimeEvent) -> None:
+        with self._lock:
+            if sub not in self._subscribers:
+                return
+            worker = self._observer_workers.get(sub.sub_id)
+            if worker is None:
+                mailbox: queue.Queue[RuntimeEvent | None] = queue.Queue(_OBSERVER_MAILBOX_CAPACITY)
+                stopped = threading.Event()
+                thread = threading.Thread(
+                    target=self._observer_loop,
+                    args=(sub, mailbox, stopped),
+                    name=f"skynet-observer-{sub.sub_id}",
+                    daemon=True,
+                )
+                worker = _ObserverWorker(mailbox, stopped, thread)
+                self._observer_workers[sub.sub_id] = worker
+                try:
+                    thread.start()
+                except RuntimeError:
+                    del self._observer_workers[sub.sub_id]
+                    self._subscribers.remove(sub)
+                    self._subscriber_overflows += 1
+                    return
+            try:
+                worker.mailbox.put_nowait(event)
+            except queue.Full:
+                # Disconnect this consumer and expose a reconciliation gap.
+                self._subscriber_overflows += 1
+                self._subscribers.remove(sub)
+                self._stop_observer_locked(worker)
 
     def _has_pending_locked(self) -> bool:
         return bool(self._p4_coalesced) or any(self._queues[prio] for prio in self._queues)
@@ -620,7 +741,13 @@ class EventBus:
         dispatch_latency_ms = (time.monotonic_ns() - enqueued_ns) / 1_000_000.0
         if self._on_dispatch is not None:
             self._on_dispatch(event.priority, dispatch_latency_ms)
-        for sub in self._matching_subscribers(event):
+        subscribers = self._matching_subscribers(event)
+        for sub in subscribers:
+            if not sub.critical:
+                self._enqueue_observer(sub, event)
+        for sub in subscribers:
+            if not sub.critical:
+                continue
             try:
                 result = sub.handler(event)
                 if inspect.isawaitable(result):
@@ -701,6 +828,17 @@ class EventBus:
                     await asyncio.sleep(0)
         finally:
             self.detach_loop()
+            with self._lock:
+                workers = list(self._observer_workers.values())
+                for worker in workers:
+                    self._stop_observer_locked(worker)
+            # The owning supervisor applies its shutdown deadline and reports
+            # a non-cooperative callback as unresolved. Never spawn replacements
+            # while the old dispatcher is still joining these workers.
+            for worker in workers:
+                worker.thread.join()
+            with self._lock:
+                self._reap_observers_locked()
 
     def _has_pending(self) -> bool:
         with self._lock:
@@ -728,6 +866,11 @@ class EventBus:
                 "subscriber_count": len(self._subscribers),
                 "safety_handler_count": len(self._p0_handlers),
                 "subscriber_errors": self._subscriber_errors,
+                "subscriber_overflows": self._subscriber_overflows,
+                "notification_gap_count": (
+                    sum(self._saturated.values()) + self._coalesced_p4 + self._subscriber_overflows
+                ),
+                "observer_workers": len(self._observer_workers),
                 "p0_history_count": len(self._p0_history),
             }
 

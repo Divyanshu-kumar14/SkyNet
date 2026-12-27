@@ -1,0 +1,47 @@
+{
+  "evidence_kind": "synthetic single desktop task under a concurrent host workload",
+  "runs": {
+    "phase_2_1_2": [
+      {
+        "samples": 500,
+        "runner_sleep_ms": 2,
+        "p50_ms": 2.6784625,
+        "p95_ms": 3.062413
+      },
+      {
+        "samples": 500,
+        "runner_sleep_ms": 2,
+        "p50_ms": 2.6760265,
+        "p95_ms": 3.061027
+      }
+    ],
+    "phase_2_2": [
+      {
+        "samples": 500,
+        "runner_sleep_ms": 2,
+        "p50_ms": 2.7092,
+        "p95_ms": 3.107037
+      },
+      {
+        "samples": 500,
+        "runner_sleep_ms": 2,
+        "p50_ms": 2.6846525000000003,
+        "p95_ms": 3.113212
+      }
+    ]
+  },
+  "mean_of_runs": {
+    "phase_2_1_2": {
+      "p50_ms": 2.6772445,
+      "p95_ms": 3.06172
+    },
+    "phase_2_2": {
+      "p50_ms": 2.69692625,
+      "p95_ms": 3.1101245
+    }
+  },
+  "percent_change": {
+    "p50_ms": 0.735,
+    "p95_ms": 1.581
+  }
+}

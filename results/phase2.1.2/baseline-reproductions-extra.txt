@@ -1,0 +1,33 @@
+FFFF                                                                     [100%]
+=================================== FAILURES ===================================
+_____________ test_service_model_clients_share_transport_admission _____________
+agent/tests/test_llama_client.py:2749: in test_service_model_clients_share_transport_admission
+    assert not second_entered.wait(0.3), "parallel inference reached the model transport"
+E   AssertionError: parallel inference reached the model transport
+E   assert not True
+E    +  where True = wait(0.3)
+E    +    where wait = <threading.Event at 0x7f080bfed950: set>.wait
+___________ test_cancelling_phase_and_terminal_record_are_immutable ____________
+agent/tests/test_runtime.py:1267: in test_cancelling_phase_and_terminal_record_are_immutable
+    assert registry.get(record.task_id) == cancelling
+E   AssertionError: assert {'task_id': '...: 'test', ...} == {'task_id': '...: 'test', ...}
+E     
+E     Omitting 18 identical items, use -vv to show
+E     Differing items:
+E     {'phase': 'acting'} != {'phase': 'cancelling'}
+E     Use -v to get more diff
+_________________ test_failed_stop_requires_new_successful_ack _________________
+agent/tests/test_runtime.py:1292: in test_failed_stop_requires_new_successful_ack
+    assert not service.dispatch("resume", "agent.resume", {})["ok"]
+E   assert not True
+_________________ test_task_notifications_have_state_revisions _________________
+agent/tests/test_runtime.py:1337: in test_task_notifications_have_state_revisions
+    assert received[0].payload.revision > received[1].payload.revision  # type: ignore[union-attr]
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E   AttributeError: 'TaskLifecyclePayload' object has no attribute 'revision'
+=========================== short test summary info ============================
+FAILED agent/tests/test_llama_client.py::test_service_model_clients_share_transport_admission
+FAILED agent/tests/test_runtime.py::test_cancelling_phase_and_terminal_record_are_immutable
+FAILED agent/tests/test_runtime.py::test_failed_stop_requires_new_successful_ack
+FAILED agent/tests/test_runtime.py::test_task_notifications_have_state_revisions
+4 failed, 147 deselected in 0.80s

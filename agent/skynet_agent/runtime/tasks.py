@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import threading
 import time
 import uuid
@@ -11,6 +12,29 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any
+
+
+class ExecutionClass(StrEnum):
+    FOREGROUND_CONTROL = "foreground_control"
+    BACKGROUND_READ_ONLY = "background_read_only"
+    DESKTOP_MUTATION = "desktop_mutation"
+    MODEL_INFERENCE = "model_inference"
+    SAFETY_CONTROL = "safety_control"
+
+
+class TaskResource(StrEnum):
+    DESKTOP = "desktop"
+    BACKGROUND_WORKER = "background_worker"
+    MODEL_INFERENCE = "model_inference"
+
+
+TASK_RESOURCES = {
+    ExecutionClass.DESKTOP_MUTATION: TaskResource.DESKTOP,
+    ExecutionClass.BACKGROUND_READ_ONLY: TaskResource.BACKGROUND_WORKER,
+    ExecutionClass.MODEL_INFERENCE: TaskResource.MODEL_INFERENCE,
+}
+
+MAX_TASK_RESULT_BYTES = 4096
 
 
 class TaskState(StrEnum):
@@ -38,7 +62,9 @@ _ALLOWED_TASK_TRANSITIONS: dict[TaskState, frozenset[TaskState]] = {
         }
     ),
     TaskState.QUEUED: frozenset({TaskState.RUNNING, TaskState.CANCELLED, TaskState.FAILED}),
-    TaskState.RUNNING: frozenset({TaskState.CANCELLING, TaskState.COMPLETED, TaskState.FAILED}),
+    TaskState.RUNNING: frozenset(
+        {TaskState.CANCELLING, TaskState.CANCELLED, TaskState.COMPLETED, TaskState.FAILED}
+    ),
     # If an external action already committed cleanly right before cancellation
     # was observed, allow COMPLETED with cancel_outcome="already_completed"
     # rather than falsely claiming rollback. Terminal states stay immutable.
@@ -162,6 +188,10 @@ class TaskRecord:
     state: TaskState
     token: CancellationToken
     created_ns: int
+    execution_class: ExecutionClass = ExecutionClass.DESKTOP_MUTATION
+    high_priority: bool = False
+    waiting_for: TaskResource | None = None
+    result_json: str | None = None
     queued_ns: int | None = None
     started_ns: int | None = None
     cancel_requested_ns: int | None = None
@@ -169,6 +199,7 @@ class TaskRecord:
     quiesced_ns: int | None = None
     completed_ns: int | None = None
     phase: str = "created"
+    revision: int = 1
     ok: bool | None = None
     error_code: str | None = None
     cancel_reason: str | None = None
@@ -202,6 +233,9 @@ class TaskRecord:
             if self.quiesced_ns is not None and self.cancel_requested_ns is not None
             else None
         )
+        resources = [TASK_RESOURCES[self.execution_class].value]
+        if self.waiting_for is not None and self.waiting_for.value not in resources:
+            resources.append(self.waiting_for.value)
         return {
             "task_id": self.task_id,
             "correlation_id": self.correlation_id,
@@ -209,6 +243,12 @@ class TaskRecord:
             "source": self.source,
             "state": self.state.value,
             "phase": self.phase,
+            "execution_class": self.execution_class.value,
+            "required_resources": resources,
+            "waiting_for": self.waiting_for,
+            "priority": "high" if self.high_priority else "normal",
+            "result_available": self.result_json is not None,
+            "revision": self.revision,
             "ok": self.ok,
             "error_code": self.error_code,
             "cancel_reason": self.cancel_reason,
@@ -255,6 +295,8 @@ class TaskRegistry:
         correlation_id: str,
         source: str,
         task_id: str | None = None,
+        execution_class: ExecutionClass = ExecutionClass.DESKTOP_MUTATION,
+        high_priority: bool = False,
     ) -> tuple[TaskRecord, CancellationToken]:
         """Create a new task in ``CREATED`` state with a unique monotonic generation."""
 
@@ -275,12 +317,14 @@ class TaskRegistry:
             self._next_generation += 1
             record = TaskRecord(
                 task_id=tid,
-                correlation_id=correlation_id,
+                correlation_id=correlation_id[:128],
                 generation=gen,
                 source=source,
                 state=TaskState.CREATED,
                 token=token,
                 created_ns=now_ns,
+                execution_class=execution_class,
+                high_priority=high_priority,
             )
             self._records[tid] = record
             self._evict_locked()
@@ -304,6 +348,8 @@ class TaskRegistry:
                 f"illegal task transition {previous.value} -> {target.value} for {record.task_id}"
             )
         record.state = target
+        record.waiting_for = None
+        record.revision += 1
         return previous
 
     def mark_queued(self, task_id: str) -> dict[str, Any]:
@@ -313,6 +359,7 @@ class TaskRegistry:
             prev = self._transition_locked(record, TaskState.QUEUED)
             record.queued_ns = now_ns
             record.phase = "queued"
+            record.waiting_for = TASK_RESOURCES[record.execution_class]
             return {"previous": prev.value, **record.snapshot()}
 
     def mark_running(self, task_id: str) -> dict[str, Any] | None:
@@ -332,11 +379,18 @@ class TaskRegistry:
             record.phase = "running"
             return {"previous": prev.value, **record.snapshot()}
 
-    def update_phase(self, task_id: str, phase: str) -> None:
+    def update_phase(self, task_id: str, phase: str) -> dict[str, Any] | None:
+        phase = phase[:96]
         with self._lock:
             record = self._records.get(task_id)
-            if record is not None and record.state not in TERMINAL_TASK_STATES:
-                record.phase = phase
+            if record is None or record.state is not TaskState.RUNNING or record.phase == phase:
+                return None
+            record.phase = phase
+            record.waiting_for = (
+                TaskResource.MODEL_INFERENCE if phase == "waiting_for_resources" else None
+            )
+            record.revision += 1
+            return record.snapshot()
 
     def request_cancel(
         self, task_id: str, *, reason: str = "user_cancel"
@@ -398,8 +452,14 @@ class TaskRegistry:
     def record_action_fence(self, task_id: str, confirmed: bool) -> None:
         with self._lock:
             record = self._records.get(task_id)
-            if record is not None and record.action_fence_confirmed is not True:
+            if (
+                record is not None
+                and record.state not in TERMINAL_TASK_STATES
+                and record.action_fence_confirmed is not True
+                and record.action_fence_confirmed != confirmed
+            ):
                 record.action_fence_confirmed = confirmed
+                record.revision += 1
 
     def cancel_all(
         self, *, reason: str = "emergency_stop"
@@ -427,6 +487,7 @@ class TaskRegistry:
         model_calls: int = 0,
         route_kind: str | None = None,
         cancelled: bool = False,
+        result_json: str | None = None,
     ) -> dict[str, Any]:
         """Atomically finalize a task once execution has quiesced."""
 
@@ -470,19 +531,32 @@ class TaskRegistry:
                 record.error_code = error_code or "task_failed"
                 record.phase = "failed"
                 self._transition_locked(record, TaskState.FAILED)
+            if record.ok and result_json is not None and len(result_json) <= MAX_TASK_RESULT_BYTES:
+                record.result_json = result_json
             self._evict_locked()
             return {"previous": prev.value, "ignored": False, **record.snapshot()}
 
-    def get(self, task_id: str) -> dict[str, Any] | None:
+    def get(self, task_id: str, *, include_result: bool = False) -> dict[str, Any] | None:
         with self._lock:
             record = self._records.get(task_id)
-            return record.snapshot() if record is not None else None
+            if record is None:
+                return None
+            snapshot = record.snapshot()
+            if include_result and record.result_json is not None:
+                snapshot["result"] = json.loads(record.result_json)
+            return snapshot
 
-    def list_tasks(self, *, limit: int = 50) -> list[dict[str, Any]]:
+    def list_tasks(
+        self, *, limit: int = 50, before_generation: int | None = None
+    ) -> list[dict[str, Any]]:
         capped = max(1, min(limit, self._max_retained))
         with self._lock:
-            items = list(self._records.values())[-capped:]
-            return [rec.snapshot() for rec in reversed(items)]
+            items = [
+                rec
+                for rec in reversed(self._records.values())
+                if before_generation is None or rec.generation < before_generation
+            ]
+            return [rec.snapshot() for rec in items[:capped]]
 
     def counts(self) -> dict[str, int]:
         with self._lock:

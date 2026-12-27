@@ -558,28 +558,29 @@ def main(argv: list[str]) -> int:
                 ["systemd-detect-virt", "--vm"], capture_output=True, check=False, timeout=5
             ).returncode == 0
         )
-        requested = os.environ.get("SKYNET_EVAL_MODEL_SOCKET")
-        if requested:
-            model_socket = Path(requested)
-            try:
-                info = model_socket.lstat()
-                parent = model_socket.parent.stat()
-            except OSError:
-                print("test-session: model socket is unavailable", file=sys.stderr)
-                return 2
-            if (
-                not model_socket.is_absolute()
-                or not stat.S_ISSOCK(info.st_mode)
-                or info.st_uid != os.getuid()
-                or parent.st_uid != os.getuid()
-                or parent.st_mode & 0o077
-                or model_socket.name != "llama.sock"
-            ):
-                print(
-                    "test-session: expected an owned llama.sock in a private directory",
-                    file=sys.stderr,
-                )
-                return 2
+    requested = os.environ.get("SKYNET_EVAL_MODEL_SOCKET")
+    live_agent_test = full and Path(command[0]).resolve() == ROOT / "scripts" / "test-agent-service"
+    if requested and (eval_profile is not None or live_agent_test):
+        model_socket = Path(requested)
+        try:
+            info = model_socket.lstat()
+            parent = model_socket.parent.stat()
+        except OSError:
+            print("test-session: model socket is unavailable", file=sys.stderr)
+            return 2
+        if (
+            not model_socket.is_absolute()
+            or not stat.S_ISSOCK(info.st_mode)
+            or info.st_uid != os.getuid()
+            or parent.st_uid != os.getuid()
+            or parent.st_mode & 0o077
+            or model_socket.name != "llama.sock"
+        ):
+            print(
+                "test-session: expected an owned llama.sock in a private directory",
+                file=sys.stderr,
+            )
+            return 2
     security = {}
     if Path(command[0]).resolve() == ROOT / "scripts" / "test-security":
         # Live input checks use the native binaries from the read-only checkout.

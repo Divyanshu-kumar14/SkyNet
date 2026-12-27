@@ -1,6 +1,6 @@
-# SkyNet asynchronous runtime (Phase 2.1.1)
+# SkyNet asynchronous runtime (Phase 2.1.2)
 
-This document describes the implemented Phase 2.1.1 runtime under
+This document describes the implemented Phase 2.1.2 runtime under
 `agent/skynet_agent/runtime/` and its integration into `AgentService`,
 `AgentSession`, and `VisualLoop`. Design rationale and rejected alternatives are
 recorded in [docs/adr/0007-async-runtime.md](adr/0007-async-runtime.md).
@@ -64,14 +64,24 @@ unrestricted dicts are prohibited in event payloads.
 | Lossy telemetry | `RESOURCE_PRESSURE_DETECTED` and explicit P4 observations | Coalesce or drop oldest; counters expose loss. |
 
 FIFO within each lane applies to enqueued events. Cross-lane and concurrent
-publishers have no total ordering. Subscribers must reconcile against the
-registry after a gap or any increase in saturation counters. Safety handlers
+publishers have no total ordering. Task lifecycle and progress events carry the
+monotonic revision of their authoritative task snapshot. Consumers must ignore
+older state revisions and reconcile against `agent.task_status` or `agent.tasks`
+when a revision is skipped or `notification_gap_count` increases. Cancellation
+requests are advisory control notifications; the registry reports the current
+state. Terminal outcomes are recoverable while retained in the bounded registry
+(256 records by default). A missing/evicted record means the outcome is unknown
+through status IPC; the original task handle and journal retain their existing
+contracts. There is no durable event cursor. Safety handlers
 are trusted internal callbacks; P0 events are never delivered via the ordinary
 subscriber queue. Non-critical subscriber errors are counted; critical failures
-close admission and trigger fail-closed stop. Slow synchronous and asynchronous
-subscribers delay fellow observers on the owned dispatcher thread, while the
-scheduler, control IPC and heartbeat continue. Subscription removal affects
-subsequent deliveries; a callback already snapshotted may still run. Saturation
+close admission and trigger fail-closed stop. Noncritical observers have separate
+bounded 256-event mailboxes and lazy workers, with at most 16 subscriptions or
+still-live retired observers. Mailbox overflow disconnects the consumer and
+increments `subscriber_overflows` and `notification_gap_count`. Re-subscription
+requires snapshot reconciliation. Removal cancels a cooperative asynchronous
+callback; an already running synchronous callback may still finish. Trusted
+critical callbacks remain inline on the dispatcher. Saturation
 hooks and subscriber callbacks execute outside the bus lock and may reenter it.
 The bounded dispatcher drains fair slices (8/4/4/2), sleeps when idle, and is
 reported unresolved if a callback fails to return within shutdown's deadline.
@@ -112,7 +122,9 @@ linearization point. Cancelled and terminal records cannot be restarted.
 - Event bus locks cover lanes, counters, and subscriber snapshots only. Hooks,
   notifications and subscriber invocation occur outside that lock.
 - Service `_do_lock` serializes ordinary execution/idle owner heartbeat;
-  `_control_lock` protects references and session flags. Do not wait for a
+  `_control_lock` protects references, session flags and monotonic stop epochs.
+  It can close supervisor admission and pause the model controller; neither
+  acquires the service control lock in reverse. Do not wait for a
   worker or owner socket under `_control_lock`. Owner socket lock serializes
   JSONL/SCM_RIGHTS exchanges; the task control exchange uses its own socket.
 - Rust state lock owns session, generation, confirmation and executing state.
@@ -148,12 +160,19 @@ An already authorized adapter/native action may be unwinding; the fence cannot
 reverse any committed external side effects. Explicit user-confirmed operations
 that have already left a terminal task retain the existing confirmation contract;
 `skynet stop` independently revokes outstanding confirmations. Native inference
-may continue briefly after the HTTP client cancels; late results cannot acquire
+may continue after the caller cancels. All service-created local VLM clients
+share one bounded admission controller (one active exchange, 32 waiters).
+Foreground inference receives up to three turns before a waiting standalone
+proposal. Cancellation releases queued capacity immediately; an active exchange
+retains its permit until its response drains. A transport failure with uncertain
+backend termination fences future admission until controlled recovery. HTTP
+response drain is distinct from GPU-kernel profiling. Late results cannot acquire
 execution authority. Emergency stop latches admission and cancels queued/active
 work before invoking daemon stop sockets, including on audit failure. A resume
-requires explicit authorization and no unresolved active task.
+requires explicit authorization, no unresolved active task, the current control
+epoch and a completed successful stop acknowledgement.
 
-## 5. IPC operations (`agent.sock`)
+## 5. IPC operations (`agent.sock`, `agent.ctl`)
 
 Existing operations (`agent.do`, `agent.propose`, `agent.stop`, `agent.resume`,
 `agent.continue`, `agent.status`) retain their contracts. `agent.status` adds
@@ -166,6 +185,15 @@ a sanitized `runtime` field. New Phase 2.1 thin IPC operations:
 | `agent.task_status` | `{"task_id": str}` | Sanitized task snapshot (no instruction/screen/secrets) |
 | `agent.tasks` | `{"limit"?: 1..256}` | Bounded recent task list + registry counts |
 | `agent.runtime_status` | `{}` | Queue depths, saturation, loop lag, ownership, metrics, shutdown state |
+
+The same-UID control listener reserves eight connections for status, tasks,
+task status, cancellation, stop and resume, independently of the 32 ordinary
+connections. It accepts only these operations, uses a 64 KiB request bound,
+and both listeners enforce an absolute five-second request read deadline.
+Current clients route control requests to the reserved listener and fall back
+to `agent.sock` when connecting to an older service. The legacy main-socket
+control path remains compatible but shares ordinary capacity. The Rust stop
+socket remains independent of both agent listeners.
 
 Thin CLI wrappers expose these operations directly:
 
@@ -236,11 +264,15 @@ request multiplexing or new broker.
 | Mutation, confirmation, session lifecycle | Owner stream and existing daemon serializer/policy; independent authorized confirmation actor and stop remain intact. |
 | Long execution/verification/inference | Single desktop worker; read-only state and stop independent. Native or adapter operations may take time to unwind. |
 
-The control listener retains its existing per-connection thread handling and
-agent IPC has bounded client slots. Arbitrary same-UID clients can still exhaust
-those slots; the independent stop socket remains available. No new GPU model is
-loaded. Continuous audio, STT/TTS, streaming VLM, multi-agent collaboration,
-workflow persistence, and UI redesign remain outside Phase 2.1.1.
+Both listeners bound connection threads independently. Same-UID callers can
+still exhaust the reserved control listener itself; its read deadline bounds
+incomplete requests and the independent daemon stop socket remains available.
+Service-created local model operations are serialized; standalone model tools
+outside the service process rely on the pinned backend's single-slot setting.
+No new GPU model is loaded. Continuous audio, STT/TTS, streaming VLM,
+multi-agent collaboration, workflow persistence, and UI redesign remain outside
+Phase 2.1.2.
 
-See [Phase 2.1.1 engineering report](phase-2.1.1-report.md) for current measured
-results and reproducible commands.
+See the [Phase 2.1.2 engineering report](phase-2.1.2-report.md) for current
+measured results and reproducible commands, and the
+[Phase 2.1.1 report](phase-2.1.1-report.md) for historical evidence.

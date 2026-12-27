@@ -10,6 +10,7 @@ export SKYNET_OVERLAY_BIN="${ROOT}/target/debug/skynet-overlay"
 exec /usr/bin/python3 - "${ROOT}" "$@" <<'PY'
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import os
@@ -21,6 +22,7 @@ import sys
 import tempfile
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 ROOT = Path(sys.argv[1])
@@ -191,6 +193,78 @@ def start_pair(
     return paths, daemon_proc, agent_proc
 
 
+def exercise_background_firefox(paths, env, firefox_args):
+    from skynet_agent.service import send_agent_request
+
+    release, received = threading.Event(), threading.Event()
+    sock = paths["agent_sock"]
+
+    def request(op, payload=None):
+        response = send_agent_request(sock, op, payload, timeout=2)
+        assert response["ok"], response
+        return response["result"]
+
+    with socket.socket() as listener, ThreadPoolExecutor(max_workers=2) as pool:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen()
+        listener.settimeout(2)
+        port = listener.getsockname()[1]
+
+        def serve():
+            with listener.accept()[0] as conn:
+                conn.settimeout(2)
+                message = b""
+                while b"\r\n\r\n" not in message:
+                    chunk = conn.recv(256)
+                    assert chunk
+                    message += chunk
+                assert message.startswith(b"HEAD /health HTTP/1.1\r\n")
+                received.set()
+                assert release.wait(2), "Firefox did not overlap the health inspection"
+                conn.sendall(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
+
+        server = pool.submit(serve)
+        payload = {"operation": "service_health", "port": port}
+        health = request("agent.background", payload)
+        try:
+            assert received.wait(2), "agent did not reach the loopback development service"
+            firefox = pool.submit(run_skynet, firefox_args, env=env, timeout=20)
+            wait_until(
+                lambda: any(
+                    task["generation"] > health["generation"]
+                    and task["execution_class"] == "desktop_mutation"
+                    and task["state"] in {"running", "completed"}
+                    for task in request("agent.tasks")["tasks"]
+                ),
+                timeout=1.5,
+                label="desktop progress while health request is held",
+            )
+            extra = request("agent.background", payload)
+            request("agent.cancel", {"task_id": extra["task_id"]})
+            started = time.monotonic()
+            health_status = request("agent.task_status", {"task_id": health["task_id"]})
+            status_ms = (time.monotonic() - started) * 1000
+            assert health_status["state"] == "running", health_status
+        finally:
+            release.set()
+        server.result(2)
+        wait_until(
+            lambda: request("agent.task_status", {"task_id": health["task_id"]})["state"] == "completed",
+            label="development health result",
+        )
+        health_result = request("agent.task_status", {"task_id": health["task_id"]})["result"]
+        assert health_result == {"healthy": True, "http_status": 204}
+        wait_until(
+            lambda: request("agent.task_status", {"task_id": extra["task_id"]})["state"] == "cancelled",
+            label="independent background cancellation",
+        )
+        return firefox.result(20), {
+            "health": health_result,
+            "third_request_accepted_and_cancelled": True,
+            "status_ipc_ms": status_ms,
+        }
+
+
 def exercise_async_concurrency(paths, env, entered, release):
     """Real CLI/daemon/desktop; a controlled inference response keeps task one active."""
     from skynet_agent.eval.metrics import percentile_summary
@@ -268,6 +342,109 @@ def exercise_async_concurrency(paths, env, entered, release):
     }
 
 
+
+def exercise_live_inference(paths, env):
+    """Cancel actual admitted inference while a fenced desktop session is owned."""
+    from skynet_agent.service import send_agent_request
+
+    sock = paths["agent_sock"]
+
+    def request(op, payload=None):
+        response = send_agent_request(sock, op, payload, timeout=5)
+        assert response["ok"], response
+        return response["result"]
+
+    def dispatch_count():
+        return sum(
+            json.loads(line).get("kind") == "action.dispatch"
+            for path in paths["journal_dir"].glob("journal.jsonl*")
+            for line in path.read_text().splitlines() if line
+        )
+
+    before = dispatch_count()
+    task_id = request("agent.submit", {"instruction": "click the filter button"})["task_id"]
+    try:
+        wait_until(lambda: request("agent.runtime_status")["model_admission"]["active"] == 1,
+                   timeout=12, label="real admitted model transport")
+    except RuntimeError:
+        print(json.dumps({"live_task": request("agent.task_status", {"task_id": task_id}),
+                          "model_admission": request("agent.runtime_status")["model_admission"]}),
+              file=sys.stderr)
+        raise
+    start = time.monotonic()
+    ack = request("agent.cancel", {"task_id": task_id})
+    ack_ms = (time.monotonic() - start) * 1000
+    assert ack["action_fence_confirmed"] is True, ack
+    wait_until(lambda: request("agent.task_status", {"task_id": task_id})["state"] == "cancelled",
+               timeout=5, label="real model task quiescence")
+    terminal = request("agent.task_status", {"task_id": task_id})
+    assert terminal["executed_actions"] == 0 and dispatch_count() == before
+    wait_until(lambda: request("agent.runtime_status")["model_admission"]["active"] == 0,
+               timeout=35, label="real model transport drain")
+    backend_ms = (time.monotonic() - start) * 1000
+    model = request("agent.runtime_status")["model_admission"]
+    assert not model["backend_termination_unconfirmed"]
+    return {
+        "evidence_kind": "real_model_nested_desktop_session",
+        "cancel_ipc_ms": ack_ms,
+        "cancel_token_ack_ms": terminal["cancel_ack_ms"],
+        "worker_quiescence_ms": terminal["cancel_complete_ms"],
+        "daemon_fence_acknowledged": True,
+        "backend_response_drain_poll_ms": backend_ms,
+        "backend_response_completed": True,
+        "unauthorized_dispatches": 0,
+    }
+
+
+def exercise_phase22_live_stop(paths):
+    from skynet_agent.service import send_agent_request
+
+    sock = paths["agent_sock"]
+    fixture = runpy.run_path(str(ROOT / "agent/tests/test_llama_client.py"))
+    proposal = {
+        "instruction": "Click the Submit button.",
+        "observation": {
+            "image_base64": base64.b64encode(fixture["_png_bytes"](640, 360)).decode(),
+            "mime_type": "image/png",
+            "typed_target": fixture["JEDI_TYPED_TARGET"],
+        },
+        "history": [],
+    }
+
+    def request(op, payload=None):
+        response = send_agent_request(sock, op, payload, timeout=5)
+        assert response["ok"], response
+        return response["result"]
+
+    with socket.socket() as server, ThreadPoolExecutor(max_workers=1) as pool:
+        server.bind(("127.0.0.1", 0))
+        server.listen()
+        server.settimeout(2)
+        pending = pool.submit(send_agent_request, sock, "agent.propose", proposal, timeout=40)
+        wait_until(lambda: request("agent.runtime_status")["model_admission"]["active"] == 1,
+                   timeout=12, label="real standalone model exchange")
+        task = request("agent.background", {"operation": "service_health",
+                                            "port": server.getsockname()[1]})
+        with server.accept()[0]:
+            before = request("agent.runtime_status")
+            assert before["execution_lanes"]["background_read_only"]["active"] == 1
+            assert before["model_admission"]["active"] == 1
+            stopped = request("agent.stop")
+            assert stopped["daemon_acknowledged"]
+            assert not pending.result(5)["ok"]
+            wait_until(
+                lambda: request("agent.task_status", {"task_id": task["task_id"]})["state"] == "cancelled",
+                label="background worker cancelled by the daemon stop transaction",
+            )
+        wait_until(lambda: request("agent.runtime_status")["model_admission"]["active"] == 0,
+                   timeout=35, label="model exchange drained after stop")
+        after = request("agent.runtime_status")
+        assert after["stopped"] and not after["model_admission"]["backend_termination_unconfirmed"]
+        assert all(lane["active"] == 0 for lane in after["execution_lanes"].values())
+        return {"background_cancelled": True, "proposal_cancelled": True, "backend_drained": True,
+                "daemon_stop_acknowledged": True, "daemon_stop_ipc_ms": stopped["stop_ipc_ms"]}
+
+
 def main() -> int:
     if not __debug__:
         raise RuntimeError("requires Python assertions")
@@ -284,6 +461,7 @@ def main() -> int:
     temp_root = Path(tempfile.mkdtemp(prefix="skynet-t9-", dir=os.environ["HOME"]))
     os.chmod(temp_root, 0o700)
     fixture = None
+    launch_fixture = None
     try:
         state_home = temp_root / "state"
         fixture_state = temp_root / "fixture-state"
@@ -301,6 +479,23 @@ def main() -> int:
         env["SKYNET_FIXTURE_STATE_DIR"] = str(fixture_state)
         for k in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"):
             env.pop(k, None)
+
+        if {"--phase22-live-cancel", "--phase22-live-stop"}.intersection(sys.argv[2:]):
+            assert (Path(env["XDG_RUNTIME_DIR"]) / "skynet" / "llama.sock").is_socket()
+            life = runpy.run_path(str(ROOT / "scripts/test-lifecycle"))
+            fixture, _, _, address = life["spawn_fixture"](ROOT / "target/debug/fixture-gui", temp_root)
+            life["focus_window"](address)
+            paths, daemon, agent = start_pair(temp_root / "combined", mode="balanced",
+                                              monitor=monitor_name, env=env)
+            try:
+                result = (exercise_phase22_live_stop(paths) if "--phase22-live-stop" in sys.argv[2:]
+                          else exercise_live_inference(paths, env))
+            finally:
+                terminate_proc(agent)
+                terminate_proc(daemon)
+            assert agent.returncode == 0
+            print(json.dumps(result))
+            return 0
 
         # 1. Verify skynet doctor --json & redacted --report (no uinput check).
         doc = run_skynet(["doctor", "--json"], env=env)
@@ -334,17 +529,28 @@ def main() -> int:
         mock.__enter__()
         p1_env = {**env, "SKYNET_LLAMA_SOCKET": str(mock.path)}
         try:
+            if "--phase22" in sys.argv[2:]:
+                life = runpy.run_path(str(ROOT / "scripts/test-lifecycle"))
+                launch_fixture, _, _, address = life["spawn_fixture"](
+                    ROOT / "target/debug/fixture-gui", temp_root
+                )
+                life["focus_window"](address)
             paths1, d1, a1 = start_pair(p1_dir, mode="balanced", monitor=monitor_name, env=p1_env)
         except BaseException:
             release.set()
             mock.__exit__()
             raise
         try:
-            res_ff = run_skynet(
-                ["do", "open firefox on workspace 2", "--agent-socket", str(paths1["agent_sock"]), "--json"],
-                env=env,
-                timeout=20.0,
-            )
+            firefox_args = [
+                "do", "open firefox on workspace 2", "--agent-socket",
+                str(paths1["agent_sock"]), "--json",
+            ]
+            background_firefox = None
+            if "--phase22" in sys.argv[2:]:
+                res_ff, background_firefox = exercise_background_firefox(paths1, env, firefox_args)
+                print(json.dumps({"phase22_background": background_firefox}), file=sys.stderr)
+            else:
+                res_ff = run_skynet(firefox_args, env=env, timeout=20.0)
             assert res_ff.returncode == 0, f"firefox launch failed: {res_ff.stdout}\n{res_ff.stderr}"
             ff_payload = json.loads(res_ff.stdout)
             ff_result = ff_payload["result"]
@@ -366,6 +572,12 @@ def main() -> int:
                 )
 
             wait_until(has_ff_ws2, timeout=6.0, label="firefox on workspace 2")
+            if background_firefox is not None:
+                print(json.dumps({"phase22_firefox_verified": True,
+                                  "executed_actions": ff_result["executed_actions"],
+                                  "model_calls": ff_result["model_calls"]}), file=sys.stderr)
+                terminate_proc(launch_fixture)
+                launch_fixture = None
 
             # Workspace switch + focus window via thin CLI with zero model calls.
             res_ws1 = run_skynet(
@@ -489,7 +701,12 @@ def main() -> int:
             env=env,
             extra_skynetd_args=["--allowed-executable", str(slow_script)],
         )
+        real_model = (Path(env["XDG_RUNTIME_DIR"]) / "skynet" / "llama.sock").is_socket()
+        live_inference = None
+        simultaneous = None
         try:
+            if real_model:
+                live_inference = exercise_live_inference(paths2, env)
             # Consequential / unverified program must never run unconfirmed, even when allowlisted.
             unconfirmed = run_skynet(
                 [
@@ -507,13 +724,50 @@ def main() -> int:
 
             life["wait_confirmation_layer"](Path(env["SKYNET_CONFIRMATION_SURFACE"]))
             # Live overlay prompt should now be cleared cleanly by `skynet stop`.
-            stop_res = run_skynet(
-                ["stop", "--agent-socket", str(paths2["agent_sock"]), "--json"],
-                env=env,
-                timeout=5.0,
-            )
-            assert stop_res.returncode == 0, f"skynet stop failed: {stop_res.stdout} {stop_res.stderr}"
-            stop_json = json.loads(stop_res.stdout)
+            if real_model:
+                from skynet_agent.service import send_agent_request
+
+                sock = paths2["agent_sock"]
+                proposal = {
+                    "instruction": "Click the Submit button.",
+                    "observation": {
+                        "image_base64": base64.b64encode(model_fixture["_png_bytes"](640, 360)).decode(),
+                        "mime_type": "image/png",
+                        "typed_target": model_fixture["JEDI_TYPED_TARGET"],
+                    },
+                    "history": [],
+                }
+                with ThreadPoolExecutor(max_workers=1) as pool:
+                    pending = pool.submit(send_agent_request, sock, "agent.propose", proposal, timeout=40)
+                    wait_until(lambda: send_agent_request(sock, "agent.runtime_status", timeout=2)["result"]["model_admission"]["active"] == 1,
+                               timeout=10, label="model inference concurrent with confirmation")
+                    started = time.monotonic()
+                    stop_json = send_agent_request(sock, "agent.stop", timeout=5)
+                    stop_ack_ms = (time.monotonic() - started) * 1000
+                    cancelled_proposal = pending.result(5)
+                    assert not cancelled_proposal["ok"], cancelled_proposal
+                    caller_ms = (time.monotonic() - started) * 1000
+                    wait_until(lambda: not send_agent_request(sock, "agent.runtime_status", timeout=2)["result"]["model_admission"]["active"],
+                               timeout=35, label="stopped proposal backend drain")
+                    snapshot = send_agent_request(sock, "agent.runtime_status", timeout=2)["result"]["model_admission"]
+                    assert not snapshot["backend_termination_unconfirmed"]
+                    simultaneous = {
+                        "stop_ack_ipc_ms": stop_ack_ms,
+                        "daemon_stop_ack_ms": stop_json["result"]["stop_ipc_ms"],
+                        "daemon_stop_acknowledged": stop_json["result"]["daemon_acknowledged"],
+                        "proposal_caller_return_ms": caller_ms,
+                        "backend_response_drain_poll_ms": (time.monotonic() - started) * 1000,
+                        "backend_response_completed": True,
+                        "pending_confirmation_revoked": True,
+                    }
+            else:
+                stop_res = run_skynet(
+                    ["stop", "--agent-socket", str(paths2["agent_sock"]), "--json"],
+                    env=env,
+                    timeout=5.0,
+                )
+                assert stop_res.returncode == 0, f"skynet stop failed: {stop_res.stdout} {stop_res.stderr}"
+                stop_json = json.loads(stop_res.stdout)
             assert stop_json["ok"] is True and stop_json["result"]["stopped"] is True
 
             # Verify skynet-overlay was dismissed and subsequent actions remain blocked.
@@ -544,7 +798,11 @@ def main() -> int:
                     "doctor_ok": True,
                     "firefox_launch_latency_ms": ff_result["latency_ms"],
                     "firefox_model_calls": ff_result["model_calls"],
+                    **({"background_firefox": background_firefox} if background_firefox else {}),
                     "async_concurrency": concurrency,
+                    "live_inference_cancellation": live_inference,
+                    "concurrent_model_and_confirmation_stop": simultaneous,
+                    "daemon_stop_ack_ms": stop_json["result"]["stop_ipc_ms"],
                     "agent_clean_exit": True,
                     "stop_clears_overlay_and_blocks_followup": True,
                     "egress_control_reachable": True,
@@ -556,6 +814,7 @@ def main() -> int:
         )
         return 0
     finally:
+        terminate_proc(launch_fixture)
         terminate_proc(fixture)
         shutil.rmtree(temp_root, ignore_errors=True)
 

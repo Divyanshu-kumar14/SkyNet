@@ -1,0 +1,361 @@
+#!/usr/bin/env python3
+"""Phase 2.1.2 synthetic concurrency qualification using real agent Unix IPC."""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import json
+import os
+import platform
+import tempfile
+import threading
+import time
+from collections import Counter
+from pathlib import Path
+from typing import Any
+
+from skynet_agent.audit import AgentAudit
+from skynet_agent.eval.metrics import latency_summary
+from skynet_agent.models.base import ModelCancelledError, ModelUnavailableError
+from skynet_agent.runtime import (
+    AgentSupervisor,
+    EmptyPayload,
+    EventQueueFullError,
+    EventType,
+    ResourcePressurePayload,
+    TaskExecutionContext,
+    TaskOutcome,
+    make_event,
+)
+from skynet_agent.service import AgentService, send_agent_request
+
+
+def resources() -> dict[str, float]:
+    return {
+        "rss_mib": int(Path("/proc/self/statm").read_text().split()[1])
+        * os.sysconf("SC_PAGE_SIZE")
+        / 2**20,
+        "threads": len(list(Path("/proc/self/task").iterdir())),
+        "fds": len(list(Path("/proc/self/fd").iterdir())),
+        "cpu_seconds": time.process_time(),
+    }
+
+
+def request(
+    service: AgentService, op: str, payload: dict[str, Any] | None = None
+) -> dict[str, Any]:
+    return send_agent_request(service._agent_socket, op, payload, timeout=3)
+
+
+def ipc_benchmark(service: AgentService) -> dict[str, Any]:
+    status, stops, cancels, quiescence = [], [], [], []
+    for _ in range(10):
+        entered = threading.Event()
+
+        def runner(ctx: TaskExecutionContext, entered: threading.Event = entered) -> TaskOutcome:
+            entered.set()
+            ctx.cancel_event.wait(5)
+            return TaskOutcome(None, False, cancelled=ctx.cancel_event.is_set())
+
+        handle = service.supervisor.submit(runner)
+        assert entered.wait(2)
+        for _ in range(10):
+            now = time.monotonic()
+            assert request(service, "agent.runtime_status")["ok"]
+            status.append((time.monotonic() - now) * 1000)
+        now = time.monotonic()
+        assert request(service, "agent.cancel", {"task_id": handle.task_id})["ok"]
+        cancels.append((time.monotonic() - now) * 1000)
+        assert handle.wait(2) is not None
+        quiescence.append((time.monotonic() - now) * 1000)
+        now = time.monotonic()
+        assert request(service, "agent.stop")["result"]["stopped"]
+        stops.append((time.monotonic() - now) * 1000)
+        assert request(service, "agent.resume")["ok"]
+    return {
+        "status_ipc_ms": latency_summary(status),
+        "cancel_ipc_ms": latency_summary(cancels),
+        "cancel_to_worker_outcome_ms": latency_summary(quiescence),
+        "stop_ipc_ms_no_daemon": latency_summary(stops),
+        "failures": 0,
+    }
+
+
+def soak(service: AgentService, seconds: float, checkpoint: Path) -> dict[str, Any]:
+    supervisor: AgentSupervisor = service.supervisor
+    stop = threading.Event()
+    lock = threading.Lock()
+    counters: Counter[str] = Counter()
+    failures: list[str] = []
+    active = {"model": 0, "desktop": 0}
+    peaks = {"model": 0, "desktop": 0}
+    status: list[float] = []
+    stop_times: list[float] = []
+    samples: list[dict[str, Any]] = []
+
+    def count(key: str) -> None:
+        with lock:
+            counters[key] += 1
+
+    def enter(kind: str, delta: int) -> None:
+        with lock:
+            active[kind] += delta
+            peaks[kind] = max(peaks[kind], active[kind])
+            assert 0 <= active[kind] <= 1
+
+    async def exchange() -> tuple[int, bytes]:
+        enter("model", 1)
+        try:
+            await asyncio.sleep(0.008)
+            return 200, b"{}"
+        finally:
+            enter("model", -1)
+
+    def runner(ctx: TaskExecutionContext) -> TaskOutcome:
+        enter("desktop", 1)
+        try:
+            ctx.report_phase("observing")
+            if int(ctx.generation) % 23 == 0:
+                count("injected_task_failure")
+                raise ValueError("injected")
+
+            async def infer() -> None:
+                cancel = asyncio.Event()
+                unregister = ctx.register_model_cancel(asyncio.get_running_loop(), cancel)
+                try:
+                    await service._model_admission.run(
+                        exchange,
+                        cancel=cancel,
+                        foreground=True,
+                        on_wait=lambda: ctx.report_phase("waiting_for_resources"),
+                        on_start=lambda: ctx.report_phase("reasoning"),
+                    )
+                finally:
+                    unregister()
+
+            try:
+                asyncio.run(infer())
+            except ModelCancelledError, ModelUnavailableError:
+                return TaskOutcome(None, False, cancelled=ctx.cancel_event.is_set())
+            if not ctx.is_execution_allowed():
+                count("guard_blocked")
+                return TaskOutcome(None, False, cancelled=True)
+            # No native operation here. Actual daemon fencing is tested separately.
+            ctx.report_phase("verifying")
+            return TaskOutcome(None, True)
+        finally:
+            enter("desktop", -1)
+
+    def producer(index: int) -> None:
+        while not stop.is_set():
+            handles = []
+            for _ in range(7):
+                try:
+                    handles.append(supervisor.submit(runner, source="qualification"))
+                    count("submitted")
+                except RuntimeError:
+                    count("admission_rejected")
+            for offset, handle in enumerate(handles):
+                if (offset + index) % 3 == 0 and not handle.done:
+                    reply = request(service, "agent.cancel", {"task_id": handle.task_id})
+                    count("cancel_ack" if reply["ok"] else "cancel_rejected")
+                outcome = handle.wait(3)
+                if outcome is None:
+                    raise RuntimeError("unresolved producer handle")
+                count("terminal")
+            stop.wait(0.01)
+
+    def model_producer(index: int) -> None:
+        async def once() -> None:
+            cancel = asyncio.Event()
+            timer = asyncio.get_running_loop().call_later(0.003, cancel.set) if index == 0 else None
+            try:
+                await service._model_admission.run(exchange, cancel=cancel, foreground=False)
+                count("background_model_response")
+            except ModelCancelledError, ModelUnavailableError:
+                count("background_model_rejected_or_cancelled")
+            finally:
+                if timer:
+                    timer.cancel()
+
+        while not stop.is_set():
+            asyncio.run(once())
+            stop.wait(0.01)
+
+    def poll() -> None:
+        while not stop.is_set():
+            start = time.monotonic()
+            reply = request(service, "agent.runtime_status")
+            assert reply["ok"]
+            status.append((time.monotonic() - start) * 1000)
+            stop.wait(0.1)
+
+    def observer(_event: Any) -> None:
+        count("healthy_observer_events")
+
+    def fail(_event: Any) -> None:
+        count("injected_subscriber_failure")
+        raise ValueError("injected subscriber failure")
+
+    async def slow(_event: Any) -> None:
+        await asyncio.sleep(0.2)
+
+    def flood() -> None:
+        while not stop.is_set():
+            for index in range(300):
+                try:
+                    supervisor.bus.publish(
+                        make_event(
+                            EventType.USER_MESSAGE_RECEIVED,
+                            source="qualification",
+                            correlation_id="flood",
+                            payload=EmptyPayload(),
+                        )
+                    )
+                except EventQueueFullError:
+                    count("lane_rejected")
+                supervisor.bus.publish(
+                    make_event(
+                        EventType.RESOURCE_PRESSURE_DETECTED,
+                        source="qualification",
+                        correlation_id="telemetry",
+                        payload=ResourcePressurePayload(resource="cpu", utilization=0.5),
+                        coalesce_key=f"sample-{index % 64}",
+                    )
+                )
+            stop.wait(0.15)
+
+    def guarded(fn: Any, *args: Any) -> None:
+        try:
+            fn(*args)
+        except BaseException as exc:
+            with lock:
+                failures.append(f"{fn.__name__}: {type(exc).__name__}: {exc}")
+            stop.set()
+
+    observers = [supervisor.bus.subscribe(observer), supervisor.bus.subscribe(fail)]
+    observers.append(supervisor.bus.subscribe(slow))
+    observers.append(supervisor.bus.subscribe(lambda _e: time.sleep(0.1)))
+    workers = [threading.Thread(target=guarded, args=(producer, i)) for i in range(4)]
+    workers += [threading.Thread(target=guarded, args=(model_producer, i)) for i in range(2)]
+    workers += [threading.Thread(target=guarded, args=(fn,)) for fn in (poll, flood)]
+    started = time.monotonic()
+    initial = resources()
+    for worker in workers:
+        worker.start()
+    next_cycle = started + 2
+    next_checkpoint = started + 60
+    try:
+        while not stop.wait(1):
+            now = time.monotonic()
+            snap = supervisor.status_snapshot()
+            model = service._model_admission.snapshot()
+            samples.append(
+                {
+                    "elapsed_s": now - started,
+                    **resources(),
+                    "tasks": snap["tasks"],
+                    "events": snap["events"],
+                    "model": model,
+                }
+            )
+            assert not snap["failed"] and model["active"] <= 1
+            assert snap["tasks"]["retained"] <= snap["tasks"]["max_retained"]
+            if now >= next_checkpoint:
+                with lock:
+                    progress = {
+                        "elapsed_s": now - started,
+                        "counts": dict(counters),
+                        "samples": samples,
+                        "failures": failures.copy(),
+                    }
+                checkpoint.write_text(json.dumps(progress) + "\n")
+                print(f"qualification elapsed {now - started:.1f}s", flush=True)
+                next_checkpoint = now + 60
+            if now >= started + seconds:
+                break
+            if now >= next_cycle:
+                t0 = time.monotonic()
+                assert request(service, "agent.stop")["result"]["stopped"]
+                stop_times.append((time.monotonic() - t0) * 1000)
+                deadline = time.monotonic() + 3
+                while not request(service, "agent.resume")["ok"]:
+                    if time.monotonic() >= deadline:
+                        raise RuntimeError("resume did not recover")
+                    time.sleep(0.02)
+                count("stop_resume_cycles")
+                for sub in observers[2:]:
+                    sub.unsubscribe()
+                observers[2:] = [
+                    supervisor.bus.subscribe(slow),
+                    supervisor.bus.subscribe(lambda _e: time.sleep(0.1)),
+                ]
+                next_cycle = now + 10
+    except BaseException as exc:
+        failures.append(f"coordinator: {type(exc).__name__}: {exc}")
+    finally:
+        stop.set()
+        for worker in workers:
+            worker.join(5)
+        for sub in observers:
+            sub.unsubscribe()
+    return {
+        "requested_s": seconds,
+        "elapsed_s": time.monotonic() - started,
+        "initial": initial,
+        "samples": samples,
+        "counts": dict(counters),
+        "peak_simulated_model_operations": peaks["model"],
+        "peak_simulated_desktop_runners": peaks["desktop"],
+        "status_ipc_ms": latency_summary(status) if status else None,
+        "stop_ipc_ms_no_daemon": latency_summary(stop_times) if stop_times else None,
+        "unresolved_producers": sum(w.is_alive() for w in workers),
+        "failures": failures,
+        "runtime_before_shutdown": supervisor.status_snapshot(),
+    }
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--seconds", type=float, default=0)
+    parser.add_argument("--out", type=Path, required=True)
+    args = parser.parse_args()
+    args.out.parent.mkdir(parents=True, exist_ok=True)
+    initial = resources()
+    with tempfile.TemporaryDirectory(prefix="skynet-qual-") as tmp:
+        root = Path(tmp)
+        service = AgentService(
+            agent_socket=root / "agent.sock",
+            daemon_factory=lambda: (None, "unused"),
+            audit=AgentAudit(path=root / "audit", journal_dir=root / "journal"),
+        )
+        service.start()
+        try:
+            result = {
+                "evidence_kind": "synthetic_real_agent_unix_ipc_no_daemon_or_gpu",
+                "python": platform.python_version(),
+                "cpu_count": os.cpu_count(),
+                "ipc": ipc_benchmark(service),
+            }
+            if args.seconds:
+                result["soak"] = soak(service, args.seconds, args.out.with_suffix(".partial"))
+        finally:
+            service.stop_serving()
+        result["shutdown"] = service.supervisor.status_snapshot()
+        result["service_shutdown"] = getattr(service, "_last_service_shutdown", None)
+    result["resources_before"] = initial
+    result["resources_after"] = resources()
+    args.out.parent.mkdir(parents=True, exist_ok=True)
+    args.out.write_text(json.dumps(result, indent=2) + "\n")
+    args.out.with_suffix(".partial").unlink(missing_ok=True)
+    if args.seconds and (
+        result["soak"]["failures"]
+        or result["soak"]["unresolved_producers"]
+        or not result["service_shutdown"]["clean"]
+    ):
+        raise SystemExit(1)
+
+
+if __name__ == "__main__":
+    main()

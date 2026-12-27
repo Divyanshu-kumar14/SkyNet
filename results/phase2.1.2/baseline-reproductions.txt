@@ -1,0 +1,29 @@
+FFFF                                                                     [100%]
+=================================== FAILURES ===================================
+________________ test_async_submit_reports_phase_without_stream ________________
+agent/tests/test_runtime.py:1172: in test_async_submit_reports_phase_without_stream
+    assert task is not None and task["phase"] == "acting"
+E   AssertionError: assert ({'task_id': '9836f8e76a3a4bb7a7f5c59ff17ace93', 'correlation_id': 'submit', 'generation': 1, 'source': 'ipc', ...} is not None and 'running' == 'acting'
+E     
+E     - acting
+E     + running)
+___________________ test_resume_rejected_during_daemon_stop ____________________
+agent/tests/test_runtime.py:1198: in test_resume_rejected_during_daemon_stop
+    assert not service.dispatch("resume", "agent.resume", {})["ok"]
+E   assert not True
+_______________ test_slow_observer_cannot_block_healthy_observer _______________
+agent/tests/test_runtime.py:1222: in test_slow_observer_cannot_block_healthy_observer
+    assert healthy.wait(1)
+E   assert False
+E    +  where False = wait(1)
+E    +    where wait = <threading.Event at 0x7efe76c7e200: unset>.wait
+____________ test_control_socket_survives_partial_execution_clients ____________
+agent/tests/test_runtime.py:1250: in test_control_socket_survives_partial_execution_clients
+    assert send_agent_request(path, "agent.runtime_status", timeout=2)["ok"]
+E   assert False
+=========================== short test summary info ============================
+FAILED agent/tests/test_runtime.py::test_async_submit_reports_phase_without_stream
+FAILED agent/tests/test_runtime.py::test_resume_rejected_during_daemon_stop
+FAILED agent/tests/test_runtime.py::test_slow_observer_cannot_block_healthy_observer
+FAILED agent/tests/test_runtime.py::test_control_socket_survives_partial_execution_clients
+4 failed, 25 deselected in 2.15s

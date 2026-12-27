@@ -13,7 +13,7 @@ import re
 import stat
 import time
 import uuid
-from collections.abc import Awaitable, Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
@@ -25,6 +25,7 @@ from pydantic import ValidationError
 from skynet_agent.action import MAX_TEXT_CHARS, MAX_WAIT_MS, ActionProposal, Target
 from skynet_agent.context import project_atspi_for_model
 from skynet_agent.eval.telemetry import UsageSnapshot
+from skynet_agent.models.admission import ModelAdmission
 from skynet_agent.models.base import (
     MAX_IMAGE_BYTES,
     MAX_IMAGE_TOKENS,
@@ -716,7 +717,13 @@ class VLMClient:
         image_max_tokens: int = MAX_IMAGE_TOKENS,
         adaptive_image_tokens: bool = False,
         reuse_frame: bool = False,
+        admission: ModelAdmission | None = None,
+        foreground: bool = True,
+        on_phase: Callable[[str], None] | None = None,
     ) -> None:
+        self._admission = admission
+        self._foreground = foreground
+        self._on_phase = on_phase
         self._socket_path = Path(socket_path)
         self._model = model
         self._prompt_convention = prompt_convention
@@ -1325,10 +1332,30 @@ class VLMClient:
         started = time.perf_counter_ns()
         body = b""
         try:
-            status, body = await _await_cancellable(
-                self._request_bounded(built.payload),
-                cancel,
-            )
+            if self._admission is None:
+                status, body = await _await_cancellable(
+                    self._request_bounded(built.payload), cancel
+                )
+            else:
+
+                def waiting() -> None:
+                    if self._on_phase is not None:
+                        self._on_phase("waiting_for_resources")
+
+                def reasoning() -> None:
+                    if self._on_phase is not None:
+                        self._on_phase("proposing")
+
+                async def request() -> tuple[int, bytes]:
+                    return await self._request_bounded(built.payload)
+
+                status, body = await self._admission.run(
+                    request,
+                    cancel=cancel,
+                    foreground=self._foreground,
+                    on_wait=waiting,
+                    on_start=reasoning,
+                )
         except ModelError:
             raise
         except (TimeoutError, httpx.TimeoutException) as exc:

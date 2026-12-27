@@ -1,0 +1,7 @@
+{"live_task": {"task_id": "5b392984032342e28b2f0b21064185c2", "correlation_id": "cli-32324155658659", "generation": 1, "source": "ipc", "state": "failed", "phase": "failed", "execution_class": "desktop_mutation", "required_resources": ["desktop"], "waiting_for": null, "priority": "normal", "result_available": false, "revision": 7, "ok": false, "error_code": "observation_failed: no fresh frame available: no_fresh_frame: no fresh frame available", "cancel_reason": null, "cancel_outcome": null, "in_flight_at_cancel": false, "action_fence_confirmed": null, "executed_actions": 0, "model_calls": 0, "route_kind": "fallback_vision", "queue_wait_ms": 0.846, "execution_ms": 3535.277, "cancel_ack_ms": null, "cancel_complete_ms": null}, "model_admission": {"active": 0, "worker_alive": false, "queued": 0, "capacity": 32, "paused": false, "backend_termination_unconfirmed": false}}
+Traceback (most recent call last):
+  File "<stdin>", line 813, in <module>
+  File "<stdin>", line 482, in main
+  File "<stdin>", line 357, in exercise_live_inference
+  File "<stdin>", line 63, in wait_until
+RuntimeError: timed out waiting for real admitted model transport

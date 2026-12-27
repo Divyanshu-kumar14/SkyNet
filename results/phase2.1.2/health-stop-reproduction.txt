@@ -1,0 +1,9 @@
+F                                                                        [100%]
+=================================== FAILURES ===================================
+_____________ test_stale_resume_cannot_override_daemon_health_stop _____________
+agent/tests/test_runtime.py:1473: in test_stale_resume_cannot_override_daemon_health_stop
+    assert not resuming.result(2)["ok"]
+E   assert not True
+=========================== short test summary info ============================
+FAILED agent/tests/test_runtime.py::test_stale_resume_cannot_override_daemon_health_stop
+1 failed in 0.64s

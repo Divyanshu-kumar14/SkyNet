@@ -22,6 +22,7 @@ from skynet_agent.decide import (
     PreparedRequest,
     await_model_plan_cancellable,
 )
+from skynet_agent.models.admission import ModelAdmission
 from skynet_agent.models.base import (
     default_model_id,
     default_socket_path,
@@ -59,7 +60,7 @@ def _health_ok(socket_path: Path, timeout: float = 5.0) -> bool:
     return False
 
 
-def _make_client(socket_path: Path) -> VLMClient:
+def _make_client(socket_path: Path, admission: ModelAdmission) -> VLMClient:
     lock_path = resolve_models_lock()
     model_id = os.environ.get("SKYNET_MODEL_ID", "").strip() or default_model_id(lock_path)
     manifest = load_model_manifest(lock_path, model_id)
@@ -69,13 +70,15 @@ def _make_client(socket_path: Path) -> VLMClient:
         prompt_convention=manifest.prompt_convention,
         image_max_tokens=manifest.image_max_tokens,
         max_output_tokens=manifest.max_output_tokens,
+        admission=admission,
     )
 
 
 def run_check(socket_path: Path, *, cancel_after_s: float = 0.15) -> dict[str, Any]:
     if not _health_ok(socket_path):
         raise RuntimeError(f"llama-server unhealthy at {socket_path}")
-    client = _make_client(socket_path)
+    admission = ModelAdmission()
+    client = _make_client(socket_path, admission)
     schema = load_action_schema()
     png = _synthetic_png()
     target = Target.model_validate({"kind": "window", "address": "0x1", "observation_seq": 1})
@@ -138,6 +141,11 @@ def run_check(socket_path: Path, *, cancel_after_s: float = 0.15) -> dict[str, A
         handle = sup.submit(live_task, source="live-cancel-probe")
         if not entered.wait(timeout=2.0):
             raise RuntimeError("task did not enter live model call")
+        deadline = time.monotonic() + 5
+        while not admission.snapshot()["active"]:
+            if handle.done or time.monotonic() >= deadline:
+                raise RuntimeError("cancel probe never reached admitted transport")
+            time.sleep(0.005)
         time.sleep(cancel_after_s)
         t0 = time.monotonic()
         ack = sup.cancel_task(handle.task_id, reason="live_cancel_test")
@@ -149,6 +157,11 @@ def run_check(socket_path: Path, *, cancel_after_s: float = 0.15) -> dict[str, A
     finally:
         shutdown = sup.shutdown(timeout=2.0)
 
+    backend_quiesced = admission.wait(35.0)
+    backend_drain_ms = (time.monotonic() - t0) * 1000.0
+    backend_confirmed = (
+        backend_quiesced and not admission.snapshot()["backend_termination_unconfirmed"]
+    )
     health_t0 = time.monotonic()
     healthy_after = _health_ok(socket_path, timeout=10.0)
     health_recovery_ms = (time.monotonic() - health_t0) * 1000.0
@@ -177,10 +190,14 @@ def run_check(socket_path: Path, *, cancel_after_s: float = 0.15) -> dict[str, A
 
     return {
         "evidence_kind": "live_model_socket",
-        "socket": str(socket_path),
+        "socket": socket_path.name,
         "cancel_after_s": cancel_after_s,
         "cancel_ack_ms": round(cancel_ack_ms, 3),
-        "abort_return_ms": round(abort_return_ms, 3),
+        "worker_quiescence_ms": round(abort_return_ms, 3),
+        "backend_response_drain_ms": round(backend_drain_ms, 3),
+        "backend_response_completed": backend_confirmed,
+        "http_abort_requested": False,
+        "daemon_fence_acknowledged": None,
         "model_decision_cancelled": cancelled_exc,
         "outcome_error": outcome_error,
         "guard_blocked_after_cancel": guard_blocked_after_cancel,
@@ -189,7 +206,7 @@ def run_check(socket_path: Path, *, cancel_after_s: float = 0.15) -> dict[str, A
         "followup_ok": followup_ok,
         "followup_ms": round(followup_ms, 3),
         "followup_error": followup_error,
-        "shutdown_clean": shutdown["clean"],
+        "shutdown_clean": shutdown["clean"] and admission.wait(2.0),
     }
 
 
@@ -204,6 +221,7 @@ def main() -> int:
     ok = (
         report["model_decision_cancelled"]
         and report["guard_blocked_after_cancel"]
+        and report["backend_response_completed"]
         and report["healthy_after_cancel"]
         and report["followup_ok"]
         and report["shutdown_clean"]

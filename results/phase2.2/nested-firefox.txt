@@ -1,0 +1,7 @@
+{"phase22_background": {"health": {"healthy": true, "http_status": 204}, "third_request_accepted_and_cancelled": true, "status_ipc_ms": 1.727360999211669}}
+Traceback (most recent call last):
+  File "<stdin>", line 757, in <module>
+  File "<stdin>", line 488, in main
+AssertionError: firefox launch failed: {"id": "cli-31951102182232", "ok": true, "result": {"details": {}, "error": "stale_target: stale_target", "executed_actions": 0, "latency_ms": 2016.056, "model_calls": 0, "ok": false, "route_kind": "structured", "state": "idle"}}
+
+

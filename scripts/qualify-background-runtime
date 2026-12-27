@@ -1,0 +1,248 @@
+#!/usr/bin/env python3
+"""Qualify Phase 2.2 over local IPC with controlled desktop and model operations."""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import json
+import math
+import runpy
+import tempfile
+import threading
+import time
+from collections import Counter
+from pathlib import Path
+from typing import Any
+
+from skynet_agent.audit import AgentAudit
+from skynet_agent.models.base import ModelCancelledError
+from skynet_agent.runtime import EventType, TaskExecutionContext, TaskOutcome, TaskQueueFullError
+from skynet_agent.service import AgentService, send_agent_request
+
+
+def qualify(seconds: float, output: Path) -> dict[str, Any]:
+    prior = runpy.run_path(str(Path(__file__).with_name("qualify-runtime")))
+    resources = prior["resources"]
+    initial = resources()
+    stop = threading.Event()
+    lock = threading.Lock()
+    counters: Counter[str] = Counter()
+    histogram: Counter[int] = Counter()
+    peaks: Counter[str] = Counter()
+    active_model = 0
+
+    def count(name: str) -> None:
+        with lock:
+            counters[name] += 1
+
+    with tempfile.TemporaryDirectory(prefix="skynet-bg-qual-") as temp:
+        root = Path(temp)
+        service = AgentService(
+            agent_socket=root / "agent.sock",
+            daemon_factory=lambda: (None, "unused"),
+            audit=AgentAudit(path=root / "audit", journal_dir=root / "journal"),
+        )
+        service.start()
+        supervisor = service.supervisor
+
+        def request(op: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
+            return send_agent_request(service.agent_socket, op, payload, timeout=3)
+
+        async def exchange() -> tuple[int, bytes]:
+            nonlocal active_model
+            with lock:
+                active_model += 1
+                peaks["model_transport"] = max(peaks["model_transport"], active_model)
+            try:
+                assert active_model == 1
+                await asyncio.sleep(0.02)
+                return 200, b"{}"
+            finally:
+                with lock:
+                    active_model -= 1
+
+        def run_work(ctx: TaskExecutionContext, *, desktop: bool) -> TaskOutcome:
+            ctx.report_phase("working")
+            if not desktop:
+                assert not ctx.is_execution_allowed()
+
+            async def run() -> None:
+                cancel = asyncio.Event()
+                unregister = ctx.register_model_cancel(asyncio.get_running_loop(), cancel)
+                try:
+                    await service._model_admission.run(exchange, cancel=cancel, foreground=desktop)
+                finally:
+                    unregister()
+
+            try:
+                asyncio.run(run())
+            except ModelCancelledError:
+                return TaskOutcome(None, False, cancelled=True)
+            if desktop and ctx.is_execution_allowed():
+                count("authorized_synthetic_desktop_steps")
+            return TaskOutcome(None, True)
+
+        def producer(kind: str, producer_id: int) -> None:
+            i = producer_id
+            payloads = (
+                {"operation": "system_resources"},
+                {"operation": "project_inspect", "directory": temp},
+                {"operation": "log_analyze", "text": "INFO started\nWARN fixture"},
+                {"operation": "document_summarize", "text": "# Fixture\nRuntime qualification"},
+            )
+            try:
+                while not stop.wait(0.015):
+                    i += 1
+                    try:
+                        if kind == "background":
+                            reply = request("agent.background", payloads[i % len(payloads)])
+                            if not reply["ok"]:
+                                assert reply["error"]["code"] in {
+                                    "service_busy",
+                                    "runtime_unavailable",
+                                }
+                                count(f"{kind}_rejected")
+                                continue
+                            task_id = reply["result"]["task_id"]
+                            handle = None
+                        else:
+                            handle = (
+                                supervisor.submit(lambda ctx: run_work(ctx, desktop=True))
+                                if kind == "desktop"
+                                else supervisor.submit_model(
+                                    lambda ctx: run_work(ctx, desktop=False),
+                                    correlation_id="soak-model",
+                                )
+                            )
+                            task_id = handle.task_id
+                    except TaskQueueFullError, RuntimeError:
+                        count(f"{kind}_rejected")
+                        continue
+                    count(f"{kind}_accepted")
+                    if i % 7 == 0:
+                        assert request("agent.cancel", {"task_id": task_id})["ok"]
+                        count(f"{kind}_cancel_requests")
+                    if handle is not None:
+                        outcome = handle.wait(3)
+                        assert outcome is not None and (outcome.ok or outcome.cancelled), outcome
+                    else:
+                        deadline = time.monotonic() + 3
+                        while True:
+                            status = request("agent.task_status", {"task_id": task_id})
+                            assert status["ok"], status
+                            record = status["result"]
+                            if record["state"] in ("completed", "cancelled"):
+                                assert record["result_available"] == (
+                                    record["state"] == "completed"
+                                )
+                                assert record["executed_actions"] == 0
+                                break
+                            assert record["state"] != "failed" and time.monotonic() < deadline, (
+                                record
+                            )
+                            if stop.wait(0.01):
+                                break
+            except Exception as exc:
+                count(f"unexpected_{kind}_{type(exc).__name__}")
+                stop.set()
+                raise
+
+        observers = [
+            supervisor.bus.subscribe(lambda _: count("observer_all")),
+            supervisor.bus.subscribe(
+                lambda _: count("observer_progress"),
+                event_types=frozenset({EventType.TASK_PROGRESS_UPDATED}),
+            ),
+        ]
+        workers = [
+            threading.Thread(target=producer, args=(kind, i), name=f"soak-{kind}-{i}")
+            for kind in ("desktop", "model", "background")
+            for i in range(3)
+        ]
+        benchmark = prior["ipc_benchmark"](service)
+        started = time.monotonic()
+        next_sample = started
+        next_stop = started + 10
+        for worker in workers:
+            worker.start()
+        try:
+            with output.with_suffix(".samples.jsonl").open("w") as samples:
+                while not stop.wait(0.1) and time.monotonic() - started < seconds:
+                    now = time.monotonic()
+                    status = request("agent.runtime_status")
+                    histogram[min(math.ceil((time.monotonic() - now) * 1000), 3000)] += 1
+                    assert status["ok"], status
+                    for name, lane in status["result"]["execution_lanes"].items():
+                        assert (
+                            lane["active"] <= lane["limit"]
+                            and lane["queued"] <= lane["queue_limit"]
+                        )
+                        peaks[name] = max(peaks[name], lane["active"])
+                    if now >= next_sample:
+                        next_sample = now + 5
+                        sample = {"elapsed_s": round(now - started, 3), **resources()}
+                        samples.write(json.dumps(sample) + "\n")
+                        samples.flush()
+                    if now >= next_stop:
+                        assert request("agent.stop")["result"]["stopped"]
+                        deadline = time.monotonic() + 3
+                        while not request("agent.resume")["ok"]:
+                            assert time.monotonic() < deadline
+                            time.sleep(0.01)
+                        count("emergency_stop_resume")
+                        next_stop = now + 10
+        finally:
+            stop.set()
+            for worker in workers:
+                worker.join(4)
+            for observer in observers:
+                observer.unsubscribe()
+            service.stop_serving()
+        elapsed = time.monotonic() - started
+        shutdown = service._last_service_shutdown
+    target = math.ceil(0.95 * sum(histogram.values()))
+    cumulative = 0
+    p95 = None
+    for bucket, count_at_bucket in sorted(histogram.items()):
+        cumulative += count_at_bucket
+        if cumulative >= target:
+            p95 = bucket
+            break
+    return {
+        "evidence_kind": "local IPC with synthetic desktop/model operations",
+        "duration_s": elapsed,
+        "requested_s": seconds,
+        "control_status_p95_ms_upper": p95,
+        "control_status_samples": sum(histogram.values()),
+        "ipc_benchmark": benchmark,
+        "counts": dict(counters),
+        "observed_peak": dict(peaks),
+        "unresolved_producers": [worker.name for worker in workers if worker.is_alive()],
+        "shutdown": shutdown,
+        "resources_before": initial,
+        "resources_after": resources(),
+    }
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--seconds", type=float, required=True)
+    parser.add_argument("--out", type=Path, required=True)
+    args = parser.parse_args()
+    args.out.parent.mkdir(parents=True, exist_ok=True)
+    result = qualify(args.seconds, args.out)
+    args.out.write_text(json.dumps(result, indent=2) + "\n")
+    if (
+        result["duration_s"] < args.seconds
+        or result["unresolved_producers"]
+        or any(name.startswith("unexpected_") for name in result["counts"])
+        or not result["shutdown"]["clean"]
+        or result["control_status_p95_ms_upper"] is None
+        or result["control_status_p95_ms_upper"] >= 50
+    ):
+        raise SystemExit(1)
+
+
+if __name__ == "__main__":
+    main()

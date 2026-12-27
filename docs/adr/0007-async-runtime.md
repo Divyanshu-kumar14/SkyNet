@@ -170,6 +170,22 @@ This amendment supersedes the earlier same-loop dispatcher and idle-only
 heartbeat design. See [runtime contracts](../runtime.md) and the
 [engineering report](../phase-2.1.1-report.md) for measured evidence and limits.
 
+## Phase 2.1.2 amendment
+
+The service now uses a separate bounded authenticated control listener, a
+monotonic stop epoch with acknowledgement gating, and one shared bounded local
+model admission controller. Cancelled waiting requests release their slot;
+active backend exchanges retain their slot until response completion. Unknown
+transport termination fences further model requests. The independent Rust
+generation and emergency-stop fences remain authoritative.
+
+Task snapshots and lifecycle notifications include per-task revisions. Loss is
+recoverable through bounded registry snapshots and explicit gap counters.
+Noncritical observers receive bounded isolated mailboxes with disconnect on
+overflow; trusted critical and P0 handlers retain fail-closed semantics. See
+[the runtime contract](../runtime.md) and
+[Phase 2.1.2 qualification](../phase-2.1.2-report.md).
+
 ## Related Decisions
 
 - [ADR-0001.md](../../ADR-0001.md) — Core process architecture

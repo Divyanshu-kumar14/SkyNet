@@ -1,0 +1,64 @@
+Focused Python regression suite — exit 0, 184 passed in 17.62s
+UV_CACHE_DIR=/tmp/skynet-phase22-uv uv run --frozen --no-sync pytest agent/tests/test_background_runtime.py agent/tests/test_runtime.py agent/tests/test_service.py agent/tests/test_model_admission.py agent/tests/test_llama_client.py agent/tests/test_cli.py -q --tb=short
+
+Style and types — exit 0 for each
+UV_CACHE_DIR=/tmp/skynet-phase22-uv uv run --frozen --no-sync ruff check . scripts/qualify-background-runtime
+UV_CACHE_DIR=/tmp/skynet-phase22-uv uv run --frozen --no-sync ruff format --check . scripts/qualify-background-runtime
+UV_CACHE_DIR=/tmp/skynet-phase22-uv uv run --frozen --no-sync mypy agent/skynet_agent
+bash -n scripts/test-agent-service
+python -c 'from pathlib import Path; compile(Path("scripts/test-agent-service").read_text().split("<<\x27PY\x27\n", 1)[1].rsplit("\nPY\n", 1)[0], "scripts/test-agent-service", "exec")'
+
+Repository checks — first run
+./scripts/check
+The locked build, Cargo fmt/clippy/tests, Ruff, and mypy passed. Pytest exited 1 with 887 passed and one reproducibility failure. RESULTS.md lacked additional existing Phase 2.1.2 artifact rows. This was a manifest mismatch, with the retained Phase 2.1.2 files still present.
+
+Background plus Firefox, real nested session — failed closed
+./scripts/test-session --timeout 600 -- ./scripts/test-agent-service --phase22
+SKYNET_EVAL_MODEL_SOCKET="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/skynet/llama.sock" ./scripts/test-session --timeout 600 -- ./scripts/test-agent-service --phase22
+SKYNET_EVAL_MODEL_SOCKET="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/skynet/llama.sock" ./scripts/test-session --timeout 600 -- ./scripts/test-agent-service
+The initial controlled-model and live-model attempts both reported stale_target on Firefox. The comparison with the additional background case disabled also reported stale_target. An additional focused-fixture attempt recorded a live health 204, the independently cancelled third task, and 1.727 ms status IPC, followed by stale_target with zero executed actions. See nested-firefox.txt and nested-firefox-control.txt.
+
+Supervised desktop vision cancellation — blocked before model admission
+SKYNET_EVAL_MODEL_SOCKET="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/skynet/llama.sock" ./scripts/test-session --timeout 240 -- ./scripts/test-agent-service --phase22-live-cancel
+The fixture task never reached active model transport during the 12-second deadline. A diagnostic run reported observation_failed / no_fresh_frame, zero actions, and zero model calls. The task-generation fence with active supervised inference is unverified by this run. See nested-live-cancel.txt and nested-live-cancel-diagnosis.txt.
+
+Standalone live inference and background health cancellation with daemon stop — exit 0
+SKYNET_EVAL_MODEL_SOCKET="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/skynet/llama.sock" ./scripts/test-session --timeout 240 -- ./scripts/test-agent-service --phase22-live-stop
+The daemon acknowledged emergency stop, the background and proposal callers were cancelled, and the model response drained. See nested-live-stop.json.
+
+Direct live model recovery — exit 0
+PYTHONPATH=agent .venv/bin/python scripts/test-live-model-cancel --socket "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/skynet/llama.sock"
+See live-model-cancel.json.
+
+Nested native fixture stop — exit 0
+./scripts/test-session --timeout 400 -- ./scripts/test-stop
+20/20 global-stop, normal-exit, direct resource-destruction, and independent-supervisor cleanup trials passed. See native-stop.txt.
+
+Native nested fixture checks — exit 0
+./scripts/test-session --timeout 400 -- ./scripts/test-native
+Eight fixture scenarios passed. See native.txt.
+
+Matched synthetic single-task benchmark — four runs, exit 0 for each
+PYTHONPATH=/tmp/skynet-phase22-baseline-tree/agent .venv/bin/python results/phase2.2/single-task-benchmark.py
+PYTHONPATH=agent .venv/bin/python results/phase2.2/single-task-benchmark.py
+Ran in baseline, final, final, baseline order. The temporary baseline was built from git archive HEAD agent/skynet_agent plus the pre-edit Python working-tree diff and the preexisting untracked models/admission.py. See single-task-latency.json.
+
+Mixed smoke — exit 0, 15.326 seconds, 7 ms status IPC p95 upper bound
+PYTHONPATH=agent .venv/bin/python scripts/qualify-background-runtime --seconds 15 --out /tmp/skynet-phase22-soak-smoke.json
+See soak-smoke.json. The first smoke failed when desktop priorities advanced generation order. The final smoke passed after preserving desktop FIFO.
+
+60-minute controlled mixed soak — exit 0, 3,600.355 seconds
+PYTHONPATH=agent .venv/bin/python scripts/qualify-background-runtime --seconds 3600 --out results/phase2.2/soak-60m.json
+Status IPC p95 upper bound 8 ms across 34,248 calls. Peak occupancy desktop 1, model transport 1, background 2. 357 stop/resume cycles. Zero unresolved clients or producers. See soak-60m.json and soak-60m.samples.jsonl.
+
+Generate the reproducible artifact manifest
+PYTHONPATH=agent .venv/bin/python -m skynet_agent.eval.report --results results --out /tmp/skynet-phase22-results.md
+Applied the generated manifest after verifying the diff only added 11 artifact rows for Phase 2.1.2 and Phase 2.2 and preserved every prior line.
+
+Repository checks — final run, exit 0
+UV_CACHE_DIR=/tmp/skynet-phase22-uv ./scripts/check
+The lockfile check, Cargo fmt, locked workspace build, Clippy and workspace tests, Ruff lint and formatting, and mypy all passed. Pytest passed 888 tests in 85.66 seconds.
+
+Whitespace and patch checks — exit 0
+git diff --check
+git diff --cached --check

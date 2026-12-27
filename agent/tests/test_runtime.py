@@ -41,7 +41,7 @@ from skynet_agent.runtime import (
     make_event,
 )
 from skynet_agent.service import AgentService, send_agent_request
-from skynet_agent.session import AgentSession
+from skynet_agent.session import AgentSession, SocketDaemonPeer
 
 
 def _make_sample_context(title: str = "Docs", seq: int = 1) -> dict[str, Any]:
@@ -1153,3 +1153,393 @@ def test_duplicate_cancel_cannot_acknowledge_before_token_is_set(
             release.set()
         assert first.result(2) is not None
         assert second.result(2)
+
+
+def test_async_submit_reports_phase_without_stream(tmp_path: Path) -> None:
+    daemon = _FakeDaemon()
+    daemon.release_propose.clear()
+    service = AgentService(
+        agent_socket=tmp_path / "agent.sock",
+        daemon_factory=lambda: (daemon, "phase"),
+        audit=AgentAudit(path=tmp_path / "audit", journal_dir=tmp_path / "journal"),
+    )
+    service.start()
+    try:
+        response = service.dispatch("submit", "agent.submit", {"instruction": "focus firefox"})
+        assert response["ok"]
+        assert daemon.propose_entered.wait(2)
+        task = service.supervisor.registry.get(response["result"]["task_id"])
+        assert task is not None and task["phase"] == "acting"
+    finally:
+        daemon.release_propose.set()
+        service.stop_serving()
+
+
+def test_resume_rejected_during_daemon_stop(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    entered, release = threading.Event(), threading.Event()
+
+    def stop_daemon(**kwargs: Any) -> dict[str, bool]:
+        entered.set()
+        assert release.wait(5)
+        return {"control_sent": True, "stop_sent": False}
+
+    monkeypatch.setattr("skynet_agent.service.signal_daemon_stop", stop_daemon)
+    service = AgentService(
+        agent_socket=tmp_path / "agent.sock",
+        daemon_factory=lambda: (_FakeDaemon(), "stop"),
+        audit=AgentAudit(path=tmp_path / "audit", journal_dir=tmp_path / "journal"),
+    )
+    service.start()
+    try:
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            stopping = pool.submit(service.dispatch, "stop", "agent.stop", {})
+            try:
+                assert entered.wait(2)
+                assert not service.dispatch("resume", "agent.resume", {})["ok"]
+                assert not service.dispatch(
+                    "submit", "agent.submit", {"instruction": "focus firefox"}
+                )["ok"]
+            finally:
+                release.set()
+            assert stopping.result(2)["ok"]
+        assert service.dispatch("resume", "agent.resume", {})["ok"]
+    finally:
+        release.set()
+        service.stop_serving()
+
+
+def test_slow_observer_cannot_block_healthy_observer() -> None:
+    entered, release, healthy = threading.Event(), threading.Event(), threading.Event()
+    sup = AgentSupervisor()
+
+    def slow(_: RuntimeEvent) -> None:
+        entered.set()
+        assert release.wait(5)
+
+    event_types = frozenset({EventType.SERVICE_STARTED})
+    sup.bus.subscribe(slow, event_types=event_types)
+    sup.bus.subscribe(lambda _: healthy.set(), event_types=event_types)
+    sup.start()
+    try:
+        assert entered.wait(2)
+        assert healthy.wait(1)
+    finally:
+        release.set()
+        assert sup.shutdown()["clean"]
+
+
+def test_control_socket_survives_partial_execution_clients(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    import socket
+
+    monkeypatch.setattr("skynet_agent.service.MAX_CONCURRENT_CLIENTS", 2)
+    path = tmp_path / "agent.sock"
+    service = AgentService(
+        agent_socket=path,
+        daemon_factory=lambda: (_FakeDaemon(), "control"),
+        audit=AgentAudit(path=tmp_path / "audit", journal_dir=tmp_path / "journal"),
+    )
+    clients = [socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) for _ in range(2)]
+    service.start()
+    try:
+        for client in clients:
+            client.connect(str(path))
+            client.sendall(b'{"op":')
+        deadline = time.monotonic() + 2
+        while service.dispatch("status", "agent.status", {})["result"]["active_connections"] < 2:
+            assert time.monotonic() < deadline
+            time.sleep(0.01)
+        assert send_agent_request(path, "agent.runtime_status", timeout=2)["ok"]
+        assert send_agent_request(path, "agent.status", timeout=2)["ok"]
+        assert send_agent_request(path, "agent.tasks", timeout=2)["ok"]
+        assert send_agent_request(path, "agent.stop", timeout=2)["ok"]
+    finally:
+        for client in clients:
+            client.close()
+        service.stop_serving()
+
+
+def test_cancelling_phase_and_terminal_record_are_immutable() -> None:
+    registry = TaskRegistry()
+    record, _ = registry.create(correlation_id="immutable", source="test")
+    registry.mark_running(record.task_id)
+    registry.request_cancel(record.task_id)
+    cancelling = registry.get(record.task_id)
+    registry.update_phase(record.task_id, "acting")
+    assert registry.get(record.task_id) == cancelling
+    registry.finish(record.task_id, ok=False, cancelled=True)
+    terminal = registry.get(record.task_id)
+    registry.record_action_fence(record.task_id, True)
+    assert registry.get(record.task_id) == terminal
+
+
+def test_failed_stop_requires_new_successful_ack(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    acknowledged = False
+
+    def daemon_stop(**_: Any) -> dict[str, bool]:
+        return {"control_sent": acknowledged, "stop_sent": False}
+
+    monkeypatch.setattr("skynet_agent.service.signal_daemon_stop", daemon_stop)
+    service = AgentService(
+        agent_socket=tmp_path / "agent.sock",
+        control_socket=tmp_path / "daemon-control.sock",
+        daemon_factory=lambda: (_FakeDaemon(), "failed-stop"),
+        audit=AgentAudit(path=tmp_path / "audit", journal_dir=tmp_path / "journal"),
+    )
+    service.start()
+    try:
+        assert not service.dispatch("stop", "agent.stop", {})["result"]["stopped"]
+        assert not service.dispatch("resume", "agent.resume", {})["ok"]
+        acknowledged = True
+        assert service.dispatch("stop", "agent.stop", {})["result"]["stopped"]
+        assert service.dispatch("resume", "agent.resume", {})["ok"]
+    finally:
+        service.stop_serving()
+
+
+def test_task_notifications_have_state_revisions(monkeypatch: pytest.MonkeyPatch) -> None:
+    entered, release, seen = threading.Event(), threading.Event(), threading.Event()
+    sup = AgentSupervisor()
+    publish = sup._publish_notification
+    received: list[RuntimeEvent] = []
+
+    def delay_queued(event_type: EventType, **kwargs: Any) -> None:
+        if event_type is EventType.TASK_QUEUED:
+            entered.set()
+            assert release.wait(5)
+        publish(event_type, **kwargs)
+
+    def collect(event: RuntimeEvent) -> None:
+        if event.task_id == blocker.task_id:
+            return
+        received.append(event)
+        if len(received) == 2:
+            seen.set()
+
+    hold_entered, hold_release = threading.Event(), threading.Event()
+    sup.start()
+
+    def hold(_: TaskExecutionContext) -> TaskOutcome:
+        hold_entered.set()
+        hold_release.wait(5)
+        return TaskOutcome(None, True)
+
+    blocker = sup.submit(hold)
+    assert hold_entered.wait(2)
+    monkeypatch.setattr(sup, "_publish_notification", delay_queued)
+    sup.bus.subscribe(
+        collect, event_types=frozenset({EventType.TASK_QUEUED, EventType.TASK_CANCELLED})
+    )
+    try:
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            submitting = pool.submit(sup.submit, lambda _: pytest.fail("cancelled task executed"))
+            try:
+                assert entered.wait(2)
+                task_id = next(
+                    task["task_id"]
+                    for task in sup.registry.list_tasks()
+                    if task["state"] == "queued"
+                )
+                assert sup.cancel_task(task_id).state is TaskState.CANCELLED
+            finally:
+                release.set()
+            assert submitting.result(2).wait(2).cancelled
+        assert seen.wait(2)
+        assert [event.event_type for event in received] == [
+            EventType.TASK_CANCELLED,
+            EventType.TASK_QUEUED,
+        ]
+        assert received[0].payload.revision > received[1].payload.revision  # type: ignore[union-attr]
+        assert sup.registry.get(task_id)["revision"] == received[0].payload.revision  # type: ignore[union-attr]
+    finally:
+        release.set()
+        hold_release.set()
+        assert blocker.wait(2)
+        assert sup.shutdown()["clean"]
+
+
+def test_async_observer_mailbox_overflow_isolated() -> None:
+    entered, release = threading.Event(), threading.Event()
+    healthy = threading.Semaphore(0)
+    sup = AgentSupervisor()
+    event_types = frozenset({EventType.USER_MESSAGE_RECEIVED})
+
+    async def slow(_: RuntimeEvent) -> None:
+        entered.set()
+        while not release.is_set():
+            await asyncio.sleep(0.001)
+
+    sup.bus.subscribe(slow, event_types=event_types)
+    sup.bus.subscribe(lambda _: healthy.release(), event_types=event_types)
+    sup.start()
+    try:
+        for i in range(300):
+            sup.bus.publish(
+                make_event(
+                    EventType.USER_MESSAGE_RECEIVED,
+                    source="test",
+                    correlation_id=str(i),
+                    payload=EmptyPayload(),
+                )
+            )
+            assert healthy.acquire(timeout=2)
+            assert entered.wait(2)
+        snap = sup.bus.snapshot()
+        assert snap["subscriber_overflows"] == 1
+        assert snap["notification_gap_count"] >= 1
+        assert snap["subscriber_count"] == 1
+    finally:
+        release.set()
+        assert sup.shutdown()["clean"]
+
+
+def test_observer_subscription_capacity_is_bounded() -> None:
+    bus = EventBus()
+    subscriptions = [bus.subscribe(lambda _event: None) for _ in range(16)]
+    with pytest.raises(RuntimeError, match="subscriber capacity"):
+        bus.subscribe(lambda _event: None)
+    subscriptions.pop().unsubscribe()
+    subscriptions.append(bus.subscribe(lambda _event: None))
+    for subscription in subscriptions:
+        subscription.unsubscribe()
+
+
+def test_stale_resume_cannot_override_new_stop(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    entered, release = threading.Event(), threading.Event()
+    service = AgentService(
+        agent_socket=tmp_path / "agent.sock",
+        daemon_factory=lambda: (_FakeDaemon(), "epoch"),
+        audit=AgentAudit(path=tmp_path / "audit", journal_dir=tmp_path / "journal"),
+    )
+    service.start()
+    gate = service._audit_gate
+
+    def held_gate(req_id: str) -> dict[str, Any] | None:
+        entered.set()
+        assert release.wait(5)
+        return gate(req_id)
+
+    try:
+        assert service.dispatch("stop1", "agent.stop", {})["ok"]
+        monkeypatch.setattr(service, "_audit_gate", held_gate)
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            resuming = pool.submit(service.dispatch, "resume1", "agent.resume", {})
+            try:
+                assert entered.wait(2)
+                assert service.dispatch("stop2", "agent.stop", {})["ok"]
+            finally:
+                release.set()
+            assert not resuming.result(2)["ok"]
+        assert service.dispatch("resume2", "agent.resume", {})["ok"]
+    finally:
+        release.set()
+        service.stop_serving()
+
+
+def test_stale_resume_cannot_override_daemon_health_stop(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    entered, release = threading.Event(), threading.Event()
+    audit = AgentAudit(path=tmp_path / "audit", journal_dir=tmp_path / "journal")
+    peer = SocketDaemonPeer(tmp_path / "daemon.sock", task_fencing=True)
+    service = AgentService(
+        agent_socket=tmp_path / "agent.sock", daemon_factory=lambda: (peer, "health"), audit=audit
+    )
+    service.start()
+    service._daemon = peer
+    service._session = AgentSession(daemon=peer, audit=audit, session_id="health")
+    gate = service._audit_gate
+
+    def held_gate(req_id: str) -> dict[str, Any] | None:
+        entered.set()
+        assert release.wait(5)
+        return gate(req_id)
+
+    monkeypatch.setattr(service, "_audit_gate", held_gate)
+    monkeypatch.setattr(peer, "session_health", lambda: {"active": False})
+    try:
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            resuming = pool.submit(service.dispatch, "resume1", "agent.resume", {})
+            try:
+                assert entered.wait(2)
+                service._supervised_idle_heartbeat()
+            finally:
+                release.set()
+            assert not resuming.result(2)["ok"]
+        assert service.dispatch("resume2", "agent.resume", {})["ok"]
+    finally:
+        release.set()
+        service.stop_serving()
+
+
+def test_partial_control_request_deadline_reclaims_slot(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    import socket
+
+    monkeypatch.setattr("skynet_agent.service.MAX_CONTROL_CLIENTS", 1)
+    monkeypatch.setattr("skynet_agent.service.REQUEST_READ_TIMEOUT_S", 0.15)
+    path = tmp_path / "agent.sock"
+    control = path.with_suffix(".ctl")
+    service = AgentService(
+        agent_socket=path,
+        daemon_factory=lambda: (_FakeDaemon(), "deadline"),
+        audit=AgentAudit(path=tmp_path / "audit", journal_dir=tmp_path / "journal"),
+    )
+    service.start()
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+            client.settimeout(2)
+            client.connect(str(control))
+            client.sendall(b'{"op":')
+            with client.makefile("rb") as reader:
+                assert b"invalid_request" in reader.readline()
+                assert reader.read(1) == b""
+        deadline = time.monotonic() + 2
+        while not send_agent_request(path, "agent.status", timeout=2)["ok"]:
+            assert time.monotonic() < deadline
+        rejected = send_agent_request(control, "agent.submit", {"instruction": "focus firefox"})
+        assert not rejected["ok"]
+    finally:
+        service.stop_serving()
+
+
+def test_service_shutdown_closes_half_open_connections_and_restarts(tmp_path: Path) -> None:
+    import socket
+
+    path = tmp_path / "agent.sock"
+    service = AgentService(
+        agent_socket=path,
+        daemon_factory=lambda: (_FakeDaemon(), "restart"),
+        audit=AgentAudit(path=tmp_path / "audit", journal_dir=tmp_path / "journal"),
+    )
+    service.start()
+    service.stop_serving()
+    warm_fds = len(list(Path("/proc/self/fd").iterdir()))
+    for _ in range(2):
+        service.start()
+        try:
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+                client.settimeout(3)
+                client.connect(str(path))
+                client.sendall(b'{"op":')
+                deadline = time.monotonic() + 2
+                while (
+                    service.dispatch("status", "agent.status", {})["result"]["active_connections"]
+                    == 0
+                ):
+                    assert time.monotonic() < deadline
+                    time.sleep(0.01)
+                service.stop_serving()
+                assert service._last_service_shutdown["clean"]
+                assert client.recv(4096) == b""
+        finally:
+            service.stop_serving()
+        assert len(list(Path("/proc/self/fd").iterdir())) <= warm_fds

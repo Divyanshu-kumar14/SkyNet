@@ -23,6 +23,7 @@ from skynet_agent.audit import AgentAudit, AuditError
 from skynet_agent.doctor import check_voice, run_doctor
 from skynet_agent.models.runtime import network_namespace_isolated
 from skynet_agent.protocol import ProtocolError
+from skynet_agent.runtime.background import MAX_BACKGROUND_TEXT_CHARS
 from skynet_agent.service import (
     DEFAULT_REQUEST_TIMEOUT_S,
     AgentService,
@@ -131,6 +132,30 @@ def _cmd_do(args: argparse.Namespace) -> int:
     return 0 if ok else 1
 
 
+def _cmd_background(args: argparse.Namespace) -> int:
+    agent_socket, _ = _resolve_agent_socket(args.agent_socket)
+    payload: dict[str, Any] = {"operation": args.operation, "priority": args.priority}
+    if args.port is not None:
+        payload["port"] = args.port
+    if args.directory is not None:
+        payload["directory"] = args.directory
+    if args.stdin:
+        payload["text"] = sys.stdin.read(MAX_BACKGROUND_TEXT_CHARS + 1)
+    try:
+        response = send_agent_request(
+            agent_socket, "agent.background", payload, timeout=args.timeout
+        )
+    except Exception as exc:
+        response = {"ok": False, "error": {"code": "ipc_error", "message": str(exc)}}
+    if args.json:
+        _print_json(response)
+    elif response.get("ok"):
+        print(f"queued task_id={response['result']['task_id']}")
+    else:
+        _report_failure((response.get("error") or {}).get("message", "background request rejected"))
+    return 0 if response.get("ok") else 1
+
+
 def _cmd_cancel(args: argparse.Namespace) -> int:
     agent_socket, _ = _resolve_agent_socket(args.agent_socket)
     payload: dict[str, Any] = {"task_id": args.task_id}
@@ -157,10 +182,11 @@ def _cmd_cancel(args: argparse.Namespace) -> int:
 
 def _cmd_tasks(args: argparse.Namespace) -> int:
     agent_socket, _ = _resolve_agent_socket(args.agent_socket)
+    payload = {"limit": args.limit}
+    if args.before_generation is not None:
+        payload["before_generation"] = args.before_generation
     try:
-        response = send_agent_request(
-            agent_socket, "agent.tasks", {"limit": args.limit}, timeout=args.timeout
-        )
+        response = send_agent_request(agent_socket, "agent.tasks", payload, timeout=args.timeout)
     except Exception as exc:
         if args.json:
             _print_json({"ok": False, "error": {"code": "ipc_error", "message": str(exc)}})
@@ -208,6 +234,8 @@ def _cmd_task_status(args: argparse.Namespace) -> int:
             f"task {res.get('task_id')}: state={res.get('state')} phase={res.get('phase')} "
             f"gen={res.get('generation')} ok={res.get('ok')} error={res.get('error_code')}"
         )
+        if res.get("result_available"):
+            _print_json(res["result"])
     return 0 if response.get("ok") else 1
 
 
@@ -515,6 +543,26 @@ def build_parser() -> argparse.ArgumentParser:
     do_parser.add_argument("--json", action="store_true", help="Emit JSON output")
     do_parser.set_defaults(func=_cmd_do)
 
+    background = subparsers.add_parser("background", help="Queue a read-only operation")
+    background.add_argument(
+        "operation",
+        choices=(
+            "system_resources",
+            "service_health",
+            "project_inspect",
+            "log_analyze",
+            "document_summarize",
+        ),
+    )
+    background.add_argument("--port", type=int, help="Loopback development service port")
+    background.add_argument("--directory", help="Absolute path to the project directory")
+    background.add_argument("--stdin", action="store_true", help="Authorize analysis of stdin text")
+    background.add_argument("--priority", choices=("normal", "high"), default="normal")
+    background.add_argument("--agent-socket", help="Override agent.sock path")
+    background.add_argument("--timeout", type=float, default=5.0, help="IPC timeout in seconds")
+    background.add_argument("--json", action="store_true", help="Emit JSON output")
+    background.set_defaults(func=_cmd_background)
+
     cancel_parser = subparsers.add_parser("cancel", help="Cancel a queued or running task by ID")
     cancel_parser.add_argument("task_id", help="Task ID returned by skynet do --async or tasks")
     cancel_parser.add_argument("--reason", help="Optional cancellation reason label")
@@ -525,6 +573,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     tasks_parser = subparsers.add_parser("tasks", help="List recent supervised tasks")
     tasks_parser.add_argument("--limit", type=int, default=20, help="Maximum tasks to show (1-256)")
+    tasks_parser.add_argument("--before-generation", type=int, help="List older task generations")
     tasks_parser.add_argument("--agent-socket", help="Override agent.sock path")
     tasks_parser.add_argument("--timeout", type=float, default=5.0, help="IPC timeout in seconds")
     tasks_parser.add_argument("--json", action="store_true", help="Emit JSON output")

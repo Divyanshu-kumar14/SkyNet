@@ -147,7 +147,7 @@ def test_bench_budgets_flow_from_yaml_through_service_to_session(
         assert call["max_seconds"] == 17
         assert call["expects"] == (FixtureState({"compose_open": True}),)
         assert call["wait_for_confirmation"] is True
-        assert call["on_phase"] is None
+        assert callable(call["on_phase"])
 
 
 def test_bench_grounding_image_max_tokens_override_is_bounded() -> None:

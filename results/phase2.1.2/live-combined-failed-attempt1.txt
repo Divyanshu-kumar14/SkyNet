@@ -1,0 +1,5 @@
+Traceback (most recent call last):
+  File "<stdin>", line 649, in <module>
+  File "<stdin>", line 422, in main
+AssertionError: focus failed: {"id": "cli-23714451143747", "ok": true, "result": {"details": {}, "error": "stale_target: stale target: focused window or class changed since observation", "executed_actions": 0, "latency_ms": 5.308, "model_calls": 0, "ok": false, "route_kind": "structured", "state": "idle"}}
+

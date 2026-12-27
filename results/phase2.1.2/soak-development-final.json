@@ -1,0 +1,1029 @@
+{
+  "evidence_kind": "synthetic_real_agent_unix_ipc_no_daemon_or_gpu",
+  "python": "3.14.7",
+  "cpu_count": 16,
+  "ipc": {
+    "status_ipc_ms": {
+      "n": 100,
+      "min": 0.6289589982770849,
+      "p50": 0.8296699998027179,
+      "p95": 1.1061699988204055,
+      "p99": 1.3635440009238664,
+      "max": 1.5528880030615255,
+      "mean": 0.8711088699783431
+    },
+    "cancel_ipc_ms": {
+      "n": 10,
+      "min": 1.148240000475198,
+      "p50": 1.3502260007953737,
+      "p95": 2.0609019993571565,
+      "p99": 2.0609019993571565,
+      "max": 2.0609019993571565,
+      "mean": 1.4658168001915328
+    },
+    "cancel_to_worker_outcome_ms": {
+      "n": 10,
+      "min": 1.1541750027390663,
+      "p50": 1.3556089979829267,
+      "p95": 2.0672700011346024,
+      "p99": 2.0672700011346024,
+      "max": 2.0672700011346024,
+      "mean": 1.4726789006090257
+    },
+    "stop_ipc_ms_no_daemon": {
+      "n": 10,
+      "min": 1.0089070019603241,
+      "p50": 1.1027219989045989,
+      "p95": 1.4108920004218817,
+      "p99": 1.4108920004218817,
+      "max": 1.4108920004218817,
+      "mean": 1.1668492003082065
+    },
+    "failures": 0
+  },
+  "soak": {
+    "requested_s": 12.0,
+    "elapsed_s": 12.212344218998624,
+    "initial": {
+      "rss_mib": 51.44140625,
+      "threads": 6,
+      "fds": 13,
+      "cpu_seconds": 0.479885269
+    },
+    "samples": [
+      {
+        "elapsed_s": 1.008348143997864,
+        "rss_mib": 52.609375,
+        "threads": 17,
+        "fds": 24,
+        "cpu_seconds": 1.243052606,
+        "tasks": {
+          "active": 1,
+          "queued": 14,
+          "retained": 112,
+          "max_retained": 256,
+          "evicted": 0
+        },
+        "events": {
+          "depths": {
+            "P1_CONTROL": 0,
+            "P2_USER": 4,
+            "P3_LIFECYCLE": 0,
+            "P4_TELEMETRY": 3
+          },
+          "capacities": {
+            "P1_CONTROL": 64,
+            "P2_USER": 128,
+            "P3_LIFECYCLE": 512,
+            "P4_TELEMETRY": 256
+          },
+          "peak_depths": {
+            "P1_CONTROL": 1,
+            "P2_USER": 97,
+            "P3_LIFECYCLE": 19,
+            "P4_TELEMETRY": 64
+          },
+          "saturated": {
+            "P1_CONTROL": 0,
+            "P2_USER": 0,
+            "P3_LIFECYCLE": 0,
+            "P4_TELEMETRY": 0
+          },
+          "dropped_p4": 0,
+          "coalesced_p4": 21,
+          "subscriber_count": 2,
+          "safety_handler_count": 1,
+          "subscriber_errors": 3633,
+          "subscriber_overflows": 2,
+          "notification_gap_count": 23,
+          "observer_workers": 4,
+          "p0_history_count": 10
+        },
+        "model": {
+          "active": 0,
+          "worker_alive": false,
+          "queued": 0,
+          "capacity": 32,
+          "paused": false,
+          "backend_termination_unconfirmed": false
+        }
+      },
+      {
+        "elapsed_s": 2.019295918998978,
+        "rss_mib": 52.90234375,
+        "threads": 17,
+        "fds": 22,
+        "cpu_seconds": 1.965263216,
+        "tasks": {
+          "active": 1,
+          "queued": 8,
+          "retained": 185,
+          "max_retained": 256,
+          "evicted": 0
+        },
+        "events": {
+          "depths": {
+            "P1_CONTROL": 0,
+            "P2_USER": 0,
+            "P3_LIFECYCLE": 0,
+            "P4_TELEMETRY": 0
+          },
+          "capacities": {
+            "P1_CONTROL": 64,
+            "P2_USER": 128,
+            "P3_LIFECYCLE": 512,
+            "P4_TELEMETRY": 256
+          },
+          "peak_depths": {
+            "P1_CONTROL": 1,
+            "P2_USER": 97,
+            "P3_LIFECYCLE": 19,
+            "P4_TELEMETRY": 64
+          },
+          "saturated": {
+            "P1_CONTROL": 0,
+            "P2_USER": 0,
+            "P3_LIFECYCLE": 0,
+            "P4_TELEMETRY": 0
+          },
+          "dropped_p4": 0,
+          "coalesced_p4": 30,
+          "subscriber_count": 2,
+          "safety_handler_count": 1,
+          "subscriber_errors": 7686,
+          "subscriber_overflows": 2,
+          "notification_gap_count": 32,
+          "observer_workers": 4,
+          "p0_history_count": 10
+        },
+        "model": {
+          "active": 1,
+          "worker_alive": true,
+          "queued": 2,
+          "capacity": 32,
+          "paused": false,
+          "backend_termination_unconfirmed": true
+        }
+      },
+      {
+        "elapsed_s": 3.029233612000098,
+        "rss_mib": 53.19921875,
+        "threads": 17,
+        "fds": 19,
+        "cpu_seconds": 2.682572998,
+        "tasks": {
+          "active": 1,
+          "queued": 12,
+          "retained": 256,
+          "max_retained": 256,
+          "evicted": 24
+        },
+        "events": {
+          "depths": {
+            "P1_CONTROL": 0,
+            "P2_USER": 0,
+            "P3_LIFECYCLE": 0,
+            "P4_TELEMETRY": 0
+          },
+          "capacities": {
+            "P1_CONTROL": 64,
+            "P2_USER": 128,
+            "P3_LIFECYCLE": 512,
+            "P4_TELEMETRY": 256
+          },
+          "peak_depths": {
+            "P1_CONTROL": 3,
+            "P2_USER": 97,
+            "P3_LIFECYCLE": 19,
+            "P4_TELEMETRY": 64
+          },
+          "saturated": {
+            "P1_CONTROL": 0,
+            "P2_USER": 0,
+            "P3_LIFECYCLE": 0,
+            "P4_TELEMETRY": 0
+          },
+          "dropped_p4": 0,
+          "coalesced_p4": 52,
+          "subscriber_count": 2,
+          "safety_handler_count": 1,
+          "subscriber_errors": 11292,
+          "subscriber_overflows": 4,
+          "notification_gap_count": 56,
+          "observer_workers": 4,
+          "p0_history_count": 11
+        },
+        "model": {
+          "active": 1,
+          "worker_alive": true,
+          "queued": 1,
+          "capacity": 32,
+          "paused": false,
+          "backend_termination_unconfirmed": true
+        }
+      },
+      {
+        "elapsed_s": 4.031627173997549,
+        "rss_mib": 53.3359375,
+        "threads": 17,
+        "fds": 22,
+        "cpu_seconds": 3.431678692,
+        "tasks": {
+          "active": 1,
+          "queued": 13,
+          "retained": 256,
+          "max_retained": 256,
+          "evicted": 112
+        },
+        "events": {
+          "depths": {
+            "P1_CONTROL": 0,
+            "P2_USER": 0,
+            "P3_LIFECYCLE": 0,
+            "P4_TELEMETRY": 0
+          },
+          "capacities": {
+            "P1_CONTROL": 64,
+            "P2_USER": 128,
+            "P3_LIFECYCLE": 512,
+            "P4_TELEMETRY": 256
+          },
+          "peak_depths": {
+            "P1_CONTROL": 3,
+            "P2_USER": 122,
+            "P3_LIFECYCLE": 19,
+            "P4_TELEMETRY": 64
+          },
+          "saturated": {
+            "P1_CONTROL": 0,
+            "P2_USER": 0,
+            "P3_LIFECYCLE": 0,
+            "P4_TELEMETRY": 0
+          },
+          "dropped_p4": 0,
+          "coalesced_p4": 149,
+          "subscriber_count": 2,
+          "safety_handler_count": 1,
+          "subscriber_errors": 14787,
+          "subscriber_overflows": 4,
+          "notification_gap_count": 153,
+          "observer_workers": 4,
+          "p0_history_count": 11
+        },
+        "model": {
+          "active": 1,
+          "worker_alive": true,
+          "queued": 3,
+          "capacity": 32,
+          "paused": false,
+          "backend_termination_unconfirmed": true
+        }
+      },
+      {
+        "elapsed_s": 5.034331678998569,
+        "rss_mib": 53.48828125,
+        "threads": 17,
+        "fds": 25,
+        "cpu_seconds": 4.097997545,
+        "tasks": {
+          "active": 1,
+          "queued": 14,
+          "retained": 256,
+          "max_retained": 256,
+          "evicted": 193
+        },
+        "events": {
+          "depths": {
+            "P1_CONTROL": 0,
+            "P2_USER": 0,
+            "P3_LIFECYCLE": 0,
+            "P4_TELEMETRY": 0
+          },
+          "capacities": {
+            "P1_CONTROL": 64,
+            "P2_USER": 128,
+            "P3_LIFECYCLE": 512,
+            "P4_TELEMETRY": 256
+          },
+          "peak_depths": {
+            "P1_CONTROL": 3,
+            "P2_USER": 128,
+            "P3_LIFECYCLE": 19,
+            "P4_TELEMETRY": 64
+          },
+          "saturated": {
+            "P1_CONTROL": 0,
+            "P2_USER": 52,
+            "P3_LIFECYCLE": 0,
+            "P4_TELEMETRY": 0
+          },
+          "dropped_p4": 0,
+          "coalesced_p4": 259,
+          "subscriber_count": 2,
+          "safety_handler_count": 1,
+          "subscriber_errors": 18178,
+          "subscriber_overflows": 4,
+          "notification_gap_count": 315,
+          "observer_workers": 4,
+          "p0_history_count": 11
+        },
+        "model": {
+          "active": 1,
+          "worker_alive": true,
+          "queued": 2,
+          "capacity": 32,
+          "paused": false,
+          "backend_termination_unconfirmed": true
+        }
+      },
+      {
+        "elapsed_s": 6.03633648899995,
+        "rss_mib": 53.52734375,
+        "threads": 18,
+        "fds": 27,
+        "cpu_seconds": 4.841101751,
+        "tasks": {
+          "active": 1,
+          "queued": 16,
+          "retained": 256,
+          "max_retained": 256,
+          "evicted": 275
+        },
+        "events": {
+          "depths": {
+            "P1_CONTROL": 0,
+            "P2_USER": 0,
+            "P3_LIFECYCLE": 0,
+            "P4_TELEMETRY": 0
+          },
+          "capacities": {
+            "P1_CONTROL": 64,
+            "P2_USER": 128,
+            "P3_LIFECYCLE": 512,
+            "P4_TELEMETRY": 256
+          },
+          "peak_depths": {
+            "P1_CONTROL": 3,
+            "P2_USER": 128,
+            "P3_LIFECYCLE": 19,
+            "P4_TELEMETRY": 64
+          },
+          "saturated": {
+            "P1_CONTROL": 0,
+            "P2_USER": 52,
+            "P3_LIFECYCLE": 0,
+            "P4_TELEMETRY": 0
+          },
+          "dropped_p4": 0,
+          "coalesced_p4": 259,
+          "subscriber_count": 2,
+          "safety_handler_count": 1,
+          "subscriber_errors": 21727,
+          "subscriber_overflows": 4,
+          "notification_gap_count": 315,
+          "observer_workers": 4,
+          "p0_history_count": 11
+        },
+        "model": {
+          "active": 1,
+          "worker_alive": true,
+          "queued": 0,
+          "capacity": 32,
+          "paused": false,
+          "backend_termination_unconfirmed": true
+        }
+      },
+      {
+        "elapsed_s": 7.046012684000743,
+        "rss_mib": 53.55078125,
+        "threads": 17,
+        "fds": 22,
+        "cpu_seconds": 5.57863708,
+        "tasks": {
+          "active": 1,
+          "queued": 9,
+          "retained": 256,
+          "max_retained": 256,
+          "evicted": 350
+        },
+        "events": {
+          "depths": {
+            "P1_CONTROL": 0,
+            "P2_USER": 4,
+            "P3_LIFECYCLE": 0,
+            "P4_TELEMETRY": 4
+          },
+          "capacities": {
+            "P1_CONTROL": 64,
+            "P2_USER": 128,
+            "P3_LIFECYCLE": 512,
+            "P4_TELEMETRY": 256
+          },
+          "peak_depths": {
+            "P1_CONTROL": 3,
+            "P2_USER": 128,
+            "P3_LIFECYCLE": 19,
+            "P4_TELEMETRY": 64
+          },
+          "saturated": {
+            "P1_CONTROL": 0,
+            "P2_USER": 52,
+            "P3_LIFECYCLE": 0,
+            "P4_TELEMETRY": 0
+          },
+          "dropped_p4": 0,
+          "coalesced_p4": 270,
+          "subscriber_count": 2,
+          "safety_handler_count": 1,
+          "subscriber_errors": 25421,
+          "subscriber_overflows": 4,
+          "notification_gap_count": 326,
+          "observer_workers": 4,
+          "p0_history_count": 11
+        },
+        "model": {
+          "active": 1,
+          "worker_alive": true,
+          "queued": 0,
+          "capacity": 32,
+          "paused": false,
+          "backend_termination_unconfirmed": true
+        }
+      },
+      {
+        "elapsed_s": 8.05743706299836,
+        "rss_mib": 53.5625,
+        "threads": 17,
+        "fds": 19,
+        "cpu_seconds": 6.239135205,
+        "tasks": {
+          "active": 1,
+          "queued": 12,
+          "retained": 256,
+          "max_retained": 256,
+          "evicted": 433
+        },
+        "events": {
+          "depths": {
+            "P1_CONTROL": 0,
+            "P2_USER": 0,
+            "P3_LIFECYCLE": 0,
+            "P4_TELEMETRY": 0
+          },
+          "capacities": {
+            "P1_CONTROL": 64,
+            "P2_USER": 128,
+            "P3_LIFECYCLE": 512,
+            "P4_TELEMETRY": 256
+          },
+          "peak_depths": {
+            "P1_CONTROL": 3,
+            "P2_USER": 128,
+            "P3_LIFECYCLE": 19,
+            "P4_TELEMETRY": 64
+          },
+          "saturated": {
+            "P1_CONTROL": 0,
+            "P2_USER": 52,
+            "P3_LIFECYCLE": 0,
+            "P4_TELEMETRY": 0
+          },
+          "dropped_p4": 0,
+          "coalesced_p4": 284,
+          "subscriber_count": 2,
+          "safety_handler_count": 1,
+          "subscriber_errors": 29422,
+          "subscriber_overflows": 4,
+          "notification_gap_count": 340,
+          "observer_workers": 4,
+          "p0_history_count": 11
+        },
+        "model": {
+          "active": 1,
+          "worker_alive": true,
+          "queued": 1,
+          "capacity": 32,
+          "paused": false,
+          "backend_termination_unconfirmed": true
+        }
+      },
+      {
+        "elapsed_s": 9.061281326998142,
+        "rss_mib": 53.5859375,
+        "threads": 17,
+        "fds": 23,
+        "cpu_seconds": 6.92756893,
+        "tasks": {
+          "active": 1,
+          "queued": 14,
+          "retained": 256,
+          "max_retained": 256,
+          "evicted": 527
+        },
+        "events": {
+          "depths": {
+            "P1_CONTROL": 0,
+            "P2_USER": 0,
+            "P3_LIFECYCLE": 0,
+            "P4_TELEMETRY": 0
+          },
+          "capacities": {
+            "P1_CONTROL": 64,
+            "P2_USER": 128,
+            "P3_LIFECYCLE": 512,
+            "P4_TELEMETRY": 256
+          },
+          "peak_depths": {
+            "P1_CONTROL": 3,
+            "P2_USER": 128,
+            "P3_LIFECYCLE": 19,
+            "P4_TELEMETRY": 64
+          },
+          "saturated": {
+            "P1_CONTROL": 0,
+            "P2_USER": 52,
+            "P3_LIFECYCLE": 0,
+            "P4_TELEMETRY": 0
+          },
+          "dropped_p4": 0,
+          "coalesced_p4": 301,
+          "subscriber_count": 2,
+          "safety_handler_count": 1,
+          "subscriber_errors": 33022,
+          "subscriber_overflows": 4,
+          "notification_gap_count": 357,
+          "observer_workers": 4,
+          "p0_history_count": 11
+        },
+        "model": {
+          "active": 1,
+          "worker_alive": true,
+          "queued": 1,
+          "capacity": 32,
+          "paused": false,
+          "backend_termination_unconfirmed": true
+        }
+      },
+      {
+        "elapsed_s": 10.065622538000753,
+        "rss_mib": 53.58984375,
+        "threads": 17,
+        "fds": 16,
+        "cpu_seconds": 7.623060805,
+        "tasks": {
+          "active": 1,
+          "queued": 10,
+          "retained": 256,
+          "max_retained": 256,
+          "evicted": 606
+        },
+        "events": {
+          "depths": {
+            "P1_CONTROL": 0,
+            "P2_USER": 0,
+            "P3_LIFECYCLE": 0,
+            "P4_TELEMETRY": 0
+          },
+          "capacities": {
+            "P1_CONTROL": 64,
+            "P2_USER": 128,
+            "P3_LIFECYCLE": 512,
+            "P4_TELEMETRY": 256
+          },
+          "peak_depths": {
+            "P1_CONTROL": 3,
+            "P2_USER": 128,
+            "P3_LIFECYCLE": 19,
+            "P4_TELEMETRY": 64
+          },
+          "saturated": {
+            "P1_CONTROL": 0,
+            "P2_USER": 52,
+            "P3_LIFECYCLE": 0,
+            "P4_TELEMETRY": 0
+          },
+          "dropped_p4": 0,
+          "coalesced_p4": 312,
+          "subscriber_count": 2,
+          "safety_handler_count": 1,
+          "subscriber_errors": 36573,
+          "subscriber_overflows": 4,
+          "notification_gap_count": 368,
+          "observer_workers": 4,
+          "p0_history_count": 11
+        },
+        "model": {
+          "active": 0,
+          "worker_alive": false,
+          "queued": 0,
+          "capacity": 32,
+          "paused": false,
+          "backend_termination_unconfirmed": false
+        }
+      },
+      {
+        "elapsed_s": 11.074885136997182,
+        "rss_mib": 53.60546875,
+        "threads": 17,
+        "fds": 22,
+        "cpu_seconds": 8.332624284,
+        "tasks": {
+          "active": 1,
+          "queued": 12,
+          "retained": 256,
+          "max_retained": 256,
+          "evicted": 698
+        },
+        "events": {
+          "depths": {
+            "P1_CONTROL": 0,
+            "P2_USER": 0,
+            "P3_LIFECYCLE": 0,
+            "P4_TELEMETRY": 0
+          },
+          "capacities": {
+            "P1_CONTROL": 64,
+            "P2_USER": 128,
+            "P3_LIFECYCLE": 512,
+            "P4_TELEMETRY": 256
+          },
+          "peak_depths": {
+            "P1_CONTROL": 3,
+            "P2_USER": 128,
+            "P3_LIFECYCLE": 19,
+            "P4_TELEMETRY": 64
+          },
+          "saturated": {
+            "P1_CONTROL": 0,
+            "P2_USER": 52,
+            "P3_LIFECYCLE": 0,
+            "P4_TELEMETRY": 0
+          },
+          "dropped_p4": 0,
+          "coalesced_p4": 398,
+          "subscriber_count": 2,
+          "safety_handler_count": 1,
+          "subscriber_errors": 40699,
+          "subscriber_overflows": 4,
+          "notification_gap_count": 454,
+          "observer_workers": 4,
+          "p0_history_count": 11
+        },
+        "model": {
+          "active": 0,
+          "worker_alive": true,
+          "queued": 1,
+          "capacity": 32,
+          "paused": false,
+          "backend_termination_unconfirmed": false
+        }
+      },
+      {
+        "elapsed_s": 12.077552663999086,
+        "rss_mib": 53.62109375,
+        "threads": 17,
+        "fds": 22,
+        "cpu_seconds": 8.998825038,
+        "tasks": {
+          "active": 1,
+          "queued": 12,
+          "retained": 256,
+          "max_retained": 256,
+          "evicted": 783
+        },
+        "events": {
+          "depths": {
+            "P1_CONTROL": 0,
+            "P2_USER": 0,
+            "P3_LIFECYCLE": 0,
+            "P4_TELEMETRY": 0
+          },
+          "capacities": {
+            "P1_CONTROL": 64,
+            "P2_USER": 128,
+            "P3_LIFECYCLE": 512,
+            "P4_TELEMETRY": 256
+          },
+          "peak_depths": {
+            "P1_CONTROL": 3,
+            "P2_USER": 128,
+            "P3_LIFECYCLE": 19,
+            "P4_TELEMETRY": 64
+          },
+          "saturated": {
+            "P1_CONTROL": 0,
+            "P2_USER": 52,
+            "P3_LIFECYCLE": 0,
+            "P4_TELEMETRY": 0
+          },
+          "dropped_p4": 0,
+          "coalesced_p4": 407,
+          "subscriber_count": 2,
+          "safety_handler_count": 1,
+          "subscriber_errors": 44265,
+          "subscriber_overflows": 4,
+          "notification_gap_count": 463,
+          "observer_workers": 4,
+          "p0_history_count": 11
+        },
+        "model": {
+          "active": 1,
+          "worker_alive": true,
+          "queued": 0,
+          "capacity": 32,
+          "paused": false,
+          "backend_termination_unconfirmed": true
+        }
+      }
+    ],
+    "counts": {
+      "submitted": 1029,
+      "admission_rejected": 644,
+      "healthy_observer_events": 44320,
+      "cancel_ack": 353,
+      "terminal": 1029,
+      "background_model_rejected_or_cancelled": 822,
+      "injected_subscriber_failure": 44320,
+      "background_model_response": 365,
+      "injected_task_failure": 38,
+      "stop_resume_cycles": 1,
+      "lane_rejected": 52
+    },
+    "peak_simulated_model_operations": 1,
+    "peak_simulated_desktop_runners": 1,
+    "status_ipc_ms": {
+      "n": 116,
+      "min": 1.7841040025814436,
+      "p50": 4.056562000187114,
+      "p95": 7.095696997566847,
+      "p99": 8.21933900078875,
+      "max": 8.56548700176063,
+      "mean": 4.305023801768177
+    },
+    "stop_ipc_ms_no_daemon": {
+      "n": 1,
+      "min": 5.443067999294726,
+      "p50": 5.443067999294726,
+      "p95": 5.443067999294726,
+      "p99": 5.443067999294726,
+      "max": 5.443067999294726,
+      "mean": 5.443067999294726
+    },
+    "unresolved_producers": 0,
+    "failures": [],
+    "runtime_before_shutdown": {
+      "running": true,
+      "stopped": false,
+      "failed": false,
+      "shutting_down": false,
+      "active_task_id": null,
+      "unresolved_workers": [],
+      "tasks": {
+        "active": 0,
+        "queued": 0,
+        "retained": 256,
+        "max_retained": 256,
+        "evicted": 783
+      },
+      "events": {
+        "depths": {
+          "P1_CONTROL": 0,
+          "P2_USER": 0,
+          "P3_LIFECYCLE": 0,
+          "P4_TELEMETRY": 0
+        },
+        "capacities": {
+          "P1_CONTROL": 64,
+          "P2_USER": 128,
+          "P3_LIFECYCLE": 512,
+          "P4_TELEMETRY": 256
+        },
+        "peak_depths": {
+          "P1_CONTROL": 3,
+          "P2_USER": 128,
+          "P3_LIFECYCLE": 19,
+          "P4_TELEMETRY": 64
+        },
+        "saturated": {
+          "P1_CONTROL": 0,
+          "P2_USER": 52,
+          "P3_LIFECYCLE": 0,
+          "P4_TELEMETRY": 0
+        },
+        "dropped_p4": 0,
+        "coalesced_p4": 407,
+        "subscriber_count": 0,
+        "safety_handler_count": 1,
+        "subscriber_errors": 44320,
+        "subscriber_overflows": 4,
+        "notification_gap_count": 463,
+        "observer_workers": 2,
+        "p0_history_count": 11
+      },
+      "desktop_ownership": {
+        "held": false,
+        "holder_task_id": null,
+        "holder_generation": null,
+        "acquisitions": 884,
+        "contentions": 0,
+        "revoked_high_water": 1039
+      },
+      "metrics": {
+        "enqueue_ms": {
+          "n": 512,
+          "p50": 0.001636,
+          "p95": 0.004623,
+          "p99": 0.006741,
+          "max": 0.014493
+        },
+        "dispatch_ms": {
+          "n": 512,
+          "p50": 0.387601,
+          "p95": 2.400817,
+          "p99": 2.85013,
+          "max": 3.56554
+        },
+        "control_ack_ms": {
+          "n": 374,
+          "p50": 0.086337,
+          "p95": 0.615887,
+          "p99": 1.260998,
+          "max": 3.669148
+        },
+        "cancel_ack_ms": {
+          "n": 350,
+          "p50": 0.02,
+          "p95": 0.494,
+          "p99": 0.965,
+          "max": 1.495
+        },
+        "cancel_complete_ms": {
+          "n": 204,
+          "p50": 1.256,
+          "p95": 2.689,
+          "p99": 4.102,
+          "max": 4.303
+        },
+        "queue_wait_ms": {
+          "n": 512,
+          "p50": 162.838,
+          "p95": 207.363,
+          "p99": 217.3,
+          "max": 228.007
+        },
+        "task_exec_ms": {
+          "n": 512,
+          "p50": 14.615,
+          "p95": 21.82,
+          "p99": 26.493,
+          "max": 28.485
+        },
+        "loop_lag_ms": {
+          "n": 49,
+          "p50": 0.8082820022536907,
+          "p95": 1.8598919996293262,
+          "p99": 2.678711996850325,
+          "max": 2.678711996850325
+        },
+        "service_failures": 38,
+        "shutdown_ms": null
+      }
+    }
+  },
+  "shutdown": {
+    "running": false,
+    "stopped": false,
+    "failed": false,
+    "shutting_down": true,
+    "active_task_id": null,
+    "unresolved_workers": [],
+    "tasks": {
+      "active": 0,
+      "queued": 0,
+      "retained": 256,
+      "max_retained": 256,
+      "evicted": 783
+    },
+    "events": {
+      "depths": {
+        "P1_CONTROL": 0,
+        "P2_USER": 0,
+        "P3_LIFECYCLE": 0,
+        "P4_TELEMETRY": 0
+      },
+      "capacities": {
+        "P1_CONTROL": 64,
+        "P2_USER": 128,
+        "P3_LIFECYCLE": 512,
+        "P4_TELEMETRY": 256
+      },
+      "peak_depths": {
+        "P1_CONTROL": 3,
+        "P2_USER": 128,
+        "P3_LIFECYCLE": 19,
+        "P4_TELEMETRY": 64
+      },
+      "saturated": {
+        "P1_CONTROL": 0,
+        "P2_USER": 52,
+        "P3_LIFECYCLE": 0,
+        "P4_TELEMETRY": 0
+      },
+      "dropped_p4": 0,
+      "coalesced_p4": 407,
+      "subscriber_count": 0,
+      "safety_handler_count": 1,
+      "subscriber_errors": 44320,
+      "subscriber_overflows": 4,
+      "notification_gap_count": 463,
+      "observer_workers": 0,
+      "p0_history_count": 12
+    },
+    "desktop_ownership": {
+      "held": false,
+      "holder_task_id": null,
+      "holder_generation": null,
+      "acquisitions": 884,
+      "contentions": 0,
+      "revoked_high_water": 1039
+    },
+    "metrics": {
+      "enqueue_ms": {
+        "n": 512,
+        "p50": 0.001637,
+        "p95": 0.00465,
+        "p99": 0.006741,
+        "max": 0.014493
+      },
+      "dispatch_ms": {
+        "n": 512,
+        "p50": 0.387601,
+        "p95": 2.400817,
+        "p99": 2.85013,
+        "max": 3.56554
+      },
+      "control_ack_ms": {
+        "n": 374,
+        "p50": 0.086337,
+        "p95": 0.615887,
+        "p99": 1.260998,
+        "max": 3.669148
+      },
+      "cancel_ack_ms": {
+        "n": 350,
+        "p50": 0.02,
+        "p95": 0.494,
+        "p99": 0.965,
+        "max": 1.495
+      },
+      "cancel_complete_ms": {
+        "n": 204,
+        "p50": 1.256,
+        "p95": 2.689,
+        "p99": 4.102,
+        "max": 4.303
+      },
+      "queue_wait_ms": {
+        "n": 512,
+        "p50": 162.838,
+        "p95": 207.363,
+        "p99": 217.3,
+        "max": 228.007
+      },
+      "task_exec_ms": {
+        "n": 512,
+        "p50": 14.615,
+        "p95": 21.82,
+        "p99": 26.493,
+        "max": 28.485
+      },
+      "loop_lag_ms": {
+        "n": 49,
+        "p50": 0.8082820022536907,
+        "p95": 1.8598919996293262,
+        "p99": 2.678711996850325,
+        "max": 2.678711996850325
+      },
+      "service_failures": 38,
+      "shutdown_ms": 1.594
+    }
+  },
+  "service_shutdown": {
+    "clean": true,
+    "unresolved_clients": 0,
+    "model_worker_quiesced": true,
+    "backend_termination_unconfirmed": false
+  },
+  "resources_before": {
+    "rss_mib": 50.08984375,
+    "threads": 1,
+    "fds": 4,
+    "cpu_seconds": 0.31833729
+  },
+  "resources_after": {
+    "rss_mib": 53.37109375,
+    "threads": 1,
+    "fds": 5,
+    "cpu_seconds": 9.062385138
+  }
+}

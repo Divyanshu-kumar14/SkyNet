@@ -10,6 +10,7 @@ import array
 import os
 import socket
 import struct
+import time
 from dataclasses import dataclass, field
 from typing import Any, Self
 
@@ -192,7 +193,7 @@ class JsonlConnection:
             except InterruptedError:
                 continue
 
-    def recv_frame(self) -> ReceivedFrame:
+    def recv_frame(self, *, deadline: float | None = None) -> ReceivedFrame:
         """Receive and decode one JSONL frame.
 
         On any framing, JSON, depth, or ancillary error, all descriptors
@@ -234,6 +235,11 @@ class JsonlConnection:
                 )
             maximum_read = self._max_frame_bytes + 1 - len(self._buffer)
             try:
+                if deadline is not None:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        raise TimeoutError("frame read deadline exceeded")
+                    self.sock.settimeout(remaining)
                 # A stream read can combine a plain line with the next line's
                 # SCM_RIGHTS. Peek without a control buffer so recvmsg stops
                 # exactly at the first newline and installs no unrelated fds.

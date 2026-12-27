@@ -1,0 +1,159 @@
+{
+  "evidence_kind": "synthetic_real_agent_unix_ipc_no_daemon_or_gpu",
+  "python": "3.14.7",
+  "cpu_count": 16,
+  "ipc": {
+    "status_ipc_ms": {
+      "n": 100,
+      "min": 0.6756090006092563,
+      "p50": 0.7996860003913753,
+      "p95": 1.0456919990247115,
+      "p99": 1.1508539973874576,
+      "max": 1.5171249979175627,
+      "mean": 0.8225317000687937
+    },
+    "cancel_ipc_ms": {
+      "n": 10,
+      "min": 1.249397999345092,
+      "p50": 1.3750240032095462,
+      "p95": 1.5647469990653917,
+      "p99": 1.5647469990653917,
+      "max": 1.5647469990653917,
+      "mean": 1.3905841999076074
+    },
+    "cancel_to_worker_outcome_ms": {
+      "n": 10,
+      "min": 1.2551069994515274,
+      "p50": 1.3808100011374336,
+      "p95": 1.5747319994261488,
+      "p99": 1.5747319994261488,
+      "max": 1.5747319994261488,
+      "mean": 1.3969546998851001
+    },
+    "stop_ipc_ms_no_daemon": {
+      "n": 10,
+      "min": 0.9943679979187436,
+      "p50": 1.0676650017558131,
+      "p95": 1.2385890004225075,
+      "p99": 1.2385890004225075,
+      "max": 1.2385890004225075,
+      "mean": 1.097656499405275
+    },
+    "failures": 0
+  },
+  "shutdown": {
+    "running": false,
+    "stopped": false,
+    "failed": false,
+    "shutting_down": true,
+    "active_task_id": null,
+    "unresolved_workers": [],
+    "tasks": {
+      "active": 0,
+      "queued": 0,
+      "retained": 10,
+      "max_retained": 256,
+      "evicted": 0
+    },
+    "events": {
+      "depths": {
+        "P1_CONTROL": 0,
+        "P2_USER": 0,
+        "P3_LIFECYCLE": 0,
+        "P4_TELEMETRY": 0
+      },
+      "capacities": {
+        "P1_CONTROL": 64,
+        "P2_USER": 128,
+        "P3_LIFECYCLE": 512,
+        "P4_TELEMETRY": 256
+      },
+      "peak_depths": {
+        "P1_CONTROL": 1,
+        "P2_USER": 1,
+        "P3_LIFECYCLE": 1,
+        "P4_TELEMETRY": 0
+      },
+      "saturated": {
+        "P1_CONTROL": 0,
+        "P2_USER": 0,
+        "P3_LIFECYCLE": 0,
+        "P4_TELEMETRY": 0
+      },
+      "dropped_p4": 0,
+      "coalesced_p4": 0,
+      "subscriber_count": 0,
+      "safety_handler_count": 1,
+      "subscriber_errors": 0,
+      "p0_history_count": 11
+    },
+    "desktop_ownership": {
+      "held": false,
+      "holder_task_id": null,
+      "holder_generation": null,
+      "acquisitions": 10,
+      "contentions": 0,
+      "revoked_high_water": 10
+    },
+    "metrics": {
+      "enqueue_ms": {
+        "n": 62,
+        "p50": 0.003502,
+        "p95": 0.011244,
+        "p99": 0.01639
+      },
+      "dispatch_ms": {
+        "n": 51,
+        "p50": 0.299752,
+        "p95": 0.631128,
+        "p99": 0.787883
+      },
+      "control_ack_ms": {
+        "n": 20,
+        "p50": 0.071153,
+        "p95": 0.087752,
+        "p99": 0.10162
+      },
+      "cancel_ack_ms": {
+        "n": 10,
+        "p50": 0.018,
+        "p95": 0.041,
+        "p99": 0.041
+      },
+      "cancel_complete_ms": {
+        "n": 10,
+        "p50": 0.174,
+        "p95": 0.226,
+        "p99": 0.226
+      },
+      "queue_wait_ms": {
+        "n": 10,
+        "p50": 0.363,
+        "p95": 0.452,
+        "p99": 0.452
+      },
+      "task_exec_ms": {
+        "n": 10,
+        "p50": 9.02,
+        "p95": 9.865,
+        "p99": 9.865
+      },
+      "loop_lag_ms": null,
+      "service_failures": 0,
+      "shutdown_ms": 1.041
+    }
+  },
+  "service_shutdown": null,
+  "resources_before": {
+    "rss_mib": 49.81640625,
+    "threads": 1,
+    "fds": 4,
+    "cpu_seconds": 0.315501292
+  },
+  "resources_after": {
+    "rss_mib": 51.1875,
+    "threads": 1,
+    "fds": 5,
+    "cpu_seconds": 0.471297977
+  }
+}

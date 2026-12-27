@@ -1,0 +1,6 @@
+Traceback (most recent call last):
+  File "<stdin>", line 757, in <module>
+  File "<stdin>", line 426, in main
+  File "<stdin>", line 356, in exercise_live_inference
+  File "<stdin>", line 63, in wait_until
+RuntimeError: timed out waiting for real admitted model transport

@@ -1,0 +1,6 @@
+Traceback (most recent call last):
+  File "<stdin>", line 649, in <module>
+  File "<stdin>", line 388, in main
+AssertionError: firefox launch failed: {"id": "cli-26746564656488", "ok": true, "result": {"details": {}, "error": "stale_target: stale_target", "executed_actions": 0, "latency_ms": 2031.405, "model_calls": 0, "ok": false, "route_kind": "structured", "state": "idle"}}
+
+
