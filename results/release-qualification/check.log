@@ -1,0 +1,537 @@
+Resolved 49 packages in 1ms
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.07s
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.11s
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.11s
+     Running unittests src/main.rs (target/debug/build/fixture-gui/7261687b6673ee24/out/fixture_gui-7261687b6673ee24)
+
+running 2 tests
+test task_forms::tests::workflow_requires_input_and_records_navigation_and_save_events ... ok
+test task_forms::tests::title_case_and_filename_guards_match_fixture_rules ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (target/debug/build/skynet-overlay/dee0c81047d4231f/out/skynet_overlay-dee0c81047d4231f)
+
+running 4 tests
+test confirm::tests::surface_never_creates_a_listening_socket ... ok
+test confirm::tests::decision_before_open_is_rejected ... ok
+test confirm::tests::open_with_wrong_session_id_prefix_is_rejected ... ok
+test confirm::tests::handshake_and_decision_travel_only_over_the_preconnected_fd ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/main.rs (target/debug/build/skynet-overlay/7e3fee508406cc06/out/skynet_overlay-7e3fee508406cc06)
+
+running 2 tests
+test assistant::tests::tasks_show_confirmed_states_and_no_synthetic_progress ... ok
+test tests::confirmation_facts_include_action_hash_and_spec_maps_layer_shell ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/overlay.rs (target/debug/build/skynet-overlay/300c7c6d6b57cad1/out/overlay-300c7c6d6b57cad1)
+
+running 6 tests
+test click_through_overlay_surface_contract ... ok
+test confirmation_surface_is_separate_from_click_through_overlay ... ok
+test annotation_json_matches_control_protocol ... ok
+test invalid_annotations_are_rejected_without_mutating_state ... ok
+test overlay_state_applies_and_clears_primitives ... ok
+test control_commands_are_typed_json_lines ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (target/debug/build/skynet-protocol/2d938fb85bc9fc75/out/skynet_protocol-2d938fb85bc9fc75)
+
+running 32 tests
+test canonical::tests::canonical_json_sorts_keys_and_is_compact ... ok
+test canonical::tests::canonical_numbers_match_python ... ok
+test canonical::tests::sha256_matches_standard_vectors ... ok
+test policy::tests::budget_exhaustion_is_denied ... ok
+test policy::tests::daemon_local_wait_is_allowed ... ok
+test canonical::tests::canonical_action_fixture_matches_python_and_rust ... ok
+test policy::tests::malicious_adapter_effect_label_is_rejected ... ok
+test policy::tests::stale_target_is_denied_before_adapter_allow ... ok
+test policy::tests::raw_click_is_never_allowed_in_any_mode ... ok
+test policy::tests::strict_mode_confirms_verified_routine_adapter ... ok
+test policy::tests::stale_and_disallowed_targets_deny_before_confirm_rules ... ok
+test tests::adapter_actions_require_verified_effect_and_parameters ... ok
+test tests::invalid_fixture_is_rejected ... ok
+test policy::tests::privileged_and_disk_tools_are_denied_for_launch_and_run_program_even_if_allowlisted ... ok
+test tests::extra_keys_are_rejected ... ok
+test tests::non_finite_numbers_are_rejected ... ok
+test tests::missing_effect_is_rejected ... ok
+test tests::out_of_range_coordinates_are_rejected ... ok
+test policy::tests::terminal_command_and_credentials_are_denied ... ok
+test tests::raw_actions_cannot_declare_trusted_effects ... ok
+test tests::schema_version_must_be_one ... ok
+test wire::tests::bounded_json_rejects_duplicate_members ... ok
+test tests::valid_fixture_is_accepted ... ok
+test wire::tests::confirmation_describes_raw_click_without_trusting_labels_or_effects ... ok
+test wire::tests::event_and_surface_message_reject_unknown_fields ... ok
+test wire::tests::typed_text_cannot_spoof_the_risk_label ... ok
+test tests::string_typed_numbers_and_booleans_are_rejected ... ok
+test tests::target_identity_must_match_kind ... ok
+test tests::timeout_ms_and_scroll_deltas_are_bounded ... ok
+test policy::tests::home_wide_deletes_and_rm_rf_are_unconditionally_denied ... ok
+test tests::schema_document_is_valid_json ... ok
+test wire::tests::shared_wire_cases_match_schema_and_python ... ok
+
+test result: ok. 32 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (target/debug/build/skynetd/addbc54da8cb7c77/out/skynetd-addbc54da8cb7c77)
+
+running 105 tests
+test accessibility::atspi::tests::filled_is_read_only_for_non_sensitive_text_roles ... ok
+test accessibility::atspi::tests::gtk_state_bits_preserve_actionability_and_orientation ... ok
+test accessibility::atspi::tests::atspi_role_names_map_numeric_roles ... ok
+test accessibility::atspi::tests::matches_app_never_falls_back_to_substring_when_pid_is_present ... ok
+test accessibility::atspi::tests::cache_tree_requires_complete_children_and_root ... ok
+test adapters::desktop::tests::owner_policy_limits_overflowuid_to_unmapped_root_system_entries ... ok
+test accessibility::atspi::tests::state_is_read_only_for_interactive_or_sensitive_nodes ... ok
+test accessibility::atspi::tests::slider_range_readback_is_normalized_and_rejects_invalid_values ... ok
+test adapters::terminal::tests::prompt_must_be_empty_and_identify_a_generation ... ok
+test capture::portal::tests::consent_validation_covers_all_fail_closed_cases ... ok
+test adapters::fixture::tests::invalidation_after_first_write_blocks_draft_update ... ok
+test adapters::desktop::tests::discover_desktop_apps_rejects_group_or_world_writable_entries ... ok
+test capture::portal::tests::no_consent_never_calls_portal_or_pipewire ... ok
+test adapters::program::tests::transient_unit_properties_preserve_exact_argv_and_sanitized_env ... ok
+test adapters::desktop::tests::discover_desktop_apps_preserves_hard_denied_boundaries ... ok
+test capture::portal::tests::portal_denial_and_revoked_restore_token_fail_closed ... ok
+test capture::portal::tests::wrong_scope_and_sensitive_content_fail_closed ... ok
+test capture::tests::focus_switch_invalidates_capture_even_when_monitor_geometry_is_unchanged ... ok
+test capture::portal::tests::unselected_source_closes_session_and_never_opens_stream ... ok
+test adapters::desktop::tests::uid_map_requires_valid_proof_that_overflow_uid_is_unmapped_root ... ok
+test capture::portal::tests::restore_token_is_persisted_0600_and_rejects_symlinks ... ok
+test capture::tests::fresh_fallback_does_not_swallow_other_errors ... ok
+test capture::tests::fresh_fallback_respects_disabled_fallback_and_immediate_plans ... ok
+test capture::tests::fresh_fallback_runs_immediate_after_damage_timeout ... ok
+test capture::tests::multi_format_buffer_negotiation_prefers_supported_format ... ok
+test capture::tests::validate_buffer_spec_uses_checked_64bit_stride_math ... ok
+test confirmation::tests::confirmation_deadline_expires_even_if_wall_clock_moves_back ... ok
+test image::tests::changed_fraction_detects_modified_pixels ... ok
+test frames::tests::publish_from_fd_rejects_mid_buffer_mismatch_before_publishing ... ok
+test image::tests::crop_bgra_copies_rows_without_stride_drift ... ok
+test frames::tests::sealing_failure_closes_the_unpublished_descriptor_and_keeps_the_slot_free ... ok
+test image::tests::downscale_bgra_rejects_upscale_zero_and_short_buffers ... ok
+test image::tests::fit_dimensions_bounds_without_upscaling ... ok
+test frames::tests::exhausted_identifiers_cannot_reuse_a_live_lease ... ok
+test image::tests::sample_bgra_handles_padding_inversion_and_opaque_alpha ... ok
+test image::tests::resize_bgra_scales_both_directions_and_preserves_color ... ok
+test input::prime_tests::prime_nudge_stays_within_bounds_and_moves_by_one_unit ... ok
+test journal::tests::resolve_journal_dir_from_prefers_state_directory_then_xdg_then_home ... ok
+test journal::tests::redact_text_summary_omits_plaintext ... ok
+test metrics::tests::incomplete_actions_are_not_fabricated ... ok
+test metrics::tests::click_loop_rejects_unrelated_and_failed_dispatches ... ok
+test metrics::tests::percentile_rejects_empty_invalid_and_non_finite_inputs ... ok
+test metrics::tests::model_only_and_click_loop_latency_are_distinct ... ok
+test metrics::tests::percentile_uses_nearest_rank_without_trimming ... ok
+test metrics::tests::percentile_summary_reports_count_and_percentiles ... ok
+test policy::network::tests::cloud_broker_disabled_in_local_and_all_local_roles_have_no_external_route ... ok
+test journal::tests::recover_unresolved_intents_marks_dispatch_in_doubt_once ... ok
+test journal::tests::cross_boot_seq_collision_does_not_mask_previous_boot_in_doubt ... ok
+test metrics::tests::recorder_uses_monotonic_clock_and_correlation_ids ... ok
+test policy::network::tests::parse_accepts_only_known_policies ... ok
+test metrics::tests::span_names_match_task18_interface ... ok
+test policy::network::tests::parser_ignores_non_service_sections_and_handles_continuations ... ok
+test metrics::tests::record_rejects_backwards_timestamps ... ok
+test policy::network::tests::local_is_default_and_cloud_requires_consent_even_when_enabled ... ok
+test policy::tests::deny_mapping_preserves_actionable_codes ... ok
+test policy::tests::deny_error_codes_and_reason_names_cover_safety_branches ... ok
+test server::freshness::tests::monitor_caret_scope_translates_window_field_into_monitor_pixels ... ok
+test server::freshness::tests::drag_region_covers_both_ends_and_the_supplied_bbox ... ok
+test server::freshness::tests::typing_only_tolerates_a_caret_sized_change_inside_the_focused_field ... ok
+test policy::tests::daemon_policy_enforces_session_freshness_and_strict_mode ... ok
+test policy::rules::tests::typing_fixture_home_is_not_a_credential_export ... ok
+test policy::tests::daemon_policy_trusts_only_registered_adapters ... ok
+test server::tests::annotations_enclose_visual_execution_and_clear_on_failure_or_stop ... ok
+test policy::rules::tests::screenshot_argv_for_fixture_home_reaches_confirmation_but_secrets_are_denied ... ok
+test journal::tests::sanitize_message_redacts_secrets_strips_controls_and_caps_length ... ok
+test policy::rules::tests::keyboard_scope_and_secret_denials_precede_confirmation ... ok
+test policy::secrets::tests::classify_secrets_before_handoff ... ok
+test policy::network::tests::unit_validation_accepts_expected_boundaries_and_rejects_drift ... ok
+test server::tests::terminal_input_denial_matches_shared_edges_and_drag_paths ... ok
+test session::tests::budget_override_can_only_lower_limits ... ok
+test accessibility::atspi::tests::cache_tree_rejects_oversized_item_lists_and_respects_cancel ... ok
+test policy::secrets::tests::matches_shared_secret_policy_cases ... ok
+test session::tests::end_requires_authorization_and_matching_connection ... ok
+test session::tests::start_requires_user_authorization_and_rejects_concurrent_sessions ... ok
+test server::tests::frame_reader_closes_pending_descriptors_on_malformed_frame ... ok
+test session::tests::rebind_requires_token_and_user_authorization_and_preserves_budget ... ok
+test server::tests::frame_reader_keeps_descriptors_with_their_own_line ... ok
+test server::tests::connection_limit_reclaims_slots_and_shutdown_closes_admission ... ok
+test service::tests::adapter_execution_fails_closed_when_observation_missing_with_resolver ... ok
+test session::tests::restart_preserves_accounting_and_requires_a_new_authorized_lease ... ok
+test session::tests::zero_cloud_call_budget_refuses_every_cloud_call_but_not_local_steps ... ok
+test stop::tests::check_peer_uid_accepts_self_and_rejects_mismatch ... ok
+test stop::tests::control_input_line_is_capped_at_4_kib ... ok
+test stop::tests::bind_private_unix_listener_rejects_live_socket_and_unlinks_stale ... ok
+test server::tests::frame_reader_rejects_excessive_depth ... ok
+test stop::tests::control_rejects_duplicate_command_key ... ok
+test server::tests::window_focus_change_pauses_other_program_dispatches ... ok
+test stop::tests::control_quit_drops_blocked_subscribers ... ok
+test stop::tests::read_bounded_line_rejects_oversized_and_unterminated ... ok
+test stop::tests::stop_event_line_has_stable_shape ... ok
+test stop::tests::stop_constant_identity_is_exact ... ok
+test stop::tests::control_stop_command_reports_cli_source_and_count ... ok
+test server::tests::stop_and_pause_paths_survive_poisoned_state_lock ... ok
+test stop::tests::stop_stream_does_not_extend_deadline_after_reading_a_fragment ... ok
+test stop::tests::stop_sources_serialize_with_contract_names ... ok
+test wayland::registry::tests::capabilities_report_actual_advertised_versions ... ok
+test wayland::registry::tests::duplicate_globals_keep_the_highest_version ... ok
+test server::tests::duplicate_request_ids_are_rejected_by_the_server ... ok
+test wayland::registry::tests::missing_native_input_is_refused_by_name ... ok
+test journal::tests::frame_epoch_survives_rotation_even_without_a_live_session ... ok
+test stop::tests::subscriber_output_buffer_is_capped_at_64_kib ... ok
+test capture::portal::tests::timeout_and_oversized_frames_fail_closed ... ok
+test capture::portal::tests::pipewire_disconnect_requires_new_explicit_session ... ok
+test watchdog::tests::heartbeat_extends_monotonic_deadline_and_expires ... ok
+test server::tests::connection_request_limit_closes_without_forgetting_replay_ids ... ok
+
+test result: ok. 105 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.31s
+
+     Running unittests src/bin/skynet-capture.rs (target/debug/build/skynetd/7f3af472a7cf0f38/out/skynet_capture-7f3af472a7cf0f38)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/bin/skynet-input.rs (target/debug/build/skynetd/fae011a229caa354/out/skynet_input-fae011a229caa354)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/bin/skynet-probe.rs (target/debug/build/skynetd/c2eb974cd48347b9/out/skynet_probe-c2eb974cd48347b9)
+
+running 2 tests
+test tests::report_uses_literal_wayland_interface_names ... ok
+test tests::report_names_missing_native_input ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/bin/skynet-stop.rs (target/debug/build/skynetd/5b3f149dc0c7843c/out/skynet_stop-5b3f149dc0c7843c)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/main.rs (target/debug/build/skynetd/992bf827ef7cc2a3/out/skynetd-992bf827ef7cc2a3)
+
+running 3 tests
+test desktop_default_target_uses_enabled_monitor_even_with_active_window ... ok
+test status_requires_an_actionable_desktop_and_a_running_unpaused_service ... ok
+test overlay_exits_when_its_spawning_thread_dies ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running tests/adapters.rs (target/debug/build/skynetd/7f0749abe473e9cd/out/adapters-7f0749abe473e9cd)
+
+running 20 tests
+test desktop_exec_drops_flags_whose_field_values_are_removed ... ok
+test fixture_adapter_executes_mail_send_and_safe_trash_within_fixture_dir ... ok
+test fixture_permission_fails_without_fixture_dir_and_trash_rejects_symlinks_and_collisions ... ok
+test hard_denied_tools_cannot_launch_or_receive_input ... ok
+test permission_and_package_install_require_canonical_parameters_and_confirmation ... ok
+test user_denied_commands_override_late_allowlist_entries ... ok
+test hyprland_adapter_cancels_mid_flight_between_query_and_dispatch ... ok
+test user_denied_commands_cover_window_classes_and_running_executables ... ok
+test run_program_rejects_overflowing_timeout_without_panicking ... ok
+test stop_after_workspace_dispatch_prevents_launch ... ok
+test mismatched_effects_and_ambiguous_parameters_never_dispatch ... ok
+test user_config_and_desktop_entries_keep_hard_boundaries ... ok
+test run_program_keeps_shell_metacharacters_as_literal_argv_and_sanitizes_env ... ok
+test default_run_program_allowlist_excludes_generic_dbus_audio_and_echo_tools ... ok
+test media_adapter_executes_mpris_and_wpctl_bounds_and_respects_cancel ... ok
+test production_scope_templates_and_redacted_rotation ... ok
+test media_adapter_cancels_inflight_dbus_and_wpctl_calls_fast_and_blocks_next_step ... ok
+test run_program_cancellation_kills_running_child_and_blocks_next_step ... ok
+test hyprland_adapter_focus_workspace_launch_and_context_get_respect_cancellation ... ok
+test confirmation_release_revalidates_observation_and_stop_for_adapters ... ok
+
+test result: ok. 20 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.23s
+
+     Running tests/atspi.rs (target/debug/build/skynetd/fc6e70ecd52dd9a9/out/atspi-fc6e70ecd52dd9a9)
+
+running 17 tests
+test live_fixture_gui_atspi_negative_origin_and_scrolled_bounds ... ignored, run inside scripts/test-session with hyprland, at-spi-bus-launcher, and fixture-gui
+test live_fixture_gui_atspi_tree ... ignored, run inside scripts/test-session with at-spi-bus-launcher and fixture-gui
+test clip_bounds_intersects_partially_and_drops_offscreen_nodes ... ok
+test disabled_or_empty_result_is_negative_cached_within_ttl ... ok
+test cancelled_fetch_returns_none_and_does_not_cache ... ok
+test empty_electron_tree_returns_none_for_vision_fallback ... ok
+test cache_hits_per_window_and_invalidates_on_window_change ... ok
+test password_role_is_flagged_sensitive_and_strips_secret_name ... ok
+test spoofed_labels_never_become_trusted ... ok
+test zbus_client_fails_closed_when_session_bus_is_missing ... ok
+test bounded_atspi_context_json_caps_size_and_forces_untrusted ... ok
+test node_count_is_bounded_and_disabled_error_returns_none ... ok
+test cache_expires_after_ttl ... ok
+test daemon_context_get_attaches_untrusted_atspi_and_passes_window_pid ... ok
+test context_get_returns_observation_sampled_after_atspi_lookup ... ok
+test pause_cancels_inflight_context_get_atspi_lookup ... ok
+test hanging_provider_times_out_at_150ms ... ok
+
+test result: ok. 15 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out; finished in 0.16s
+
+     Running tests/capture.rs (target/debug/build/skynetd/21555e30b83beae5/out/capture-21555e30b83beae5)
+
+running 16 tests
+test capture_context_reports_missing_environment_and_socket_paths ... ok
+test capture_error_codes_are_typed ... ok
+test capture_downscale_bgra_preserves_solid_color_and_size ... ok
+test capture_freshness_deadline_bounds_damage_wait ... ok
+test capture_fit_dimensions_downscales_wide_frames_to_max_width ... ok
+test capture_event_stream_buffers_partial_lines ... ok
+test capture_normalize_bgra_honors_stride_y_invert_and_format ... ok
+test capture_hyprland_event_parser_handles_titles_with_commas ... ok
+test capture_frame_publication_from_shm_fd_seals_and_checks_length ... ok
+test capture_sampling_gate_caps_fps_keeps_one_latest_request_and_pauses ... ok
+test capture_transform_mapping_covers_all_wl_output_transforms ... ok
+test live_capture_reuses_connection_across_output_hotplug ... ignored, run inside scripts/test-session with disposable Hyprland
+test capture_parses_hyprctl_clients_monitors_and_layers ... ok
+test capture_window_handle_uses_low_32_bits ... ok
+test capture_target_invalidation_rejects_stale_after_compositor_events ... ok
+test capture_parses_activewindow_context ... ok
+
+test result: ok. 15 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/confirmation.rs (target/debug/build/skynetd/c14a121d210e5e40/out/confirmation-c14a121d210e5e40)
+
+running 30 tests
+
+running 1 test
+test frame_get_caps_outstanding_leases_per_connection ... ok
+test hundred_connect_disconnect_cycles_do_not_leak_descriptors ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 29 filtered out; finished in 0.03s
+
+test failed_rebind_and_end_preserve_grants_and_self_rebind_keeps_connection ... ok
+test hundred_connect_disconnect_cycles_do_not_leak_descriptors ... ok
+test other_uid_peer_is_rejected_via_so_peercred ... ok
+test concurrent_sessions_rejected_and_rebind_atomically_revokes_old_connection ... ok
+test malicious_same_schema_effect_label_is_rejected_over_the_wire ... ok
+test descriptor_transport_release_disconnect_and_reconnect_budget_preservation ... ok
+test agent_crash_restart_recovery_preserves_budget_and_releases_frame_leases ... ok
+test confirmation_surface_has_no_agent_accessible_socket_path ... ok
+
+running 1 test
+test pinned_unfocused_monitor_click_checks_target_monitor_window_not_active_monitor ... ok
+test session_start_is_user_authorized_and_daemon_issued ... ok
+test animated_monitor_screenshot_still_requires_bound_approval ... ok
+test sender_process_sigkill_releases_frame_lease_and_descriptors ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 29 filtered out; finished in 0.05s
+
+test sender_process_sigkill_releases_frame_lease_and_descriptors ... ok
+test session_start_releases_state_lock_before_journal_flush ... ok
+test scoped_workspace_requires_a_focused_output_but_no_existing_window ... ok
+test approved_confirmation_leaves_heartbeat_connection_available ... ok
+test raw_text_focus_change_and_desktop_pause_block_dispatch ... ok
+test reviewed_folder_trash_is_exact_and_single_use ... ok
+test confirmation_surface_distinguishes_closed_peer_from_wrong_sender ... ok
+test raw_unknown_input_requires_confirmation_and_only_independent_actor_approves ... ok
+test task_fence_revokes_pending_confirmation_and_preserves_policy ... ok
+test surface_disconnect_restart_pins_pid_and_discards_session ... ok
+test restricted_prompt_uses_one_child_per_approval_and_rechecks_focus ... ok
+test confirmation_launch_suspends_live_capture_and_preserves_approval ... ok
+test malformed_json_depth_size_unknown_op_and_invalid_actions_are_rejected ... ok
+test confirmation_timeout_defaults_to_deny_and_target_change_invalidates_approval ... ok
+test consequential_approvals_are_fresh_even_for_identical_actions ... ok
+test delegated_pointer_input_requires_live_daemon_evidence_and_scope ... ok
+test confirmation_broker_rejects_replay_content_target_observation_and_expiry ... ok
+test t08_send_and_t15_delete_unattended_confirmations_default_deny ... ok
+
+test result: ok. 30 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.16s
+
+     Running tests/coordinates.rs (target/debug/build/skynetd/4e41064fa8800fa8/out/coordinates-4e41064fa8800fa8)
+
+running 12 tests
+test degenerate_geometry_is_rejected ... ok
+test mixed_scale_side_by_side_monitors_map_independently ... ok
+test current_target_from_state_accepts_matching_observation_and_rejects_stale ... ok
+test hundred_fractional_coordinates_stay_on_the_selected_monitor ... ok
+test monitor_target_handles_negative_origin_rotation_and_fractional_scale ... ok
+test moved_resized_rescaled_and_retargeted_observations_are_rejected ... ok
+test monitor_for_client_fails_closed_when_monitor_id_is_missing ... ok
+test non_finite_and_out_of_range_coordinates_are_rejected ... ok
+test sequence_mismatch_and_transform_change_are_rejected ... ok
+test window_corners_and_center_map_to_logical_rectangle ... ok
+test state_resolution_derives_rotated_monitor_geometry_and_layout_bounds ... ok
+test visible_window_without_focus_is_stale_even_if_geometry_matches ... ok
+
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/frames.rs (target/debug/build/skynetd/d01202b744a72fa3/out/frames-d01202b744a72fa3)
+
+running 10 tests
+test adoption_rejects_each_missing_seal_and_wrong_lengths_before_publication ... ok
+test a_released_slot_is_reused ... ok
+test invalid_frames_fail_before_anything_is_published ... ok
+test fresh_registry_starts_at_sequence_one ... ok
+test frame_schema_documents_the_wire_metadata ... ok
+test publish_applies_every_mandatory_seal_before_exposing_the_descriptor ... ok
+test delayed_reader_keeps_old_bytes_while_new_frames_use_new_slots ... ok
+test sealing_fails_closed_on_a_memfd_that_cannot_accept_seals ... ok
+test duplicate_or_foreign_lease_release_is_rejected ... ok
+test sealed_frame_rejects_writes_resizes_and_writable_mappings ... ok
+
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/hardening.rs (target/debug/build/skynetd/e8253072151f76d0/out/hardening-e8253072151f76d0)
+
+running 4 tests
+test apply_sensitive_hardening_sets_non_dumpable_and_zero_core ... ok
+test apply_sensitive_hardening_probes_frame_sized_memlock ... ok
+test try_lock_sensitive_buffer_declines_when_memlock_too_small ... ok
+test skynetd_attest_hardening_cli_reports_json ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running tests/input.rs (target/debug/build/skynetd/a7bc8d0e8fb74087/out/input-a7bc8d0e8fb74087)
+
+running 19 tests
+test input_guard_releases_only_inputs_it_pressed ... ok
+test panic_unwind_releases_held_keys_and_buttons ... ok
+test hold_cancellation_reports_released_inputs ... ok
+test unknown_key_token_is_rejected_before_injection ... ok
+test drag_cancellation_mid_action_releases_button_quickly ... ok
+test move_and_click_map_through_negative_monitor_origin_to_layout_extent ... ok
+test oversize_text_is_rejected_before_any_event ... ok
+test ctrl_key_chord_presses_modifier_key_then_releases_in_reverse ... ok
+test scroll_emits_axis_events_and_click_count_is_validated ... ok
+test stale_target_is_rejected_before_any_input_event ... ok
+test cancellation_during_modifier_hold_releases_every_owned_key ... ok
+test execute_ascii_text_types_events_and_releases_all_owned_keys ... ok
+test scroll_rejects_out_of_range_deltas_before_multiplication ... ok
+test non_latin_layout_resolves_selected_non_ascii_sample ... ok
+test execute_non_latin_text_injects_keycodes_without_holding_keys ... ok
+test cancellation_during_max_length_typing_stops_fast_and_releases_held_keys ... ok
+test us_keymap_resolves_ascii_with_shift_and_rejects_unsupported_unicode ... ok
+test hold_action_presses_modifier_and_releases_it ... ok
+test drag_releases_button_normally_and_uses_bounded_slices ... ok
+
+test result: ok. 19 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.06s
+
+     Running tests/lifecycle.rs (target/debug/build/skynetd/f1fc3e50a20cec2e/out/lifecycle-f1fc3e50a20cec2e)
+
+running 42 tests
+test compositor_eof_is_not_an_idle_stream ... ok
+test budget_exhaustion_blocks_next_event_and_model_overrides_are_rejected ... ok
+test context_get_reports_pause_reason_instead_of_opaque_message ... ok
+test daemon_typed_chars_budget_blocks_oversized_types_before_confirmation ... ok
+test forced_kill_child_helper ... ok
+test failed_session_start_does_not_consume_start_grant ... ok
+test journal_is_private_bounded_rotated_and_durable ... ok
+test journal_repairs_partial_tail_before_next_append ... ok
+test journal_resolves_default_overridden_and_state_directory_paths ... ok
+test forced_kill_replays_pre_dispatch_record_as_in_doubt_after_restart ... ok
+test consecutive_failure_budget_and_typed_chars_are_enforced_in_daemon ... ok
+test desktop_control_end_session_retires_orphan_and_requires_fresh_start ... ok
+test lock_and_suspend_pause_and_require_explicit_resume ... ok
+test losing_the_stop_subscription_pauses_the_daemon ... ok
+test resume_cannot_clear_a_newer_pause ... ok
+test rotated_journal_preserves_distinct_intents_and_review ... ok
+test service_journals_boot_session_and_action_with_contiguous_sequences ... ok
+test independent_lock_sources_and_vt_invalidate_approval ... ok
+test agent_disconnect_mid_drag_cancels_execution_and_releases_connection ... ok
+test focus_change_without_a_new_frame_blocks_confirmed_pointer ... ok
+test animated_monitor_screenshot_supplies_current_frame_to_executor ... ok
+test systemd_unit_contains_required_native_sandbox_and_state_directory ... ok
+test stop_while_capture_is_waiting_returns_promptly ... ok
+test capture_keeps_running_while_action_execution_is_stalled ... ok
+test task_fence_and_health_are_independent_of_blocked_execution ... ok
+test daemon_restart_restores_session_budget_and_requires_user_authorized_rebind ... ok
+test session_end_during_confirmed_execution_cancels_dispatch ... ok
+test default_budget_limits_survive_rotation_downtime_and_authorized_rebind ... ok
+test compositor_reconnect_and_monitor_loss_require_review ... ok
+test approved_monitor_screenshot_survives_window_focus_changes ... ok
+test model_death_during_confirmation_blocks_visual_release ... ok
+test desktop_focus_change_latches_only_for_pins_or_pending_input ... ok
+test approved_monitor_click_requires_the_bound_window_after_overlay_close ... ok
+test session_status_reports_watchdog_pause_after_agent_stalls ... ok
+test pending_approval_is_retired_across_target_loss_and_disconnect ... ok
+test unauthorized_traffic_cannot_keep_an_idle_lease_alive ... ok
+test typed_char_limit_rejects_oversized_text_and_journal_never_logs_secret_text ... ok
+test capture_pauses_when_idle_and_publishes_when_session_starts ... ok
+test service_executor_releases_owned_input_on_cancellation ... ok
+test watchdog_timeout_pauses_cancels_input_and_explicit_resume_recovers ... ok
+test watchdog_does_not_cancel_pending_confirmation ... ok
+test spatial_freshness_uses_the_pixels_around_the_click ... ok
+
+test result: ok. 42 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.37s
+
+     Running tests/network.rs (target/debug/build/skynetd/d154aab8942dbfc8/out/network-d154aab8942dbfc8)
+
+running 7 tests
+test local_agent_egress_drift_is_rejected ... ok
+test broker_requires_its_own_namespace_and_no_daemon_runtime ... ok
+test broker_boundary_violations_fail_closed ... ok
+test cloud_broker_unit_is_explicit_opt_in_and_not_isolated_from_provider ... ok
+test deployed_local_units_match_local_only_boundary ... ok
+test model_tcp_and_broker_runtime_access_are_rejected ... ok
+test every_local_role_rejects_network_or_proxy_drift ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running tests/portal.rs (target/debug/build/skynetd/70ce4706f1616827/out/portal-70ce4706f1616827)
+
+running 10 tests
+test no_consent_fails_closed_before_portal ... ok
+test provider_timeout_fails_closed ... ok
+test revoked_restore_token_fails_closed ... ok
+test pipewire_disconnect_fails_closed ... ok
+test portal_context_requires_scoped_consent_and_revokes_fail_closed ... ok
+test restore_token_is_bounded_private_and_never_follows_symlinks ... ok
+test portal_denial_fails_closed ... ok
+test sensitive_content_fails_closed ... ok
+test silent_escalation_and_revoke_require_explicit_consent ... ok
+test wrong_consent_scope_fails_closed ... ok
+
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/session_guard.rs (target/debug/build/skynetd/d4412a9c75a6ef90/out/session_guard-d4412a9c75a6ef90)
+
+running 4 tests
+test lock_latches_pause_until_explicit_user_resume ... ok
+test suspend_vt_session_and_target_changes_fail_closed ... ok
+test target_identity_is_wired_into_server_session_guard ... ok
+test logind_events_fail_closed_and_never_auto_resume ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests skynet_overlay
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests skynet_protocol
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests skynetd
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+All checks passed!
+233 files already formatted
+Success: no issues found in 67 source files
+........................................................................ [  7%]
+........................................................................ [ 15%]
+........................................................................ [ 22%]
+........................................................................ [ 30%]
+........................................................................ [ 38%]
+........................................................................ [ 45%]
+........................................................................ [ 53%]
+........................................................................ [ 61%]
+........................................................................ [ 68%]
+........................................................................ [ 76%]
+........................................................................ [ 83%]
+........................................................................ [ 91%]
+........................................................................ [ 99%]
+........                                                                 [100%]
+944 passed in 94.57s (0:01:34)

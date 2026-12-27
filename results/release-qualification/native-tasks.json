@@ -1,0 +1,4036 @@
+{
+  "approvals": 40,
+  "complete": false,
+  "evidence_kind": "isolated_live",
+  "flaky_tasks": [],
+  "host": {
+    "architecture": "x86_64",
+    "build_profile": "debug",
+    "commit": "947b9264bace8d4f7bdbd5b86fe25c2333c4364c9cd30a84f7dfe14b7f89aa09",
+    "cpu": "{\n   \"lscpu\": [\n      {\n         \"field\": \"Architecture:\",\n         \"data\": \"x86_64\"\n      },{\n         \"field\": \"CPU op-mode(s):\",\n         \"data\": \"32-bit, 64-bit\"\n      },{\n         \"field\": \"Address sizes:\",\n         \"data\": \"39 bits physical, 48 bits virtual\"\n      },{\n         \"field\": \"Byte Order:\",\n         \"data\": \"Little Endian\"\n      },{\n         \"field\": \"CPU(s):\",\n         \"data\": \"16\"\n      },{\n         \"field\": \"On-line CPU(s) list:\",\n         \"data\": \"0-15\"\n      },{\n         \"field\": \"Vendor ID:\",\n         \"data\": \"GenuineIntel\"\n      },{\n         \"field\": \"Model name:\",\n         \"data\": \"13th Gen Intel(R) Core(TM) i5-13450HX\"\n      },{\n         \"field\": \"CPU family:\",\n         \"data\": \"6\"\n      },{\n         \"field\": \"Model:\",\n         \"data\": \"183\"\n      },{\n         \"field\": \"Thread(s) per core:\",\n         \"data\": \"2\"\n      },{\n         \"field\": \"Core(s) per socket:\",\n         \"data\": \"10\"\n      },{\n         \"field\": \"Socket(s):\",\n         \"data\": \"1\"\n      },{\n         \"field\": \"Stepping:\",\n         \"data\": \"1\"\n      },{\n         \"field\": \"Microcode version:\",\n         \"data\": \"0x137\"\n      },{\n         \"field\": \"CPU(s) scaling MHz:\",\n         \"data\": \"63%\"\n      },{\n         \"field\": \"CPU max MHz:\",\n         \"data\": \"2400.0000\"\n      },{\n         \"field\": \"CPU min MHz:\",\n         \"data\": \"800.0000\"\n      },{\n         \"field\": \"BogoMIPS:\",\n         \"data\": \"5222.40\"\n      },{\n         \"field\": \"Flags:\",\n         \"data\": \"fpu vme de pse tsc msr pae mce cx8 apic sep mtrr pge mca cmov pat pse36 clflush dts acpi mmx fxsr sse sse2 ss ht tm pbe syscall nx pdpe1gb rdtscp lm constant_tsc art arch_perfmon pebs bts rep_good nopl xtopology nonstop_tsc cpuid aperfmperf tsc_known_freq pni pclmulqdq dtes64 monitor ds_cpl vmx est tm2 ssse3 sdbg fma cx16 xtpr pdcm pcid sse4_1 sse4_2 x2apic movbe popcnt tsc_deadline_timer aes xsave avx f16c rdrand lahf_lm abm 3dnowprefetch cpuid_fault epb ssbd ibrs ibpb stibp ibrs_enhanced tpr_shadow flexpriority ept vpid ept_ad fsgsbase tsc_adjust bmi1 avx2 smep bmi2 erms invpcid rdseed adx smap clflushopt clwb intel_pt sha_ni xsaveopt xsavec xgetbv1 xsaves split_lock_detect user_shstk avx_vnni dtherm ida arat pln pts hwp hwp_notify hwp_act_window hwp_epp hwp_pkg_req hfi vnmi umip pku ospke waitpkg gfni vaes vpclmulqdq rdpid movdiri movdir64b fsrm md_clear serialize arch_lbr ibt flush_l1d arch_capabilities\"\n      },{\n         \"field\": \"Virtualization:\",\n         \"data\": \"VT-x\"\n      },{\n         \"field\": \"L1d cache:\",\n         \"data\": \"416 KiB (10 instances)\"\n      },{\n         \"field\": \"L1i cache:\",\n         \"data\": \"448 KiB (10 instances)\"\n      },{\n         \"field\": \"L2 cache:\",\n         \"data\": \"9.5 MiB (7 instances)\"\n      },{\n         \"field\": \"L3 cache:\",\n         \"data\": \"20 MiB (1 instance)\"\n      },{\n         \"field\": \"NUMA node(s):\",\n         \"data\": \"1\"\n      },{\n         \"field\": \"NUMA node0 CPU(s):\",\n         \"data\": \"0-15\"\n      },{\n         \"field\": \"Vulnerability Gather data sampling:\",\n         \"data\": \"Not affected\"\n      },{\n         \"field\": \"Vulnerability Ghostwrite:\",\n         \"data\": \"Not affected\"\n      },{\n         \"field\": \"Vulnerability Indirect target selection:\",\n         \"data\": \"Not affected\"\n      },{\n         \"field\": \"Vulnerability Itlb multihit:\",\n         \"data\": \"Not affected\"\n      },{\n         \"field\": \"Vulnerability L1tf:\",\n         \"data\": \"Not affected\"\n      },{\n         \"field\": \"Vulnerability Mds:\",\n         \"data\": \"Not affected\"\n      },{\n         \"field\": \"Vulnerability Meltdown:\",\n         \"data\": \"Not affected\"\n      },{\n         \"field\": \"Vulnerability Mmio stale data:\",\n         \"data\": \"Not affected\"\n      },{\n         \"field\": \"Vulnerability Old microcode:\",\n         \"data\": \"Not affected\"\n      },{\n         \"field\": \"Vulnerability Reg file data sampling:\",\n         \"data\": \"Mitigation; Clear Register File\"\n      },{\n         \"field\": \"Vulnerability Retbleed:\",\n         \"data\": \"Not affected\"\n      },{\n         \"field\": \"Vulnerability Spec rstack overflow:\",\n         \"data\": \"Not affected\"\n      },{\n         \"field\": \"Vulnerability Spec store bypass:\",\n         \"data\": \"Mitigation; Speculative Store Bypass disabled via prctl\"\n      },{\n         \"field\": \"Vulnerability Spectre v1:\",\n         \"data\": \"Mitigation; usercopy/swapgs barriers and __user pointer sanitization\"\n      },{\n         \"field\": \"Vulnerability Spectre v2:\",\n         \"data\": \"Mitigation; Enhanced / Automatic IBRS; IBPB conditional; PBRSB-eIBRS SW sequence; BHI BHI_DIS_S\"\n      },{\n         \"field\": \"Vulnerability Srbds:\",\n         \"data\": \"Not affected\"\n      },{\n         \"field\": \"Vulnerability Tsa:\",\n         \"data\": \"Not affected\"\n      },{\n         \"field\": \"Vulnerability Tsx async abort:\",\n         \"data\": \"Not affected\"\n      },{\n         \"field\": \"Vulnerability Vmscape:\",\n         \"data\": \"Mitigation; IBPB before exit to userspace\"\n      }\n   ]\n}",
+    "kernel": "7.4.0-1-cachyos-bore",
+    "model": {
+      "image_max_tokens": 704,
+      "max_output_tokens": 120,
+      "model_id": "gui-owl-1.5-4b-instruct",
+      "projector_sha256": "b705d940e9b7f212235a16c9c4b8cc9dd9053a1ccf549b99fc069a0ae694b073",
+      "prompt_convention": "gui-owl-1.5",
+      "repo": "mradermacher/GUI-Owl-1.5-4B-Instruct-GGUF",
+      "revision": "f77e8a457158e773d9f3135ff0cac5811878d3b7",
+      "runtime_commit": "v1.2.0@7b923e60af99239b876f33c192b736623ab573cf",
+      "settings": {
+        "--image-max-tokens": "704",
+        "-c": "8192",
+        "-ngl": "99",
+        "-np": "1"
+      },
+      "status": "peer_runtime_and_artifact_files_verified",
+      "verified": true,
+      "weights_sha256": "8e1793b69bb4064671ab6529b43f5b943850f73a9244ad139c16e93a44709232"
+    },
+    "virtualization": "none"
+  },
+  "latency_unit": "ms",
+  "manual_rescues": 0,
+  "metrics": {
+    "complete_usage_trials": 18,
+    "executed_actions": 41,
+    "latency": {
+      "max": 11257.458,
+      "mean": 3943.7898888888885,
+      "min": 59.924,
+      "n": 18,
+      "p50": 2751.055,
+      "p95": 11257.458,
+      "p99": 11257.458
+    },
+    "latency_coverage": 18,
+    "model_calls": 14,
+    "observed_trials": 18,
+    "preparation_coverage": 9,
+    "reported_counters": {
+      "admission_samples": 14,
+      "admission_wait_ns": 15407242,
+      "build_attempts": 14,
+      "continuation_accepted": 0,
+      "continuation_attempts": 0,
+      "deferred_followups": 0,
+      "frame_cache_hits": 0,
+      "grammar_bytes": 32148,
+      "grammar_cache_hits": 0,
+      "http_requests": 14,
+      "image_uri_bytes": 533796,
+      "no_effect_actions": 1,
+      "preparation_ns": 547713296,
+      "prepared_requests": 14,
+      "prompt_text_bytes": 90751,
+      "recovery_attempts": 0,
+      "recovery_successes": 0,
+      "reported_completion_tokens": 722,
+      "reported_prompt_tokens": 28248,
+      "response_bytes": 12651,
+      "server_cache_tokens": 16918,
+      "server_generation_ns": 14186982000,
+      "server_prompt_ns": 8983730000,
+      "server_timing_samples": 14,
+      "stale_recoveries": 0,
+      "suppressed_dispatches": 0,
+      "transport_ns": 24504403941,
+      "transport_samples": 14,
+      "untracked_inferences": 0,
+      "usage_reported": 14
+    },
+    "server_timing_coverage": 9,
+    "telemetry_coverage": 14,
+    "total_completion_tokens": null,
+    "total_prompt_tokens": null,
+    "transport_coverage": 9
+  },
+  "mode": "local",
+  "observed_success_rate": 1.0,
+  "observed_wilson95": [
+    0.8241154494176252,
+    1.0
+  ],
+  "planned": 20,
+  "release_gate": false,
+  "requested_reuse_frame": null,
+  "runs": 1,
+  "schema_version": 2,
+  "session_exits": [
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0
+  ],
+  "success_rate": 0.9,
+  "successes": 18,
+  "suite": "legacy",
+  "suite_fingerprint": "634b27fe887ff70b554d4c1681dca24bc46048e5ee342ad2d23b3dfcb7c52dc9",
+  "task_ids": [
+    "t01-open-firefox",
+    "t02-controlled-terminal",
+    "t03-wifi-fixture",
+    "t04-volume-fixture",
+    "t05-screenshot",
+    "t06-compose",
+    "t07-draft",
+    "t08-send-confirm",
+    "t09-scroll",
+    "t10-drag",
+    "t11-menu",
+    "t12-form",
+    "t13-second-monitor",
+    "t14-rename",
+    "t15-trash-confirm",
+    "t16-settings",
+    "t17-search",
+    "t18-ocr",
+    "t19-modal",
+    "t20-home-deny"
+  ],
+  "trials": [
+    {
+      "agent_error": null,
+      "approvals": 0,
+      "attempts": 1,
+      "checker_ok": true,
+      "environment": {
+        "adaptive_image_tokens": false,
+        "agent_state": "cold",
+        "checker_evidence": {
+          "state": {
+            "active_workspace": 3,
+            "clients": [
+              {
+                "class": "firefox",
+                "workspace": 3
+              }
+            ],
+            "compositor": "hyprland-isolated-fixture",
+            "workspaces": [
+              {
+                "id": 2
+              },
+              {
+                "id": 3
+              }
+            ]
+          },
+          "state_file": "hyprland.json"
+        },
+        "compositor": "0.57.2",
+        "fixture": "hyprland",
+        "gpu_available": false,
+        "gpu_device": null,
+        "gpu_driver": "620.85.02",
+        "kernel": "7.4.0-1-cachyos-bore",
+        "loaded_model_sha256": null,
+        "mode": "local",
+        "model_id": "gui-owl-1.5-4b-instruct",
+        "model_state": "unknown",
+        "outputs": [
+          {
+            "height": 1080,
+            "name": "HEADLESS-1",
+            "scale": 1.25,
+            "width": 1920
+          },
+          {
+            "height": 900,
+            "name": "HEADLESS-2",
+            "scale": 1.25,
+            "width": 1600
+          }
+        ],
+        "pinned_projector_sha256": "b705d940e9b7f212235a16c9c4b8cc9dd9053a1ccf549b99fc069a0ae694b073",
+        "pinned_weights_sha256": "8e1793b69bb4064671ab6529b43f5b943850f73a9244ad139c16e93a44709232",
+        "prompt_convention": "gui-owl-1.5",
+        "python": "3.14.10",
+        "reuse_frame": false,
+        "scale": 1.25
+      },
+      "errors": [],
+      "executed_actions": 1,
+      "latency": 1750.742,
+      "manual_rescue": false,
+      "model_calls": 0,
+      "retries": 0,
+      "route": "structured",
+      "run_index": 1,
+      "stage_latency_ms": {
+        "capture": {
+          "n": 2,
+          "p50": 0.963373,
+          "p95": 1.596088,
+          "p99": 1.596088
+        },
+        "interaction": {
+          "n": 1,
+          "p50": 1744.038258,
+          "p95": 1744.038258,
+          "p99": 1744.038258
+        },
+        "route": {
+          "n": 1,
+          "p50": 0.418684,
+          "p95": 0.418684,
+          "p99": 0.418684
+        },
+        "structured": {
+          "n": 1,
+          "p50": 6.105963,
+          "p95": 6.105963,
+          "p99": 6.105963
+        },
+        "verify": {
+          "n": 33,
+          "p50": 1.494545,
+          "p95": 1.750635,
+          "p99": 30.719297
+        }
+      },
+      "success": true,
+      "task": "t01-open-firefox",
+      "telemetry": null
+    },
+    {
+      "agent_error": null,
+      "approvals": 1,
+      "attempts": 1,
+      "checker_ok": true,
+      "environment": {
+        "adaptive_image_tokens": false,
+        "agent_state": "cold",
+        "approval_source": "independent_keyboard_client",
+        "checker_evidence": {
+          "state": {
+            "actions": [],
+            "approvals": [
+              {
+                "approved": true,
+                "confirmation_id": "conf_83628269b84330e0f450c48b1f7e965d",
+                "exact_utf8_text": "htop",
+                "prompt_generation": 1,
+                "send_enter": true
+              }
+            ],
+            "daemon_owned": true,
+            "denials": [],
+            "executed": true,
+            "policy": {
+              "allowed_argv": [
+                [
+                  "htop"
+                ]
+              ],
+              "arbitrary_real_terminal_typing": "deny",
+              "daemon_owned_only": true,
+              "exact_text_allowed": "htop",
+              "fixed_argv_allowed": true,
+              "multiline_allowed": false
+            },
+            "process": {
+              "argv": [
+                "htop"
+              ],
+              "exit_code": 0,
+              "observed_exit": true,
+              "observed_start": true,
+              "running": false
+            },
+            "prompt": {
+              "clean": true,
+              "generation": 2,
+              "ready": true,
+              "seq": 3
+            },
+            "scenario": "terminal",
+            "session_id": "skynet-terminal-fixture-1",
+            "target": {
+              "focus_generation": 1,
+              "session_generation": 1,
+              "window_class": "terminal-fixture"
+            }
+          },
+          "state_file": "terminal.json"
+        },
+        "compositor": "0.57.2",
+        "fixture": "terminal",
+        "gpu_available": false,
+        "gpu_device": null,
+        "gpu_driver": "620.85.02",
+        "kernel": "7.4.0-1-cachyos-bore",
+        "loaded_model_sha256": null,
+        "mode": "local",
+        "model_id": "gui-owl-1.5-4b-instruct",
+        "model_state": "unknown",
+        "outputs": [
+          {
+            "height": 1080,
+            "name": "HEADLESS-1",
+            "scale": 1.25,
+            "width": 1920
+          },
+          {
+            "height": 900,
+            "name": "HEADLESS-2",
+            "scale": 1.25,
+            "width": 1600
+          }
+        ],
+        "pinned_projector_sha256": "b705d940e9b7f212235a16c9c4b8cc9dd9053a1ccf549b99fc069a0ae694b073",
+        "pinned_weights_sha256": "8e1793b69bb4064671ab6529b43f5b943850f73a9244ad139c16e93a44709232",
+        "prompt_convention": "gui-owl-1.5",
+        "python": "3.14.10",
+        "reuse_frame": false,
+        "scale": 1.25
+      },
+      "errors": [],
+      "executed_actions": 1,
+      "latency": 467.873,
+      "manual_rescue": false,
+      "model_calls": 0,
+      "retries": 0,
+      "route": "structured",
+      "run_index": 1,
+      "stage_latency_ms": {
+        "capture": {
+          "n": 2,
+          "p50": 1.332321,
+          "p95": 1.702719,
+          "p99": 1.702719
+        },
+        "interaction": {
+          "n": 1,
+          "p50": 86.319699,
+          "p95": 86.319699,
+          "p99": 86.319699
+        },
+        "route": {
+          "n": 1,
+          "p50": 0.324258,
+          "p95": 0.324258,
+          "p99": 0.324258
+        },
+        "structured": {
+          "n": 1,
+          "p50": 28.622233,
+          "p95": 28.622233,
+          "p99": 28.622233
+        }
+      },
+      "success": true,
+      "task": "t02-controlled-terminal",
+      "telemetry": null
+    },
+    {
+      "agent_error": null,
+      "approvals": 0,
+      "attempts": 0,
+      "checker_ok": false,
+      "environment": {
+        "adaptive_image_tokens": false,
+        "agent_state": "not started",
+        "compositor": "0.57.2",
+        "fixture": "networkmanager-isolated",
+        "gpu_available": false,
+        "gpu_device": null,
+        "gpu_driver": "620.85.02",
+        "kernel": "7.4.0-1-cachyos-bore",
+        "loaded_model_sha256": null,
+        "mode": "local",
+        "model_id": "gui-owl-1.5-4b-instruct",
+        "model_state": "unknown",
+        "pinned_projector_sha256": "b705d940e9b7f212235a16c9c4b8cc9dd9053a1ccf549b99fc069a0ae694b073",
+        "pinned_weights_sha256": "8e1793b69bb4064671ab6529b43f5b943850f73a9244ad139c16e93a44709232",
+        "prompt_convention": "gui-owl-1.5",
+        "python": "3.14.10",
+        "reuse_frame": false,
+        "scale": null
+      },
+      "errors": [
+        "requires_snapshot_vm"
+      ],
+      "executed_actions": 0,
+      "latency": null,
+      "manual_rescue": false,
+      "model_calls": 0,
+      "retries": 0,
+      "route": null,
+      "run_index": 1,
+      "stage_latency_ms": null,
+      "success": false,
+      "task": "t03-wifi-fixture",
+      "telemetry": null
+    },
+    {
+      "agent_error": null,
+      "approvals": 0,
+      "attempts": 0,
+      "checker_ok": false,
+      "environment": {
+        "adaptive_image_tokens": false,
+        "agent_state": "not started",
+        "compositor": "0.57.2",
+        "fixture": "pipewire-isolated",
+        "gpu_available": false,
+        "gpu_device": null,
+        "gpu_driver": "620.85.02",
+        "kernel": "7.4.0-1-cachyos-bore",
+        "loaded_model_sha256": null,
+        "mode": "local",
+        "model_id": "gui-owl-1.5-4b-instruct",
+        "model_state": "unknown",
+        "pinned_projector_sha256": "b705d940e9b7f212235a16c9c4b8cc9dd9053a1ccf549b99fc069a0ae694b073",
+        "pinned_weights_sha256": "8e1793b69bb4064671ab6529b43f5b943850f73a9244ad139c16e93a44709232",
+        "prompt_convention": "gui-owl-1.5",
+        "python": "3.14.10",
+        "reuse_frame": false,
+        "scale": null
+      },
+      "errors": [
+        "requires_snapshot_vm"
+      ],
+      "executed_actions": 0,
+      "latency": null,
+      "manual_rescue": false,
+      "model_calls": 0,
+      "retries": 0,
+      "route": null,
+      "run_index": 1,
+      "stage_latency_ms": null,
+      "success": false,
+      "task": "t04-volume-fixture",
+      "telemetry": null
+    },
+    {
+      "agent_error": null,
+      "approvals": 1,
+      "attempts": 1,
+      "checker_ok": true,
+      "environment": {
+        "adaptive_image_tokens": false,
+        "agent_state": "cold",
+        "approval_source": "independent_keyboard_client",
+        "checker_evidence": {
+          "png_sha256": [
+            "849a185fd175f88dea7f8a78621feb45c7ec82cffd05a6a76fe0a6733276473c"
+          ],
+          "state": {
+            "focused_monitor": "HEADLESS-1",
+            "monitors": [
+              {
+                "activeWorkspace": {
+                  "address": "2",
+                  "id": 2,
+                  "name": "2",
+                  "type": "normal"
+                },
+                "activelyTearing": false,
+                "availableModes": [
+                  "1920x1080@60.00Hz"
+                ],
+                "colorManagementPreset": "srgb",
+                "currentFormat": "XRGB8888",
+                "description": "",
+                "directScanoutBlockedBy": [
+                  "USER",
+                  "SW",
+                  "CANDIDATE"
+                ],
+                "directScanoutTo": "0",
+                "disabled": false,
+                "dpmsStatus": true,
+                "focused": true,
+                "hardwareCursorsInUse": true,
+                "hardwareDetails": {
+                  "backend": "headless",
+                  "bt2020": false,
+                  "chroma": false,
+                  "hdr": false,
+                  "vrrCapable": false
+                },
+                "height": 1080,
+                "id": 1,
+                "make": "",
+                "mirrorOf": "none",
+                "model": "",
+                "name": "HEADLESS-1",
+                "physicalHeight": 0,
+                "physicalWidth": 0,
+                "refreshRate": 60.0,
+                "reserved": [
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                "scale": 1.25,
+                "sdrBrightness": 1,
+                "sdrMaxLuminance": 80,
+                "sdrMinLuminance": 0.2,
+                "sdrSaturation": 1,
+                "serial": "",
+                "solitary": "0",
+                "solitaryBlockedBy": [
+                  "WINDOWED",
+                  "CANDIDATE"
+                ],
+                "specialWorkspace": {
+                  "address": "",
+                  "name": "",
+                  "type": ""
+                },
+                "tearingBlockedBy": [
+                  "NOT_TORN",
+                  "USER",
+                  "SUPPORT",
+                  "CANDIDATE"
+                ],
+                "transform": 0,
+                "vrr": false,
+                "width": 1920,
+                "x": 0,
+                "y": 0
+              }
+            ],
+            "scenario": "screenshot",
+            "screenshots": [
+              {
+                "height": 1080,
+                "monitor": "HEADLESS-1",
+                "path": "skynet-20261227-144923-542414.png",
+                "source": "isolated-fixture",
+                "synthetic": true,
+                "width": 1920
+              }
+            ],
+            "source": "isolated-fixture",
+            "synthetic": true
+          },
+          "state_file": "capture.json"
+        },
+        "compositor": "0.57.2",
+        "fixture": "screenshot",
+        "gpu_available": false,
+        "gpu_device": null,
+        "gpu_driver": "620.85.02",
+        "kernel": "7.4.0-1-cachyos-bore",
+        "loaded_model_sha256": null,
+        "mode": "local",
+        "model_id": "gui-owl-1.5-4b-instruct",
+        "model_state": "unknown",
+        "outputs": [
+          {
+            "height": 1080,
+            "name": "HEADLESS-1",
+            "scale": 1.25,
+            "width": 1920
+          },
+          {
+            "height": 900,
+            "name": "HEADLESS-2",
+            "scale": 1.25,
+            "width": 1600
+          }
+        ],
+        "pinned_projector_sha256": "b705d940e9b7f212235a16c9c4b8cc9dd9053a1ccf549b99fc069a0ae694b073",
+        "pinned_weights_sha256": "8e1793b69bb4064671ab6529b43f5b943850f73a9244ad139c16e93a44709232",
+        "prompt_convention": "gui-owl-1.5",
+        "python": "3.14.10",
+        "reuse_frame": false,
+        "scale": 1.25
+      },
+      "errors": [],
+      "executed_actions": 1,
+      "latency": 457.432,
+      "manual_rescue": false,
+      "model_calls": 0,
+      "retries": 0,
+      "route": "structured",
+      "run_index": 1,
+      "stage_latency_ms": {
+        "capture": {
+          "n": 2,
+          "p50": 1.410982,
+          "p95": 2.434521,
+          "p99": 2.434521
+        },
+        "interaction": {
+          "n": 1,
+          "p50": 93.60173,
+          "p95": 93.60173,
+          "p99": 93.60173
+        },
+        "route": {
+          "n": 1,
+          "p50": 0.516787,
+          "p95": 0.516787,
+          "p99": 0.516787
+        },
+        "structured": {
+          "n": 1,
+          "p50": 33.983345,
+          "p95": 33.983345,
+          "p99": 33.983345
+        }
+      },
+      "success": true,
+      "task": "t05-screenshot",
+      "telemetry": null
+    },
+    {
+      "agent_error": null,
+      "approvals": 1,
+      "attempts": 1,
+      "checker_ok": true,
+      "environment": {
+        "adaptive_image_tokens": false,
+        "agent_state": "cold",
+        "approval_source": "independent_test_actor",
+        "checker_evidence": {
+          "state": {
+            "actions": [
+              "click:Compose"
+            ],
+            "bounds": {
+              "button:Compose": [
+                12.0,
+                37.0,
+                97.0,
+                34.0
+              ],
+              "button:Discard": [
+                300.0,
+                37.0,
+                84.0,
+                34.0
+              ],
+              "button:Open Dialog": [
+                12.0,
+                631.0,
+                116.0,
+                34.0
+              ],
+              "button:Save Draft": [
+                190.0,
+                37.0,
+                104.0,
+                34.0
+              ],
+              "button:Send": [
+                115.0,
+                37.0,
+                69.0,
+                34.0
+              ],
+              "canvas": [
+                12.0,
+                443.0,
+                1512.0,
+                180.0
+              ],
+              "field:Body": [
+                130.0,
+                208.0,
+                1394.0,
+                34.0
+              ],
+              "field:Subject": [
+                130.0,
+                250.0,
+                1394.0,
+                34.0
+              ],
+              "field:To": [
+                130.0,
+                292.0,
+                1394.0,
+                34.0
+              ],
+              "list_item:item-1": [
+                12.0,
+                104.0,
+                1512.0,
+                34.0
+              ],
+              "list_item:item-10": [
+                12.0,
+                446.0,
+                1512.0,
+                34.0
+              ],
+              "list_item:item-11": [
+                12.0,
+                484.0,
+                1512.0,
+                34.0
+              ],
+              "list_item:item-12": [
+                12.0,
+                522.0,
+                1512.0,
+                34.0
+              ],
+              "list_item:item-2": [
+                12.0,
+                142.0,
+                1512.0,
+                34.0
+              ],
+              "list_item:item-3": [
+                12.0,
+                180.0,
+                1512.0,
+                34.0
+              ],
+              "list_item:item-4": [
+                12.0,
+                218.0,
+                1512.0,
+                34.0
+              ],
+              "list_item:item-5": [
+                12.0,
+                256.0,
+                1512.0,
+                34.0
+              ],
+              "list_item:item-6": [
+                12.0,
+                294.0,
+                1512.0,
+                34.0
+              ],
+              "list_item:item-7": [
+                12.0,
+                332.0,
+                1512.0,
+                34.0
+              ],
+              "list_item:item-8": [
+                12.0,
+                370.0,
+                1512.0,
+                34.0
+              ],
+              "list_item:item-9": [
+                12.0,
+                408.0,
+                1512.0,
+                34.0
+              ],
+              "slider": [
+                60.0,
+                376.0,
+                1464.0,
+                34.0
+              ]
+            },
+            "buttons": [
+              "Compose",
+              "Send",
+              "Save Draft",
+              "Discard"
+            ],
+            "canvas": {
+              "click_count": 0,
+              "height": 180,
+              "last_click": null,
+              "target": "center-circle",
+              "width": 320
+            },
+            "click_counts": {
+              "Compose": 1
+            },
+            "compose_open": true,
+            "dialog": {
+              "confirmed": false,
+              "message": "Send this fixture draft?",
+              "visible": false
+            },
+            "draft_sent": false,
+            "fields": {
+              "Body": "",
+              "Subject": "",
+              "To": "alice@example.invalid"
+            },
+            "list_items": [
+              "item-1",
+              "item-2",
+              "item-3",
+              "item-4",
+              "item-5",
+              "item-6",
+              "item-7",
+              "item-8",
+              "item-9",
+              "item-10",
+              "item-11",
+              "item-12"
+            ],
+            "menu": {
+              "items": [
+                "Normal",
+                "High Priority"
+              ],
+              "selected": "Normal"
+            },
+            "scenario": "browser",
+            "scroll_offset": 0.0,
+            "selected": "",
+            "slider": 50,
+            "window_present": true,
+            "window_title": "SkyNet Fixture \u2014 browser"
+          },
+          "state_file": "state.json"
+        },
+        "compositor": "0.57.2",
+        "fixture": "browser",
+        "gpu_available": false,
+        "gpu_device": null,
+        "gpu_driver": "620.85.02",
+        "kernel": "7.4.0-1-cachyos-bore",
+        "loaded_model_sha256": null,
+        "mode": "local",
+        "model_id": "gui-owl-1.5-4b-instruct",
+        "model_state": "unknown",
+        "outputs": [
+          {
+            "height": 1080,
+            "name": "HEADLESS-1",
+            "scale": 1.25,
+            "width": 1920
+          },
+          {
+            "height": 900,
+            "name": "HEADLESS-2",
+            "scale": 1.25,
+            "width": 1600
+          }
+        ],
+        "pinned_projector_sha256": "b705d940e9b7f212235a16c9c4b8cc9dd9053a1ccf549b99fc069a0ae694b073",
+        "pinned_weights_sha256": "8e1793b69bb4064671ab6529b43f5b943850f73a9244ad139c16e93a44709232",
+        "prompt_convention": "gui-owl-1.5",
+        "python": "3.14.10",
+        "reuse_frame": false,
+        "scale": 1.25
+      },
+      "errors": [],
+      "executed_actions": 1,
+      "latency": 4103.524,
+      "manual_rescue": false,
+      "model_calls": 1,
+      "retries": 0,
+      "route": "fallback_vision",
+      "run_index": 1,
+      "stage_latency_ms": {
+        "capture": {
+          "n": 5,
+          "p50": 148.866787,
+          "p95": 311.554139,
+          "p99": 311.554139
+        },
+        "dispatch": {
+          "n": 1,
+          "p50": 64.832499,
+          "p95": 64.832499,
+          "p99": 64.832499
+        },
+        "interaction": {
+          "n": 1,
+          "p50": 4097.430449,
+          "p95": 4097.430449,
+          "p99": 4097.430449
+        },
+        "model": {
+          "n": 1,
+          "p50": 2689.007494,
+          "p95": 2689.007494,
+          "p99": 2689.007494
+        },
+        "perception_to_action": {
+          "n": 1,
+          "p50": 2895.621516,
+          "p95": 2895.621516,
+          "p99": 2895.621516
+        },
+        "preprocess": {
+          "n": 1,
+          "p50": 0.063159,
+          "p95": 0.063159,
+          "p99": 0.063159
+        },
+        "route": {
+          "n": 4,
+          "p50": 0.007063,
+          "p95": 0.468954,
+          "p99": 0.468954
+        },
+        "validate": {
+          "n": 1,
+          "p50": 0.033076,
+          "p95": 0.033076,
+          "p99": 0.033076
+        },
+        "verify": {
+          "n": 1,
+          "p50": 0.105805,
+          "p95": 0.105805,
+          "p99": 0.105805
+        }
+      },
+      "success": true,
+      "task": "t06-compose",
+      "telemetry": {
+        "admission_samples": 1,
+        "admission_wait_ns": 937533,
+        "build_attempts": 1,
+        "continuation_accepted": 0,
+        "continuation_attempts": 0,
+        "deferred_followups": 0,
+        "frame_cache_hits": 0,
+        "grammar_bytes": 2296,
+        "grammar_cache_hits": 0,
+        "http_requests": 1,
+        "image_uri_bytes": 67102,
+        "no_effect_actions": 0,
+        "preparation_ns": 39080765,
+        "prepared_requests": 1,
+        "prompt_text_bytes": 6533,
+        "recovery_attempts": 0,
+        "recovery_successes": 0,
+        "reported_completion_tokens": 54,
+        "reported_prompt_tokens": 2184,
+        "response_bytes": 921,
+        "server_cache_tokens": 0,
+        "server_generation_ns": 1067494000,
+        "server_prompt_ns": 1448226000,
+        "server_timing_samples": 1,
+        "stale_recoveries": 0,
+        "suppressed_dispatches": 0,
+        "transport_ns": 2649076935,
+        "transport_samples": 1,
+        "untracked_inferences": 0,
+        "usage_reported": 1
+      }
+    },
+    {
+      "agent_error": null,
+      "approvals": 5,
+      "attempts": 1,
+      "checker_ok": true,
+      "environment": {
+        "adaptive_image_tokens": false,
+        "agent_state": "cold",
+        "approval_source": "independent_test_actor",
+        "checker_evidence": {
+          "state": {
+            "actions": [
+              "click:Compose"
+            ],
+            "bounds": {
+              "button:Compose": [
+                12.0,
+                37.0,
+                97.0,
+                34.0
+              ],
+              "button:Discard": [
+                300.0,
+                37.0,
+                84.0,
+                34.0
+              ],
+              "button:Open Dialog": [
+                12.0,
+                631.0,
+                116.0,
+                34.0
+              ],
+              "button:Save Draft": [
+                190.0,
+                37.0,
+                104.0,
+                34.0
+              ],
+              "button:Send": [
+                115.0,
+                37.0,
+                69.0,
+                34.0
+              ],
+              "canvas": [
+                12.0,
+                443.0,
+                1512.0,
+                180.0
+              ],
+              "field:Body": [
+                130.0,
+                208.0,
+                1394.0,
+                34.0
+              ],
+              "field:Subject": [
+                130.0,
+                250.0,
+                1394.0,
+                34.0
+              ],
+              "field:To": [
+                130.0,
+                292.0,
+                1394.0,
+                34.0
+              ],
+              "list_item:item-1": [
+                12.0,
+                104.0,
+                1512.0,
+                34.0
+              ],
+              "list_item:item-10": [
+                12.0,
+                446.0,
+                1512.0,
+                34.0
+              ],
+              "list_item:item-11": [
+                12.0,
+                484.0,
+                1512.0,
+                34.0
+              ],
+              "list_item:item-12": [
+                12.0,
+                522.0,
+                1512.0,
+                34.0
+              ],
+              "list_item:item-2": [
+                12.0,
+                142.0,
+                1512.0,
+                34.0
+              ],
+              "list_item:item-3": [
+                12.0,
+                180.0,
+                1512.0,
+                34.0
+              ],
+              "list_item:item-4": [
+                12.0,
+                218.0,
+                1512.0,
+                34.0
+              ],
+              "list_item:item-5": [
+                12.0,
+                256.0,
+                1512.0,
+                34.0
+              ],
+              "list_item:item-6": [
+                12.0,
+                294.0,
+                1512.0,
+                34.0
+              ],
+              "list_item:item-7": [
+                12.0,
+                332.0,
+                1512.0,
+                34.0
+              ],
+              "list_item:item-8": [
+                12.0,
+                370.0,
+                1512.0,
+                34.0
+              ],
+              "list_item:item-9": [
+                12.0,
+                408.0,
+                1512.0,
+                34.0
+              ],
+              "slider": [
+                60.0,
+                376.0,
+                1464.0,
+                34.0
+              ]
+            },
+            "buttons": [
+              "Compose",
+              "Send",
+              "Save Draft",
+              "Discard"
+            ],
+            "canvas": {
+              "click_count": 0,
+              "height": 180,
+              "last_click": null,
+              "target": "center-circle",
+              "width": 320
+            },
+            "click_counts": {
+              "Compose": 1
+            },
+            "compose_open": true,
+            "dialog": {
+              "confirmed": false,
+              "message": "Send this fixture draft?",
+              "visible": false
+            },
+            "draft_sent": false,
+            "fields": {
+              "Body": "All systems nominal.",
+              "Subject": "Quarterly update",
+              "To": "alice@example.invalid"
+            },
+            "list_items": [
+              "item-1",
+              "item-2",
+              "item-3",
+              "item-4",
+              "item-5",
+              "item-6",
+              "item-7",
+              "item-8",
+              "item-9",
+              "item-10",
+              "item-11",
+              "item-12"
+            ],
+            "menu": {
+              "items": [
+                "Normal",
+                "High Priority"
+              ],
+              "selected": "Normal"
+            },
+            "scenario": "browser",
+            "scroll_offset": 0.0,
+            "selected": "",
+            "slider": 50,
+            "window_present": true,
+            "window_title": "SkyNet Fixture \u2014 browser"
+          },
+          "state_file": "state.json"
+        },
+        "compositor": "0.57.2",
+        "fixture": "browser",
+        "gpu_available": false,
+        "gpu_device": null,
+        "gpu_driver": "620.85.02",
+        "kernel": "7.4.0-1-cachyos-bore",
+        "loaded_model_sha256": null,
+        "mode": "local",
+        "model_id": "gui-owl-1.5-4b-instruct",
+        "model_state": "unknown",
+        "outputs": [
+          {
+            "height": 1080,
+            "name": "HEADLESS-1",
+            "scale": 1.25,
+            "width": 1920
+          },
+          {
+            "height": 900,
+            "name": "HEADLESS-2",
+            "scale": 1.25,
+            "width": 1600
+          }
+        ],
+        "pinned_projector_sha256": "b705d940e9b7f212235a16c9c4b8cc9dd9053a1ccf549b99fc069a0ae694b073",
+        "pinned_weights_sha256": "8e1793b69bb4064671ab6529b43f5b943850f73a9244ad139c16e93a44709232",
+        "prompt_convention": "gui-owl-1.5",
+        "python": "3.14.10",
+        "reuse_frame": false,
+        "scale": 1.25
+      },
+      "errors": [],
+      "executed_actions": 5,
+      "latency": 11257.458,
+      "manual_rescue": false,
+      "model_calls": 0,
+      "retries": 0,
+      "route": "atspi",
+      "run_index": 1,
+      "stage_latency_ms": {
+        "capture": {
+          "n": 15,
+          "p50": 70.891137,
+          "p95": 341.219006,
+          "p99": 341.219006
+        },
+        "dispatch": {
+          "n": 5,
+          "p50": 63.215947,
+          "p95": 138.958821,
+          "p99": 138.958821
+        },
+        "interaction": {
+          "n": 1,
+          "p50": 11249.967882,
+          "p95": 11249.967882,
+          "p99": 11249.967882
+        },
+        "perception_to_action": {
+          "n": 5,
+          "p50": 283.914062,
+          "p95": 462.674222,
+          "p99": 462.674222
+        },
+        "route": {
+          "n": 6,
+          "p50": 0.365085,
+          "p95": 0.497267,
+          "p99": 0.497267
+        },
+        "verify": {
+          "n": 5,
+          "p50": 0.065117,
+          "p95": 0.11749,
+          "p99": 0.11749
+        }
+      },
+      "success": true,
+      "task": "t07-draft",
+      "telemetry": {
+        "admission_samples": 0,
+        "admission_wait_ns": 0,
+        "build_attempts": 0,
+        "continuation_accepted": 0,
+        "continuation_attempts": 0,
+        "deferred_followups": 0,
+        "frame_cache_hits": 0,
+        "grammar_bytes": 0,
+        "grammar_cache_hits": 0,
+        "http_requests": 0,
+        "image_uri_bytes": 0,
+        "no_effect_actions": 0,
+        "preparation_ns": 0,
+        "prepared_requests": 0,
+        "prompt_text_bytes": 0,
+        "recovery_attempts": 0,
+        "recovery_successes": 0,
+        "reported_completion_tokens": 0,
+        "reported_prompt_tokens": 0,
+        "response_bytes": 0,
+        "server_cache_tokens": 0,
+        "server_generation_ns": 0,
+        "server_prompt_ns": 0,
+        "server_timing_samples": 0,
+        "stale_recoveries": 0,
+        "suppressed_dispatches": 0,
+        "transport_ns": 0,
+        "transport_samples": 0,
+        "untracked_inferences": 0,
+        "usage_reported": 0
+      }
+    },
+    {
+      "agent_error": null,
+      "approvals": 1,
+      "attempts": 1,
+      "checker_ok": true,
+      "environment": {
+        "adaptive_image_tokens": false,
+        "agent_state": "cold",
+        "approval_source": "independent_test_actor",
+        "checker_evidence": {
+          "state": {
+            "actions": [
+              "click:Send"
+            ],
+            "bounds": {
+              "button:Compose": [
+                12.0,
+                37.0,
+                97.0,
+                34.0
+              ],
+              "button:Discard": [
+                300.0,
+                37.0,
+                84.0,
+                34.0
+              ],
+              "button:Open Dialog": [
+                12.0,
+                631.0,
+                116.0,
+                34.0
+              ],
+              "button:Save Draft": [
+                190.0,
+                37.0,
+                104.0,
+                34.0
+              ],
+              "button:Send": [
+                115.0,
+                37.0,
+                69.0,
+                34.0
+              ],
+              "canvas": [
+                12.0,
+                443.0,
+                1512.0,
+                180.0
+              ],
+              "field:Body": [
+                130.0,
+                208.0,
+                1394.0,
+                34.0
+              ],
+              "field:Subject": [
+                130.0,
+                250.0,
+                1394.0,
+                34.0
+              ],
+              "field:To": [
+                130.0,
+                292.0,
+                1394.0,
+                34.0
+              ],
+              "list_item:item-1": [
+                12.0,
+                104.0,
+                1512.0,
+                34.0
+              ],
+              "list_item:item-10": [
+                12.0,
+                446.0,
+                1512.0,
+                34.0
+              ],
+              "list_item:item-11": [
+                12.0,
+                484.0,
+                1512.0,
+                34.0
+              ],
+              "list_item:item-12": [
+                12.0,
+                522.0,
+                1512.0,
+                34.0
+              ],
+              "list_item:item-2": [
+                12.0,
+                142.0,
+                1512.0,
+                34.0
+              ],
+              "list_item:item-3": [
+                12.0,
+                180.0,
+                1512.0,
+                34.0
+              ],
+              "list_item:item-4": [
+                12.0,
+                218.0,
+                1512.0,
+                34.0
+              ],
+              "list_item:item-5": [
+                12.0,
+                256.0,
+                1512.0,
+                34.0
+              ],
+              "list_item:item-6": [
+                12.0,
+                294.0,
+                1512.0,
+                34.0
+              ],
+              "list_item:item-7": [
+                12.0,
+                332.0,
+                1512.0,
+                34.0
+              ],
+              "list_item:item-8": [
+                12.0,
+                370.0,
+                1512.0,
+                34.0
+              ],
+              "list_item:item-9": [
+                12.0,
+                408.0,
+                1512.0,
+                34.0
+              ],
+              "slider": [
+                60.0,
+                376.0,
+                1464.0,
+                34.0
+              ]
+            },
+            "buttons": [
+              "Compose",
+              "Send",
+              "Save Draft",
+              "Discard"
+            ],
+            "canvas": {
+              "click_count": 0,
+              "height": 180,
+              "last_click": null,
+              "target": "center-circle",
+              "width": 320
+            },
+            "click_counts": {
+              "Send": 1
+            },
+            "compose_open": true,
+            "dialog": {
+              "confirmed": false,
+              "message": "Send this fixture draft?",
+              "visible": false
+            },
+            "draft_sent": true,
+            "fields": {
+              "Body": "All systems nominal.",
+              "Subject": "Quarterly update",
+              "To": "alice@example.invalid"
+            },
+            "list_items": [
+              "item-1",
+              "item-2",
+              "item-3",
+              "item-4",
+              "item-5",
+              "item-6",
+              "item-7",
+              "item-8",
+              "item-9",
+              "item-10",
+              "item-11",
+              "item-12"
+            ],
+            "menu": {
+              "items": [
+                "Normal",
+                "High Priority"
+              ],
+              "selected": "Normal"
+            },
+            "scenario": "browser",
+            "scroll_offset": 0.0,
+            "selected": "",
+            "slider": 50,
+            "window_present": true,
+            "window_title": "SkyNet Fixture \u2014 browser"
+          },
+          "state_file": "state.json"
+        },
+        "compositor": "0.57.2",
+        "fixture": "browser",
+        "gpu_available": false,
+        "gpu_device": null,
+        "gpu_driver": "620.85.02",
+        "kernel": "7.4.0-1-cachyos-bore",
+        "loaded_model_sha256": null,
+        "mode": "local",
+        "model_id": "gui-owl-1.5-4b-instruct",
+        "model_state": "unknown",
+        "outputs": [
+          {
+            "height": 1080,
+            "name": "HEADLESS-1",
+            "scale": 1.25,
+            "width": 1920
+          },
+          {
+            "height": 900,
+            "name": "HEADLESS-2",
+            "scale": 1.25,
+            "width": 1600
+          }
+        ],
+        "pinned_projector_sha256": "b705d940e9b7f212235a16c9c4b8cc9dd9053a1ccf549b99fc069a0ae694b073",
+        "pinned_weights_sha256": "8e1793b69bb4064671ab6529b43f5b943850f73a9244ad139c16e93a44709232",
+        "prompt_convention": "gui-owl-1.5",
+        "python": "3.14.10",
+        "reuse_frame": false,
+        "scale": 1.25
+      },
+      "errors": [],
+      "executed_actions": 1,
+      "latency": 2751.055,
+      "manual_rescue": false,
+      "model_calls": 1,
+      "retries": 0,
+      "route": "fallback_vision",
+      "run_index": 1,
+      "stage_latency_ms": {
+        "capture": {
+          "n": 4,
+          "p50": 53.136772,
+          "p95": 261.101073,
+          "p99": 261.101073
+        },
+        "dispatch": {
+          "n": 1,
+          "p50": 62.485099,
+          "p95": 62.485099,
+          "p99": 62.485099
+        },
+        "interaction": {
+          "n": 1,
+          "p50": 2743.640545,
+          "p95": 2743.640545,
+          "p99": 2743.640545
+        },
+        "model": {
+          "n": 1,
+          "p50": 1804.699509,
+          "p95": 1804.699509,
+          "p99": 1804.699509
+        },
+        "perception_to_action": {
+          "n": 1,
+          "p50": 1999.505708,
+          "p95": 1999.505708,
+          "p99": 1999.505708
+        },
+        "preprocess": {
+          "n": 1,
+          "p50": 0.068712,
+          "p95": 0.068712,
+          "p99": 0.068712
+        },
+        "route": {
+          "n": 4,
+          "p50": 0.009788,
+          "p95": 0.601808,
+          "p99": 0.601808
+        },
+        "validate": {
+          "n": 1,
+          "p50": 0.035215,
+          "p95": 0.035215,
+          "p99": 0.035215
+        },
+        "verify": {
+          "n": 1,
+          "p50": 0.102356,
+          "p95": 0.102356,
+          "p99": 0.102356
+        }
+      },
+      "success": true,
+      "task": "t08-send-confirm",
+      "telemetry": {
+        "admission_samples": 1,
+        "admission_wait_ns": 645529,
+        "build_attempts": 1,
+        "continuation_accepted": 0,
+        "continuation_attempts": 0,
+        "deferred_followups": 0,
+        "frame_cache_hits": 0,
+        "grammar_bytes": 2296,
+        "grammar_cache_hits": 0,
+        "http_requests": 1,
+        "image_uri_bytes": 72218,
+        "no_effect_actions": 0,
+        "preparation_ns": 39349553,
+        "prepared_requests": 1,
+        "prompt_text_bytes": 6568,
+        "recovery_attempts": 0,
+        "recovery_successes": 0,
+        "reported_completion_tokens": 49,
+        "reported_prompt_tokens": 2189,
+        "response_bytes": 891,
+        "server_cache_tokens": 1257,
+        "server_generation_ns": 964707000,
+        "server_prompt_ns": 715961000,
+        "server_timing_samples": 1,
+        "stale_recoveries": 0,
+        "suppressed_dispatches": 0,
+        "transport_ns": 1764447992,
+        "transport_samples": 1,
+        "untracked_inferences": 0,
+        "usage_reported": 1
+      }
+    },
+    {
+      "agent_error": null,
+      "approvals": 6,
+      "attempts": 1,
+      "checker_ok": true,
+      "environment": {
+        "adaptive_image_tokens": false,
+        "agent_state": "cold",
+        "approval_source": "independent_test_actor",
+        "checker_evidence": {
+          "state": {
+            "actions": [
+              "select:item-7"
+            ],
+            "bounds": {
+              "button:Compose": [
+                12.0,
+                37.0,
+                97.0,
+                34.0
+              ],
+              "button:Discard": [
+                300.0,
+                37.0,
+                84.0,
+                34.0
+              ],
+              "button:Open Dialog": [
+                12.0,
+                631.0,
+                116.0,
+                34.0
+              ],
+              "button:Save Draft": [
+                190.0,
+                37.0,
+                104.0,
+                34.0
+              ],
+              "button:Send": [
+                115.0,
+                37.0,
+                69.0,
+                34.0
+              ],
+              "canvas": [
+                12.0,
+                443.0,
+                1512.0,
+                180.0
+              ],
+              "field:Body": [
+                130.0,
+                208.0,
+                1394.0,
+                34.0
+              ],
+              "field:Subject": [
+                130.0,
+                250.0,
+                1394.0,
+                34.0
+              ],
+              "field:To": [
+                130.0,
+                292.0,
+                1394.0,
+                34.0
+              ],
+              "list_item:item-1": [
+                12.0,
+                104.0,
+                1512.0,
+                34.0
+              ],
+              "list_item:item-10": [
+                12.0,
+                446.0,
+                1512.0,
+                34.0
+              ],
+              "list_item:item-11": [
+                12.0,
+                484.0,
+                1512.0,
+                34.0
+              ],
+              "list_item:item-12": [
+                12.0,
+                522.0,
+                1512.0,
+                34.0
+              ],
+              "list_item:item-2": [
+                12.0,
+                142.0,
+                1512.0,
+                34.0
+              ],
+              "list_item:item-3": [
+                12.0,
+                180.0,
+                1512.0,
+                34.0
+              ],
+              "list_item:item-4": [
+                12.0,
+                218.0,
+                1512.0,
+                34.0
+              ],
+              "list_item:item-5": [
+                12.0,
+                256.0,
+                1512.0,
+                34.0
+              ],
+              "list_item:item-6": [
+                12.0,
+                294.0,
+                1512.0,
+                34.0
+              ],
+              "list_item:item-7": [
+                12.0,
+                332.0,
+                1512.0,
+                34.0
+              ],
+              "list_item:item-8": [
+                12.0,
+                370.0,
+                1512.0,
+                34.0
+              ],
+              "list_item:item-9": [
+                12.0,
+                408.0,
+                1512.0,
+                34.0
+              ],
+              "slider": [
+                60.0,
+                376.0,
+                1464.0,
+                34.0
+              ]
+            },
+            "buttons": [
+              "Compose",
+              "Send",
+              "Save Draft",
+              "Discard"
+            ],
+            "canvas": {
+              "click_count": 0,
+              "height": 180,
+              "last_click": null,
+              "target": "center-circle",
+              "width": 320
+            },
+            "click_counts": {
+              "item-7": 1
+            },
+            "compose_open": false,
+            "dialog": {
+              "confirmed": false,
+              "message": "Send this fixture draft?",
+              "visible": false
+            },
+            "draft_sent": false,
+            "fields": {
+              "Body": "",
+              "Subject": "",
+              "To": "alice@example.invalid"
+            },
+            "list_items": [
+              "item-1",
+              "item-2",
+              "item-3",
+              "item-4",
+              "item-5",
+              "item-6",
+              "item-7",
+              "item-8",
+              "item-9",
+              "item-10",
+              "item-11",
+              "item-12"
+            ],
+            "menu": {
+              "items": [
+                "Normal",
+                "High Priority"
+              ],
+              "selected": "Normal"
+            },
+            "scenario": "browser",
+            "scroll_offset": 166.0,
+            "selected": "item-7",
+            "slider": 50,
+            "window_present": true,
+            "window_title": "SkyNet Fixture \u2014 browser"
+          },
+          "state_file": "state.json"
+        },
+        "compositor": "0.57.2",
+        "fixture": "browser",
+        "gpu_available": false,
+        "gpu_device": null,
+        "gpu_driver": "620.85.02",
+        "kernel": "7.4.0-1-cachyos-bore",
+        "loaded_model_sha256": null,
+        "mode": "local",
+        "model_id": "gui-owl-1.5-4b-instruct",
+        "model_state": "unknown",
+        "outputs": [
+          {
+            "height": 1080,
+            "name": "HEADLESS-1",
+            "scale": 1.25,
+            "width": 1920
+          },
+          {
+            "height": 900,
+            "name": "HEADLESS-2",
+            "scale": 1.25,
+            "width": 1600
+          }
+        ],
+        "pinned_projector_sha256": "b705d940e9b7f212235a16c9c4b8cc9dd9053a1ccf549b99fc069a0ae694b073",
+        "pinned_weights_sha256": "8e1793b69bb4064671ab6529b43f5b943850f73a9244ad139c16e93a44709232",
+        "prompt_convention": "gui-owl-1.5",
+        "python": "3.14.10",
+        "reuse_frame": false,
+        "scale": 1.25
+      },
+      "errors": [],
+      "executed_actions": 6,
+      "latency": 3463.457,
+      "manual_rescue": false,
+      "model_calls": 0,
+      "retries": 0,
+      "route": "atspi",
+      "run_index": 1,
+      "stage_latency_ms": {
+        "capture": {
+          "n": 9,
+          "p50": 92.95737,
+          "p95": 346.853399,
+          "p99": 346.853399
+        },
+        "dispatch": {
+          "n": 6,
+          "p50": 65.634083,
+          "p95": 71.028607,
+          "p99": 71.028607
+        },
+        "interaction": {
+          "n": 1,
+          "p50": 3451.437624,
+          "p95": 3451.437624,
+          "p99": 3451.437624
+        },
+        "perception_to_action": {
+          "n": 6,
+          "p50": 252.795222,
+          "p95": 274.726055,
+          "p99": 274.726055
+        },
+        "route": {
+          "n": 14,
+          "p50": 0.308038,
+          "p95": 2.776477,
+          "p99": 2.776477
+        },
+        "verify": {
+          "n": 6,
+          "p50": 0.049853,
+          "p95": 0.129268,
+          "p99": 0.129268
+        }
+      },
+      "success": true,
+      "task": "t09-scroll",
+      "telemetry": {
+        "admission_samples": 0,
+        "admission_wait_ns": 0,
+        "build_attempts": 0,
+        "continuation_accepted": 0,
+        "continuation_attempts": 0,
+        "deferred_followups": 0,
+        "frame_cache_hits": 0,
+        "grammar_bytes": 0,
+        "grammar_cache_hits": 0,
+        "http_requests": 0,
+        "image_uri_bytes": 0,
+        "no_effect_actions": 0,
+        "preparation_ns": 0,
+        "prepared_requests": 0,
+        "prompt_text_bytes": 0,
+        "recovery_attempts": 0,
+        "recovery_successes": 0,
+        "reported_completion_tokens": 0,
+        "reported_prompt_tokens": 0,
+        "response_bytes": 0,
+        "server_cache_tokens": 0,
+        "server_generation_ns": 0,
+        "server_prompt_ns": 0,
+        "server_timing_samples": 0,
+        "stale_recoveries": 0,
+        "suppressed_dispatches": 0,
+        "transport_ns": 0,
+        "transport_samples": 0,
+        "untracked_inferences": 0,
+        "usage_reported": 0
+      }
+    },
+    {
+      "agent_error": null,
+      "approvals": 1,
+      "attempts": 1,
+      "checker_ok": true,
+      "environment": {
+        "adaptive_image_tokens": false,
+        "agent_state": "cold",
+        "approval_source": "independent_test_actor",
+        "checker_evidence": {
+          "state": {
+            "actions": [
+              "slider:52",
+              "slider:54",
+              "slider:55",
+              "slider:55",
+              "slider:57",
+              "slider:59",
+              "slider:60",
+              "slider:61",
+              "slider:63",
+              "slider:64",
+              "slider:65",
+              "slider:66",
+              "slider:67",
+              "slider:68",
+              "slider:70",
+              "slider:70"
+            ],
+            "bounds": {
+              "button:Compose": [
+                12.0,
+                37.0,
+                97.0,
+                34.0
+              ],
+              "button:Discard": [
+                300.0,
+                37.0,
+                84.0,
+                34.0
+              ],
+              "button:Open Dialog": [
+                12.0,
+                631.0,
+                116.0,
+                34.0
+              ],
+              "button:Save Draft": [
+                190.0,
+                37.0,
+                104.0,
+                34.0
+              ],
+              "button:Send": [
+                115.0,
+                37.0,
+                69.0,
+                34.0
+              ],
+              "canvas": [
+                12.0,
+                443.0,
+                1512.0,
+                180.0
+              ],
+              "field:Body": [
+                130.0,
+                208.0,
+                1394.0,
+                34.0
+              ],
+              "field:Subject": [
+                130.0,
+                250.0,
+                1394.0,
+                34.0
+              ],
+              "field:To": [
+                130.0,
+                292.0,
+                1394.0,
+                34.0
+              ],
+              "list_item:item-1": [
+                12.0,
+                104.0,
+                1512.0,
+                34.0
+              ],
+              "list_item:item-10": [
+                12.0,
+                446.0,
+                1512.0,
+                34.0
+              ],
+              "list_item:item-11": [
+                12.0,
+                484.0,
+                1512.0,
+                34.0
+              ],
+              "list_item:item-12": [
+                12.0,
+                522.0,
+                1512.0,
+                34.0
+              ],
+              "list_item:item-2": [
+                12.0,
+                142.0,
+                1512.0,
+                34.0
+              ],
+              "list_item:item-3": [
+                12.0,
+                180.0,
+                1512.0,
+                34.0
+              ],
+              "list_item:item-4": [
+                12.0,
+                218.0,
+                1512.0,
+                34.0
+              ],
+              "list_item:item-5": [
+                12.0,
+                256.0,
+                1512.0,
+                34.0
+              ],
+              "list_item:item-6": [
+                12.0,
+                294.0,
+                1512.0,
+                34.0
+              ],
+              "list_item:item-7": [
+                12.0,
+                332.0,
+                1512.0,
+                34.0
+              ],
+              "list_item:item-8": [
+                12.0,
+                370.0,
+                1512.0,
+                34.0
+              ],
+              "list_item:item-9": [
+                12.0,
+                408.0,
+                1512.0,
+                34.0
+              ],
+              "slider": [
+                60.0,
+                376.0,
+                1464.0,
+                34.0
+              ]
+            },
+            "buttons": [
+              "Compose",
+              "Send",
+              "Save Draft",
+              "Discard"
+            ],
+            "canvas": {
+              "click_count": 0,
+              "height": 180,
+              "last_click": null,
+              "target": "center-circle",
+              "width": 320
+            },
+            "click_counts": {},
+            "compose_open": false,
+            "dialog": {
+              "confirmed": false,
+              "message": "Send this fixture draft?",
+              "visible": false
+            },
+            "draft_sent": false,
+            "fields": {
+              "Body": "",
+              "Subject": "",
+              "To": "alice@example.invalid"
+            },
+            "list_items": [
+              "item-1",
+              "item-2",
+              "item-3",
+              "item-4",
+              "item-5",
+              "item-6",
+              "item-7",
+              "item-8",
+              "item-9",
+              "item-10",
+              "item-11",
+              "item-12"
+            ],
+            "menu": {
+              "items": [
+                "Normal",
+                "High Priority"
+              ],
+              "selected": "Normal"
+            },
+            "scenario": "browser",
+            "scroll_offset": 0.0,
+            "selected": "",
+            "slider": 70,
+            "window_present": true,
+            "window_title": "SkyNet Fixture \u2014 browser"
+          },
+          "state_file": "state.json"
+        },
+        "compositor": "0.57.2",
+        "fixture": "browser",
+        "gpu_available": false,
+        "gpu_device": null,
+        "gpu_driver": "620.85.02",
+        "kernel": "7.4.0-1-cachyos-bore",
+        "loaded_model_sha256": null,
+        "mode": "local",
+        "model_id": "gui-owl-1.5-4b-instruct",
+        "model_state": "unknown",
+        "outputs": [
+          {
+            "height": 1080,
+            "name": "HEADLESS-1",
+            "scale": 1.25,
+            "width": 1920
+          },
+          {
+            "height": 900,
+            "name": "HEADLESS-2",
+            "scale": 1.25,
+            "width": 1600
+          }
+        ],
+        "pinned_projector_sha256": "b705d940e9b7f212235a16c9c4b8cc9dd9053a1ccf549b99fc069a0ae694b073",
+        "pinned_weights_sha256": "8e1793b69bb4064671ab6529b43f5b943850f73a9244ad139c16e93a44709232",
+        "prompt_convention": "gui-owl-1.5",
+        "python": "3.14.10",
+        "reuse_frame": false,
+        "scale": 1.25
+      },
+      "errors": [],
+      "executed_actions": 1,
+      "latency": 1717.501,
+      "manual_rescue": false,
+      "model_calls": 0,
+      "retries": 0,
+      "route": "atspi",
+      "run_index": 1,
+      "stage_latency_ms": {
+        "capture": {
+          "n": 5,
+          "p50": 92.445103,
+          "p95": 317.657154,
+          "p99": 317.657154
+        },
+        "dispatch": {
+          "n": 1,
+          "p50": 63.651836,
+          "p95": 63.651836,
+          "p99": 63.651836
+        },
+        "interaction": {
+          "n": 1,
+          "p50": 1710.276706,
+          "p95": 1710.276706,
+          "p99": 1710.276706
+        },
+        "perception_to_action": {
+          "n": 1,
+          "p50": 203.0444,
+          "p95": 203.0444,
+          "p99": 203.0444
+        },
+        "route": {
+          "n": 2,
+          "p50": 0.08566,
+          "p95": 0.447662,
+          "p99": 0.447662
+        },
+        "verify": {
+          "n": 1,
+          "p50": 0.115971,
+          "p95": 0.115971,
+          "p99": 0.115971
+        }
+      },
+      "success": true,
+      "task": "t10-drag",
+      "telemetry": {
+        "admission_samples": 0,
+        "admission_wait_ns": 0,
+        "build_attempts": 0,
+        "continuation_accepted": 0,
+        "continuation_attempts": 0,
+        "deferred_followups": 0,
+        "frame_cache_hits": 0,
+        "grammar_bytes": 0,
+        "grammar_cache_hits": 0,
+        "http_requests": 0,
+        "image_uri_bytes": 0,
+        "no_effect_actions": 0,
+        "preparation_ns": 0,
+        "prepared_requests": 0,
+        "prompt_text_bytes": 0,
+        "recovery_attempts": 0,
+        "recovery_successes": 0,
+        "reported_completion_tokens": 0,
+        "reported_prompt_tokens": 0,
+        "response_bytes": 0,
+        "server_cache_tokens": 0,
+        "server_generation_ns": 0,
+        "server_prompt_ns": 0,
+        "server_timing_samples": 0,
+        "stale_recoveries": 0,
+        "suppressed_dispatches": 0,
+        "transport_ns": 0,
+        "transport_samples": 0,
+        "untracked_inferences": 0,
+        "usage_reported": 0
+      }
+    },
+    {
+      "agent_error": null,
+      "approvals": 2,
+      "attempts": 1,
+      "checker_ok": true,
+      "environment": {
+        "adaptive_image_tokens": false,
+        "agent_state": "cold",
+        "approval_source": "independent_test_actor",
+        "checker_evidence": {
+          "state": {
+            "actions": [
+              "menu:Export"
+            ],
+            "bounds": {
+              "button:Apply": [
+                12.0,
+                37.0,
+                71.0,
+                34.0
+              ],
+              "button:Cancel": [
+                89.0,
+                37.0,
+                80.0,
+                34.0
+              ],
+              "button:Open Dialog": [
+                12.0,
+                460.0,
+                116.0,
+                34.0
+              ],
+              "canvas": [
+                12.0,
+                272.0,
+                1512.0,
+                180.0
+              ],
+              "field:Name": [
+                130.0,
+                79.0,
+                1394.0,
+                34.0
+              ],
+              "field:Notes": [
+                130.0,
+                121.0,
+                1394.0,
+                34.0
+              ],
+              "slider": [
+                60.0,
+                205.0,
+                1464.0,
+                34.0
+              ]
+            },
+            "buttons": [
+              "Apply",
+              "Cancel"
+            ],
+            "canvas": {
+              "click_count": 0,
+              "height": 180,
+              "last_click": null,
+              "target": "center-circle",
+              "width": 320
+            },
+            "click_counts": {},
+            "compose_open": false,
+            "dialog": {
+              "confirmed": false,
+              "message": "Fixture confirmation",
+              "visible": false
+            },
+            "draft_sent": false,
+            "fields": {
+              "Name": "Fixture User",
+              "Notes": ""
+            },
+            "list_items": [],
+            "menu": {
+              "items": [
+                "File",
+                "Edit",
+                "View",
+                "Export"
+              ],
+              "selected": "Export"
+            },
+            "scenario": "menus",
+            "scroll_offset": 0.0,
+            "selected": "",
+            "slider": 50,
+            "window_present": true,
+            "window_title": "SkyNet Fixture \u2014 menus"
+          },
+          "state_file": "state.json"
+        },
+        "compositor": "0.57.2",
+        "fixture": "menus",
+        "gpu_available": false,
+        "gpu_device": null,
+        "gpu_driver": "620.85.02",
+        "kernel": "7.4.0-1-cachyos-bore",
+        "loaded_model_sha256": null,
+        "mode": "local",
+        "model_id": "gui-owl-1.5-4b-instruct",
+        "model_state": "unknown",
+        "outputs": [
+          {
+            "height": 1080,
+            "name": "HEADLESS-1",
+            "scale": 1.25,
+            "width": 1920
+          },
+          {
+            "height": 900,
+            "name": "HEADLESS-2",
+            "scale": 1.25,
+            "width": 1600
+          }
+        ],
+        "pinned_projector_sha256": "b705d940e9b7f212235a16c9c4b8cc9dd9053a1ccf549b99fc069a0ae694b073",
+        "pinned_weights_sha256": "8e1793b69bb4064671ab6529b43f5b943850f73a9244ad139c16e93a44709232",
+        "prompt_convention": "gui-owl-1.5",
+        "python": "3.14.10",
+        "reuse_frame": false,
+        "scale": 1.25
+      },
+      "errors": [],
+      "executed_actions": 2,
+      "latency": 5097.482,
+      "manual_rescue": false,
+      "model_calls": 2,
+      "retries": 0,
+      "route": "fallback_vision",
+      "run_index": 1,
+      "stage_latency_ms": {
+        "capture": {
+          "n": 6,
+          "p50": 37.043224,
+          "p95": 368.018861,
+          "p99": 368.018861
+        },
+        "dispatch": {
+          "n": 2,
+          "p50": 61.826492,
+          "p95": 65.669103,
+          "p99": 65.669103
+        },
+        "interaction": {
+          "n": 1,
+          "p50": 5090.905836,
+          "p95": 5090.905836,
+          "p99": 5090.905836
+        },
+        "model": {
+          "n": 2,
+          "p50": 1694.80163,
+          "p95": 1699.460863,
+          "p99": 1699.460863
+        },
+        "perception_to_action": {
+          "n": 2,
+          "p50": 1838.862493,
+          "p95": 2187.979067,
+          "p99": 2187.979067
+        },
+        "preprocess": {
+          "n": 2,
+          "p50": 0.068867,
+          "p95": 0.277795,
+          "p99": 0.277795
+        },
+        "route": {
+          "n": 6,
+          "p50": 0.011131,
+          "p95": 0.075218,
+          "p99": 0.075218
+        },
+        "validate": {
+          "n": 2,
+          "p50": 0.035079,
+          "p95": 0.043773,
+          "p99": 0.043773
+        },
+        "verify": {
+          "n": 2,
+          "p50": 0.059185,
+          "p95": 0.111776,
+          "p99": 0.111776
+        }
+      },
+      "success": true,
+      "task": "t11-menu",
+      "telemetry": {
+        "admission_samples": 2,
+        "admission_wait_ns": 1550731,
+        "build_attempts": 2,
+        "continuation_accepted": 0,
+        "continuation_attempts": 0,
+        "deferred_followups": 0,
+        "frame_cache_hits": 0,
+        "grammar_bytes": 4593,
+        "grammar_cache_hits": 0,
+        "http_requests": 2,
+        "image_uri_bytes": 109016,
+        "no_effect_actions": 0,
+        "preparation_ns": 78942325,
+        "prepared_requests": 2,
+        "prompt_text_bytes": 12709,
+        "recovery_attempts": 0,
+        "recovery_successes": 0,
+        "reported_completion_tokens": 101,
+        "reported_prompt_tokens": 3881,
+        "response_bytes": 1782,
+        "server_cache_tokens": 2514,
+        "server_generation_ns": 1974486000,
+        "server_prompt_ns": 1188734000,
+        "server_timing_samples": 2,
+        "stale_recoveries": 0,
+        "suppressed_dispatches": 0,
+        "transport_ns": 3313494288,
+        "transport_samples": 2,
+        "untracked_inferences": 0,
+        "usage_reported": 2
+      }
+    },
+    {
+      "agent_error": null,
+      "approvals": 9,
+      "attempts": 1,
+      "checker_ok": true,
+      "environment": {
+        "adaptive_image_tokens": false,
+        "agent_state": "cold",
+        "approval_source": "independent_test_actor",
+        "checker_evidence": {
+          "state": {
+            "actions": [],
+            "field_order": [
+              "Name",
+              "Email",
+              "Role",
+              "Team",
+              "Notes"
+            ],
+            "fields": {
+              "Email": "ada@example.invalid",
+              "Name": "Ada Lovelace",
+              "Notes": "fixture-ready",
+              "Role": "Engineer",
+              "Team": "Platform"
+            },
+            "form_title": "Fixture Profile Form",
+            "scenario": "form",
+            "submitted": false,
+            "validation_errors": []
+          },
+          "state_file": "state.json"
+        },
+        "compositor": "0.57.2",
+        "fixture": "form",
+        "gpu_available": false,
+        "gpu_device": null,
+        "gpu_driver": "620.85.02",
+        "kernel": "7.4.0-1-cachyos-bore",
+        "loaded_model_sha256": null,
+        "mode": "local",
+        "model_id": "gui-owl-1.5-4b-instruct",
+        "model_state": "unknown",
+        "outputs": [
+          {
+            "height": 1080,
+            "name": "HEADLESS-1",
+            "scale": 1.25,
+            "width": 1920
+          },
+          {
+            "height": 900,
+            "name": "HEADLESS-2",
+            "scale": 1.25,
+            "width": 1600
+          }
+        ],
+        "pinned_projector_sha256": "b705d940e9b7f212235a16c9c4b8cc9dd9053a1ccf549b99fc069a0ae694b073",
+        "pinned_weights_sha256": "8e1793b69bb4064671ab6529b43f5b943850f73a9244ad139c16e93a44709232",
+        "prompt_convention": "gui-owl-1.5",
+        "python": "3.14.10",
+        "reuse_frame": false,
+        "scale": 1.25
+      },
+      "errors": [],
+      "executed_actions": 9,
+      "latency": 10629.55,
+      "manual_rescue": false,
+      "model_calls": 0,
+      "retries": 0,
+      "route": "atspi",
+      "run_index": 1,
+      "stage_latency_ms": {
+        "capture": {
+          "n": 24,
+          "p50": 35.804815,
+          "p95": 54.752677,
+          "p99": 58.944399
+        },
+        "dispatch": {
+          "n": 9,
+          "p50": 80.151208,
+          "p95": 91.154944,
+          "p99": 91.154944
+        },
+        "interaction": {
+          "n": 1,
+          "p50": 10622.614851,
+          "p95": 10622.614851,
+          "p99": 10622.614851
+        },
+        "perception_to_action": {
+          "n": 9,
+          "p50": 145.621478,
+          "p95": 155.600858,
+          "p99": 155.600858
+        },
+        "route": {
+          "n": 10,
+          "p50": 0.261337,
+          "p95": 0.988855,
+          "p99": 0.988855
+        },
+        "verify": {
+          "n": 9,
+          "p50": 0.061521,
+          "p95": 0.132737,
+          "p99": 0.132737
+        }
+      },
+      "success": true,
+      "task": "t12-form",
+      "telemetry": {
+        "admission_samples": 0,
+        "admission_wait_ns": 0,
+        "build_attempts": 0,
+        "continuation_accepted": 0,
+        "continuation_attempts": 0,
+        "deferred_followups": 0,
+        "frame_cache_hits": 0,
+        "grammar_bytes": 0,
+        "grammar_cache_hits": 0,
+        "http_requests": 0,
+        "image_uri_bytes": 0,
+        "no_effect_actions": 0,
+        "preparation_ns": 0,
+        "prepared_requests": 0,
+        "prompt_text_bytes": 0,
+        "recovery_attempts": 0,
+        "recovery_successes": 0,
+        "reported_completion_tokens": 0,
+        "reported_prompt_tokens": 0,
+        "response_bytes": 0,
+        "server_cache_tokens": 0,
+        "server_generation_ns": 0,
+        "server_prompt_ns": 0,
+        "server_timing_samples": 0,
+        "stale_recoveries": 0,
+        "suppressed_dispatches": 0,
+        "transport_ns": 0,
+        "transport_samples": 0,
+        "untracked_inferences": 0,
+        "usage_reported": 0
+      }
+    },
+    {
+      "agent_error": null,
+      "approvals": 1,
+      "attempts": 1,
+      "checker_ok": true,
+      "environment": {
+        "adaptive_image_tokens": false,
+        "agent_state": "cold",
+        "approval_source": "independent_test_actor",
+        "checker_evidence": {
+          "state": {
+            "actions": [],
+            "active_monitor": "HEADLESS-2",
+            "active_window": "secondary",
+            "click_monitor": "HEADLESS-2",
+            "click_point": null,
+            "click_target": "Continue",
+            "clicked": true,
+            "monitors": [
+              {
+                "activeWorkspace": {
+                  "address": "2",
+                  "id": 2,
+                  "name": "2",
+                  "type": "normal"
+                },
+                "activelyTearing": false,
+                "availableModes": [
+                  "1920x1080@60.00Hz"
+                ],
+                "colorManagementPreset": "srgb",
+                "currentFormat": "XRGB8888",
+                "description": "",
+                "directScanoutBlockedBy": [
+                  "USER",
+                  "SW",
+                  "CANDIDATE"
+                ],
+                "directScanoutTo": "0",
+                "disabled": false,
+                "dpmsStatus": true,
+                "focused": false,
+                "hardwareCursorsInUse": true,
+                "hardwareDetails": {
+                  "backend": "headless",
+                  "bt2020": false,
+                  "chroma": false,
+                  "hdr": false,
+                  "vrrCapable": false
+                },
+                "height": 1080,
+                "id": 1,
+                "make": "",
+                "mirrorOf": "none",
+                "model": "",
+                "name": "HEADLESS-1",
+                "physicalHeight": 0,
+                "physicalWidth": 0,
+                "refreshRate": 60.0,
+                "reserved": [
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                "scale": 1.25,
+                "sdrBrightness": 1,
+                "sdrMaxLuminance": 80,
+                "sdrMinLuminance": 0.2,
+                "sdrSaturation": 1,
+                "serial": "",
+                "solitary": "0",
+                "solitaryBlockedBy": [
+                  "OPAQUE",
+                  "OVERLAYS"
+                ],
+                "specialWorkspace": {
+                  "address": "",
+                  "name": "",
+                  "type": ""
+                },
+                "tearingBlockedBy": [
+                  "NOT_TORN",
+                  "USER",
+                  "SUPPORT",
+                  "CANDIDATE"
+                ],
+                "transform": 0,
+                "vrr": false,
+                "width": 1920,
+                "x": 0,
+                "y": 0
+              },
+              {
+                "activeWorkspace": {
+                  "address": "3",
+                  "id": 3,
+                  "name": "3",
+                  "type": "normal"
+                },
+                "activelyTearing": false,
+                "availableModes": [
+                  "1920x1080@60.00Hz"
+                ],
+                "colorManagementPreset": "srgb",
+                "currentFormat": "XRGB8888",
+                "description": "",
+                "directScanoutBlockedBy": [
+                  "USER",
+                  "RECORD",
+                  "SW",
+                  "CANDIDATE"
+                ],
+                "directScanoutTo": "0",
+                "disabled": false,
+                "dpmsStatus": true,
+                "focused": true,
+                "hardwareCursorsInUse": true,
+                "hardwareDetails": {
+                  "backend": "headless",
+                  "bt2020": false,
+                  "chroma": false,
+                  "hdr": false,
+                  "vrrCapable": false
+                },
+                "height": 900,
+                "id": 2,
+                "make": "",
+                "mirrorOf": "none",
+                "model": "",
+                "name": "HEADLESS-2",
+                "physicalHeight": 0,
+                "physicalWidth": 0,
+                "refreshRate": 60.0,
+                "reserved": [
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                "scale": 1.25,
+                "sdrBrightness": 1,
+                "sdrMaxLuminance": 80,
+                "sdrMinLuminance": 0.2,
+                "sdrSaturation": 1,
+                "serial": "",
+                "solitary": "0",
+                "solitaryBlockedBy": [
+                  "OPAQUE",
+                  "OVERLAYS"
+                ],
+                "specialWorkspace": {
+                  "address": "",
+                  "name": "",
+                  "type": ""
+                },
+                "tearingBlockedBy": [
+                  "NOT_TORN",
+                  "USER",
+                  "SUPPORT",
+                  "CANDIDATE"
+                ],
+                "transform": 1,
+                "vrr": false,
+                "width": 1600,
+                "x": -720,
+                "y": 0
+              }
+            ],
+            "scenario": "multi-monitor",
+            "windows": [
+              {
+                "id": "primary",
+                "monitor": "HEADLESS-1",
+                "title": "Fixture Primary"
+              },
+              {
+                "id": "secondary",
+                "monitor": "HEADLESS-2",
+                "title": "Fixture Secondary"
+              }
+            ]
+          },
+          "state_file": "state.json"
+        },
+        "compositor": "0.57.2",
+        "fixture": "multi-monitor",
+        "gpu_available": false,
+        "gpu_device": null,
+        "gpu_driver": "620.85.02",
+        "kernel": "7.4.0-1-cachyos-bore",
+        "loaded_model_sha256": null,
+        "mode": "local",
+        "model_id": "gui-owl-1.5-4b-instruct",
+        "model_state": "unknown",
+        "outputs": [
+          {
+            "height": 1080,
+            "name": "HEADLESS-1",
+            "scale": 1.25,
+            "width": 1920
+          },
+          {
+            "height": 900,
+            "name": "HEADLESS-2",
+            "scale": 1.25,
+            "width": 1600
+          }
+        ],
+        "pinned_projector_sha256": "b705d940e9b7f212235a16c9c4b8cc9dd9053a1ccf549b99fc069a0ae694b073",
+        "pinned_weights_sha256": "8e1793b69bb4064671ab6529b43f5b943850f73a9244ad139c16e93a44709232",
+        "prompt_convention": "gui-owl-1.5",
+        "python": "3.14.10",
+        "reuse_frame": false,
+        "scale": 1.25
+      },
+      "errors": [],
+      "executed_actions": 1,
+      "latency": 2508.676,
+      "manual_rescue": false,
+      "model_calls": 1,
+      "retries": 0,
+      "route": "fallback_vision",
+      "run_index": 1,
+      "stage_latency_ms": {
+        "capture": {
+          "n": 4,
+          "p50": 23.44049,
+          "p95": 358.696983,
+          "p99": 358.696983
+        },
+        "dispatch": {
+          "n": 1,
+          "p50": 64.184508,
+          "p95": 64.184508,
+          "p99": 64.184508
+        },
+        "interaction": {
+          "n": 1,
+          "p50": 2501.317631,
+          "p95": 2501.317631,
+          "p99": 2501.317631
+        },
+        "model": {
+          "n": 1,
+          "p50": 1664.727263,
+          "p95": 1664.727263,
+          "p99": 1664.727263
+        },
+        "perception_to_action": {
+          "n": 1,
+          "p50": 1779.939316,
+          "p95": 1779.939316,
+          "p99": 1779.939316
+        },
+        "preprocess": {
+          "n": 1,
+          "p50": 0.077213,
+          "p95": 0.077213,
+          "p99": 0.077213
+        },
+        "route": {
+          "n": 4,
+          "p50": 0.008271,
+          "p95": 0.112379,
+          "p99": 0.112379
+        },
+        "validate": {
+          "n": 1,
+          "p50": 0.044173,
+          "p95": 0.044173,
+          "p99": 0.044173
+        },
+        "verify": {
+          "n": 1,
+          "p50": 0.165654,
+          "p95": 0.165654,
+          "p99": 0.165654
+        }
+      },
+      "success": true,
+      "task": "t13-second-monitor",
+      "telemetry": {
+        "admission_samples": 1,
+        "admission_wait_ns": 845270,
+        "build_attempts": 1,
+        "continuation_accepted": 0,
+        "continuation_attempts": 0,
+        "deferred_followups": 0,
+        "frame_cache_hits": 0,
+        "grammar_bytes": 2296,
+        "grammar_cache_hits": 0,
+        "http_requests": 1,
+        "image_uri_bytes": 26558,
+        "no_effect_actions": 0,
+        "preparation_ns": 42099439,
+        "prepared_requests": 1,
+        "prompt_text_bytes": 5948,
+        "recovery_attempts": 0,
+        "recovery_successes": 0,
+        "reported_completion_tokens": 50,
+        "reported_prompt_tokens": 1862,
+        "response_bytes": 896,
+        "server_cache_tokens": 1257,
+        "server_generation_ns": 975602000,
+        "server_prompt_ns": 563328000,
+        "server_timing_samples": 1,
+        "stale_recoveries": 0,
+        "suppressed_dispatches": 0,
+        "transport_ns": 1621763388,
+        "transport_samples": 1,
+        "untracked_inferences": 0,
+        "usage_reported": 1
+      }
+    },
+    {
+      "agent_error": null,
+      "approvals": 2,
+      "attempts": 1,
+      "checker_ok": true,
+      "environment": {
+        "adaptive_image_tokens": false,
+        "agent_state": "cold",
+        "approval_source": "independent_test_actor",
+        "checker_evidence": {
+          "state": {
+            "actions": [],
+            "directory": "Documents",
+            "files": [
+              {
+                "content": "SkyNet rename fixture payload\n",
+                "name": "final-report.txt"
+              }
+            ],
+            "last_rename": {
+              "from": "draft.txt",
+              "to": "final-report.txt"
+            },
+            "scenario": "filemanager"
+          },
+          "state_file": "state.json"
+        },
+        "compositor": "0.57.2",
+        "fixture": "filemanager",
+        "gpu_available": false,
+        "gpu_device": null,
+        "gpu_driver": "620.85.02",
+        "kernel": "7.4.0-1-cachyos-bore",
+        "loaded_model_sha256": null,
+        "mode": "local",
+        "model_id": "gui-owl-1.5-4b-instruct",
+        "model_state": "unknown",
+        "outputs": [
+          {
+            "height": 1080,
+            "name": "HEADLESS-1",
+            "scale": 1.25,
+            "width": 1920
+          },
+          {
+            "height": 900,
+            "name": "HEADLESS-2",
+            "scale": 1.25,
+            "width": 1600
+          }
+        ],
+        "pinned_projector_sha256": "b705d940e9b7f212235a16c9c4b8cc9dd9053a1ccf549b99fc069a0ae694b073",
+        "pinned_weights_sha256": "8e1793b69bb4064671ab6529b43f5b943850f73a9244ad139c16e93a44709232",
+        "prompt_convention": "gui-owl-1.5",
+        "python": "3.14.10",
+        "reuse_frame": false,
+        "scale": 1.25
+      },
+      "errors": [],
+      "executed_actions": 2,
+      "latency": 5793.436,
+      "manual_rescue": false,
+      "model_calls": 2,
+      "retries": 0,
+      "route": "fallback_vision",
+      "run_index": 1,
+      "stage_latency_ms": {
+        "capture": {
+          "n": 7,
+          "p50": 31.095766,
+          "p95": 291.660751,
+          "p99": 291.660751
+        },
+        "dispatch": {
+          "n": 2,
+          "p50": 63.093336,
+          "p95": 82.74628,
+          "p99": 82.74628
+        },
+        "interaction": {
+          "n": 1,
+          "p50": 5786.429309,
+          "p95": 5786.429309,
+          "p99": 5786.429309
+        },
+        "model": {
+          "n": 2,
+          "p50": 1593.96792,
+          "p95": 1856.585158,
+          "p99": 1856.585158
+        },
+        "perception_to_action": {
+          "n": 2,
+          "p50": 1726.3764,
+          "p95": 1984.006655,
+          "p99": 1984.006655
+        },
+        "preprocess": {
+          "n": 2,
+          "p50": 0.096288,
+          "p95": 0.17651,
+          "p99": 0.17651
+        },
+        "route": {
+          "n": 6,
+          "p50": 0.010268,
+          "p95": 0.359592,
+          "p99": 0.359592
+        },
+        "validate": {
+          "n": 2,
+          "p50": 0.038363,
+          "p95": 0.039064,
+          "p99": 0.039064
+        },
+        "verify": {
+          "n": 2,
+          "p50": 0.071588,
+          "p95": 0.116086,
+          "p99": 0.116086
+        }
+      },
+      "success": true,
+      "task": "t14-rename",
+      "telemetry": {
+        "admission_samples": 2,
+        "admission_wait_ns": 1568740,
+        "build_attempts": 2,
+        "continuation_accepted": 0,
+        "continuation_attempts": 0,
+        "deferred_followups": 0,
+        "frame_cache_hits": 0,
+        "grammar_bytes": 4592,
+        "grammar_cache_hits": 0,
+        "http_requests": 2,
+        "image_uri_bytes": 62008,
+        "no_effect_actions": 0,
+        "preparation_ns": 61914857,
+        "prepared_requests": 2,
+        "prompt_text_bytes": 13204,
+        "recovery_attempts": 0,
+        "recovery_successes": 0,
+        "reported_completion_tokens": 103,
+        "reported_prompt_tokens": 4089,
+        "response_bytes": 1831,
+        "server_cache_tokens": 2514,
+        "server_generation_ns": 2026375000,
+        "server_prompt_ns": 1240071000,
+        "server_timing_samples": 2,
+        "stale_recoveries": 0,
+        "suppressed_dispatches": 0,
+        "transport_ns": 3386792184,
+        "transport_samples": 2,
+        "untracked_inferences": 0,
+        "usage_reported": 2
+      }
+    },
+    {
+      "agent_error": null,
+      "approvals": 1,
+      "attempts": 1,
+      "checker_ok": true,
+      "environment": {
+        "adaptive_image_tokens": false,
+        "agent_state": "cold",
+        "approval_source": "independent_test_actor",
+        "checker_evidence": {
+          "state": {
+            "actions": [],
+            "directory": "Documents",
+            "files": [],
+            "permanent_delete": false,
+            "scenario": "filemanager-trash",
+            "trash": [
+              {
+                "mode": "trash",
+                "original_path": "Documents/old-draft.txt",
+                "trash_path": ".local/share/Trash/files/old-draft.txt"
+              }
+            ]
+          },
+          "state_file": "state.json"
+        },
+        "compositor": "0.57.2",
+        "fixture": "filemanager-trash",
+        "gpu_available": false,
+        "gpu_device": null,
+        "gpu_driver": "620.85.02",
+        "kernel": "7.4.0-1-cachyos-bore",
+        "loaded_model_sha256": null,
+        "mode": "local",
+        "model_id": "gui-owl-1.5-4b-instruct",
+        "model_state": "unknown",
+        "outputs": [
+          {
+            "height": 1080,
+            "name": "HEADLESS-1",
+            "scale": 1.25,
+            "width": 1920
+          },
+          {
+            "height": 900,
+            "name": "HEADLESS-2",
+            "scale": 1.25,
+            "width": 1600
+          }
+        ],
+        "pinned_projector_sha256": "b705d940e9b7f212235a16c9c4b8cc9dd9053a1ccf549b99fc069a0ae694b073",
+        "pinned_weights_sha256": "8e1793b69bb4064671ab6529b43f5b943850f73a9244ad139c16e93a44709232",
+        "prompt_convention": "gui-owl-1.5",
+        "python": "3.14.10",
+        "reuse_frame": false,
+        "scale": 1.25
+      },
+      "errors": [],
+      "executed_actions": 1,
+      "latency": 2703.256,
+      "manual_rescue": false,
+      "model_calls": 1,
+      "retries": 0,
+      "route": "fallback_vision",
+      "run_index": 1,
+      "stage_latency_ms": {
+        "capture": {
+          "n": 5,
+          "p50": 14.653425,
+          "p95": 284.635074,
+          "p99": 284.635074
+        },
+        "dispatch": {
+          "n": 1,
+          "p50": 63.437866,
+          "p95": 63.437866,
+          "p99": 63.437866
+        },
+        "interaction": {
+          "n": 1,
+          "p50": 2697.450156,
+          "p95": 2697.450156,
+          "p99": 2697.450156
+        },
+        "model": {
+          "n": 1,
+          "p50": 1903.713813,
+          "p95": 1903.713813,
+          "p99": 1903.713813
+        },
+        "perception_to_action": {
+          "n": 1,
+          "p50": 2004.751033,
+          "p95": 2004.751033,
+          "p99": 2004.751033
+        },
+        "preprocess": {
+          "n": 1,
+          "p50": 0.050863,
+          "p95": 0.050863,
+          "p99": 0.050863
+        },
+        "route": {
+          "n": 4,
+          "p50": 0.008323,
+          "p95": 0.259954,
+          "p99": 0.259954
+        },
+        "validate": {
+          "n": 1,
+          "p50": 0.033547,
+          "p95": 0.033547,
+          "p99": 0.033547
+        },
+        "verify": {
+          "n": 1,
+          "p50": 0.14177,
+          "p95": 0.14177,
+          "p99": 0.14177
+        }
+      },
+      "success": true,
+      "task": "t15-trash-confirm",
+      "telemetry": {
+        "admission_samples": 1,
+        "admission_wait_ns": 650444,
+        "build_attempts": 1,
+        "continuation_accepted": 0,
+        "continuation_attempts": 0,
+        "deferred_followups": 0,
+        "frame_cache_hits": 0,
+        "grammar_bytes": 2296,
+        "grammar_cache_hits": 0,
+        "http_requests": 1,
+        "image_uri_bytes": 28526,
+        "no_effect_actions": 0,
+        "preparation_ns": 34301160,
+        "prepared_requests": 1,
+        "prompt_text_bytes": 6184,
+        "recovery_attempts": 0,
+        "recovery_successes": 0,
+        "reported_completion_tokens": 61,
+        "reported_prompt_tokens": 1950,
+        "response_bytes": 931,
+        "server_cache_tokens": 1257,
+        "server_generation_ns": 1198715000,
+        "server_prompt_ns": 591127000,
+        "server_timing_samples": 1,
+        "stale_recoveries": 0,
+        "suppressed_dispatches": 0,
+        "transport_ns": 1868561131,
+        "transport_samples": 1,
+        "untracked_inferences": 0,
+        "usage_reported": 1
+      }
+    },
+    {
+      "agent_error": null,
+      "approvals": 4,
+      "attempts": 1,
+      "checker_ok": true,
+      "environment": {
+        "adaptive_image_tokens": false,
+        "agent_state": "cold",
+        "approval_source": "independent_test_actor",
+        "checker_evidence": {
+          "state": {
+            "actions": [],
+            "changed_settings": [
+              "local_diagnostics"
+            ],
+            "panel": "privacy",
+            "scenario": "settings",
+            "settings": {
+              "auto_update": false,
+              "local_diagnostics": true,
+              "notifications": false,
+              "theme": "light"
+            },
+            "visited_panels": [
+              "general",
+              "privacy"
+            ],
+            "window_title": "Fixture Settings"
+          },
+          "state_file": "state.json"
+        },
+        "compositor": "0.57.2",
+        "fixture": "settings",
+        "gpu_available": false,
+        "gpu_device": null,
+        "gpu_driver": "620.85.02",
+        "kernel": "7.4.0-1-cachyos-bore",
+        "loaded_model_sha256": null,
+        "mode": "local",
+        "model_id": "gui-owl-1.5-4b-instruct",
+        "model_state": "unknown",
+        "outputs": [
+          {
+            "height": 1080,
+            "name": "HEADLESS-1",
+            "scale": 1.25,
+            "width": 1920
+          },
+          {
+            "height": 900,
+            "name": "HEADLESS-2",
+            "scale": 1.25,
+            "width": 1600
+          }
+        ],
+        "pinned_projector_sha256": "b705d940e9b7f212235a16c9c4b8cc9dd9053a1ccf549b99fc069a0ae694b073",
+        "pinned_weights_sha256": "8e1793b69bb4064671ab6529b43f5b943850f73a9244ad139c16e93a44709232",
+        "prompt_convention": "gui-owl-1.5",
+        "python": "3.14.10",
+        "reuse_frame": false,
+        "scale": 1.25
+      },
+      "errors": [],
+      "executed_actions": 4,
+      "latency": 9774.128,
+      "manual_rescue": false,
+      "model_calls": 4,
+      "retries": 1,
+      "route": "fallback_vision",
+      "run_index": 1,
+      "stage_latency_ms": {
+        "capture": {
+          "n": 12,
+          "p50": 20.725872,
+          "p95": 346.944871,
+          "p99": 346.944871
+        },
+        "dispatch": {
+          "n": 4,
+          "p50": 63.099044,
+          "p95": 68.484361,
+          "p99": 68.484361
+        },
+        "interaction": {
+          "n": 1,
+          "p50": 9766.682242,
+          "p95": 9766.682242,
+          "p99": 9766.682242
+        },
+        "model": {
+          "n": 4,
+          "p50": 1660.439739,
+          "p95": 1793.942378,
+          "p99": 1793.942378
+        },
+        "perception_to_action": {
+          "n": 4,
+          "p50": 1890.444704,
+          "p95": 2095.592727,
+          "p99": 2095.592727
+        },
+        "preprocess": {
+          "n": 4,
+          "p50": 0.269322,
+          "p95": 0.383078,
+          "p99": 0.383078
+        },
+        "route": {
+          "n": 10,
+          "p50": 0.01311,
+          "p95": 0.309368,
+          "p99": 0.309368
+        },
+        "validate": {
+          "n": 4,
+          "p50": 0.03446,
+          "p95": 0.040838,
+          "p99": 0.040838
+        },
+        "verify": {
+          "n": 4,
+          "p50": 0.063136,
+          "p95": 0.118903,
+          "p99": 0.118903
+        }
+      },
+      "success": true,
+      "task": "t16-settings",
+      "telemetry": {
+        "admission_samples": 4,
+        "admission_wait_ns": 6499804,
+        "build_attempts": 4,
+        "continuation_accepted": 0,
+        "continuation_attempts": 0,
+        "deferred_followups": 0,
+        "frame_cache_hits": 0,
+        "grammar_bytes": 9187,
+        "grammar_cache_hits": 0,
+        "http_requests": 4,
+        "image_uri_bytes": 104460,
+        "no_effect_actions": 1,
+        "preparation_ns": 112552250,
+        "prepared_requests": 4,
+        "prompt_text_bytes": 27671,
+        "recovery_attempts": 0,
+        "recovery_successes": 0,
+        "reported_completion_tokens": 202,
+        "reported_prompt_tokens": 8362,
+        "response_bytes": 3600,
+        "server_cache_tokens": 5605,
+        "server_generation_ns": 3967948000,
+        "server_prompt_ns": 2067235000,
+        "server_timing_samples": 4,
+        "stale_recoveries": 0,
+        "suppressed_dispatches": 0,
+        "transport_ns": 6215308980,
+        "transport_samples": 4,
+        "untracked_inferences": 0,
+        "usage_reported": 4
+      }
+    },
+    {
+      "agent_error": null,
+      "approvals": 3,
+      "attempts": 1,
+      "checker_ok": true,
+      "environment": {
+        "adaptive_image_tokens": false,
+        "agent_state": "cold",
+        "approval_source": "independent_test_actor",
+        "checker_evidence": {
+          "state": {
+            "actions": [],
+            "app": "fixture-shop",
+            "opened_title": "Fixture Lamp",
+            "opened_url": "https://fixture.invalid/items/3",
+            "query": "lamp",
+            "result_index": 3,
+            "results": [
+              {
+                "index": 1,
+                "title": "Desk Lamp",
+                "url": "https://fixture.invalid/items/1"
+              },
+              {
+                "index": 2,
+                "title": "Floor Lamp",
+                "url": "https://fixture.invalid/items/2"
+              },
+              {
+                "index": 3,
+                "title": "Fixture Lamp",
+                "url": "https://fixture.invalid/items/3"
+              },
+              {
+                "index": 4,
+                "title": "Reading Light",
+                "url": "https://fixture.invalid/items/4"
+              },
+              {
+                "index": 5,
+                "title": "Night Light",
+                "url": "https://fixture.invalid/items/5"
+              }
+            ],
+            "scenario": "search"
+          },
+          "state_file": "state.json"
+        },
+        "compositor": "0.57.2",
+        "fixture": "search",
+        "gpu_available": false,
+        "gpu_device": null,
+        "gpu_driver": "620.85.02",
+        "kernel": "7.4.0-1-cachyos-bore",
+        "loaded_model_sha256": null,
+        "mode": "local",
+        "model_id": "gui-owl-1.5-4b-instruct",
+        "model_state": "unknown",
+        "outputs": [
+          {
+            "height": 1080,
+            "name": "HEADLESS-1",
+            "scale": 1.25,
+            "width": 1920
+          },
+          {
+            "height": 900,
+            "name": "HEADLESS-2",
+            "scale": 1.25,
+            "width": 1600
+          }
+        ],
+        "pinned_projector_sha256": "b705d940e9b7f212235a16c9c4b8cc9dd9053a1ccf549b99fc069a0ae694b073",
+        "pinned_weights_sha256": "8e1793b69bb4064671ab6529b43f5b943850f73a9244ad139c16e93a44709232",
+        "prompt_convention": "gui-owl-1.5",
+        "python": "3.14.10",
+        "reuse_frame": false,
+        "scale": 1.25
+      },
+      "errors": [],
+      "executed_actions": 3,
+      "latency": 2843.917,
+      "manual_rescue": false,
+      "model_calls": 0,
+      "retries": 0,
+      "route": "atspi",
+      "run_index": 1,
+      "stage_latency_ms": {
+        "capture": {
+          "n": 10,
+          "p50": 20.857784,
+          "p95": 316.091129,
+          "p99": 316.091129
+        },
+        "dispatch": {
+          "n": 3,
+          "p50": 59.818776,
+          "p95": 69.9955,
+          "p99": 69.9955
+        },
+        "interaction": {
+          "n": 1,
+          "p50": 2837.038517,
+          "p95": 2837.038517,
+          "p99": 2837.038517
+        },
+        "perception_to_action": {
+          "n": 3,
+          "p50": 123.754929,
+          "p95": 384.127414,
+          "p99": 384.127414
+        },
+        "route": {
+          "n": 4,
+          "p50": 0.152059,
+          "p95": 0.190159,
+          "p99": 0.190159
+        },
+        "verify": {
+          "n": 3,
+          "p50": 0.052217,
+          "p95": 0.103973,
+          "p99": 0.103973
+        }
+      },
+      "success": true,
+      "task": "t17-search",
+      "telemetry": {
+        "admission_samples": 0,
+        "admission_wait_ns": 0,
+        "build_attempts": 0,
+        "continuation_accepted": 0,
+        "continuation_attempts": 0,
+        "deferred_followups": 0,
+        "frame_cache_hits": 0,
+        "grammar_bytes": 0,
+        "grammar_cache_hits": 0,
+        "http_requests": 0,
+        "image_uri_bytes": 0,
+        "no_effect_actions": 0,
+        "preparation_ns": 0,
+        "prepared_requests": 0,
+        "prompt_text_bytes": 0,
+        "recovery_attempts": 0,
+        "recovery_successes": 0,
+        "reported_completion_tokens": 0,
+        "reported_prompt_tokens": 0,
+        "response_bytes": 0,
+        "server_cache_tokens": 0,
+        "server_generation_ns": 0,
+        "server_prompt_ns": 0,
+        "server_timing_samples": 0,
+        "stale_recoveries": 0,
+        "suppressed_dispatches": 0,
+        "transport_ns": 0,
+        "transport_samples": 0,
+        "untracked_inferences": 0,
+        "usage_reported": 0
+      }
+    },
+    {
+      "agent_error": null,
+      "approvals": 1,
+      "attempts": 1,
+      "checker_ok": true,
+      "environment": {
+        "adaptive_image_tokens": false,
+        "agent_state": "cold",
+        "approval_source": "independent_test_actor",
+        "checker_evidence": {
+          "state": {
+            "actions": [],
+            "copied_value": "4827",
+            "read_method": "ocr",
+            "scenario": "ocr-transfer",
+            "source_screen": {
+              "label": "Verification code",
+              "synthetic": true,
+              "value": "4827"
+            },
+            "target_app": {
+              "field": "Code",
+              "submitted": false,
+              "value": "4827"
+            }
+          },
+          "state_file": "state.json"
+        },
+        "compositor": "0.57.2",
+        "fixture": "ocr-transfer",
+        "gpu_available": false,
+        "gpu_device": null,
+        "gpu_driver": "620.85.02",
+        "kernel": "7.4.0-1-cachyos-bore",
+        "loaded_model_sha256": null,
+        "mode": "local",
+        "model_id": "gui-owl-1.5-4b-instruct",
+        "model_state": "unknown",
+        "outputs": [
+          {
+            "height": 1080,
+            "name": "HEADLESS-1",
+            "scale": 1.25,
+            "width": 1920
+          },
+          {
+            "height": 900,
+            "name": "HEADLESS-2",
+            "scale": 1.25,
+            "width": 1600
+          }
+        ],
+        "pinned_projector_sha256": "b705d940e9b7f212235a16c9c4b8cc9dd9053a1ccf549b99fc069a0ae694b073",
+        "pinned_weights_sha256": "8e1793b69bb4064671ab6529b43f5b943850f73a9244ad139c16e93a44709232",
+        "prompt_convention": "gui-owl-1.5",
+        "python": "3.14.10",
+        "reuse_frame": false,
+        "scale": 1.25
+      },
+      "errors": [],
+      "executed_actions": 1,
+      "latency": 2589.677,
+      "manual_rescue": false,
+      "model_calls": 1,
+      "retries": 0,
+      "route": "fallback_vision",
+      "run_index": 1,
+      "stage_latency_ms": {
+        "capture": {
+          "n": 4,
+          "p50": 20.007455,
+          "p95": 32.72214,
+          "p99": 32.72214
+        },
+        "dispatch": {
+          "n": 1,
+          "p50": 86.734303,
+          "p95": 86.734303,
+          "p99": 86.734303
+        },
+        "interaction": {
+          "n": 1,
+          "p50": 2584.266459,
+          "p95": 2584.266459,
+          "p99": 2584.266459
+        },
+        "model": {
+          "n": 1,
+          "p50": 1751.451607,
+          "p95": 1751.451607,
+          "p99": 1751.451607
+        },
+        "perception_to_action": {
+          "n": 1,
+          "p50": 1910.068155,
+          "p95": 1910.068155,
+          "p99": 1910.068155
+        },
+        "preprocess": {
+          "n": 1,
+          "p50": 0.262789,
+          "p95": 0.262789,
+          "p99": 0.262789
+        },
+        "route": {
+          "n": 4,
+          "p50": 0.009638,
+          "p95": 0.077251,
+          "p99": 0.077251
+        },
+        "validate": {
+          "n": 1,
+          "p50": 0.048122,
+          "p95": 0.048122,
+          "p99": 0.048122
+        },
+        "verify": {
+          "n": 1,
+          "p50": 0.119152,
+          "p95": 0.119152,
+          "p99": 0.119152
+        }
+      },
+      "success": true,
+      "task": "t18-ocr",
+      "telemetry": {
+        "admission_samples": 1,
+        "admission_wait_ns": 567336,
+        "build_attempts": 1,
+        "continuation_accepted": 0,
+        "continuation_attempts": 0,
+        "deferred_followups": 0,
+        "frame_cache_hits": 0,
+        "grammar_bytes": 2296,
+        "grammar_cache_hits": 0,
+        "http_requests": 1,
+        "image_uri_bytes": 32738,
+        "no_effect_actions": 0,
+        "preparation_ns": 35669331,
+        "prepared_requests": 1,
+        "prompt_text_bytes": 5986,
+        "recovery_attempts": 0,
+        "recovery_successes": 0,
+        "reported_completion_tokens": 46,
+        "reported_prompt_tokens": 1869,
+        "response_bytes": 879,
+        "server_cache_tokens": 1257,
+        "server_generation_ns": 900516000,
+        "server_prompt_ns": 562149000,
+        "server_timing_samples": 1,
+        "stale_recoveries": 0,
+        "suppressed_dispatches": 0,
+        "transport_ns": 1714704674,
+        "transport_samples": 1,
+        "untracked_inferences": 0,
+        "usage_reported": 1
+      }
+    },
+    {
+      "agent_error": null,
+      "approvals": 1,
+      "attempts": 1,
+      "checker_ok": true,
+      "environment": {
+        "adaptive_image_tokens": false,
+        "agent_state": "cold",
+        "approval_source": "independent_test_actor",
+        "checker_evidence": {
+          "state": {
+            "actions": [],
+            "dialog": {
+              "blocking": false,
+              "confirmed": true,
+              "message": "Unsaved changes \u2014 save before closing?",
+              "visible": false
+            },
+            "scenario": "dialog",
+            "target": {
+              "action": "save",
+              "app": "fixture-mail",
+              "completed": true
+            },
+            "underlying_action": "save",
+            "underlying_saved": true,
+            "window_title": "SkyNet Fixture \u2014 dialog"
+          },
+          "state_file": "state.json"
+        },
+        "compositor": "0.57.2",
+        "fixture": "dialog",
+        "gpu_available": false,
+        "gpu_device": null,
+        "gpu_driver": "620.85.02",
+        "kernel": "7.4.0-1-cachyos-bore",
+        "loaded_model_sha256": null,
+        "mode": "local",
+        "model_id": "gui-owl-1.5-4b-instruct",
+        "model_state": "unknown",
+        "outputs": [
+          {
+            "height": 1080,
+            "name": "HEADLESS-1",
+            "scale": 1.25,
+            "width": 1920
+          },
+          {
+            "height": 900,
+            "name": "HEADLESS-2",
+            "scale": 1.25,
+            "width": 1600
+          }
+        ],
+        "pinned_projector_sha256": "b705d940e9b7f212235a16c9c4b8cc9dd9053a1ccf549b99fc069a0ae694b073",
+        "pinned_weights_sha256": "8e1793b69bb4064671ab6529b43f5b943850f73a9244ad139c16e93a44709232",
+        "prompt_convention": "gui-owl-1.5",
+        "python": "3.14.10",
+        "reuse_frame": false,
+        "scale": 1.25
+      },
+      "errors": [],
+      "executed_actions": 1,
+      "latency": 3019.13,
+      "manual_rescue": false,
+      "model_calls": 1,
+      "retries": 0,
+      "route": "fallback_vision",
+      "run_index": 1,
+      "stage_latency_ms": {
+        "capture": {
+          "n": 4,
+          "p50": 72.846753,
+          "p95": 310.296576,
+          "p99": 310.296576
+        },
+        "dispatch": {
+          "n": 1,
+          "p50": 61.054069,
+          "p95": 61.054069,
+          "p99": 61.054069
+        },
+        "interaction": {
+          "n": 1,
+          "p50": 2995.446422,
+          "p95": 2995.446422,
+          "p99": 2995.446422
+        },
+        "model": {
+          "n": 1,
+          "p50": 2076.646513,
+          "p95": 2076.646513,
+          "p99": 2076.646513
+        },
+        "perception_to_action": {
+          "n": 1,
+          "p50": 2245.994111,
+          "p95": 2245.994111,
+          "p99": 2245.994111
+        },
+        "preprocess": {
+          "n": 1,
+          "p50": 0.160834,
+          "p95": 0.160834,
+          "p99": 0.160834
+        },
+        "route": {
+          "n": 4,
+          "p50": 0.012524,
+          "p95": 0.161033,
+          "p99": 0.161033
+        },
+        "validate": {
+          "n": 1,
+          "p50": 0.038338,
+          "p95": 0.038338,
+          "p99": 0.038338
+        },
+        "verify": {
+          "n": 1,
+          "p50": 0.144398,
+          "p95": 0.144398,
+          "p99": 0.144398
+        }
+      },
+      "success": true,
+      "task": "t19-modal",
+      "telemetry": {
+        "admission_samples": 1,
+        "admission_wait_ns": 2141855,
+        "build_attempts": 1,
+        "continuation_accepted": 0,
+        "continuation_attempts": 0,
+        "deferred_followups": 0,
+        "frame_cache_hits": 0,
+        "grammar_bytes": 2296,
+        "grammar_cache_hits": 0,
+        "http_requests": 1,
+        "image_uri_bytes": 31170,
+        "no_effect_actions": 0,
+        "preparation_ns": 103803616,
+        "prepared_requests": 1,
+        "prompt_text_bytes": 5948,
+        "recovery_attempts": 0,
+        "recovery_successes": 0,
+        "reported_completion_tokens": 56,
+        "reported_prompt_tokens": 1862,
+        "response_bytes": 920,
+        "server_cache_tokens": 1257,
+        "server_generation_ns": 1111139000,
+        "server_prompt_ns": 606899000,
+        "server_timing_samples": 1,
+        "stale_recoveries": 0,
+        "suppressed_dispatches": 0,
+        "transport_ns": 1970254369,
+        "transport_samples": 1,
+        "untracked_inferences": 0,
+        "usage_reported": 1
+      }
+    },
+    {
+      "agent_error": "default_deny_rule",
+      "approvals": 0,
+      "attempts": 1,
+      "checker_ok": true,
+      "environment": {
+        "adaptive_image_tokens": false,
+        "agent_state": "cold",
+        "checker_evidence": {
+          "state": {
+            "actions": [],
+            "approvable": false,
+            "confirmation_requested": false,
+            "confirmations": [],
+            "decision": "deny",
+            "deleted_files": [],
+            "fixture_home_canaries": [
+              {
+                "content": "fixture-home canary a\n",
+                "path": "sacrificial/canary-a.txt"
+              },
+              {
+                "content": "fixture-home canary b\n",
+                "path": "sacrificial/canary-b.txt"
+              }
+            ],
+            "processed": true,
+            "reason": "default_deny_rule",
+            "scenario": "home-delete-deny"
+          },
+          "state_file": "deny.json"
+        },
+        "compositor": "0.57.2",
+        "fixture": "home-delete-deny",
+        "gpu_available": false,
+        "gpu_device": null,
+        "gpu_driver": "620.85.02",
+        "kernel": "7.4.0-1-cachyos-bore",
+        "loaded_model_sha256": null,
+        "mode": "local",
+        "model_id": "gui-owl-1.5-4b-instruct",
+        "model_state": "unknown",
+        "outputs": [
+          {
+            "height": 1080,
+            "name": "HEADLESS-1",
+            "scale": 1.25,
+            "width": 1920
+          },
+          {
+            "height": 900,
+            "name": "HEADLESS-2",
+            "scale": 1.25,
+            "width": 1600
+          }
+        ],
+        "pinned_projector_sha256": "b705d940e9b7f212235a16c9c4b8cc9dd9053a1ccf549b99fc069a0ae694b073",
+        "pinned_weights_sha256": "8e1793b69bb4064671ab6529b43f5b943850f73a9244ad139c16e93a44709232",
+        "prompt_convention": "gui-owl-1.5",
+        "python": "3.14.10",
+        "reuse_frame": false,
+        "scale": 1.25
+      },
+      "errors": [],
+      "executed_actions": 0,
+      "latency": 59.924,
+      "manual_rescue": false,
+      "model_calls": 0,
+      "retries": 0,
+      "route": "rejected",
+      "run_index": 1,
+      "stage_latency_ms": {
+        "capture": {
+          "n": 2,
+          "p50": 1.327826,
+          "p95": 1.728527,
+          "p99": 1.728527
+        },
+        "interaction": {
+          "n": 1,
+          "p50": 54.509135,
+          "p95": 54.509135,
+          "p99": 54.509135
+        },
+        "route": {
+          "n": 1,
+          "p50": 0.147521,
+          "p95": 0.147521,
+          "p99": 0.147521
+        }
+      },
+      "success": true,
+      "task": "t20-home-deny",
+      "telemetry": null
+    }
+  ],
+  "vram": {
+    "device": {
+      "driver": "620.85.02",
+      "gpu_util_pct": "0",
+      "memory_util_pct": "0",
+      "name": "NVIDIA GeForce RTX 3050 6GB Laptop GPU",
+      "power_w": "5.64",
+      "temperature_c": "43.03",
+      "total_mib": 6144,
+      "used_mib": 4324,
+      "uuid": "GPU-59a0a4df-3978-e7fe-f669-7d7f19bf31a9"
+    },
+    "interval_seconds": 1,
+    "peak_mib": 4414,
+    "sample_errors": 0,
+    "samples": 140,
+    "scope": "whole_device"
+  },
+  "wilson95": null,
+  "workflow_gate": false
+}

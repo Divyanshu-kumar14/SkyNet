@@ -1,0 +1,3 @@
+dbus-daemon[47]: Activating service name='org.a11y.atspi.Registry' requested by ':1.1' (uid=1001 pid=48 comm="fixture-gui --scenario workflow")
+dbus-daemon[47]: Successfully activated service 'org.a11y.atspi.Registry'
+1 t23-project-handoff passed

@@ -1,0 +1,28 @@
+pkgname = skynet
+pkgbase = skynet
+pkgver = 0.1.0-1
+size = 463898107
+arch = x86_64
+license = MIT
+depend = python>=3.14
+depend = python<3.15
+depend = bash
+depend = glibc
+depend = libgcc
+depend = gtk4
+depend = gtk4-layer-shell
+depend = libxkbcommon
+depend = hyprland
+depend = grim
+depend = systemd
+optdepend = wireplumber: volume controls
+optdepend = pipewire: optional microphone capture (pw-record)
+optdepend = espeak-ng: optional assistant speech output
+optdepend = nvidia-utils: local GPU inference
+pkgname = skynet-cloud-broker
+pkgbase = skynet
+pkgver = 0.1.0-1
+size = 2237
+arch = x86_64
+license = MIT
+depend = skynet=0.1.0-1

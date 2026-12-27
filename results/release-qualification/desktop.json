@@ -1,0 +1,97 @@
+{
+  "namespace_outputs": [
+    "HEADLESS-1",
+    "HEADLESS-1",
+    "HEADLESS-2"
+  ],
+  "startup_to_first_frame_ms": 328.89,
+  "single_instance": true,
+  "daemon_restart": true,
+  "agent_restart": true,
+  "scale_checks": [
+    {
+      "selected": "HEADLESS-1",
+      "scale": 1.25,
+      "mapped": [
+        "HEADLESS-1"
+      ]
+    },
+    {
+      "selected": "HEADLESS-2",
+      "scale": 1,
+      "mapped": [
+        "HEADLESS-2"
+      ]
+    }
+  ],
+  "fullscreen_mapped": true,
+  "keyboard_streaming": true,
+  "local_inference_ms": {
+    "visible": [
+      68.8,
+      57.26,
+      80.35
+    ],
+    "closed": [
+      59.52,
+      56.37,
+      59.01
+    ],
+    "visible_median": 68.8,
+    "closed_median": 59.01
+  },
+  "global_emergency_stop": true,
+  "global_activation_and_escape": true,
+  "idle": {
+    "duration_s": 120.0,
+    "cpu_percent_one_core": 0.242,
+    "rss_start_kib": 153380,
+    "rss_end_kib": 113116
+  },
+  "gtk_callback_delay_ms": {
+    "mapped": [
+      7.788,
+      6.215,
+      6.847,
+      7.91,
+      6.311,
+      6.52,
+      6.519,
+      8.377,
+      8.26
+    ],
+    "snapshot": [
+      2.093,
+      11.066,
+      4.114,
+      1.437,
+      10.997,
+      8.686,
+      1.981,
+      2.062,
+      2.127,
+      12.156
+    ],
+    "response": [
+      8.858,
+      8.898,
+      8.84,
+      8.841,
+      8.821,
+      8.661,
+      8.626,
+      8.592,
+      8.611,
+      8.786,
+      8.908,
+      8.9,
+      8.868
+    ],
+    "response-complete": [
+      8.764
+    ],
+    "stop-signal": [
+      9.845
+    ]
+  }
+}

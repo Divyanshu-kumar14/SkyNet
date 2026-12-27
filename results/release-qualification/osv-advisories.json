@@ -1,0 +1,283 @@
+[
+  {
+    "id": "RUSTSEC-2026-0371",
+    "modified": "2026-10-17T15:30:02.407875527Z",
+    "summary": "`zbus_names` is unmaintained",
+    "affected": [
+      {
+        "package": {
+          "name": "zbus_names",
+          "ecosystem": "crates.io",
+          "purl": "pkg:cargo/zbus_names"
+        },
+        "ranges": [
+          {
+            "type": "SEMVER",
+            "events": [
+              {
+                "introduced": "0.0.0-0"
+              }
+            ]
+          }
+        ],
+        "ecosystem_specific": {
+          "affected_functions": null,
+          "affects": {
+            "arch": [],
+            "os": [],
+            "functions": []
+          }
+        },
+        "database_specific": {
+          "cvss": null,
+          "informational": "unmaintained",
+          "source": "https://github.com/rustsec/advisory-db/blob/osv/crates/RUSTSEC-2026-0371.json",
+          "categories": []
+        }
+      }
+    ],
+    "database_specific": {
+      "license": "CC0-1.0"
+    }
+  },
+  {
+    "id": "RUSTSEC-2026-0370",
+    "modified": "2026-10-17T15:30:02.390032532Z",
+    "summary": "`zvariant` is unmaintained",
+    "affected": [
+      {
+        "package": {
+          "name": "zvariant",
+          "ecosystem": "crates.io",
+          "purl": "pkg:cargo/zvariant"
+        },
+        "ranges": [
+          {
+            "type": "SEMVER",
+            "events": [
+              {
+                "introduced": "0.0.0-0"
+              }
+            ]
+          }
+        ],
+        "ecosystem_specific": {
+          "affected_functions": null,
+          "affects": {
+            "arch": [],
+            "os": [],
+            "functions": []
+          }
+        },
+        "database_specific": {
+          "source": "https://github.com/rustsec/advisory-db/blob/osv/crates/RUSTSEC-2026-0370.json",
+          "cvss": null,
+          "informational": "unmaintained",
+          "categories": []
+        }
+      }
+    ],
+    "database_specific": {
+      "license": "CC0-1.0"
+    }
+  },
+  {
+    "id": "RUSTSEC-2026-0372",
+    "modified": "2026-10-17T15:30:02.394812511Z",
+    "summary": "`zvariant_derive` is unmaintained",
+    "affected": [
+      {
+        "package": {
+          "name": "zvariant_derive",
+          "ecosystem": "crates.io",
+          "purl": "pkg:cargo/zvariant_derive"
+        },
+        "ranges": [
+          {
+            "type": "SEMVER",
+            "events": [
+              {
+                "introduced": "0.0.0-0"
+              }
+            ]
+          }
+        ],
+        "ecosystem_specific": {
+          "affects": {
+            "functions": [],
+            "arch": [],
+            "os": []
+          },
+          "affected_functions": null
+        },
+        "database_specific": {
+          "cvss": null,
+          "source": "https://github.com/rustsec/advisory-db/blob/osv/crates/RUSTSEC-2026-0372.json",
+          "informational": "unmaintained",
+          "categories": []
+        }
+      }
+    ],
+    "database_specific": {
+      "license": "CC0-1.0"
+    }
+  },
+  {
+    "id": "GHSA-rr9w-vmjp-9cg9",
+    "aliases": [
+      "CVE-2026-137940"
+    ],
+    "modified": "2026-12-22T00:45:13.627279936Z",
+    "summary": "Pillow: ImageMath integer division and modulo can trigger a hardware exception",
+    "severity": [
+      {
+        "type": "CVSS_V4",
+        "score": "CVSS:4.0/AV:L/AC:H/AT:P/PR:N/UI:P/VC:N/VI:N/VA:H/SC:N/SI:N/SA:N"
+      }
+    ],
+    "affected": [
+      {
+        "package": {
+          "name": "pillow",
+          "ecosystem": "PyPI",
+          "purl": "pkg:pypi/pillow"
+        },
+        "ranges": [
+          {
+            "type": "ECOSYSTEM",
+            "events": [
+              {
+                "introduced": "0"
+              },
+              {
+                "last_affected": "13.0.0"
+              }
+            ]
+          }
+        ],
+        "versions": [
+          "1.0",
+          "1.1",
+          "1.2",
+          "1.3",
+          "1.4",
+          "1.5",
+          "1.6",
+          "1.7.0",
+          "1.7.1",
+          "1.7.2",
+          "1.7.3",
+          "1.7.4",
+          "1.7.5",
+          "1.7.6",
+          "1.7.7",
+          "1.7.8",
+          "10.0.0",
+          "10.0.1",
+          "10.1.0",
+          "10.2.0",
+          "10.3.0",
+          "10.4.0",
+          "11.0.0",
+          "11.1.0",
+          "11.2.1",
+          "11.3.0",
+          "12.0.0",
+          "12.1.0",
+          "12.1.1",
+          "12.2.0",
+          "12.3.0",
+          "13.0.0",
+          "2.0.0",
+          "2.1.0",
+          "2.2.0",
+          "2.2.1",
+          "2.2.2",
+          "2.3.0",
+          "2.3.1",
+          "2.3.2",
+          "2.4.0",
+          "2.5.0",
+          "2.5.1",
+          "2.5.2",
+          "2.5.3",
+          "2.6.0",
+          "2.6.1",
+          "2.6.2",
+          "2.7.0",
+          "2.8.0",
+          "2.8.1",
+          "2.8.2",
+          "2.9.0",
+          "3.0.0",
+          "3.1.0",
+          "3.1.0.rc1",
+          "3.1.0rc1",
+          "3.1.1",
+          "3.1.2",
+          "3.2.0",
+          "3.3.0",
+          "3.3.1",
+          "3.3.2",
+          "3.3.3",
+          "3.4.0",
+          "3.4.1",
+          "3.4.2",
+          "4.0.0",
+          "4.1.0",
+          "4.1.1",
+          "4.2.0",
+          "4.2.1",
+          "4.3.0",
+          "5.0.0",
+          "5.1.0",
+          "5.2.0",
+          "5.3.0",
+          "5.4.0",
+          "5.4.0.dev0",
+          "5.4.1",
+          "6.0.0",
+          "6.1.0",
+          "6.2.0",
+          "6.2.1",
+          "6.2.2",
+          "7.0.0",
+          "7.1.0",
+          "7.1.1",
+          "7.1.2",
+          "7.2.0",
+          "8.0.0",
+          "8.0.1",
+          "8.1.0",
+          "8.1.1",
+          "8.1.2",
+          "8.2.0",
+          "8.3.0",
+          "8.3.1",
+          "8.3.2",
+          "8.4.0",
+          "9.0.0",
+          "9.0.1",
+          "9.1.0",
+          "9.1.1",
+          "9.2.0",
+          "9.3.0",
+          "9.4.0",
+          "9.5.0"
+        ],
+        "database_specific": {
+          "source": "https://github.com/github/advisory-database/blob/main/advisories/github-reviewed/2026/12/GHSA-rr9w-vmjp-9cg9/GHSA-rr9w-vmjp-9cg9.json"
+        }
+      }
+    ],
+    "database_specific": {
+      "github_reviewed_at": "2026-12-22T00:26:04Z",
+      "nvd_published_at": null,
+      "cwe_ids": [
+        "CWE-190"
+      ],
+      "severity": "MODERATE",
+      "github_reviewed": true
+    }
+  }
+]

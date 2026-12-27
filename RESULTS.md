@@ -409,6 +409,25 @@ Outcomes · `pass` (15)
 | `results/phase3.0/native.json` | 77255 | 00398a862d8b2fa3936a3a98815dbd2e95fff5c973a2fa2b59c3f36c2d557afd |
 | `results/phase3.1/checks.json` | 1480 | 68c07f0fb2e5044da014c73c7bd6df2b083adaf096eb7d274a52cfe6278b1e07 |
 | `results/phase3.1/native.json` | 2160 | 91be034d6ee501699b849d3a867c1fe6af9f8d6c42c06f93e873df8d53c3acd3 |
+| `results/release-qualification/agent-service-local-model.json` | 1668 | 3ae023a26eb41e04905358dbbb46091051b7de14bd381323142cd78c3c1e077d |
+| `results/release-qualification/background-ipc-30s.json` | 2169 | b017338814b10f5c71628901f12a01fe07d294cf4c458ef57e724ede28133769 |
+| `results/release-qualification/desktop.json` | 1524 | 9ae05694a66c8f3d3b3cbf0848583abcac525a750d2d8e863b684bd45e0fc29d |
+| `results/release-qualification/handoff-repeat.json` | 14391 | ba7fa023c105e2f0441d9e1874011cc94dfa99e136186828cef09bbabb933a21 |
+| `results/release-qualification/inference-prep.json` | 17586 | 04bc42a21826aca879b36558f6a4f4d38ab72e790a6fdc402703614e723d76a4 |
+| `results/release-qualification/interaction.json` | 250006 | 4b847a80b3a896b9cd348ecb093e36b8f9d510a7005bfe4397887e972469fc94 |
+| `results/release-qualification/live-model-cancel.json` | 567 | 29ada15b76797185aa1f27d9fb5c6a8ee9f3480881981e864989d5a515f2669a |
+| `results/release-qualification/native-tasks.json` | 114365 | 3e294b06ac0a8df334fc269272da0b25821b9c241fe69187a632f39daa024ae6 |
+| `results/release-qualification/native-workflows.json` | 24604 | f466fe8b7c83539dce8654f9aa02f8cb23acc1df6e8ed3421fd887b3ebe45399 |
+| `results/release-qualification/osv-advisories.json` | 6353 | 500ea6906276e6c70689a13ff14959b9e3e1e95a26bc1fc803049584f213420b |
+| `results/release-qualification/osv-queries.json` | 25776 | 3a6a766e3e3e6cc99cd3d7b50e082ff13c0d8b970aae8fe38770f232bfb9000d |
+| `results/release-qualification/osv-response.json` | 923 | 4750fa552b91ab30d75780d5490c4b48a889f201965701d7da325958868a5696 |
+| `results/release-qualification/phase3-contract.json` | 5883 | 4a9064ad9030ae7e5803137720ab3c4ff061fe9ace28f1917b5cd48eba9204a5 |
+| `results/release-qualification/phase31-contract.json` | 5887 | 4c92bb42ce6f7602b5bfdef5561118f4d5244eece5d80474229a4cf3785ae826 |
+| `results/release-qualification/python-runtime.cdx.json` | 118619 | 702bf9630e0549c60dd57c2400b400839504cc2d6d0ac15574bcbbd15054e4aa |
+| `results/release-qualification/runtime-at-capacity.json` | 5016 | fd2863216810889d12f522220ed2feece126d9572bda1d5e2480f75351a47077 |
+| `results/release-qualification/runtime-default-repeat.json` | 5032 | bfb6f0b084d8f51100ca19d34f26fce99b0ea6c4e42b53460692e05e4e2f83a6 |
+| `results/release-qualification/rust-workspace.cdx.json` | 98085 | d616cc465617703b709bbc632edaf29477f163c889d22f57f274527317d3f92b |
+| `results/release-qualification/voice-self-test.json` | 2021 | e09632bf733dac03be03671c2c453cfa62770b94669d7b0af50a98bccd21ded9 |
 | `results/vram-soak-30min.json` | 803 | 10aabe1acd593be208f06fbead838e2299514d2c5cd12c93475b1fbfd609b53e |
 | `results/vram-soak-gui-owl-1.5-4b-30m.json` | 16252 | 4ffd6744e610716fb99e7bc8d31078dba6faa8c17b2092888023ac706b70574e |
 

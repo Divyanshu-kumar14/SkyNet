@@ -1,0 +1,20 @@
+{
+  "backend_response_completed": true,
+  "backend_response_drain_ms": 1518.803,
+  "cancel_ack_ms": 1.156,
+  "cancel_after_s": 0.15,
+  "daemon_fence_acknowledged": null,
+  "evidence_kind": "live_model_socket",
+  "followup_error": null,
+  "followup_ms": 1134.857,
+  "followup_ok": true,
+  "guard_blocked_after_cancel": true,
+  "health_recovery_ms": 8.333,
+  "healthy_after_cancel": true,
+  "http_abort_requested": false,
+  "model_decision_cancelled": true,
+  "outcome_error": null,
+  "shutdown_clean": true,
+  "socket": "llama.sock",
+  "worker_quiescence_ms": 1.649
+}

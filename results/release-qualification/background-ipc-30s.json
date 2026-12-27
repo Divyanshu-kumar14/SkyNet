@@ -1,0 +1,84 @@
+{
+  "evidence_kind": "local IPC with synthetic desktop/model operations",
+  "duration_s": 30.27038154299953,
+  "requested_s": 30.0,
+  "control_status_p95_ms_upper": 7,
+  "control_status_samples": 289,
+  "ipc_benchmark": {
+    "status_ipc_ms": {
+      "n": 100,
+      "min": 0.500500995258335,
+      "p50": 0.8260169997811317,
+      "p95": 1.0942770022666082,
+      "p99": 1.1569999987841584,
+      "max": 1.4660020024166442,
+      "mean": 0.8499311601190129
+    },
+    "cancel_ipc_ms": {
+      "n": 10,
+      "min": 1.0444689978612587,
+      "p50": 1.2205390012240969,
+      "p95": 1.3470680059981532,
+      "p99": 1.3470680059981532,
+      "max": 1.3470680059981532,
+      "mean": 1.21989190010936
+    },
+    "cancel_to_worker_outcome_ms": {
+      "n": 10,
+      "min": 1.0478070034878328,
+      "p50": 1.2260340008651838,
+      "p95": 1.352912004222162,
+      "p99": 1.352912004222162,
+      "max": 1.352912004222162,
+      "mean": 1.2286375007533934
+    },
+    "stop_ipc_ms_no_daemon": {
+      "n": 10,
+      "min": 0.7620370015501976,
+      "p50": 1.0335789993405342,
+      "p95": 1.2699809958576225,
+      "p99": 1.2699809958576225,
+      "max": 1.2699809958576225,
+      "mean": 1.0008656994614284
+    },
+    "failures": 0
+  },
+  "counts": {
+    "observer_all": 29064,
+    "desktop_accepted": 821,
+    "model_accepted": 821,
+    "observer_progress": 5593,
+    "background_accepted": 4195,
+    "authorized_synthetic_desktop_steps": 700,
+    "background_cancel_requests": 598,
+    "desktop_cancel_requests": 117,
+    "model_cancel_requests": 117,
+    "background_rejected": 1,
+    "emergency_stop_resume": 2
+  },
+  "observed_peak": {
+    "model_transport": 1,
+    "desktop_mutation": 1,
+    "background_read_only": 2,
+    "model_inference": 1
+  },
+  "unresolved_producers": [],
+  "shutdown": {
+    "clean": true,
+    "unresolved_clients": 0,
+    "model_worker_quiesced": true,
+    "backend_termination_unconfirmed": false
+  },
+  "resources_before": {
+    "rss_mib": 52.26171875,
+    "threads": 1,
+    "fds": 4,
+    "cpu_seconds": 0.3377808
+  },
+  "resources_after": {
+    "rss_mib": 55.20703125,
+    "threads": 1,
+    "fds": 5,
+    "cpu_seconds": 21.64700223
+  }
+}

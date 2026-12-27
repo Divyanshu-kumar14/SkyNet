@@ -1,0 +1,2 @@
+test-native: daemon refused missing native input protocols: zwlr_virtual_pointer_manager_v1, zwp_virtual_keyboard_manager_v1
+test-native: 8 fixture scenarios passed

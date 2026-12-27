@@ -1,0 +1,5 @@
+Traceback (most recent call last):
+  File "<stdin>", line 856, in <module>
+  File "<stdin>", line 627, in main
+AssertionError: focus failed: {"id": "cli-64281828061400", "ok": true, "result": {"details": {"model_invocations": 0, "stage_latency_ms": {"capture": {"n": 1, "p50": 8.908221, "p95": 8.908221, "p99": 8.908221}, "interaction": {"n": 1, "p50": 16.634066, "p95": 16.634066, "p99": 16.634066}, "route": {"n": 1, "p50": 0.156581, "p95": 0.156581, "p99": 0.156581}, "structured": {"n": 1, "p50": 4.776723, "p95": 4.776723, "p99": 4.776723}}}, "error": "stale_target: stale target: target geometry changed since observation", "executed_actions": 0, "latency_ms": 16.582, "model_calls": 0, "ok": false, "route_kind": "structured", "state": "idle"}}
+

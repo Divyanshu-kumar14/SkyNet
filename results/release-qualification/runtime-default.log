@@ -1,0 +1,14 @@
+Traceback (most recent call last):
+  File "<HOME>/github/SkyNet/scripts/bench-runtime", line 402, in <module>
+    raise SystemExit(main())
+                     ~~~~^^
+  File "<HOME>/github/SkyNet/scripts/bench-runtime", line 389, in main
+    data = run_benchmark(
+        burst_events=args.burst_events, tasks=args.tasks, soak_seconds=args.soak_seconds
+    )
+  File "<HOME>/github/SkyNet/scripts/bench-runtime", line 168, in run_benchmark
+    sup.bus.publish(event)
+    ~~~~~~~~~~~~~~~^^^^^^^
+  File "<HOME>/github/SkyNet/agent/skynet_agent/runtime/events.py", line 705, in publish
+    raise raise_exc
+skynet_agent.runtime.events.EventQueueFullError: event queue P2_USER is full (capacity=128)

@@ -1,0 +1,65 @@
+{
+  "checks": [
+    {
+      "name": "voice_lock_pinned_mit_cpu_int8",
+      "ok": true
+    },
+    {
+      "name": "fetch_voice_model_dry_run_no_network",
+      "ok": true
+    },
+    {
+      "name": "no_consent_means_no_microphone",
+      "ok": true
+    },
+    {
+      "name": "ptt_to_action_latency_harness",
+      "ok": true
+    },
+    {
+      "name": "cancel_during_inference_prevents_action",
+      "ok": true
+    },
+    {
+      "name": "malformed_or_policy_denied_transcript_not_executed",
+      "ok": true
+    },
+    {
+      "name": "optional_listening_wake_and_mic_off",
+      "ok": true
+    },
+    {
+      "name": "listening_barge_in_and_resume_gating",
+      "ok": true
+    },
+    {
+      "name": "tts_disabled_uplink_muted_and_no_self_trigger",
+      "ok": true
+    },
+    {
+      "name": "background_podcast_30_min_zero_commands",
+      "ok": true
+    },
+    {
+      "name": "local_mode_no_audio_files_or_network",
+      "ok": true
+    }
+  ],
+  "failed": 0,
+  "limitations": [
+    "No live microphone or PipeWire capture was opened; this harness uses injected synthetic PCM sources and a deterministic injected clock.",
+    "The faster-whisper model was not downloaded or run in this self-test; the pinned manifest was validated, and transcription used an injected deterministic fake, so this is not a live ASR latency or accuracy measurement.",
+    "Optional listening used injected VAD and synthetic 30-minute background audio, not a live podcast recording.",
+    "TTS is disabled: no Piper engine or licensed voice is bundled; uplink muting is enforced through the injected speech-output harness and no full-duplex AEC is claimed.",
+    "The capture-stop and PTT-to-action latency figures are harness measurements, not real audio-device or model inference timings."
+  ],
+  "measurements": {
+    "capture_stop_ms": 12.0,
+    "podcast_commands_executed": 0.0,
+    "podcast_simulated_s": 1800.0,
+    "ptt_to_action_ms": 41.99999999999999,
+    "voice_model_files": 4.0
+  },
+  "passed": 11,
+  "self-test": true
+}

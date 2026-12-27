@@ -1,0 +1,46 @@
+{
+  "checks": [
+    {
+      "name": "locked_baseline_and_fallback",
+      "ok": true
+    },
+    {
+      "name": "percentiles_without_silent_trimming",
+      "ok": true
+    },
+    {
+      "name": "task_and_grounding_gate_logic",
+      "ok": true
+    },
+    {
+      "name": "task_packages_exist",
+      "ok": true
+    },
+    {
+      "name": "grounding_labeling_invariants",
+      "ok": true
+    }
+  ],
+  "failed": 0,
+  "passed": 5,
+  "self-test": true
+}
+{
+  "checks": [
+    {
+      "name": "crop_generation_is_independent_of_targets",
+      "ok": true
+    },
+    {
+      "name": "validation_requires_consent_bounds_and_100_screens",
+      "ok": true
+    },
+    {
+      "name": "scoring_reports_thresholds_and_rejects_answer_crops",
+      "ok": true
+    }
+  ],
+  "failed": 0,
+  "passed": 3,
+  "self-test": true
+}

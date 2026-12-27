@@ -1,0 +1,32 @@
+Loading and profiling the pinned local voice model…
+{
+  "model": "faster-whisper-base.en",
+  "audio_ms": 1550.5625,
+  "baseline_peak_rss_kib": 27708,
+  "runs": [
+    {
+      "mode": "cold",
+      "wall_ms": 1396.1,
+      "cpu_ms": 3930.73,
+      "peak_rss_kib": 352600
+    },
+    {
+      "mode": "warm",
+      "wall_ms": 466.3,
+      "cpu_ms": 2152.26,
+      "peak_rss_kib": 353004
+    },
+    {
+      "mode": "warm",
+      "wall_ms": 485.83,
+      "cpu_ms": 2227.67,
+      "peak_rss_kib": 353004
+    },
+    {
+      "mode": "warm",
+      "wall_ms": 495.66,
+      "cpu_ms": 2266.51,
+      "peak_rss_kib": 353072
+    }
+  ]
+}

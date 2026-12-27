@@ -1,0 +1,329 @@
+{
+  "approvals": 12,
+  "complete": true,
+  "evidence_kind": "isolated_live",
+  "flaky_tasks": [],
+  "host": {
+    "architecture": "x86_64",
+    "build_profile": "debug",
+    "commit": "947b9264bace8d4f7bdbd5b86fe25c2333c4364c9cd30a84f7dfe14b7f89aa09",
+    "cpu": "{\n   \"lscpu\": [\n      {\n         \"field\": \"Architecture:\",\n         \"data\": \"x86_64\"\n      },{\n         \"field\": \"CPU op-mode(s):\",\n         \"data\": \"32-bit, 64-bit\"\n      },{\n         \"field\": \"Address sizes:\",\n         \"data\": \"39 bits physical, 48 bits virtual\"\n      },{\n         \"field\": \"Byte Order:\",\n         \"data\": \"Little Endian\"\n      },{\n         \"field\": \"CPU(s):\",\n         \"data\": \"16\"\n      },{\n         \"field\": \"On-line CPU(s) list:\",\n         \"data\": \"0-15\"\n      },{\n         \"field\": \"Vendor ID:\",\n         \"data\": \"GenuineIntel\"\n      },{\n         \"field\": \"Model name:\",\n         \"data\": \"13th Gen Intel(R) Core(TM) i5-13450HX\"\n      },{\n         \"field\": \"CPU family:\",\n         \"data\": \"6\"\n      },{\n         \"field\": \"Model:\",\n         \"data\": \"183\"\n      },{\n         \"field\": \"Thread(s) per core:\",\n         \"data\": \"2\"\n      },{\n         \"field\": \"Core(s) per socket:\",\n         \"data\": \"10\"\n      },{\n         \"field\": \"Socket(s):\",\n         \"data\": \"1\"\n      },{\n         \"field\": \"Stepping:\",\n         \"data\": \"1\"\n      },{\n         \"field\": \"Microcode version:\",\n         \"data\": \"0x137\"\n      },{\n         \"field\": \"CPU(s) scaling MHz:\",\n         \"data\": \"48%\"\n      },{\n         \"field\": \"CPU max MHz:\",\n         \"data\": \"2400.0000\"\n      },{\n         \"field\": \"CPU min MHz:\",\n         \"data\": \"800.0000\"\n      },{\n         \"field\": \"BogoMIPS:\",\n         \"data\": \"5222.40\"\n      },{\n         \"field\": \"Flags:\",\n         \"data\": \"fpu vme de pse tsc msr pae mce cx8 apic sep mtrr pge mca cmov pat pse36 clflush dts acpi mmx fxsr sse sse2 ss ht tm pbe syscall nx pdpe1gb rdtscp lm constant_tsc art arch_perfmon pebs bts rep_good nopl xtopology nonstop_tsc cpuid aperfmperf tsc_known_freq pni pclmulqdq dtes64 monitor ds_cpl vmx est tm2 ssse3 sdbg fma cx16 xtpr pdcm pcid sse4_1 sse4_2 x2apic movbe popcnt tsc_deadline_timer aes xsave avx f16c rdrand lahf_lm abm 3dnowprefetch cpuid_fault epb ssbd ibrs ibpb stibp ibrs_enhanced tpr_shadow flexpriority ept vpid ept_ad fsgsbase tsc_adjust bmi1 avx2 smep bmi2 erms invpcid rdseed adx smap clflushopt clwb intel_pt sha_ni xsaveopt xsavec xgetbv1 xsaves split_lock_detect user_shstk avx_vnni dtherm ida arat pln pts hwp hwp_notify hwp_act_window hwp_epp hwp_pkg_req hfi vnmi umip pku ospke waitpkg gfni vaes vpclmulqdq rdpid movdiri movdir64b fsrm md_clear serialize arch_lbr ibt flush_l1d arch_capabilities\"\n      },{\n         \"field\": \"Virtualization:\",\n         \"data\": \"VT-x\"\n      },{\n         \"field\": \"L1d cache:\",\n         \"data\": \"416 KiB (10 instances)\"\n      },{\n         \"field\": \"L1i cache:\",\n         \"data\": \"448 KiB (10 instances)\"\n      },{\n         \"field\": \"L2 cache:\",\n         \"data\": \"9.5 MiB (7 instances)\"\n      },{\n         \"field\": \"L3 cache:\",\n         \"data\": \"20 MiB (1 instance)\"\n      },{\n         \"field\": \"NUMA node(s):\",\n         \"data\": \"1\"\n      },{\n         \"field\": \"NUMA node0 CPU(s):\",\n         \"data\": \"0-15\"\n      },{\n         \"field\": \"Vulnerability Gather data sampling:\",\n         \"data\": \"Not affected\"\n      },{\n         \"field\": \"Vulnerability Ghostwrite:\",\n         \"data\": \"Not affected\"\n      },{\n         \"field\": \"Vulnerability Indirect target selection:\",\n         \"data\": \"Not affected\"\n      },{\n         \"field\": \"Vulnerability Itlb multihit:\",\n         \"data\": \"Not affected\"\n      },{\n         \"field\": \"Vulnerability L1tf:\",\n         \"data\": \"Not affected\"\n      },{\n         \"field\": \"Vulnerability Mds:\",\n         \"data\": \"Not affected\"\n      },{\n         \"field\": \"Vulnerability Meltdown:\",\n         \"data\": \"Not affected\"\n      },{\n         \"field\": \"Vulnerability Mmio stale data:\",\n         \"data\": \"Not affected\"\n      },{\n         \"field\": \"Vulnerability Old microcode:\",\n         \"data\": \"Not affected\"\n      },{\n         \"field\": \"Vulnerability Reg file data sampling:\",\n         \"data\": \"Mitigation; Clear Register File\"\n      },{\n         \"field\": \"Vulnerability Retbleed:\",\n         \"data\": \"Not affected\"\n      },{\n         \"field\": \"Vulnerability Spec rstack overflow:\",\n         \"data\": \"Not affected\"\n      },{\n         \"field\": \"Vulnerability Spec store bypass:\",\n         \"data\": \"Mitigation; Speculative Store Bypass disabled via prctl\"\n      },{\n         \"field\": \"Vulnerability Spectre v1:\",\n         \"data\": \"Mitigation; usercopy/swapgs barriers and __user pointer sanitization\"\n      },{\n         \"field\": \"Vulnerability Spectre v2:\",\n         \"data\": \"Mitigation; Enhanced / Automatic IBRS; IBPB conditional; PBRSB-eIBRS SW sequence; BHI BHI_DIS_S\"\n      },{\n         \"field\": \"Vulnerability Srbds:\",\n         \"data\": \"Not affected\"\n      },{\n         \"field\": \"Vulnerability Tsa:\",\n         \"data\": \"Not affected\"\n      },{\n         \"field\": \"Vulnerability Tsx async abort:\",\n         \"data\": \"Not affected\"\n      },{\n         \"field\": \"Vulnerability Vmscape:\",\n         \"data\": \"Mitigation; IBPB before exit to userspace\"\n      }\n   ]\n}",
+    "kernel": "7.4.0-1-cachyos-bore",
+    "model": {
+      "image_max_tokens": 704,
+      "max_output_tokens": 120,
+      "model_id": "gui-owl-1.5-4b-instruct",
+      "projector_sha256": "b705d940e9b7f212235a16c9c4b8cc9dd9053a1ccf549b99fc069a0ae694b073",
+      "prompt_convention": "gui-owl-1.5",
+      "repo": "mradermacher/GUI-Owl-1.5-4B-Instruct-GGUF",
+      "revision": "f77e8a457158e773d9f3135ff0cac5811878d3b7",
+      "runtime_commit": "v1.2.0@7b923e60af99239b876f33c192b736623ab573cf",
+      "settings": {
+        "--image-max-tokens": "704",
+        "-c": "8192",
+        "-ngl": "99",
+        "-np": "1"
+      },
+      "status": "peer_runtime_and_artifact_files_verified",
+      "verified": true,
+      "weights_sha256": "8e1793b69bb4064671ab6529b43f5b943850f73a9244ad139c16e93a44709232"
+    },
+    "virtualization": "none"
+  },
+  "latency_unit": "ms",
+  "manual_rescues": 0,
+  "metrics": {
+    "complete_usage_trials": 1,
+    "executed_actions": 12,
+    "latency": {
+      "max": 34821.608,
+      "mean": 34821.608,
+      "min": 34821.608,
+      "n": 1,
+      "p50": 34821.608,
+      "p95": 34821.608,
+      "p99": 34821.608
+    },
+    "latency_coverage": 1,
+    "model_calls": 12,
+    "observed_trials": 1,
+    "preparation_coverage": 1,
+    "reported_counters": {
+      "admission_samples": 12,
+      "admission_wait_ns": 22942568,
+      "build_attempts": 12,
+      "continuation_accepted": 0,
+      "continuation_attempts": 0,
+      "deferred_followups": 0,
+      "frame_cache_hits": 0,
+      "grammar_bytes": 27563,
+      "grammar_cache_hits": 0,
+      "http_requests": 12,
+      "image_uri_bytes": 422380,
+      "no_effect_actions": 1,
+      "preparation_ns": 412411959,
+      "prepared_requests": 12,
+      "prompt_text_bytes": 95036,
+      "recovery_attempts": 0,
+      "recovery_successes": 0,
+      "reported_completion_tokens": 614,
+      "reported_prompt_tokens": 28056,
+      "response_bytes": 10827,
+      "server_cache_tokens": 15816,
+      "server_generation_ns": 12363692000,
+      "server_prompt_ns": 8270684000,
+      "server_timing_samples": 12,
+      "stale_recoveries": 0,
+      "suppressed_dispatches": 0,
+      "transport_ns": 21569677583,
+      "transport_samples": 12,
+      "untracked_inferences": 0,
+      "usage_reported": 12
+    },
+    "server_timing_coverage": 1,
+    "telemetry_coverage": 1,
+    "total_completion_tokens": 614,
+    "total_prompt_tokens": 28056,
+    "transport_coverage": 1
+  },
+  "mode": "local",
+  "observed_success_rate": 1.0,
+  "observed_wilson95": [
+    0.20654329147389294,
+    1.0
+  ],
+  "planned": 1,
+  "release_gate": false,
+  "requested_reuse_frame": null,
+  "runs": 1,
+  "schema_version": 2,
+  "session_exits": [
+    0
+  ],
+  "success_rate": 1.0,
+  "successes": 1,
+  "suite": "subset",
+  "suite_fingerprint": "e21637ddbf86a8d76792419edc279e2ff7868b160ce49b297638a137f510f60d",
+  "task_ids": [
+    "t23-project-handoff"
+  ],
+  "trials": [
+    {
+      "agent_error": null,
+      "approvals": 12,
+      "attempts": 1,
+      "checker_ok": true,
+      "environment": {
+        "adaptive_image_tokens": false,
+        "agent_state": "cold",
+        "approval_source": "independent_test_actor",
+        "checker_evidence": {
+          "state": {
+            "save_count": 1,
+            "saved": true,
+            "scenario": "workflow",
+            "stage": 4,
+            "stages": [
+              {
+                "field": "Project",
+                "options": [
+                  "Orion",
+                  "Atlas",
+                  "Delta"
+                ]
+              },
+              {
+                "field": "Team",
+                "options": [
+                  "Platform",
+                  "Support",
+                  "Design"
+                ]
+              },
+              {
+                "field": "Status",
+                "options": [
+                  "Ready",
+                  "Blocked",
+                  "Review"
+                ]
+              },
+              {
+                "field": "Note",
+                "options": null
+              }
+            ],
+            "submitted": false,
+            "values": {
+              "Note": "Handoff prepared",
+              "Project": "Atlas",
+              "Status": "Review",
+              "Team": "Platform"
+            },
+            "visited": [
+              0,
+              1,
+              2,
+              3,
+              4
+            ],
+            "window_title": "Project handoff draft",
+            "workflow_id": "project-handoff"
+          },
+          "state_file": "state.json"
+        },
+        "compositor": "0.57.2",
+        "fixture": "workflow",
+        "gpu_available": false,
+        "gpu_device": null,
+        "gpu_driver": "620.85.02",
+        "kernel": "7.4.0-1-cachyos-bore",
+        "loaded_model_sha256": null,
+        "mode": "local",
+        "model_id": "gui-owl-1.5-4b-instruct",
+        "model_state": "unknown",
+        "outputs": [
+          {
+            "height": 1080,
+            "name": "HEADLESS-1",
+            "scale": 1.25,
+            "width": 1920
+          },
+          {
+            "height": 900,
+            "name": "HEADLESS-2",
+            "scale": 1.25,
+            "width": 1600
+          }
+        ],
+        "pinned_projector_sha256": "b705d940e9b7f212235a16c9c4b8cc9dd9053a1ccf549b99fc069a0ae694b073",
+        "pinned_weights_sha256": "8e1793b69bb4064671ab6529b43f5b943850f73a9244ad139c16e93a44709232",
+        "prompt_convention": "gui-owl-1.5",
+        "python": "3.14.10",
+        "reuse_frame": false,
+        "scale": 1.25
+      },
+      "errors": [],
+      "executed_actions": 12,
+      "latency": 34821.608,
+      "manual_rescue": false,
+      "model_calls": 12,
+      "retries": 0,
+      "route": "fallback_vision",
+      "run_index": 1,
+      "stage_latency_ms": {
+        "capture": {
+          "n": 36,
+          "p50": 61.619246,
+          "p95": 323.665888,
+          "p99": 324.788229
+        },
+        "dispatch": {
+          "n": 12,
+          "p50": 63.96796,
+          "p95": 109.873389,
+          "p99": 109.873389
+        },
+        "interaction": {
+          "n": 1,
+          "p50": 34811.640064,
+          "p95": 34811.640064,
+          "p99": 34811.640064
+        },
+        "model": {
+          "n": 12,
+          "p50": 1890.697496,
+          "p95": 2192.156128,
+          "p99": 2192.156128
+        },
+        "perception_to_action": {
+          "n": 12,
+          "p50": 2145.361692,
+          "p95": 2546.970636,
+          "p99": 2546.970636
+        },
+        "preprocess": {
+          "n": 12,
+          "p50": 0.188945,
+          "p95": 0.35916,
+          "p99": 0.35916
+        },
+        "route": {
+          "n": 26,
+          "p50": 0.122212,
+          "p95": 0.217823,
+          "p99": 0.356284
+        },
+        "validate": {
+          "n": 12,
+          "p50": 0.037509,
+          "p95": 0.056897,
+          "p99": 0.056897
+        },
+        "verify": {
+          "n": 12,
+          "p50": 0.059709,
+          "p95": 0.120966,
+          "p99": 0.120966
+        }
+      },
+      "success": true,
+      "task": "t23-project-handoff",
+      "telemetry": {
+        "admission_samples": 12,
+        "admission_wait_ns": 22942568,
+        "build_attempts": 12,
+        "continuation_accepted": 0,
+        "continuation_attempts": 0,
+        "deferred_followups": 0,
+        "frame_cache_hits": 0,
+        "grammar_bytes": 27563,
+        "grammar_cache_hits": 0,
+        "http_requests": 12,
+        "image_uri_bytes": 422380,
+        "no_effect_actions": 1,
+        "preparation_ns": 412411959,
+        "prepared_requests": 12,
+        "prompt_text_bytes": 95036,
+        "recovery_attempts": 0,
+        "recovery_successes": 0,
+        "reported_completion_tokens": 614,
+        "reported_prompt_tokens": 28056,
+        "response_bytes": 10827,
+        "server_cache_tokens": 15816,
+        "server_generation_ns": 12363692000,
+        "server_prompt_ns": 8270684000,
+        "server_timing_samples": 12,
+        "stale_recoveries": 0,
+        "suppressed_dispatches": 0,
+        "transport_ns": 21569677583,
+        "transport_samples": 12,
+        "untracked_inferences": 0,
+        "usage_reported": 12
+      }
+    }
+  ],
+  "vram": {
+    "device": {
+      "driver": "620.85.02",
+      "gpu_util_pct": "0",
+      "memory_util_pct": "0",
+      "name": "NVIDIA GeForce RTX 3050 6GB Laptop GPU",
+      "power_w": "6.69",
+      "temperature_c": "52.19",
+      "total_mib": 6144,
+      "used_mib": 4416,
+      "uuid": "GPU-59a0a4df-3978-e7fe-f669-7d7f19bf31a9"
+    },
+    "interval_seconds": 1,
+    "peak_mib": 4416,
+    "sample_errors": 0,
+    "samples": 39,
+    "scope": "whole_device"
+  },
+  "wilson95": [
+    0.20654329147389294,
+    1.0
+  ],
+  "workflow_gate": false
+}

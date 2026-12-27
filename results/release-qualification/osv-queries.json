@@ -1,0 +1,1404 @@
+{
+  "queries": [
+    {
+      "package": {
+        "name": "async-broadcast",
+        "ecosystem": "crates.io"
+      },
+      "version": "0.7.2"
+    },
+    {
+      "package": {
+        "name": "async-channel",
+        "ecosystem": "crates.io"
+      },
+      "version": "2.5.0"
+    },
+    {
+      "package": {
+        "name": "async-executor",
+        "ecosystem": "crates.io"
+      },
+      "version": "1.14.1"
+    },
+    {
+      "package": {
+        "name": "async-io",
+        "ecosystem": "crates.io"
+      },
+      "version": "2.6.0"
+    },
+    {
+      "package": {
+        "name": "async-lock",
+        "ecosystem": "crates.io"
+      },
+      "version": "3.5.0"
+    },
+    {
+      "package": {
+        "name": "async-process",
+        "ecosystem": "crates.io"
+      },
+      "version": "2.6.0"
+    },
+    {
+      "package": {
+        "name": "async-recursion",
+        "ecosystem": "crates.io"
+      },
+      "version": "1.2.0"
+    },
+    {
+      "package": {
+        "name": "async-signal",
+        "ecosystem": "crates.io"
+      },
+      "version": "0.2.15"
+    },
+    {
+      "package": {
+        "name": "async-task",
+        "ecosystem": "crates.io"
+      },
+      "version": "4.8.0"
+    },
+    {
+      "package": {
+        "name": "async-trait",
+        "ecosystem": "crates.io"
+      },
+      "version": "0.1.92"
+    },
+    {
+      "package": {
+        "name": "atomic-waker",
+        "ecosystem": "crates.io"
+      },
+      "version": "1.1.2"
+    },
+    {
+      "package": {
+        "name": "autocfg",
+        "ecosystem": "crates.io"
+      },
+      "version": "1.5.2"
+    },
+    {
+      "package": {
+        "name": "bitflags",
+        "ecosystem": "crates.io"
+      },
+      "version": "2.13.2"
+    },
+    {
+      "package": {
+        "name": "blocking",
+        "ecosystem": "crates.io"
+      },
+      "version": "1.7.0"
+    },
+    {
+      "package": {
+        "name": "bumpalo",
+        "ecosystem": "crates.io"
+      },
+      "version": "3.20.4"
+    },
+    {
+      "package": {
+        "name": "cairo-rs",
+        "ecosystem": "crates.io"
+      },
+      "version": "0.22.11"
+    },
+    {
+      "package": {
+        "name": "cairo-sys-rs",
+        "ecosystem": "crates.io"
+      },
+      "version": "0.22.9"
+    },
+    {
+      "package": {
+        "name": "cc",
+        "ecosystem": "crates.io"
+      },
+      "version": "1.14.0"
+    },
+    {
+      "package": {
+        "name": "cfg-expr",
+        "ecosystem": "crates.io"
+      },
+      "version": "0.20.11"
+    },
+    {
+      "package": {
+        "name": "cfg-if",
+        "ecosystem": "crates.io"
+      },
+      "version": "1.0.5"
+    },
+    {
+      "package": {
+        "name": "concurrent-queue",
+        "ecosystem": "crates.io"
+      },
+      "version": "2.5.0"
+    },
+    {
+      "package": {
+        "name": "crossbeam-utils",
+        "ecosystem": "crates.io"
+      },
+      "version": "0.8.23"
+    },
+    {
+      "package": {
+        "name": "downcast-rs",
+        "ecosystem": "crates.io"
+      },
+      "version": "1.2.1"
+    },
+    {
+      "package": {
+        "name": "endi",
+        "ecosystem": "crates.io"
+      },
+      "version": "1.1.1"
+    },
+    {
+      "package": {
+        "name": "enumflags2",
+        "ecosystem": "crates.io"
+      },
+      "version": "0.7.12"
+    },
+    {
+      "package": {
+        "name": "enumflags2_derive",
+        "ecosystem": "crates.io"
+      },
+      "version": "0.7.12"
+    },
+    {
+      "package": {
+        "name": "equivalent",
+        "ecosystem": "crates.io"
+      },
+      "version": "1.0.3"
+    },
+    {
+      "package": {
+        "name": "errno",
+        "ecosystem": "crates.io"
+      },
+      "version": "0.3.15"
+    },
+    {
+      "package": {
+        "name": "event-listener",
+        "ecosystem": "crates.io"
+      },
+      "version": "5.4.2"
+    },
+    {
+      "package": {
+        "name": "event-listener-strategy",
+        "ecosystem": "crates.io"
+      },
+      "version": "0.5.4"
+    },
+    {
+      "package": {
+        "name": "fastrand",
+        "ecosystem": "crates.io"
+      },
+      "version": "2.5.0"
+    },
+    {
+      "package": {
+        "name": "field-offset",
+        "ecosystem": "crates.io"
+      },
+      "version": "0.3.6"
+    },
+    {
+      "package": {
+        "name": "find-msvc-tools",
+        "ecosystem": "crates.io"
+      },
+      "version": "0.1.18"
+    },
+    {
+      "package": {
+        "name": "futures-channel",
+        "ecosystem": "crates.io"
+      },
+      "version": "0.3.34"
+    },
+    {
+      "package": {
+        "name": "futures-core",
+        "ecosystem": "crates.io"
+      },
+      "version": "0.3.34"
+    },
+    {
+      "package": {
+        "name": "futures-executor",
+        "ecosystem": "crates.io"
+      },
+      "version": "0.3.34"
+    },
+    {
+      "package": {
+        "name": "futures-io",
+        "ecosystem": "crates.io"
+      },
+      "version": "0.3.34"
+    },
+    {
+      "package": {
+        "name": "futures-lite",
+        "ecosystem": "crates.io"
+      },
+      "version": "2.7.0"
+    },
+    {
+      "package": {
+        "name": "futures-macro",
+        "ecosystem": "crates.io"
+      },
+      "version": "0.3.34"
+    },
+    {
+      "package": {
+        "name": "futures-task",
+        "ecosystem": "crates.io"
+      },
+      "version": "0.3.34"
+    },
+    {
+      "package": {
+        "name": "futures-util",
+        "ecosystem": "crates.io"
+      },
+      "version": "0.3.34"
+    },
+    {
+      "package": {
+        "name": "gdk-pixbuf",
+        "ecosystem": "crates.io"
+      },
+      "version": "0.22.11"
+    },
+    {
+      "package": {
+        "name": "gdk-pixbuf-sys",
+        "ecosystem": "crates.io"
+      },
+      "version": "0.22.9"
+    },
+    {
+      "package": {
+        "name": "gdk4",
+        "ecosystem": "crates.io"
+      },
+      "version": "0.11.5"
+    },
+    {
+      "package": {
+        "name": "gdk4-sys",
+        "ecosystem": "crates.io"
+      },
+      "version": "0.11.5"
+    },
+    {
+      "package": {
+        "name": "getrandom",
+        "ecosystem": "crates.io"
+      },
+      "version": "0.4.3"
+    },
+    {
+      "package": {
+        "name": "gio",
+        "ecosystem": "crates.io"
+      },
+      "version": "0.22.11"
+    },
+    {
+      "package": {
+        "name": "gio-sys",
+        "ecosystem": "crates.io"
+      },
+      "version": "0.22.11"
+    },
+    {
+      "package": {
+        "name": "gl",
+        "ecosystem": "crates.io"
+      },
+      "version": "0.14.0"
+    },
+    {
+      "package": {
+        "name": "gl_generator",
+        "ecosystem": "crates.io"
+      },
+      "version": "0.14.0"
+    },
+    {
+      "package": {
+        "name": "glib",
+        "ecosystem": "crates.io"
+      },
+      "version": "0.22.11"
+    },
+    {
+      "package": {
+        "name": "glib-macros",
+        "ecosystem": "crates.io"
+      },
+      "version": "0.22.11"
+    },
+    {
+      "package": {
+        "name": "glib-sys",
+        "ecosystem": "crates.io"
+      },
+      "version": "0.22.11"
+    },
+    {
+      "package": {
+        "name": "gobject-sys",
+        "ecosystem": "crates.io"
+      },
+      "version": "0.22.9"
+    },
+    {
+      "package": {
+        "name": "graphene-rs",
+        "ecosystem": "crates.io"
+      },
+      "version": "0.22.8"
+    },
+    {
+      "package": {
+        "name": "graphene-sys",
+        "ecosystem": "crates.io"
+      },
+      "version": "0.22.9"
+    },
+    {
+      "package": {
+        "name": "gsk4",
+        "ecosystem": "crates.io"
+      },
+      "version": "0.11.5"
+    },
+    {
+      "package": {
+        "name": "gsk4-sys",
+        "ecosystem": "crates.io"
+      },
+      "version": "0.11.5"
+    },
+    {
+      "package": {
+        "name": "gtk4",
+        "ecosystem": "crates.io"
+      },
+      "version": "0.11.5"
+    },
+    {
+      "package": {
+        "name": "gtk4-layer-shell",
+        "ecosystem": "crates.io"
+      },
+      "version": "0.9.0"
+    },
+    {
+      "package": {
+        "name": "gtk4-layer-shell-sys",
+        "ecosystem": "crates.io"
+      },
+      "version": "0.7.0"
+    },
+    {
+      "package": {
+        "name": "gtk4-macros",
+        "ecosystem": "crates.io"
+      },
+      "version": "0.11.5"
+    },
+    {
+      "package": {
+        "name": "gtk4-sys",
+        "ecosystem": "crates.io"
+      },
+      "version": "0.11.5"
+    },
+    {
+      "package": {
+        "name": "hashbrown",
+        "ecosystem": "crates.io"
+      },
+      "version": "0.17.2"
+    },
+    {
+      "package": {
+        "name": "heck",
+        "ecosystem": "crates.io"
+      },
+      "version": "0.5.0"
+    },
+    {
+      "package": {
+        "name": "hermit-abi",
+        "ecosystem": "crates.io"
+      },
+      "version": "0.5.3"
+    },
+    {
+      "package": {
+        "name": "hex",
+        "ecosystem": "crates.io"
+      },
+      "version": "0.4.3"
+    },
+    {
+      "package": {
+        "name": "indexmap",
+        "ecosystem": "crates.io"
+      },
+      "version": "2.15.0"
+    },
+    {
+      "package": {
+        "name": "itoa",
+        "ecosystem": "crates.io"
+      },
+      "version": "1.0.19"
+    },
+    {
+      "package": {
+        "name": "js-sys",
+        "ecosystem": "crates.io"
+      },
+      "version": "0.3.107"
+    },
+    {
+      "package": {
+        "name": "khronos_api",
+        "ecosystem": "crates.io"
+      },
+      "version": "3.1.0"
+    },
+    {
+      "package": {
+        "name": "libc",
+        "ecosystem": "crates.io"
+      },
+      "version": "0.2.191"
+    },
+    {
+      "package": {
+        "name": "libyaml-rs",
+        "ecosystem": "crates.io"
+      },
+      "version": "0.3.0"
+    },
+    {
+      "package": {
+        "name": "linux-raw-sys",
+        "ecosystem": "crates.io"
+      },
+      "version": "0.12.1"
+    },
+    {
+      "package": {
+        "name": "log",
+        "ecosystem": "crates.io"
+      },
+      "version": "0.4.35"
+    },
+    {
+      "package": {
+        "name": "memchr",
+        "ecosystem": "crates.io"
+      },
+      "version": "2.8.4"
+    },
+    {
+      "package": {
+        "name": "memoffset",
+        "ecosystem": "crates.io"
+      },
+      "version": "0.9.1"
+    },
+    {
+      "package": {
+        "name": "once_cell",
+        "ecosystem": "crates.io"
+      },
+      "version": "1.21.4"
+    },
+    {
+      "package": {
+        "name": "ordered-stream",
+        "ecosystem": "crates.io"
+      },
+      "version": "0.2.0"
+    },
+    {
+      "package": {
+        "name": "pango",
+        "ecosystem": "crates.io"
+      },
+      "version": "0.22.9"
+    },
+    {
+      "package": {
+        "name": "pango-sys",
+        "ecosystem": "crates.io"
+      },
+      "version": "0.22.11"
+    },
+    {
+      "package": {
+        "name": "parking",
+        "ecosystem": "crates.io"
+      },
+      "version": "2.2.1"
+    },
+    {
+      "package": {
+        "name": "pin-project-lite",
+        "ecosystem": "crates.io"
+      },
+      "version": "0.2.19"
+    },
+    {
+      "package": {
+        "name": "piper",
+        "ecosystem": "crates.io"
+      },
+      "version": "0.2.5"
+    },
+    {
+      "package": {
+        "name": "pkg-config",
+        "ecosystem": "crates.io"
+      },
+      "version": "0.3.34"
+    },
+    {
+      "package": {
+        "name": "polling",
+        "ecosystem": "crates.io"
+      },
+      "version": "3.12.0"
+    },
+    {
+      "package": {
+        "name": "proc-macro-crate",
+        "ecosystem": "crates.io"
+      },
+      "version": "3.5.0"
+    },
+    {
+      "package": {
+        "name": "proc-macro2",
+        "ecosystem": "crates.io"
+      },
+      "version": "1.0.107"
+    },
+    {
+      "package": {
+        "name": "quick-xml",
+        "ecosystem": "crates.io"
+      },
+      "version": "0.41.0"
+    },
+    {
+      "package": {
+        "name": "quote",
+        "ecosystem": "crates.io"
+      },
+      "version": "1.0.47"
+    },
+    {
+      "package": {
+        "name": "r-efi",
+        "ecosystem": "crates.io"
+      },
+      "version": "6.0.0"
+    },
+    {
+      "package": {
+        "name": "regex-lite",
+        "ecosystem": "crates.io"
+      },
+      "version": "0.1.9"
+    },
+    {
+      "package": {
+        "name": "rustc_version",
+        "ecosystem": "crates.io"
+      },
+      "version": "0.4.1"
+    },
+    {
+      "package": {
+        "name": "rustix",
+        "ecosystem": "crates.io"
+      },
+      "version": "1.1.6"
+    },
+    {
+      "package": {
+        "name": "rustversion",
+        "ecosystem": "crates.io"
+      },
+      "version": "1.0.23"
+    },
+    {
+      "package": {
+        "name": "ryu",
+        "ecosystem": "crates.io"
+      },
+      "version": "1.0.23"
+    },
+    {
+      "package": {
+        "name": "semver",
+        "ecosystem": "crates.io"
+      },
+      "version": "1.0.28"
+    },
+    {
+      "package": {
+        "name": "serde",
+        "ecosystem": "crates.io"
+      },
+      "version": "1.0.230"
+    },
+    {
+      "package": {
+        "name": "serde_core",
+        "ecosystem": "crates.io"
+      },
+      "version": "1.0.230"
+    },
+    {
+      "package": {
+        "name": "serde_derive",
+        "ecosystem": "crates.io"
+      },
+      "version": "1.0.230"
+    },
+    {
+      "package": {
+        "name": "serde_json",
+        "ecosystem": "crates.io"
+      },
+      "version": "1.0.157"
+    },
+    {
+      "package": {
+        "name": "serde_repr",
+        "ecosystem": "crates.io"
+      },
+      "version": "0.1.21"
+    },
+    {
+      "package": {
+        "name": "serde_spanned",
+        "ecosystem": "crates.io"
+      },
+      "version": "1.1.3"
+    },
+    {
+      "package": {
+        "name": "shlex",
+        "ecosystem": "crates.io"
+      },
+      "version": "2.0.1"
+    },
+    {
+      "package": {
+        "name": "signal-hook-registry",
+        "ecosystem": "crates.io"
+      },
+      "version": "1.4.9"
+    },
+    {
+      "package": {
+        "name": "slab",
+        "ecosystem": "crates.io"
+      },
+      "version": "0.4.12"
+    },
+    {
+      "package": {
+        "name": "smallvec",
+        "ecosystem": "crates.io"
+      },
+      "version": "1.16.6"
+    },
+    {
+      "package": {
+        "name": "syn",
+        "ecosystem": "crates.io"
+      },
+      "version": "2.0.119"
+    },
+    {
+      "package": {
+        "name": "syn",
+        "ecosystem": "crates.io"
+      },
+      "version": "3.0.10"
+    },
+    {
+      "package": {
+        "name": "system-deps",
+        "ecosystem": "crates.io"
+      },
+      "version": "9.0.1"
+    },
+    {
+      "package": {
+        "name": "target-lexicon",
+        "ecosystem": "crates.io"
+      },
+      "version": "0.13.5"
+    },
+    {
+      "package": {
+        "name": "tempfile",
+        "ecosystem": "crates.io"
+      },
+      "version": "3.27.0"
+    },
+    {
+      "package": {
+        "name": "toml",
+        "ecosystem": "crates.io"
+      },
+      "version": "1.2.3+spec-1.1.0"
+    },
+    {
+      "package": {
+        "name": "toml_datetime",
+        "ecosystem": "crates.io"
+      },
+      "version": "1.1.3+spec-1.1.0"
+    },
+    {
+      "package": {
+        "name": "toml_edit",
+        "ecosystem": "crates.io"
+      },
+      "version": "0.25.21+spec-1.1.0"
+    },
+    {
+      "package": {
+        "name": "toml_parser",
+        "ecosystem": "crates.io"
+      },
+      "version": "1.1.7+spec-1.1.0"
+    },
+    {
+      "package": {
+        "name": "toml_writer",
+        "ecosystem": "crates.io"
+      },
+      "version": "1.2.0+spec-1.1.0"
+    },
+    {
+      "package": {
+        "name": "tracing",
+        "ecosystem": "crates.io"
+      },
+      "version": "0.1.44"
+    },
+    {
+      "package": {
+        "name": "tracing-attributes",
+        "ecosystem": "crates.io"
+      },
+      "version": "0.1.31"
+    },
+    {
+      "package": {
+        "name": "tracing-core",
+        "ecosystem": "crates.io"
+      },
+      "version": "0.1.36"
+    },
+    {
+      "package": {
+        "name": "uds_windows",
+        "ecosystem": "crates.io"
+      },
+      "version": "1.2.1"
+    },
+    {
+      "package": {
+        "name": "unicode-ident",
+        "ecosystem": "crates.io"
+      },
+      "version": "1.0.27"
+    },
+    {
+      "package": {
+        "name": "uuid",
+        "ecosystem": "crates.io"
+      },
+      "version": "1.29.3"
+    },
+    {
+      "package": {
+        "name": "version-compare",
+        "ecosystem": "crates.io"
+      },
+      "version": "0.2.1"
+    },
+    {
+      "package": {
+        "name": "wasm-bindgen",
+        "ecosystem": "crates.io"
+      },
+      "version": "0.2.130"
+    },
+    {
+      "package": {
+        "name": "wasm-bindgen-macro",
+        "ecosystem": "crates.io"
+      },
+      "version": "0.2.130"
+    },
+    {
+      "package": {
+        "name": "wasm-bindgen-macro-support",
+        "ecosystem": "crates.io"
+      },
+      "version": "0.2.130"
+    },
+    {
+      "package": {
+        "name": "wasm-bindgen-shared",
+        "ecosystem": "crates.io"
+      },
+      "version": "0.2.130"
+    },
+    {
+      "package": {
+        "name": "wayland-backend",
+        "ecosystem": "crates.io"
+      },
+      "version": "0.3.17"
+    },
+    {
+      "package": {
+        "name": "wayland-client",
+        "ecosystem": "crates.io"
+      },
+      "version": "0.31.15"
+    },
+    {
+      "package": {
+        "name": "wayland-protocols",
+        "ecosystem": "crates.io"
+      },
+      "version": "0.32.13"
+    },
+    {
+      "package": {
+        "name": "wayland-protocols-misc",
+        "ecosystem": "crates.io"
+      },
+      "version": "0.3.12"
+    },
+    {
+      "package": {
+        "name": "wayland-protocols-wlr",
+        "ecosystem": "crates.io"
+      },
+      "version": "0.3.12"
+    },
+    {
+      "package": {
+        "name": "wayland-scanner",
+        "ecosystem": "crates.io"
+      },
+      "version": "0.31.11"
+    },
+    {
+      "package": {
+        "name": "wayland-sys",
+        "ecosystem": "crates.io"
+      },
+      "version": "0.31.11"
+    },
+    {
+      "package": {
+        "name": "windows-link",
+        "ecosystem": "crates.io"
+      },
+      "version": "0.2.1"
+    },
+    {
+      "package": {
+        "name": "windows-link",
+        "ecosystem": "crates.io"
+      },
+      "version": "0.101.0"
+    },
+    {
+      "package": {
+        "name": "windows-sys",
+        "ecosystem": "crates.io"
+      },
+      "version": "0.61.2"
+    },
+    {
+      "package": {
+        "name": "windows-sys",
+        "ecosystem": "crates.io"
+      },
+      "version": "0.101.0"
+    },
+    {
+      "package": {
+        "name": "winnow",
+        "ecosystem": "crates.io"
+      },
+      "version": "1.0.5"
+    },
+    {
+      "package": {
+        "name": "xkbcommon",
+        "ecosystem": "crates.io"
+      },
+      "version": "0.9.0"
+    },
+    {
+      "package": {
+        "name": "xkeysym",
+        "ecosystem": "crates.io"
+      },
+      "version": "0.2.1"
+    },
+    {
+      "package": {
+        "name": "xml-rs",
+        "ecosystem": "crates.io"
+      },
+      "version": "0.8.29"
+    },
+    {
+      "package": {
+        "name": "yaml_serde",
+        "ecosystem": "crates.io"
+      },
+      "version": "0.10.7"
+    },
+    {
+      "package": {
+        "name": "zbus",
+        "ecosystem": "crates.io"
+      },
+      "version": "5.19.0"
+    },
+    {
+      "package": {
+        "name": "zbus_macros",
+        "ecosystem": "crates.io"
+      },
+      "version": "5.19.0"
+    },
+    {
+      "package": {
+        "name": "zbus_names",
+        "ecosystem": "crates.io"
+      },
+      "version": "4.3.5"
+    },
+    {
+      "package": {
+        "name": "zcheapstr",
+        "ecosystem": "crates.io"
+      },
+      "version": "1.4.0"
+    },
+    {
+      "package": {
+        "name": "zmij",
+        "ecosystem": "crates.io"
+      },
+      "version": "1.0.23"
+    },
+    {
+      "package": {
+        "name": "zvariant",
+        "ecosystem": "crates.io"
+      },
+      "version": "5.15.1"
+    },
+    {
+      "package": {
+        "name": "zvariant_derive",
+        "ecosystem": "crates.io"
+      },
+      "version": "5.15.1"
+    },
+    {
+      "package": {
+        "name": "zvariant_utils",
+        "ecosystem": "crates.io"
+      },
+      "version": "4.2.0"
+    },
+    {
+      "package": {
+        "name": "annotated-types",
+        "ecosystem": "PyPI"
+      },
+      "version": "0.8.0"
+    },
+    {
+      "package": {
+        "name": "anyio",
+        "ecosystem": "PyPI"
+      },
+      "version": "4.16.0"
+    },
+    {
+      "package": {
+        "name": "ast-serialize",
+        "ecosystem": "PyPI"
+      },
+      "version": "0.13.1"
+    },
+    {
+      "package": {
+        "name": "av",
+        "ecosystem": "PyPI"
+      },
+      "version": "19.1.0"
+    },
+    {
+      "package": {
+        "name": "certifi",
+        "ecosystem": "PyPI"
+      },
+      "version": "2026.11.20"
+    },
+    {
+      "package": {
+        "name": "click",
+        "ecosystem": "PyPI"
+      },
+      "version": "8.5.1"
+    },
+    {
+      "package": {
+        "name": "colorama",
+        "ecosystem": "PyPI"
+      },
+      "version": "0.4.6"
+    },
+    {
+      "package": {
+        "name": "ctranslate2",
+        "ecosystem": "PyPI"
+      },
+      "version": "4.9.4"
+    },
+    {
+      "package": {
+        "name": "faster-whisper",
+        "ecosystem": "PyPI"
+      },
+      "version": "1.2.1"
+    },
+    {
+      "package": {
+        "name": "filelock",
+        "ecosystem": "PyPI"
+      },
+      "version": "4.7.0"
+    },
+    {
+      "package": {
+        "name": "flatbuffers",
+        "ecosystem": "PyPI"
+      },
+      "version": "26.12.11"
+    },
+    {
+      "package": {
+        "name": "fsspec",
+        "ecosystem": "PyPI"
+      },
+      "version": "2026.9.0"
+    },
+    {
+      "package": {
+        "name": "h11",
+        "ecosystem": "PyPI"
+      },
+      "version": "0.16.0"
+    },
+    {
+      "package": {
+        "name": "hf-xet",
+        "ecosystem": "PyPI"
+      },
+      "version": "1.8.2"
+    },
+    {
+      "package": {
+        "name": "httpcore",
+        "ecosystem": "PyPI"
+      },
+      "version": "1.0.9"
+    },
+    {
+      "package": {
+        "name": "httpcore2",
+        "ecosystem": "PyPI"
+      },
+      "version": "2.18.2"
+    },
+    {
+      "package": {
+        "name": "httpx",
+        "ecosystem": "PyPI"
+      },
+      "version": "0.29.0"
+    },
+    {
+      "package": {
+        "name": "httpx2",
+        "ecosystem": "PyPI"
+      },
+      "version": "2.18.2"
+    },
+    {
+      "package": {
+        "name": "httpx2-jsfetch",
+        "ecosystem": "PyPI"
+      },
+      "version": "1.0"
+    },
+    {
+      "package": {
+        "name": "huggingface-hub",
+        "ecosystem": "PyPI"
+      },
+      "version": "2.8.0"
+    },
+    {
+      "package": {
+        "name": "idna",
+        "ecosystem": "PyPI"
+      },
+      "version": "3.22"
+    },
+    {
+      "package": {
+        "name": "iniconfig",
+        "ecosystem": "PyPI"
+      },
+      "version": "2.3.1"
+    },
+    {
+      "package": {
+        "name": "librt",
+        "ecosystem": "PyPI"
+      },
+      "version": "0.17.0"
+    },
+    {
+      "package": {
+        "name": "mypy",
+        "ecosystem": "PyPI"
+      },
+      "version": "2.4.1"
+    },
+    {
+      "package": {
+        "name": "mypy-extensions",
+        "ecosystem": "PyPI"
+      },
+      "version": "1.2.0"
+    },
+    {
+      "package": {
+        "name": "numpy",
+        "ecosystem": "PyPI"
+      },
+      "version": "2.5.5"
+    },
+    {
+      "package": {
+        "name": "onnxruntime",
+        "ecosystem": "PyPI"
+      },
+      "version": "1.32.0"
+    },
+    {
+      "package": {
+        "name": "packaging",
+        "ecosystem": "PyPI"
+      },
+      "version": "26.4"
+    },
+    {
+      "package": {
+        "name": "pathspec",
+        "ecosystem": "PyPI"
+      },
+      "version": "1.1.1"
+    },
+    {
+      "package": {
+        "name": "pillow",
+        "ecosystem": "PyPI"
+      },
+      "version": "13.0.0"
+    },
+    {
+      "package": {
+        "name": "platformdirs",
+        "ecosystem": "PyPI"
+      },
+      "version": "4.15.1"
+    },
+    {
+      "package": {
+        "name": "pluggy",
+        "ecosystem": "PyPI"
+      },
+      "version": "1.7.0"
+    },
+    {
+      "package": {
+        "name": "protobuf",
+        "ecosystem": "PyPI"
+      },
+      "version": "7.37.1"
+    },
+    {
+      "package": {
+        "name": "pydantic",
+        "ecosystem": "PyPI"
+      },
+      "version": "2.14.4"
+    },
+    {
+      "package": {
+        "name": "pydantic-core",
+        "ecosystem": "PyPI"
+      },
+      "version": "2.50.5"
+    },
+    {
+      "package": {
+        "name": "pygments",
+        "ecosystem": "PyPI"
+      },
+      "version": "2.21.0"
+    },
+    {
+      "package": {
+        "name": "pytest",
+        "ecosystem": "PyPI"
+      },
+      "version": "9.2.0"
+    },
+    {
+      "package": {
+        "name": "pytest-asyncio",
+        "ecosystem": "PyPI"
+      },
+      "version": "1.5.0"
+    },
+    {
+      "package": {
+        "name": "pyyaml",
+        "ecosystem": "PyPI"
+      },
+      "version": "6.0.5"
+    },
+    {
+      "package": {
+        "name": "ruff",
+        "ecosystem": "PyPI"
+      },
+      "version": "0.17.7"
+    },
+    {
+      "package": {
+        "name": "sherpa-onnx",
+        "ecosystem": "PyPI"
+      },
+      "version": "2.0.4"
+    },
+    {
+      "package": {
+        "name": "sherpa-onnx-core",
+        "ecosystem": "PyPI"
+      },
+      "version": "2.0.4"
+    },
+    {
+      "package": {
+        "name": "tokenizers",
+        "ecosystem": "PyPI"
+      },
+      "version": "0.23.3"
+    },
+    {
+      "package": {
+        "name": "tqdm",
+        "ecosystem": "PyPI"
+      },
+      "version": "4.70.2"
+    },
+    {
+      "package": {
+        "name": "truststore",
+        "ecosystem": "PyPI"
+      },
+      "version": "0.10.5"
+    },
+    {
+      "package": {
+        "name": "types-pyyaml",
+        "ecosystem": "PyPI"
+      },
+      "version": "6.0.12.20261217"
+    },
+    {
+      "package": {
+        "name": "typing-extensions",
+        "ecosystem": "PyPI"
+      },
+      "version": "4.16.0"
+    },
+    {
+      "package": {
+        "name": "typing-inspection",
+        "ecosystem": "PyPI"
+      },
+      "version": "0.4.5"
+    }
+  ]
+}

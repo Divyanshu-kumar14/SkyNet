@@ -1,0 +1,3 @@
+   Compiling skynetd v0.1.0 (<HOME>/github/SkyNet/crates/skynetd)
+   Compiling skynet-overlay v0.1.0 (<HOME>/github/SkyNet/crates/overlay)
+    Finished `release` profile [optimized] target(s) in 15.05s
