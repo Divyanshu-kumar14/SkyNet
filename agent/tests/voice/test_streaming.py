@@ -5,6 +5,7 @@ import os
 import threading
 import time
 from collections.abc import Callable
+from pathlib import Path
 from queue import Queue
 from typing import Any, Literal
 
@@ -38,26 +39,54 @@ def test_desktop_voice_stop_requires_exact_final_wake_command() -> None:
     assert not stop_requested(Speech("final", "SkyNet emergency stop button"))
 
 
-@pytest.mark.parametrize("opt_out,available", [(False, True), (True, True), (False, False)])
+@pytest.mark.parametrize(
+    ("opt_out", "available", "small", "expected_attempts"),
+    [
+        (False, True, "missing", [None]),
+        (True, True, "installed", []),
+        (False, False, "missing", [None]),
+        (False, True, "installed", ["faster-whisper-small.en"]),
+        (False, True, "invalid", ["faster-whisper-small.en", None]),
+    ],
+)
 def test_desktop_decoder_selection(
-    monkeypatch: pytest.MonkeyPatch, opt_out: bool, available: bool
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    opt_out: bool,
+    available: bool,
+    small: str,
+    expected_attempts: list[str | None],
 ) -> None:
-    prepared = False
+    attempts: list[str | None] = []
+    model_dir = tmp_path / "faster-whisper-small.en"
+    if small != "missing":
+        model_dir.mkdir()
+        (model_dir / "model.bin").touch()
 
     class Whisper:
         def __init__(
-            self, *, max_audio_seconds: int, single_pass: bool, speech_filter: bool
+            self,
+            *,
+            model_id: str | None,
+            models_dir: Path,
+            max_audio_seconds: int,
+            single_pass: bool,
+            speech_filter: bool,
+            beam_size: int,
         ) -> None:
+            self.model_id = model_id
+            assert models_dir == (model_dir if model_id else tmp_path)
             assert max_audio_seconds == streaming.MAX_UTTERANCE_SECONDS
             assert single_pass and speech_filter
+            assert beam_size == 3
 
         def prepare(self) -> None:
-            nonlocal prepared
-            prepared = True
-            if not available:
+            attempts.append(self.model_id)
+            if not available or (self.model_id is not None and small == "invalid"):
                 raise FileNotFoundError("Whisper model is absent")
 
     decoder = Decoder()
+    monkeypatch.setenv("SKYNET_VOICE_MODELS_DIR", str(tmp_path))
     monkeypatch.delenv("SKYNET_DESKTOP_VOICE_REFINE", raising=False)
     if opt_out:
         monkeypatch.setenv("SKYNET_DESKTOP_VOICE_REFINE", "0")
@@ -65,7 +94,7 @@ def test_desktop_decoder_selection(
     monkeypatch.setattr(asr, "Transcriber", Whisper)
 
     selected, warning = desktop_decoder()
-    assert prepared is not opt_out
+    assert attempts == expected_attempts
     if opt_out or not available:
         assert selected is decoder
         assert warning == ("Whisper disabled" if opt_out else "Whisper unavailable")
@@ -74,11 +103,13 @@ def test_desktop_decoder_selection(
         assert warning is None
 
 
-def test_desktop_vad_uses_energy_default_and_accepts_override(
+def test_desktop_vad_ignores_loud_stationary_input_and_accepts_energy_override(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.delenv("SKYNET_DESKTOP_VOICE_VAD_RMS", raising=False)
-    assert desktop_vad().is_speech(SPEECH)
+    loud_constant = (6000).to_bytes(2, "little", signed=True) * (FRAME_BYTES // 2)
+    vad = desktop_vad()
+    assert not any(vad.is_speech(loud_constant) for _ in range(50))
     monkeypatch.setenv("SKYNET_DESKTOP_VOICE_VAD_RMS", "12000")
     vad = desktop_vad()
     assert not vad.is_speech(SPEECH)
@@ -104,6 +135,15 @@ def test_desktop_auto_send_requires_usable_refined_final(
 ) -> None:
     frame = desktop_event(Speech(kind, text), refined=refined)
     assert (frame["auto_send"] if frame is not None else None) is auto_send
+
+
+def test_desktop_shows_refinement_timeout_without_sending() -> None:
+    event = Speech("rejected", "transcription_deadline_exceeded")
+    assert desktop_event(event, refined=True) == {
+        "mic": "Listening · Speech recognition timed out. Try again.",
+        "auto_send": False,
+    }
+    assert route_final(event, None) is None
 
 
 class Decoder:
@@ -167,22 +207,47 @@ def test_utterance_partials_endpoint_and_silence() -> None:
     assert task is not None and task.kind == "task" and task.value == "open calculator"
 
 
-def test_final_refinement_has_its_own_text_and_clears_its_pcm() -> None:
+@pytest.mark.parametrize(
+    ("voiced_frames", "reason"),
+    [(2, "no_speech"), (streaming.MAX_UTTERANCE_FRAMES, "utterance_limit")],
+)
+def test_incomplete_utterance_reports_rejection_and_recovers(
+    voiced_frames: int, reason: str
+) -> None:
+    pipeline = Utterances(Decoder(), EnergyVad(), 160)
+    frames = [SPEECH] * voiced_frames + [SILENCE] * 10 + [SPEECH] * 8 + [SILENCE] * 10
+    events = [
+        event
+        for index, frame in enumerate(frames)
+        if (event := pipeline.feed(frame, index * FRAME_MS / 1000)) is not None
+    ]
+    rejected = next(event for event in events if event.kind == "rejected")
+    assert rejected.text == reason
+    assert route_final(rejected, None) is None
+    frame = desktop_event(rejected, refined=True)
+    assert frame is not None and frame["auto_send"] is False
+    assert [event.text for event in events if event.kind == "final"] == [
+        "start task open calculator"
+    ]
+
+
+@pytest.mark.parametrize("timeout", [2.0, 3.0])
+def test_final_refinement_has_its_own_text_and_clears_its_pcm(timeout: float) -> None:
     class Final:
         def transcribe(self, pcm: bytes, *, timeout_s: float | None = None) -> Transcript:
-            assert timeout_s == 2
+            assert timeout_s == timeout
             return (
                 Transcript(text="task status") if pcm == SPEECH * 3 else Transcript(error="empty")
             )
 
-    decoder = RefinedDecoder(Decoder(), Final())
+    decoder = RefinedDecoder(Decoder(), Final(), timeout_s=timeout)
     decoder.reset()
     for _ in range(2):
         assert decoder.accept(SPEECH) == ""
     assert decoder.accept(SPEECH) == "start task open calculator"
-    assert decoder.finish()() == "task status"
+    assert decoder.finish()() == Transcript(text="task status")
     decoder.reset()
-    assert decoder.finish()() == ""
+    assert decoder.finish()() == Transcript(error="empty")
 
 
 def test_blocked_refinement_keeps_draining_audio_and_cannot_cross_mute() -> None:
@@ -214,6 +279,54 @@ def test_blocked_refinement_keeps_draining_audio_and_cannot_cross_mute() -> None
         release.set()
         assert finished.wait(1)
         assert listener.drain()[1] == []
+    finally:
+        release.set()
+        listener.close()
+
+
+@pytest.mark.parametrize("mute", [False, True])
+def test_desktop_refinement_keeps_one_waiting_utterance(mute: bool) -> None:
+    entered, release = threading.Event(), threading.Event()
+    calls = 0
+
+    class Final:
+        def transcribe(self, pcm: bytes, *, timeout_s: float | None = None) -> Transcript:
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                entered.set()
+                assert release.wait(3)
+            return Transcript(text=f"question {calls}")
+
+    source = Source()
+    listener = StreamingListener(
+        lambda: source,
+        Utterances(RefinedDecoder(Decoder(), Final()), EnergyVad(), 100),
+        queue_refinement=True,
+    )
+    try:
+        listener.enable()
+        listener.service()
+        for frame in [SPEECH] * 8 + [SILENCE] * 5:
+            source.data.put(frame)
+        assert entered.wait(1)
+        for frame in [SPEECH] * 8 + [SILENCE] * 5:
+            source.data.put(frame)
+        wait_for(lambda: listener._pending_refinement is not None)
+        for frame in [SPEECH] * 8 + [SILENCE] * 5:
+            source.data.put(frame)
+        wait_for(lambda: listener.refinements_dropped == 1)
+        assert any(
+            event.kind == "rejected" and event.text == "recognizer_busy"
+            for event in listener.drain()[1]
+        )
+        if mute:
+            listener.mute()
+        release.set()
+        wait_for(lambda: not listener._refining)
+        texts = [event.text for event in listener.drain()[1] if event.kind == "final"]
+        assert texts == ([] if mute else ["question 1", "question 2"])
+        assert calls == (1 if mute else 2)
     finally:
         release.set()
         listener.close()

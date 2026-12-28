@@ -1898,9 +1898,16 @@ class AgentService:
     def _handle_resume(self, req_id: str) -> dict[str, Any]:
         with self._control_lock:
             epoch = self._control_epoch
-            if self._pending_stops or not self._stop_acknowledged:
+            if self._pending_stops:
                 return self._model_error(
                     req_id, "runtime_unavailable", "stop acknowledgement unresolved"
+                )
+            if not self._stop_acknowledged:
+                return self._model_error(
+                    req_id,
+                    "runtime_unavailable",
+                    "Emergency stop was not acknowledged. Check that skynetd is running, "
+                    "then press Emergency stop again before resuming.",
                 )
         if not self._do_lock.acquire(blocking=False):
             return self._model_error(

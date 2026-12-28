@@ -121,10 +121,17 @@ reference resolution still needs an independent held-out evaluation.
 
 `./scripts/test-session -- ./scripts/test-desktop --voice-chat` uses the GTK
 overlay with simulated microphone, model and speech workers. It checks that a
-final transcript produces visible text and a spoken sentence before the reply
-finishes, that the microphone lease pauses and resumes around playback, and
-that a spoken desktop command creates no task. Physical audio and recognition
-accuracy require a device test.
+final transcript streams a visible reply in the compact overlay, the same
+microphone lease stays active across turns, and automatic playback stays off.
+It also checks that a spoken desktop command creates no task. Physical audio
+and recognition accuracy require a device test.
+
+For a live diagnostic session, set `SKYNET_DESKTOP_TRACE=1` when launching the
+assistant. The voice worker writes capture state, endpoint and refinement
+timings, rejection reasons, and dropped-frame counters to stderr. With the
+default speech detector it also reports aggregate input RMS, peak, and clipped
+sample percentage every five seconds. The overlay reports reply rendering
+events. The voice records omit audio and recognized text.
 
 ## General-purpose task planning (initial capability slice)
 

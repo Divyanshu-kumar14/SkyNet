@@ -7,6 +7,7 @@ import asyncio
 import json
 import os
 import runpy
+import socket
 import statistics
 import subprocess
 import sys
@@ -85,11 +86,30 @@ def main() -> None:
     from skynet_agent.intents import SemanticIntent
     from skynet_agent.service import AgentService, send_agent_request
 
-    voice_chat = sys.argv[1:] == ["--voice-chat"]
+    faults = sys.argv[1:] == ["--faults"]
+    voice_chat = faults or sys.argv[1:] == ["--voice-chat"]
     runtime = Path(os.environ["XDG_RUNTIME_DIR"])
     socket_dir = runtime / "skynet"
     socket_dir.mkdir(exist_ok=True, mode=0o700)
     agent_path = socket_dir / "agent.sock"
+    model_path = socket_dir / "fixture-model.sock"
+    model_listener = None
+
+    def start_model():
+        nonlocal model_listener
+        model_listener = socket.socket(socket.AF_UNIX)
+        model_listener.bind(str(model_path))
+        model_listener.listen()
+
+    def stop_model():
+        nonlocal model_listener
+        if model_listener is not None:
+            model_listener.close()
+            model_listener = None
+        model_path.unlink(missing_ok=True)
+
+    if faults:
+        start_model()
     daemon_path = socket_dir / "daemon.sock"
     trace_path = state / "assistant.log"
     env = {**os.environ, "SKYNET_DESKTOP_TRACE": "1", "GDK_BACKEND": "wayland"}
@@ -105,6 +125,9 @@ def main() -> None:
         'with (root / "started").open("a") as f: f.write("1\\n")\n'
         'print(json.dumps({"mic": "Listening"}), flush=True)\n'
         "while not select.select([sys.stdin], [], [], .025)[0]:\n"
+        '    if (root / "exit").exists():\n'
+        '        (root / "exit").unlink()\n'
+        "        sys.exit(1)\n"
         '    if (root / "stop").exists():\n'
         '        (root / "stop").unlink()\n'
         '        print(json.dumps({"kind": "final", "emergency_stop": True}), flush=True)\n'
@@ -122,11 +145,15 @@ def main() -> None:
         speech = voice_fixture / "espeak-ng"
         speech.write_text(
             "#!/usr/bin/python3\n"
-            "import sys\n"
+            "import os, sys, time\n"
             "from pathlib import Path\n"
             "root = Path(__file__).parent\n"
-            "assert (root / 'started').read_text() == (root / 'closed').read_text()\n"
             "with (root / 'spoken').open('a') as out: out.write(sys.stdin.read() + '\\n')\n"
+            + (
+                "(root / 'speech-pid').write_text(str(os.getpid()))\ntime.sleep(30)\n"
+                if faults
+                else ""
+            )
         )
         speech.chmod(0o700)
     env["PATH"] = f"{voice_fixture}:{env['PATH']}"
@@ -134,6 +161,7 @@ def main() -> None:
     report: dict[str, Any] = {}
     audit = AgentAudit(path=state / "assistant-audit.jsonl", journal_dir=state / "daemon-journal")
     voice_requests: list[str] = []
+    voice_safety: list[tuple[bool, bool]] = []
     release_answer = threading.Event()
 
     class ChatFixture:
@@ -144,6 +172,8 @@ def main() -> None:
             voice_requests.append(text)
             emit("First part. ")
             while not (release_answer.is_set() or cancel.is_set()):
+                if faults and not model_path.is_socket():
+                    raise RuntimeError("Local model unavailable")
                 await asyncio.sleep(0.01)
             if not cancel.is_set():
                 emit("Last part.")
@@ -153,10 +183,17 @@ def main() -> None:
             agent_socket=agent_path,
             daemon_socket=daemon_path,
             audit=audit,
-            model_socket=agent_path if voice_chat else None,
+            model_socket=model_path if faults else agent_path if voice_chat else None,
         )
         if voice_chat:
             service._make_vlm_client = ChatFixture
+            serve_send = service._serve_send
+
+            def record_voice_safety(client, conn, req_id, payload):
+                voice_safety.append((payload.get("prepare_action"), payload.get("read_only")))
+                return serve_send(client, conn, req_id, payload)
+
+            service._serve_send = record_voice_safety
         service.start()
         return service
 
@@ -262,23 +299,156 @@ def main() -> None:
         assert layers() == mapped
         report["single_instance"] = True
 
+        if faults:
+            started = voice_fixture / "started"
+
+            def open_voice(mid_turn):
+                count = started.read_text().count("1") if started.exists() else 0
+                click_button("skynet-assistant", "microphone-center")
+                wait(
+                    lambda: started.exists() and started.read_text().count("1") > count, "ASR start"
+                )
+                if mid_turn:
+                    release_answer.clear()
+                    deltas = trace_count("skynet-desktop response-delta ")
+                    (voice_fixture / "final").write_text("Explain the sky.")
+                    wait(
+                        lambda: trace_count("skynet-desktop response-delta ") > deltas,
+                        "mid-turn delta",
+                    )
+
+            def no_actions():
+                assert not send_agent_request(agent_path, "agent.tasks", {})["result"]["tasks"]
+                status = life["control"](BIN / "skynetd", socket_dir / "control.sock", "status")
+                assert not status.get("active_session_id") or status.get("paused"), status
+
+            # Verify the real Stop response button terminates a held playback child.
+            open_voice(True)
+            complete = trace_count("skynet-desktop response-complete ")
+            release_answer.set()
+            wait(
+                lambda: trace_count("skynet-desktop response-complete ") > complete,
+                "complete reply",
+            )
+            ended = trace_count("skynet-desktop voice-ended ")
+            click_button("skynet-assistant", "microphone-center")
+            wait(lambda ended=ended: trace_count("skynet-desktop voice-ended ") > ended, "mute")
+            click_button("skynet-assistant", "speak-center")
+            pid_file = voice_fixture / "speech-pid"
+            try:
+                wait(pid_file.exists, "held Read aloud playback")
+            except RuntimeError:
+                print(*trace_path.read_text().splitlines()[-25:], sep="\n", file=sys.stderr)
+                raise
+            pid = int(pid_file.read_text())
+            click_button("skynet-assistant", "stop-response-center")
+            wait(lambda: not Path(f"/proc/{pid}").exists(), "Stop response kills playback")
+            report["stop_response_playback"] = True
+
+            for dependency in ("asr", "model", "agent", "daemon"):
+                for mid_turn in (False, True):
+                    open_voice(mid_turn)
+                    if mid_turn:
+                        shortcut("Escape")
+                        wait(lambda: layers("skynet-listening"), "compact overlay during fault")
+                    ended = trace_count("skynet-desktop voice-ended ")
+                    connected = trace_count("skynet-desktop status Runtime connected")
+                    if dependency == "asr":
+                        failures = trace_count("skynet-desktop voice-failed ")
+                        (voice_fixture / "exit").touch()
+                        wait(
+                            lambda failures=failures: (
+                                trace_count("skynet-desktop voice-failed ") > failures
+                            ),
+                            "ASR failure status",
+                        )
+                    elif dependency == "model":
+                        unavailable = trace_count("Local model unavailable")
+                        stop_model()
+                        wait(
+                            lambda unavailable=unavailable: (
+                                trace_count("Local model unavailable") > unavailable
+                            ),
+                            "model outage",
+                        )
+                        start_model()
+                    elif dependency == "agent":
+                        disconnected = trace_count("skynet-desktop runtime-disconnected ")
+                        service.stop_serving()
+                        wait(
+                            lambda disconnected=disconnected: (
+                                trace_count("skynet-desktop runtime-disconnected ") > disconnected
+                            ),
+                            "agent outage",
+                        )
+                        service = start_agent()
+                    else:
+                        disconnected = trace_count("Desktop daemon disconnected")
+                        stop(daemon)
+                        wait(
+                            lambda disconnected=disconnected: (
+                                trace_count("Desktop daemon disconnected") > disconnected
+                            ),
+                            "daemon outage",
+                        )
+                        daemon = start_daemon()
+                    wait(
+                        lambda ended=ended: trace_count("skynet-desktop voice-ended ") > ended,
+                        "failed voice lease retired",
+                    )
+                    wait(layers, "fault status visible in assistant panel")
+                    if dependency != "asr":
+                        wait(
+                            lambda connected=connected: (
+                                trace_count("skynet-desktop status Runtime connected") > connected
+                            ),
+                            "runtime recovery",
+                        )
+                    release_answer.set()
+                    no_actions()
+                    report[f"{dependency}_{'mid_turn' if mid_turn else 'idle'}"] = True
+
+            open_voice(True)
+            stopped = trace_count("skynet-desktop stop-signal ")
+            chord = trace_count("skynet-desktop stop source global_shortcut")
+            shortcut("space", "logo", "shift")
+            wait(
+                lambda: (
+                    trace_count("skynet-desktop stop-signal ") > stopped
+                    and trace_count("skynet-desktop stop source global_shortcut") > chord
+                ),
+                "global stop after recovery",
+            )
+            wait(
+                lambda: send_agent_request(agent_path, "agent.status", {})["result"]["stopped"],
+                "stop latched",
+            )
+            report["global_stop_after_recovery"] = True
+            assert voice_safety and all(flags == (False, True) for flags in voice_safety)
+            report["voice_read_only"] = True
+            print(json.dumps(report, indent=2))
+            return
+
         if voice_chat:
             click_button("skynet-assistant", "microphone-center")
-            wait(lambda: (voice_fixture / "started").exists(), "voice worker start")
+            started = voice_fixture / "started"
+            closed = voice_fixture / "closed"
+            spoken = voice_fixture / "spoken"
+            wait(started.exists, "voice worker start")
+            shortcut("Escape")
+            wait(lambda: layers("skynet-listening"), "compact listening overlay")
             partial = voice_fixture / "partial"
             partial.write_text("Why does the sky")
             wait(lambda: not partial.exists(), "partial transcript emitted")
             assert not voice_requests
             (voice_fixture / "final").write_text("Why does the sky look blue?")
             wait(lambda: trace_count("skynet-desktop response-delta "), "first visible delta")
-            spoken = voice_fixture / "spoken"
-            wait(lambda: spoken.exists() and spoken.read_text(), "first spoken sentence")
-            assert spoken.read_text() == "First part.\n"
             assert not trace_count("skynet-desktop response-complete ")
             release_answer.set()
             wait(lambda: trace_count("skynet-desktop response-complete "), "voice reply complete")
-            started = voice_fixture / "started"
-            wait(lambda: started.read_text().count("1") == 2, "mic resumed after playback")
+            assert started.read_text() == "1\n" and not closed.exists()
+            launch_panel().wait(timeout=5)
+            wait(layers, "assistant reopen during voice chat")
             partial.write_text("The next question")
             wait(lambda: not partial.exists(), "following partial emitted")
             (voice_fixture / "final").write_text("/do click Save")
@@ -288,12 +458,11 @@ def main() -> None:
             )
             assert voice_requests == ["Why does the sky look blue?"]
             assert not send_agent_request(agent_path, "agent.tasks", {})["result"]["tasks"]
-            wait(lambda: started.read_text().count("1") == 3, "mic resumed after guidance")
+            assert started.read_text() == "1\n" and not closed.exists()
             click_button("skynet-assistant", "microphone-center")
-            wait(
-                lambda: (voice_fixture / "closed").read_text().count("1") == 3,
-                "microphone lease release",
-            )
+            wait(closed.exists, "microphone lease release")
+            assert not spoken.exists()
+            assert voice_safety == [(False, True), (False, True)]
             report["streamed_voice_chat"] = True
             print(json.dumps(report, indent=2))
             return
@@ -598,12 +767,14 @@ def main() -> None:
             "assistant stop subscription",
         )
         stop_frames = trace_count("skynet-desktop stop-signal ")
+        chord = trace_count("skynet-desktop stop source global_shortcut")
         stops = stop_status()["stop_count"]
 
         def received_shortcut():
             status = stop_status()
             return (
-                status["stop_count"] > stops and status["last_stop"]["source"] == "global_shortcut"
+                status["stop_count"] > stops
+                and trace_count("skynet-desktop stop source global_shortcut") > chord
             )
 
         shortcut("space", "logo", "shift")
@@ -654,6 +825,8 @@ def main() -> None:
         print(json.dumps(report, indent=2))
     finally:
         service.stop_serving()
+        if faults:
+            stop_model()
         for process in reversed(processes):
             if process.poll() is None:
                 stop(process)

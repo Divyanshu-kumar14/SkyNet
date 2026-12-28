@@ -19,12 +19,17 @@ pub struct Microphone {
     child: Child,
     lease: Option<ChildStdin>,
     stop_requested: Arc<AtomicBool>,
+    tts: bool,
 }
 
 impl Microphone {
-    pub fn start(device: &str, latest: Latest<Transcript>) -> std::io::Result<Self> {
-        let mut child = Command::new("skynet")
-            .args(["desktop-voice", "--device", device])
+    pub fn start(device: &str, tts: bool, latest: Latest<Transcript>) -> std::io::Result<Self> {
+        let mut command = Command::new("skynet");
+        command.args(["desktop-voice", "--device", device]);
+        if tts {
+            command.arg("--tts");
+        }
+        let mut child = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()?;
@@ -74,7 +79,23 @@ impl Microphone {
             child,
             lease,
             stop_requested,
+            tts,
         })
+    }
+
+    pub fn speak(&mut self, sequence: u64, text: &str) -> std::io::Result<()> {
+        if self.tts
+            && let Some(lease) = self.lease.as_mut()
+        {
+            let text: String = text.chars().take(512).collect();
+            let command = serde_json::json!({"sequence": sequence, "text": text});
+            writeln!(lease, "{command}")?;
+        }
+        Ok(())
+    }
+
+    pub fn spoken_replies(&self) -> bool {
+        self.tts && self.enabled()
     }
 
     pub fn mute(&mut self) {

@@ -125,8 +125,19 @@ class Duplex:
         with self._ready:
             return self._voice_started > speech_end_at
 
-    def answer(self, text: str, show: Callable[[str], None], *, verbatim: bool = False) -> None:
+    def answer(
+        self,
+        text: str,
+        show: Callable[[str], None],
+        *,
+        verbatim: bool = False,
+        speech_end_at: float | None = None,
+    ) -> None:
         with self._ready:
+            if speech_end_at is not None and (
+                self.user_speaking or self._voice_started > speech_end_at
+            ):
+                return
             self.silence(cancel_response=True)
             if self._closed or len(self._jobs) >= 2:
                 show("Conversation is still draining. Try again shortly.")

@@ -414,6 +414,7 @@ class Transcriber:
         max_audio_seconds: float = DEFAULT_MAX_AUDIO_SECONDS,
         single_pass: bool = False,
         speech_filter: bool = False,
+        beam_size: int = 1,
     ) -> None:
         if not (isinstance(default_timeout_s, (int, float)) and default_timeout_s > 0):
             raise ValueError("default_timeout_s must be positive")
@@ -435,6 +436,7 @@ class Transcriber:
         self._max_audio_bytes = int(SAMPLE_RATE_HZ * SAMPLE_WIDTH_BYTES * self._max_audio_seconds)
         self._single_pass = single_pass
         self._speech_filter = speech_filter
+        self._beam_size = beam_size
         self._model: Any | None = None
         self._model_lock = threading.Lock()
 
@@ -523,7 +525,7 @@ class Transcriber:
             result = model.transcribe(
                 audio,
                 language=self._language,
-                beam_size=1,
+                beam_size=self._beam_size,
                 vad_filter=self._speech_filter,
                 **({"temperature": 0.0} if self._single_pass else {}),
             )

@@ -62,7 +62,12 @@ def compositor(stack, run):
         if sockets and events:
             env["WAYLAND_DISPLAY"] = sockets[0].name
             env["HYPRLAND_INSTANCE_SIGNATURE"] = events[0].parent.name
-            return env
+            if (events[0].parent / ".socket.sock").is_socket():
+                probe = subprocess.run(
+                    ["hyprctl", "-j", "monitors"], env=env, capture_output=True, timeout=2
+                )
+                if probe.returncode == 0 and json.loads(probe.stdout):
+                    return env
 
     return proc, wait_for(ready, "secondary Wayland and event sockets")
 
@@ -74,11 +79,12 @@ def control(env, *args):
     return data
 
 
-def connect(stack, env):
+def connect(stack, env, *, target_monitor=None):
     from skynet_agent.transport import JsonlConnection
 
     run = Path(env["XDG_RUNTIME_DIR"])
     ready = run / "ready"
+    ready.unlink(missing_ok=True)
     daemon = child(
         stack,
         [
@@ -89,6 +95,7 @@ def connect(stack, env):
             "30000",
             "--ready-file",
             ready,
+            *(["--target-monitor", target_monitor] if target_monitor else []),
         ],
         env,
     )
@@ -139,6 +146,43 @@ def release(frame):
     return {"seq": frame["seq"], "lease": frame["lease"]}
 
 
+def headless_target(env):
+    subprocess.check_call(["hyprctl", "output", "create", "headless"], env=env)
+    wait_for(
+        lambda: any(
+            monitor["name"] == "HEADLESS-1"
+            for monitor in json.loads(
+                subprocess.check_output(["hyprctl", "-j", "monitors"], env=env)
+            )
+        ),
+        "scratch output",
+    )
+    subprocess.check_call(
+        ["hyprctl", "eval", 'hl.dispatch(hl.dsp.focus({ monitor = "HEADLESS-1" }))'],
+        env=env,
+    )
+
+
+def scratch_target(stack, env):
+    headless_target(env)
+    fixture_state = Path(env["SKYNET_FIXTURE_STATE_DIR"]) / (
+        f"rebind-{Path(env['XDG_RUNTIME_DIR']).name}"
+    )
+    fixture_state.mkdir(mode=0o700)
+    child(
+        stack,
+        [ROOT / "target/debug/fixture-gui", "--scenario", "basic", "--non-unique"],
+        {**env, "SKYNET_FIXTURE_STATE_DIR": str(fixture_state), "GDK_BACKEND": "wayland"},
+    )
+    wait_for(
+        lambda: (
+            (fixture_state / "state.json").is_file()
+            and json.loads((fixture_state / "state.json").read_text())["window_present"]
+        ),
+        "scratch document window",
+    )
+
+
 def main():
     subprocess.run([sys.executable, ROOT / "scripts/session-preflight.py"], check=True)
     if os.getuid() != 1001 or sys.flags.optimize:
@@ -146,8 +190,15 @@ def main():
     version = f"python{sys.version_info.major}.{sys.version_info.minor}"
     sys.path[:0] = [str(ROOT / "agent"), str(ROOT / ".venv/lib" / version / "site-packages")]
     with ExitStack() as stack:
-        hypr, env = compositor(stack, Path("/tmp/first"))
-        daemon, request, first = connect(stack, env)
+        daemon_only = sys.argv[1:] == ["--daemon-only"]
+        if daemon_only:
+            env = dict(os.environ)
+            scratch_target(stack, env)
+        else:
+            hypr, env = compositor(stack, Path("/tmp/first"))
+            headless_target(env)
+        target_monitor = "HEADLESS-1"
+        daemon, request, first = connect(stack, env, target_monitor=target_monitor)
         control(env, "authorize-start")
         started = request("session.start")
         sid = started["session_handle"]["id"]
@@ -165,20 +216,25 @@ def main():
         }
         request("action.propose", sid, {"action": action})
         assert request("session.status", sid)["budget"]["steps_used"] == 1
-        hypr.kill()
-        hypr.wait(timeout=3)
-        reason = wait_for(lambda: control(env, "status")["paused"], "compositor pause")
-        assert reason in {"compositor_disconnected", "target_invalidated"}, reason
-        request("frame.get", sid, error="injection_suspended")
-        request("context.get", sid, error="injection_suspended")
-        assert not control(env, "resume")["resumed"]
-        print("compositor loss paused capture and blocked early resume", flush=True)
+        if not daemon_only:
+            hypr.kill()
+            hypr.wait(timeout=3)
+            reason = wait_for(lambda: control(env, "status")["paused"], "compositor pause")
+            assert reason in {"compositor_disconnected", "target_invalidated"}, reason
+            request("frame.get", sid, error="injection_suspended")
+            request("context.get", sid, error="injection_suspended")
+            assert not control(env, "resume")["resumed"]
+            print("compositor loss paused capture and blocked early resume", flush=True)
         control(env, "stop")
         assert daemon.wait(timeout=5) == 0
 
-        _, replacement = compositor(stack, Path("/tmp/second"))
-        assert replacement["HYPRLAND_INSTANCE_SIGNATURE"] != env["HYPRLAND_INSTANCE_SIGNATURE"]
-        _, rebound, second = connect(stack, replacement)
+        if daemon_only:
+            replacement = env
+        else:
+            _, replacement = compositor(stack, Path("/tmp/second"))
+            assert replacement["HYPRLAND_INSTANCE_SIGNATURE"] != env["HYPRLAND_INSTANCE_SIGNATURE"]
+            headless_target(replacement)
+        _, rebound, second = connect(stack, replacement, target_monitor=target_monitor)
         assert first["journal_dir"] == second["journal_dir"]
         assert first["boot_epoch"] != second["boot_epoch"]
         assert control(replacement, "status")["active_session_id"] == sid

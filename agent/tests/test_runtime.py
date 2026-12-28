@@ -1294,7 +1294,10 @@ def test_failed_stop_requires_new_successful_ack(
     service.start()
     try:
         assert not service.dispatch("stop", "agent.stop", {})["result"]["stopped"]
-        assert not service.dispatch("resume", "agent.resume", {})["ok"]
+        resume = service.dispatch("resume", "agent.resume", {})
+        assert not resume["ok"]
+        assert resume["error"]["code"] == "runtime_unavailable"
+        assert "press Emergency stop again" in resume["error"]["message"]
         acknowledged = True
         assert service.dispatch("stop", "agent.stop", {})["result"]["stopped"]
         assert service.dispatch("resume", "agent.resume", {})["ok"]

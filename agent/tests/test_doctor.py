@@ -43,6 +43,44 @@ def test_installation_reports_unavailable_manager_and_redacts_state(
     assert redacted["journal_dir"] == "<state>/skynet/daemon-journal"
 
 
+@pytest.mark.parametrize(
+    ("status", "issues"),
+    [
+        ({}, []),
+        (
+            {"healthy": False, "stopped": True, "state": "paused"},
+            ["emergency stop active; review the stop state before resuming"],
+        ),
+        (
+            {"healthy": False, "in_doubt": True, "state": "paused"},
+            ["agent has an unresolved action; review recovery status"],
+        ),
+        ({"healthy": False, "state": "paused"}, ["agent runtime is paused"]),
+        (
+            {"state_dir": "/unexpected"},
+            ["agent state or journal path disagrees with the CLI"],
+        ),
+    ],
+)
+def test_installed_agent_reports_health_and_path_issues_separately(
+    tmp_path: Path, status: dict[str, object], issues: list[str]
+) -> None:
+    state = tmp_path / "skynet"
+    journal = state / "daemon-journal"
+    result = {
+        "running": True,
+        "healthy": True,
+        "state_dir": str(state),
+        "journal_dir": str(journal),
+    }
+    assert (
+        doctor._installed_agent_issues(
+            {"ok": True, "result": result | status}, state=state, journal=journal
+        )
+        == issues
+    )
+
+
 def test_doctor_reports_hardening_attestation_status(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(doctor, "_find_binary", lambda *args, **kwargs: Path("/usr/bin/skynetd"))
     monkeypatch.setattr(

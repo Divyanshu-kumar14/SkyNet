@@ -13,6 +13,7 @@ from typing import Any, Literal, Protocol
 
 from skynet_agent.voice.asr import (
     TranscriberProtocol,
+    Transcript,
     load_voice_model_spec,
     verify_voice_model_dir,
 )
@@ -35,7 +36,7 @@ MAX_UTTERANCE_FRAMES = MAX_UTTERANCE_SECONDS * 1000 // FRAME_MS
 class Decoder(Protocol):
     def reset(self) -> None: ...
     def accept(self, pcm: bytes) -> str: ...
-    def finish(self) -> str | Callable[[], str]: ...
+    def finish(self) -> str | Callable[[], Transcript]: ...
 
 
 class ZipformerDecoder:
@@ -81,9 +82,12 @@ class ZipformerDecoder:
 class RefinedDecoder:
     """Publish streaming partials and decode the bounded utterance once with Whisper."""
 
-    def __init__(self, streaming: Decoder, final: TranscriberProtocol) -> None:
+    def __init__(
+        self, streaming: Decoder, final: TranscriberProtocol, *, timeout_s: float = 2.0
+    ) -> None:
         self._streaming = streaming
         self._final = final
+        self._timeout_s = timeout_s
         self._pcm = bytearray()
 
     def reset(self) -> None:
@@ -94,23 +98,22 @@ class RefinedDecoder:
         self._pcm.extend(pcm)
         return self._streaming.accept(pcm)
 
-    def finish(self) -> Callable[[], str]:
+    def finish(self) -> Callable[[], Transcript]:
         pcm = bytes(self._pcm)
 
-        def refine() -> str:
-            result = self._final.transcribe(pcm, timeout_s=2.0)
-            return result.text if result.ok else ""
+        def refine() -> Transcript:
+            return self._final.transcribe(pcm, timeout_s=self._timeout_s)
 
         return refine
 
 
 @dataclass(frozen=True)
 class Speech:
-    kind: Literal["started", "partial", "final"]
+    kind: Literal["started", "partial", "final", "rejected"]
     text: str = ""
     speech_end_at: float = 0.0
     endpoint_at: float = 0.0
-    refinement: Callable[[], str] | None = None
+    refinement: Callable[[], Transcript] | None = None
 
 
 class Utterances:
@@ -131,6 +134,8 @@ class Utterances:
         self._frames = self._voiced = self._quiet = 0
         self._speech_end = 0.0
         self._partial = ""
+        if (reset_vad := getattr(self.vad, "reset", None)) is not None:
+            reset_vad()
         self.decoder.reset()
 
     def feed(self, pcm: bytes, captured_at: float) -> Speech | None:
@@ -165,10 +170,11 @@ class Utterances:
                 text if callable(text) else None,
             )
             self.reset()
-            return event if text else None
+            return event if text else replace(event, kind="rejected", text="no_speech")
         if self._frames >= MAX_UTTERANCE_FRAMES:
+            event = Speech("rejected", "utterance_limit", self._speech_end, captured_at)
             self.reset(discard_until_silence=True)
-            return None
+            return event
         text = self.decoder.accept(pcm)
         if self._voiced >= 5 and text and text != self._partial:
             self._partial = text
@@ -185,7 +191,9 @@ class StreamingListener:
         utterances: Utterances,
         *,
         queue_frames: int = 25,
+        queue_refinement: bool = False,
         on_voice: Callable[[bool], None] | None = None,
+        activity_vad: VoiceActivityDetector | None = None,
     ) -> None:
         if queue_frames < 1:
             raise ValueError("queue_frames must be positive")
@@ -193,7 +201,10 @@ class StreamingListener:
         self._utterances = utterances
         self._queue_frames = queue_frames
         self._on_voice = on_voice
+        self._activity_vad = activity_vad or utterances.vad
         self._refining = False
+        self._queue_refinement = queue_refinement
+        self._pending_refinement: tuple[int, Speech] | None = None
         self._frames: deque[tuple[bytes, float]] = deque()
         self._events: deque[Speech] = deque(maxlen=16)
         self._condition = threading.Condition()
@@ -224,6 +235,7 @@ class StreamingListener:
         self._discard = discard
         self._frames.clear()
         self._events.clear()
+        self._pending_refinement = None
         self._condition.notify()
 
     def mute(self) -> None:
@@ -266,6 +278,10 @@ class StreamingListener:
         carry = bytearray()
         voiced = quiet = 0
         speaking = False
+        if self._on_voice is not None:
+            if (reset := getattr(self._activity_vad, "reset", None)) is not None:
+                reset()
+            self._on_voice(False)
 
         def on_chunk(chunk: bytes) -> None:
             nonlocal voiced, quiet, speaking
@@ -279,7 +295,7 @@ class StreamingListener:
                     return
                 self._received = True
                 if self._on_voice is not None:
-                    is_speech = self._utterances.vad.is_speech(pcm)
+                    is_speech = self._activity_vad.is_speech(pcm)
                     voiced = voiced + 1 if is_speech else 0
                     quiet = 0 if is_speech else quiet + 1
                     if (not speaking and voiced >= 3) or (
@@ -336,7 +352,19 @@ class StreamingListener:
                             if event.refinement is None:
                                 self._events.append(event)
                             elif self._refining:
-                                self.refinements_dropped += 1
+                                if self._queue_refinement and self._pending_refinement is None:
+                                    self._pending_refinement = (epoch, event)
+                                else:
+                                    self.refinements_dropped += 1
+                                    if self._queue_refinement:
+                                        self._events.append(
+                                            replace(
+                                                event,
+                                                kind="rejected",
+                                                text="recognizer_busy",
+                                                refinement=None,
+                                            )
+                                        )
                             else:
                                 self._refining = True
                                 threading.Thread(
@@ -350,16 +378,31 @@ class StreamingListener:
 
     def _refine(self, epoch: int, event: Speech) -> None:
         try:
-            assert event.refinement is not None
-            text = event.refinement()
-            with self._condition:
-                if text and epoch == self._epoch:
-                    self._events.append(replace(event, text=text, refinement=None))
+            while True:
+                assert event.refinement is not None
+                result = event.refinement()
+                with self._condition:
+                    if epoch == self._epoch:
+                        self._events.append(
+                            replace(event, text=result.text, refinement=None)
+                            if result.ok
+                            else replace(
+                                event,
+                                kind="rejected",
+                                text=(result.error or "").partition(":")[0],
+                                refinement=None,
+                            )
+                        )
+                    pending, self._pending_refinement = self._pending_refinement, None
+                    if pending is None:
+                        self._refining = False
+                        return
+                    epoch, event = pending
         except Exception as exc:
             self.error = repr(exc)
-        finally:
             with self._condition:
                 self._refining = False
+                self._pending_refinement = None
 
     def close(self) -> None:
         self.mute()

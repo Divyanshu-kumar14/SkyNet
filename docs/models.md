@@ -57,6 +57,9 @@ file status, size, and SHA-256 on the same descriptor it hashes.
 execution. Its files and hashes are pinned in the lockfile; `scripts/fetch-voice-model`
 only downloads them with an explicit `--yes`.
 
+Desktop voice prefers the optional English Small model when installed. Fetch its
+pinned artifacts with `./scripts/fetch-voice-model --model faster-whisper-small.en --yes`.
+
 ## Fetching artifacts (explicit developer action)
 
 Inspect the pinned plan without touching the network:

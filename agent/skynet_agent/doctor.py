@@ -813,6 +813,28 @@ def _installed_fragment(unit: str, fields: dict[str, str]) -> bool:
     )
 
 
+def _installed_agent_issues(response: dict[str, Any], *, state: Path, journal: Path) -> list[str]:
+    result = response.get("result")
+    if response.get("ok") is not True or not isinstance(result, dict):
+        return ["agent status reply was invalid"]
+
+    issues = []
+    if result.get("stopped") is True:
+        issues.append("emergency stop active; review the stop state before resuming")
+    if result.get("in_doubt") is True:
+        issues.append("agent has an unresolved action; review recovery status")
+    if result.get("running") is not True:
+        issues.append("agent service is not running")
+    elif result.get("healthy") is not True and not issues:
+        if result.get("state") == "paused":
+            issues.append("agent runtime is paused")
+        else:
+            issues.append("agent runtime is unhealthy")
+    if result.get("journal_dir") != str(journal) or result.get("state_dir") != str(state):
+        issues.append("agent state or journal path disagrees with the CLI")
+    return issues
+
+
 def _check_installation(*, strict: bool) -> dict[str, Any]:
     """Report installed fragments without dumping service arguments or environment."""
     state = resolve_audit_path().parent
@@ -885,16 +907,7 @@ def _check_installation(*, strict: bool) -> dict[str, Any]:
         try:
             path = Path(os.environ["XDG_RUNTIME_DIR"]) / "skynet" / AGENT_SOCKET_FILE
             response = send_agent_request(path, "agent.status", timeout=2)
-            result = response.get("result")
-            if (
-                response.get("ok") is not True
-                or not isinstance(result, dict)
-                or result.get("running") is not True
-                or result.get("healthy") is not True
-                or result.get("journal_dir") != str(journal)
-                or result.get("state_dir") != str(state)
-            ):
-                issues.append("agent health or state paths disagree")
+            issues.extend(_installed_agent_issues(response, state=state, journal=journal))
         except OSError, EOFError, KeyError, ValueError, RuntimeError, ProtocolError:
             issues.append("agent status request failed")
         for path in (state, journal):

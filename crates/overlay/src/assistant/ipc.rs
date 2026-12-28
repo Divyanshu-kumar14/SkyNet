@@ -158,7 +158,14 @@ pub fn watch_stop(signal: Arc<AtomicBool>) {
                 }
                 conn.get_ref().set_read_timeout(None)?;
                 loop {
-                    if frame(&mut conn)?["event"] == "stop" {
+                    let event = frame(&mut conn)?;
+                    if event["event"] == "stop" {
+                        if std::env::var_os("SKYNET_DESKTOP_TRACE").is_some() {
+                            eprintln!(
+                                "skynet-desktop stop source {}",
+                                event["source"].as_str().unwrap_or("unknown")
+                            );
+                        }
                         signal.store(true, Ordering::Release);
                     }
                 }
